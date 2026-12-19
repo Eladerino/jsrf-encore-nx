@@ -163,9 +163,11 @@ More of v0.6.0, its limits, and what is not in it:
   GPU drew the low clock every time and the floor corrected it to stock,
   with no clean stock boot to compare against. Sleep and wake and docked
   play are NOT TESTED. This is not a performance claim.
-- **Enemy camera with the graffiti camera off.** The candidate fix is in
-  this pre-release, but enemy lock is NOT TESTED hands on, so it is not
-  claimed as fixed.
+- **Enemy camera with the graffiti camera off.** The fix is in this
+  pre-release. In a Dec 19 hands-on run of a development build with the
+  graffiti camera off,
+  locking on to Rokkaku still worked, so turning the graffiti camera off
+  no longer takes enemy lock-on with it.
 - **The Graffiti settings menu.** The new menu look is in v0.6.0, using
   art and fonts loaded at run time from your own
   copy of the game. Classic remains an option. It has been captured on real
