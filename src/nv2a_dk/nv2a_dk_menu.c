@@ -2687,6 +2687,20 @@ static void reset_apply(void)
     fpsdrw_set(0, 0);       /* show_fps_drw=0 */
     gpubudget_set(0, 2);    /* 14 MS: scale_mode_read's own default */
     look_set(0, 1);         /* GRAFFITI: the default look */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    /* Android keeps render scale and anisotropy in the settings file
+     * (gscale/ganiso), not where scale_set and aniso_set above write, and
+     * its launcher skips scale= in options.txt, so without these a reset
+     * left both as the player had them. Defaults are the rows' own: 2X
+     * and 16X. Both apply from the next start, as the rows say. */
+    gscale_set(0, 1);
+    ganiso_set(0, 4);
+    /* The Touch page: every row back to its key's default, then drop the
+     * cached values so the rows and the app read the file again. */
+    for (int i = 0; i < TK_COUNT; i++)
+        cfg_set(k_touch_keys[i].key, k_touch_keys[i].def);
+    touch_forget();
+#endif
     /* Graphics */
     wide_set(0, 1);         /* STRETCH: widescreen=1, stretch=1, the shipped file's filled screen */
     wshud_set(0, 1);        /* HUD at the screen edges: on unless RECOMP_WS_HUD=0 */
