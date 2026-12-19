@@ -57,6 +57,9 @@ stability. Testing detail lives in docs/switch-testing-notes.md.
   `custom_tracks/` folder beside the NRO are checked when the menu
   opens and appear on the Music page, played through the game's
   own music path.
+- Mod packs in the `mods/` folder beside the NRO replace the
+  game's own files when the game reads them, read-only, from the
+  next launch. See [mods.md](mods.md). Not yet tested on a Switch.
 - fast_gpu is the default on Switch (see the testing notes for
   the machinery and its guards). The serial path remains
   available with fast_gpu=0.
