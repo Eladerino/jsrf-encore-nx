@@ -345,6 +345,7 @@ if(JSRF_GUEST_REGS)
     endforeach()
     set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/draw_behind.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_switch.c"
         APPEND PROPERTY
@@ -401,6 +402,7 @@ if(ANDROID)
     add_library(jsrf_recomp SHARED
         main.c
         recomp_manual.c
+        draw_behind.c
         camera_walls.c
         resource_load.c
         xbe_check.c
@@ -413,6 +415,7 @@ else()
     add_executable(jsrf_recomp
         main.c
         recomp_manual.c
+        draw_behind.c
         camera_walls.c
         resource_load.c
         xbe_check.c

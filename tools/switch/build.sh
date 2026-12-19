@@ -471,6 +471,12 @@ write_default_options() {
         "# (turn into names with tools/switch/prof.sh)." \
         "sample=0" \
         "" \
+        "# Experimental: draw each frame on a second thread. 1 = moved," \
+        "# no overlap (a correctness check); 2 = one frame behind the" \
+        "# game (faster if it holds); 3 = as 1 with the game lock taken." \
+        "# Logs [DRAWB] lines every 2 s. Leave 0 for normal play." \
+        "draw_behind=0" \
+        "" \
         "# Write the run's log (Logs/last-run.log). Off for normal play:" \
         "# nothing is written to the card, and a crash leaves no log" \
         "# behind. Set 1 when something goes wrong and you want to send" \
