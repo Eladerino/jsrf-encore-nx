@@ -99,6 +99,47 @@ static void custom_tracks_folder(const char *data)
     fclose(f);
 }
 
+/* The mods folder (src/kernel/kernel_mods.c), the game folder's sibling, so
+ * files/mods beside files/game. Made at start with a note, written once, as
+ * the Switch launcher does on the card. The kernel reads the packs at path
+ * init, after this, so a folder made here is seen on the same launch. */
+static void mods_folder(const char *data)
+{
+    char dir[1024], path[1100];
+    FILE *f;
+    snprintf(dir, sizeof dir, "%s/mods", data);
+    mkdir_p(dir);
+    snprintf(path, sizeof path, "%s/README.txt", dir);
+    f = fopen(path, "r");
+    if (f) { fclose(f); return; }
+    f = fopen(path, "w");
+    if (!f) return;
+    fputs(
+"Mods for JSRF Encore\n"
+"\n"
+"This folder is Android/data/io.github.eladerino.jsrfencore/files/mods\n"
+"on the phone's storage. A computer reaches it over USB.\n"
+"\n"
+"Each folder in here is one mod pack. Inside a pack, lay files out\n"
+"the way the game folder is laid out, for example:\n"
+"\n"
+"  mods/My Graffiti/Media/Mark/TEX/grf_0_1.prs\n"
+"\n"
+"When the game reads a file, a pack's copy is read instead. The game\n"
+"folder is never changed, and a pack's files are only ever read.\n"
+"\n"
+"Packs are read when the game starts. To turn a pack off, move its\n"
+"folder out of mods and start the game again. Delete the whole mods\n"
+"folder to go back to the stock game.\n"
+"\n"
+"When two packs have the same file, the pack whose name comes later\n"
+"in the alphabet wins. Folders and files whose names start with a dot\n"
+"are skipped. The run log lists every file a pack replaces, in lines\n"
+"that start with [MODS].\n",
+        f);
+    fclose(f);
+}
+
 /* Lines from the Java side (JsrfActivity: which input devices it counts as
  * controllers). They come before the log is open -- the activity starts
  * before the engine -- so they wait here until jlog_start prints them. */
@@ -285,6 +326,7 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
     snprintf(cfg, sizeof cfg, "%s/settings", data);
     mkdir_p(save);
     custom_tracks_folder(data);
+    mods_folder(data);
     { int s = cfg_get_int(cfg, "scale", 2);
       snprintf(scale, sizeof scale, "%d", s >= 1 && s <= 4 ? s : 2);
       setenv("RECOMP_GL_SCALE", scale, 0); }
