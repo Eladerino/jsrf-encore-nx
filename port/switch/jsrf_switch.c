@@ -629,6 +629,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "shader_cache", "RECOMP_SHADER_CACHE", 0 },
     { "profile",      "RECOMP_GL_PROFILE",   1 },
     { "sample",       "JSRF_SAMPLE",         0 },
+    { "kick_time",    "RECOMP_KICK_TIME",    0 },
     { "log_direct",   "JSRF_LOG_DIRECT",     0 },
     { "log",          "JSRF_LOG",            0 },
     { "clock_watch",  "JSRF_CLOCK_WATCH",    0 },
@@ -1418,6 +1419,22 @@ static void clock_floor_step(void)
     }
 }
 
+/* [KICKT] KickOff cost on the game thread (port/recomp_manual.c,
+ * RECOMP_KICK_TIME). Weak, so a build without that file still links. */
+extern int recomp_kick_time_enabled(void) __attribute__((weak));
+extern void recomp_kick_time_take(uint64_t *, uint64_t *, uint64_t *) __attribute__((weak));
+static void kick_time_step(double window_s)
+{
+    uint64_t n, ns, max_ns;
+    if (!recomp_kick_time_enabled || !recomp_kick_time_take || !recomp_kick_time_enabled())
+        return;
+    recomp_kick_time_take(&n, &ns, &max_ns);
+    fprintf(stderr, "[KICKT] %llu KickOffs in %.1f s: %.2f ms/s inside them, "
+                    "%.1f us each, longest %.1f us\n",
+            (unsigned long long)n, window_s, ns / 1e6 / window_s,
+            n ? ns / 1e3 / (double)n : 0.0, max_ns / 1e3);
+}
+
 /* [VBLJIT] accumulator reader (kernel_bridge.c; declared in
  * nv2a_backend.h, which this TU does not include). */
 extern int kernel_vblank_jitter(double *, double *, double *);
@@ -1475,6 +1492,7 @@ static void perf_reporter(void *arg)
                         vjn, vjm, vjp50, vjp90);
         }
         clock_floor_step();
+        if (round) kick_time_step(2.0);
         if (round % 15 == 0) log_clocks();
     }
 }

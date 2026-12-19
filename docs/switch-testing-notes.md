@@ -87,6 +87,15 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## What KickOff costs the game thread (kick_time)
+
+Each time the game hands its push buffer to the GPU (D3D's KickOff), the
+game thread wakes the flush-ack and pushbuffer threads and spins until the
+flush bit clears. `kick_time=1` logs, every 2 s, how many KickOffs ran, the
+game-thread time spent inside them and the longest one (`[KICKT]` lines).
+Log only, off by default. Divide the ms/s figure by passes per second to
+get ms per pass.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's

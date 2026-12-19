@@ -3350,12 +3350,56 @@ void sub_0013AA80(void)
 extern void xbox_nv2a_kick(void);
 extern void xbox_nv2a_hurry(int on);
 extern void sub_001912A0_gen(void);
+
+/* RECOMP_KICK_TIME=1 (options.txt kick_time=1): how long the game thread
+ * spends inside KickOff, wake-ups and spin included, as a count, a total
+ * and the longest one. The renderer's [perf] line already counts kicks;
+ * what nobody has measured is what they cost the game thread. Sudo's 99th
+ * profile put syscall samples under this path, and taking the guest-lock
+ * wait away (#27) bought nothing, so this decides whether a leaner
+ * handshake is worth building. Two clock reads a kick when on; nothing
+ * when off. */
+static int kick_time_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_KICK_TIME"); on = e && atoi(e) ? 1 : 0; }
+    return on;
+}
+static uint64_t s_kick_n, s_kick_ns, s_kick_max_ns;
+/* Reads the totals since the last call and starts the next window. Called
+ * from the platform's 2 s reporter. */
+void recomp_kick_time_take(uint64_t *n, uint64_t *ns, uint64_t *max_ns)
+{
+    *n = __atomic_exchange_n(&s_kick_n, 0, __ATOMIC_RELAXED);
+    *ns = __atomic_exchange_n(&s_kick_ns, 0, __ATOMIC_RELAXED);
+    *max_ns = __atomic_exchange_n(&s_kick_max_ns, 0, __ATOMIC_RELAXED);
+}
+int recomp_kick_time_enabled(void) { return kick_time_on(); }
+
+static uint64_t kick_now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
 void sub_001912A0(void)
 {
+    uint64_t t0 = 0, dt, max;
+    int timed = kick_time_on();
+    if (timed) t0 = kick_now_ns();
     xbox_nv2a_hurry(1);
     sub_001912A0_gen();
     xbox_nv2a_hurry(0);
     xbox_nv2a_kick();
+    if (!timed) return;
+    dt = kick_now_ns() - t0;
+    __atomic_add_fetch(&s_kick_n, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&s_kick_ns, dt, __ATOMIC_RELAXED);
+    max = __atomic_load_n(&s_kick_max_ns, __ATOMIC_RELAXED);
+    while (dt > max && !__atomic_compare_exchange_n(&s_kick_max_ns, &max, dt, 1,
+                                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        ;
 }
 
 /* ---- sub_00194210: D3D's PGRAPH interrupt handler --------------------------
