@@ -629,6 +629,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "shader_cache", "RECOMP_SHADER_CACHE", 0 },
     { "profile",      "RECOMP_GL_PROFILE",   1 },
     { "sample",       "JSRF_SAMPLE",         0 },
+    { "thread_cpu",   "JSRF_THREAD_CPU",     0 },
     { "log_direct",   "JSRF_LOG_DIRECT",     0 },
     { "log",          "JSRF_LOG",            0 },
     { "clock_watch",  "JSRF_CLOCK_WATCH",    0 },
@@ -1418,6 +1419,65 @@ static void clock_floor_step(void)
     }
 }
 
+/* ---- on-CPU time per thread (thread_cpu=1, JSRF_THREAD_CPU) -------------
+ *
+ * Why: the sampling profiler counts a thread blocked in the kernel at the
+ * svc it blocks in, so a profile can say "7.7% in lock services" without
+ * saying whether that is instructions or time spent asleep waiting for the
+ * guest lock to come back. The two are fixed by different changes. Horizon
+ * keeps a per-thread count of the ticks each thread actually ran (19.2 MHz,
+ * svcGetInfo ThreadTickCount), so this line gives, every 2 s, the share of
+ * wall time each engine thread was on a core. An engine thread near 100%
+ * is truly CPU-bound and the lock theory is mostly dead; one well under is
+ * losing the difference to waiting, and that gap is what a lock change can
+ * win back. Log-only, off by default. Any thread whose count can't be read
+ * (an old firmware, an exited thread) shows as "-". */
+static int thread_cpu_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("JSRF_THREAD_CPU"); on = e && atoi(e) ? 1 : 0; }
+    return on;
+}
+
+static int thread_ticks(Handle h, u64 *out)
+{
+    /* 25 is the type from 13.0.0 on; 0xF0000002 is the same count on
+     * earlier firmware. -1 as the sub-type means all cores together. */
+    if (R_SUCCEEDED(svcGetInfo(out, 25, h, UINT64_MAX))) return 1;
+    return R_SUCCEEDED(svcGetInfo(out, 0xF0000002u, h, UINT64_MAX));
+}
+
+static void thread_cpu_step(void)
+{
+    static u64 prev_ticks[MAX_PROF_THREADS], prev_wall;
+    static unsigned char seen[MAX_PROF_THREADS];
+    u64 wall = armGetSystemTick();
+    int t, nt = s_nthreads < MAX_PROF_THREADS ? s_nthreads : MAX_PROF_THREADS;
+    char line[512];
+    int n;
+    if (!thread_cpu_on()) return;
+    n = snprintf(line, sizeof line, "[SWCPU] on-CPU share of the last %.1f s:",
+                 prev_wall ? (double)(wall - prev_wall) / armGetSystemTickFreq() : 0.0);
+    for (t = 0; t < nt && n < (int)sizeof line - 32; t++) {
+        Handle h = __atomic_load_n(&s_threads[t].h, __ATOMIC_ACQUIRE);
+        u64 ticks = 0;
+        if (!h || !thread_ticks(h, &ticks)) {
+            n += snprintf(line + n, sizeof line - n, " %s%u:-",
+                          s_threads[t].what, s_threads[t].id);
+            seen[t] = 0;
+            continue;
+        }
+        if (prev_wall && seen[t] && wall > prev_wall && ticks >= prev_ticks[t])
+            n += snprintf(line + n, sizeof line - n, " %s%u:%d%%",
+                          s_threads[t].what, s_threads[t].id,
+                          (int)((ticks - prev_ticks[t]) * 100 / (wall - prev_wall)));
+        prev_ticks[t] = ticks;
+        seen[t] = 1;
+    }
+    if (prev_wall) fprintf(stderr, "%s\n", line);
+    prev_wall = wall;
+}
+
 /* [VBLJIT] accumulator reader (kernel_bridge.c; declared in
  * nv2a_backend.h, which this TU does not include). */
 extern int kernel_vblank_jitter(double *, double *, double *);
@@ -1475,6 +1535,7 @@ static void perf_reporter(void *arg)
                         vjn, vjm, vjp50, vjp90);
         }
         clock_floor_step();
+        thread_cpu_step();
         if (round % 15 == 0) log_clocks();
     }
 }
