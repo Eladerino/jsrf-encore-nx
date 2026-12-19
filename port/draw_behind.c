@@ -312,11 +312,23 @@ static void db_wait_r_locked(void)
 
 /* ---- the draw thread ----------------------------------------------- */
 
+#ifdef JSRF_HAZARD_BUILD
+/* port/hazard_trace.c: the draw body is EXEC on this thread too, and its
+ * stack and TIB page are private to it as in mode 2. */
+void hazard_trace_draw_thread(int on, uint32_t stack_lo, uint32_t stack_hi);
+#endif
+
 static void db_run(DbJob *j)
 {
     if (db_mode == 3) xbox_guest_lock_acquire();
     db_load(&j->in);
+#ifdef JSRF_HAZARD_BUILD
+    hazard_trace_draw_thread(1, db_tib, db_tib + DB_STACK_BYTES);
+#endif
     j->gen();
+#ifdef JSRF_HAZARD_BUILD
+    hazard_trace_draw_thread(0, 0, 0);
+#endif
     db_save(&j->out);
     j->put_ok = db_read_put(&j->put_after);
     if (db_mode == 3) xbox_guest_lock_release();

@@ -134,6 +134,69 @@ What decides it:
   while the draw still read it, the main risk) is a no-go for that
   build.
 
+## What the draw shares with the logic (hazard_trace)
+
+Whether mode 2 can be made safe comes down to which guest memory the
+draw (EXEC) and the rest of the pass (MAIN: the logic for the next
+pass) both touch. The hazard trace records that, with the passes still
+run one after the other, and writes the list to `hazards.txt`. The code
+and what it does not see are in port/hazard_trace.c.
+
+Build: it needs a hazard build, which hooks every guest load and store
+in the generated code. On the Switch:
+
+    JSRF_GEN_OPT="-O2 -DRECOMP_HAZARD_TRACE" SKIP_RECOMP=1 tools/switch/build.sh <game image>
+
+This recompiles the generated C without regenerating it, and CMake
+adds port/hazard_trace.c and the phase marks in the draw and KickOff
+wrappers when it sees the flag. On the LOQ PC, the same flag:
+`cmake -S port -B build-hz -DCMAKE_BUILD_TYPE=Release
+-DJSRF_GEN_OPT="-O2 -DRECOMP_HAZARD_TRACE"` (copy
+templates/runtime/recomp_types.h over port/recomp/gen/recomp_types.h
+first if the generated set is older than this; build.sh does that
+itself). It is slow even with the trace off, and with it on every
+access on the game and draw threads is looked up in a table, so expect
+a fraction of normal speed. Never ship or time a hazard build. A normal
+build ignores hazard_trace and says so once in the log.
+
+Run: `hazard_trace=1`, `log=1` and `draw_behind=0` (or 1, which also
+checks the draw thread) in options.txt; on the PC, RECOMP_HAZARD=1 and
+RECOMP_DRAW_BEHIND in the environment. With `draw_behind=2` it refuses
+and records nothing. Play the 99th Street patrol for a few minutes,
+with crowds and police on screen: every 300 passes hazards.txt is
+rewritten beside the log (Logs/ on the Switch, the working directory
+on the PC) with the whole run's counts, and one `[HAZARD]` line goes to
+the log.
+
+Reading hazards.txt: one line per word, kind and MAIN call site, most
+hits first: the kind (`main-writes-exec-read`: the logic wrote a word
+the draw read; `main-reads-exec-write`: the logic read a word the draw
+wrote; `both-write`), the guest word, hits, "open" hits, the MAIN call
+site and the draw's. Open hits are the ones before the engine's first
+KickOff after the draw: in mode 2 a KickOff waits for the draw, so
+only those can really overlap it. Then a summary by 4 KB page with
+the region it is in (image, heap, contiguous). The call sites are nro
+offsets: `tools/switch/prof.sh Logs/hazards.txt` prints the file with
+each one replaced by its function, using the .elf of that build. The
+`[HAZARD]` line also says how many words a draw touched and whether
+anything was dropped (tables full) or recorded on two threads at once
+(collisions, which should be 0).
+
+What it means for mode 2:
+
+- A short list (tens of words, a few pages) with the hits in a few
+  known objects: go. Each one gets a fix in draw_behind: a value the
+  draw reads and the logic changes (a camera matrix, a timer) is
+  copied at hand-off or double-buffered; a word both write (a counter)
+  gets a lock or moves to one side; a word the logic reads back after
+  the draw wrote it is taken from the finished draw instead.
+- Hits that are not open (they come after a KickOff) are already
+  serialised by the render lock; they matter only if that wait goes.
+- Thousands of words spread over the heap, the actor lists or D3D's
+  state: mode 2 as built is not safe, and the overlap needs a
+  different cut (a smaller part of the draw, or the logic's D3D
+  deferred) before it is worth fixing words one by one.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's
