@@ -347,9 +347,36 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
  * target forever; the table cannot change under a running build.
  */
 #if defined(__GNUC__) && !defined(RECOMP_ICALL_FEEDBACK) && !defined(RECOMP_NO_ICALL_CACHE)
+/* RECOMP_ICALL_KFIRST=1 (options.txt icall_kfirst=1): look a kernel thunk
+ * VA up as a thunk before anything else.
+ *
+ * Kernel calls are never cached (see above), so every one of them, about
+ * 184 a frame at the 99th patrol, used to walk the HUD hook check, the
+ * seeded and hole binary searches and the generated table's binary search,
+ * all certain to miss, before reaching the thunk lookup. Thunk VAs sit at
+ * 0xFE000000 and up (KERNEL_VA_BASE, kernel_bridge.c), where the Xbox never
+ * maps title code, so none of those can match there. A VA in that range
+ * that is not a thunk still falls through to the old order. Read once. */
+#define ICALL_KERNEL_VA_MIN 0xFE000000u
+static int icall_kfirst(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_ICALL_KFIRST");
+        on = (e && atoi(e)) ? 1 : 0;
+    }
+    return on;
+}
+
 recomp_func_t recomp_icall_resolve(uint32_t xbox_va, uint64_t *site)
 {
-    recomp_func_t fn = recomp_lookup_manual(xbox_va);
+    recomp_func_t fn;
+    if (xbox_va >= ICALL_KERNEL_VA_MIN && icall_kfirst()) {
+        fn = recomp_lookup_kernel(xbox_va);
+        if (fn)
+            return fn;                   /* thunks: never cached */
+    }
+    fn = recomp_lookup_manual(xbox_va);
     if (fn)
         return fn;                       /* hand hooks: never cached */
     fn = recomp_lookup(xbox_va);
@@ -362,6 +389,7 @@ recomp_func_t recomp_icall_resolve(uint32_t xbox_va, uint64_t *site)
     }
     return recomp_lookup_kernel(xbox_va);   /* thunks: never cached */
 }
+/* ---- end recomp_icall_resolve ---- */
 #endif
 
 /* ── ICALL failure logging ─────────────────────────────────── */
