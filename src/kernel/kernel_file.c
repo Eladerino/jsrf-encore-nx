@@ -1308,9 +1308,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
          * write either. A custom track keeps its own host path. */
         char mod_path[MAX_PATH];
         int use_mod = CreateDisposition == XBOX_FILE_OPEN
-#if defined(__SWITCH__)
             && !use_custom
-#endif
             && xbox_mods_lookup(host_path, mod_path, sizeof mod_path);
         if (use_mod) {
             if ((flags & O_ACCMODE) != O_RDONLY)
