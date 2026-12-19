@@ -62,7 +62,11 @@ typedef struct {
     int   show_score;
     uint32_t score;
     int   show_combo;
-    uint32_t combo_points, combo_mult, tricks;
+    uint32_t combo_base, combo_mult, combo_accum, combo_total;
+    float combo_fade;       /* the trio node's own fade: 1 while the combo runs, ramping down as it ends */
+    int   combo_finished;   /* the combo has ended: the strip shows combo_total and fades with combo_fade */
+    int   show_tricks;
+    uint32_t tricks;
     int   show_tags;
     int   tags_done, tags_total;
     int   show_area;

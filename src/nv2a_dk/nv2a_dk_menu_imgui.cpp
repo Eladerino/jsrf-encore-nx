@@ -2491,6 +2491,10 @@ void dk_ui_pic_rect(int *r);
 __attribute__((weak)) int xbox_hud_style(void);
 __attribute__((weak)) void xbox_hud_read(int *show, float *health, int *cans, int *cap, float *speed,
                                          int *boosting);
+__attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
+                                               int *show_combo, uint32_t *base, uint32_t *mult,
+                                               uint32_t *accum, uint32_t *total, float *fade,
+                                               int *finished, int *show_tricks, uint32_t *tricks);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 }
 
@@ -2501,7 +2505,19 @@ static int hud_pending(void)
     if (!xbox_hud_style || !xbox_hud_read || !xbox_hud_style())
         return 0;
     xbox_hud_read(show, &hp, &cans, &cap, &speed, &boosting);
-    return show[0] || show[1] || show[2];
+    if (show[0] || show[1] || show[2])
+        return 1;
+    if (xbox_hud_read_score) {
+        /* A combo, or a finished combo's count, can be the only piece
+         * live: it still needs frames. */
+        int sh_score, sh_combo, fin, sh_tricks;
+        uint32_t score, base, mult, accum, total, tricks;
+        float fade;
+        xbox_hud_read_score(&sh_score, &score, &sh_combo, &base, &mult,
+                            &accum, &total, &fade, &fin, &sh_tricks, &tricks);
+        return sh_score || sh_combo || sh_tricks;
+    }
+    return 0;
 }
 
 static void hud_style_draw(int fb_w, int fb_h, float dt)
@@ -2528,6 +2544,14 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     s.show_health = show[0]; s.health_trail = trail;
     s.show_cans = show[1];
     s.show_speed = show[2];
+    if (xbox_hud_read_score) {
+        int fin;
+        xbox_hud_read_score(&s.show_score, &s.score, &s.show_combo,
+                            &s.combo_base, &s.combo_mult, &s.combo_accum,
+                            &s.combo_total, &s.combo_fade, &fin,
+                            &s.show_tricks, &s.tricks);
+        s.combo_finished = fin;
+    }
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */

@@ -30,6 +30,10 @@
 #define C_PINK_T   RGBA(255, 138, 206, 255)
 #define C_PINK_B   RGBA(238, 40, 146, 255)
 
+/* Scales the alpha of every vertex written since n0 by f (defined with
+ * the Deck's helpers below). */
+static void fade_since(HkBuf *b, int n0, float f);
+
 /* ---- primitives ---------------------------------------------------------- */
 
 static void tri(HkBuf *b, float x0, float y0, uint32_t c0, float x1, float y1, uint32_t c1,
@@ -507,8 +511,10 @@ static void speed_meter(HkBuf *b, const HkState *s, float w, float h, float u)
 }
 
 /* Score: big keylined digits with a small yellow PTS tag, and under them,
- * while a combo runs, a black strip with its points and multiplier and the
- * trick count. */
+ * while a combo runs, a black strip with the trick's base points, its
+ * multiplier and the accumulated points. When the combo ends the strip
+ * swaps to the single finished total and fades with the trio node's own
+ * fade (combo_fade); under it, the finished combo's trick count. */
 static void score_block(HkBuf *b, const HkState *s, float u)
 {
     char num[24], line[48];
@@ -523,18 +529,41 @@ static void score_block(HkBuf *b, const HkState *s, float u)
         label(b, "PTS", x + tw + 9 * u, y + sz - lh - 3 * u, lh, C_INK);
     }
     if (s->show_combo) {
-        char pts[24];
         const float sy = y + sz + 9 * u, lh = 10 * u;
-        float pw, mw;
-        grouped(pts, sizeof pts, s->combo_points, s->group);
-        snprintf(line, sizeof line, "x%u", s->combo_mult);
-        pw = text_width(pts, lh);
-        mw = text_width(line, lh);
-        strip(b, x - 4 * u, sy, pw + mw + 43 * u, lh + 8 * u, u);
-        label(b, pts, x + 19 * u, sy + 4 * u, lh, C_WHITE);
-        label(b, line, x + 19 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
+        const int n0 = b->n;
+        if (s->combo_finished) {
+            /* The finished total only: the accumulated field plus the
+             * last trick's base x multiplier, which the guest credits
+             * after its own display read, so the raw accumulated field
+             * alone would drop the last trick. */
+            char tot[24];
+            float pw;
+            grouped(tot, sizeof tot, s->combo_total, s->group);
+            pw = text_width(tot, lh);
+            strip(b, x - 4 * u, sy, pw + 26 * u, lh + 8 * u, u);
+            label(b, tot, x + 19 * u, sy + 4 * u, lh, C_WHITE);
+        } else {
+            char pts[24], acc[24];
+            float pw, mw, aw;
+            grouped(pts, sizeof pts, s->combo_base, s->group);
+            snprintf(line, sizeof line, "x%u", s->combo_mult);
+            grouped(acc, sizeof acc, s->combo_accum, s->group);
+            pw = text_width(pts, lh);
+            mw = text_width(line, lh);
+            aw = text_width(acc, lh);
+            strip(b, x - 4 * u, sy, pw + mw + aw + 50 * u, lh + 8 * u, u);
+            label(b, pts, x + 19 * u, sy + 4 * u, lh, C_WHITE);
+            label(b, line, x + 19 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
+            label(b, acc, x + 19 * u + pw + mw + 14 * u, sy + 4 * u, lh, C_WHITE);
+        }
+        fade_since(b, n0, s->combo_fade);
+        if (s->show_tricks) {
+            snprintf(line, sizeof line, "%u TRICKS", s->tricks);
+            text(b, line, x + 2 * u, sy + lh + 14 * u, 8 * u, C_WHITE);
+        }
+    } else if (s->show_tricks) {
         snprintf(line, sizeof line, "%u TRICKS", s->tricks);
-        text(b, line, x + 2 * u, sy + lh + 14 * u, 8 * u, C_WHITE);
+        text(b, line, x + 2 * u, y + sz + 23 * u, 8 * u, C_WHITE);
     }
 }
 
@@ -899,12 +928,16 @@ static void refined_score(HkBuf *b, const HkState *s, float u)
     heavy(b, "PTS", x + tw + 6 * u, y + sz - 9 * u, 9 * u, C_WHITE);
     if (s->show_combo) {
         const float cy = y + sz + 12 * u;
-        snprintf(num, sizeof num, "%u", s->combo_points);
-        snprintf(m, sizeof m, "x%u", s->combo_mult);
+        snprintf(num, sizeof num, "%u", s->combo_finished ? s->combo_total : s->combo_base);
         tw = heavy(b, num, x, cy, 17 * u, C_YEL_T);
-        heavy(b, m, x + tw + 6 * u, cy + 4 * u, 13 * u, C_WHITE);
-        snprintf(m, sizeof m, "%u TRICKS", s->tricks);
-        heavy(b, m, x, cy + 26 * u, 10 * u, C_WHITE);
+        if (!s->combo_finished) {
+            snprintf(m, sizeof m, "x%u", s->combo_mult);
+            heavy(b, m, x + tw + 6 * u, cy + 4 * u, 13 * u, C_WHITE);
+        }
+        if (s->show_tricks) {
+            snprintf(m, sizeof m, "%u TRICKS", s->tricks);
+            heavy(b, m, x, cy + 26 * u, 10 * u, C_WHITE);
+        }
     }
 }
 
@@ -1102,7 +1135,6 @@ static void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float b
 
 /* A tape reel: a white flange with three slots, a dark well and a cyan hub
  * with three spokes, turned ang radians (clockwise on screen). */
-static void fade_since(HkBuf *b, int n0, float f);
 static void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur)
 {
     /* blur: spinning too fast to see, so the slots and spokes smear into

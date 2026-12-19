@@ -7363,13 +7363,31 @@ void sub_0014C410(void)
  * or more than one player identity in the freshness window calls
  * through too (split = Classic, after at most the frame that first
  * shows the second identity). The snapshot crosses to the renderer
- * through a sequence lock. */
+ * through a sequence lock.
+ *
+ * The scoring pieces ride the same seam. The score itself is read
+ * from the character field the trick scoring functions credit (the
+ * guest score node is silent in free skate, so there is nothing to
+ * skip; its mission behaviour is unflown, and the plate's visibility
+ * follows the core's freshness instead). The combo trio's node draw
+ * and the trick-name/count node's draw are caught the same way: the
+ * session's base, multiplier and accumulated fields read at the trio
+ * draw, the node's own +0x114 fade published with them (never
+ * +0x11C, which is only an ease-in), and the finished total computed
+ * as accumulated + base x multiplier, because the guest credits the
+ * current trick after its own display read. The trick count is
+ * consumed in a wrapper on the four-case setter at its count case
+ * (CASE=1), from the session field the hub writes just before the
+ * setter runs; it is never sampled from the count node, which the
+ * pause map reuses for the soul total. The guest trio draw is
+ * skipped only in Deck while visible; the guest count draw only in
+ * Deck while the consumed count is what the host is showing. */
 enum { HUD_HEALTH, HUD_GAUGE, HUD_SPRAY, HUD_BOOST, HUD_PIECES };
 enum { LK_FLOOR, LK_END, LK_MGR, LK_MGR_NEED, LK_TABLE, LK_ID_MAX,
        LK_SES_NEED, LK_SES_CID, LK_SES_BITS, LK_HOLD_NEED, LK_HOLD_CHR,
        LK_CHR_NEED, LK_DRAW_PASS, LK_BOOST_COST, LK_N };
 enum { FL_HP, FL_HPMAX, FL_CANS, FL_CAP, FL_READY, FL_TIMER, FL_GAUGE,
-       FL_GAUGEMAX, FL_N };
+       FL_GAUGEMAX, FL_SCORE, FL_N };
 /* The built-in interface for the one program this port accepts (the
  * standalone NTSC disc, see xbe_check.c), in the same spirit as the
  * widescreen producer table and the cheat and camera fields above:
@@ -7380,7 +7398,7 @@ enum { FL_HP, FL_HPMAX, FL_CANS, FL_CAP, FL_READY, FL_TIMER, FL_GAUGE,
  * session character-id, session bits, holder need, holder
  * character, character need, draw pass, boost cost in cans. The
  * fields: health, health max, cans, cap, ready raw, boost timer,
- * gauge, gauge max. There is no options.txt override: the old
+ * gauge, gauge max, score. There is no options.txt override: the old
  * local interface keys are ignored, so a stale or malformed local
  * config cannot break the HUD, and Remade works out of the box.
  * xbox_hud_known still proves the whole shape before any of it is
@@ -7416,7 +7434,31 @@ static const uint32_t k_hud_fields[FL_N] = {
     [FL_TIMER] = 0xE60u,
     [FL_GAUGE] = 0xCD4u,
     [FL_GAUGEMAX] = 0xCD8u,
+    [FL_SCORE] = 0xFA8u,
 };
+/* The scoring pieces: the trio node's draw and the trick-name/count
+ * node's draw (producer address, node id offset, visibility mask, in
+ * the core table's shape), and the session/node offsets they and the
+ * setter wrapper read: the session's count, base, multiplier and
+ * accumulated fields, the session slots the setter stores the two
+ * nodes in, and the nodes' fade/alpha fields. Validated separately
+ * in xbox_hud_known, so a bad edit here disables only the scoring
+ * pieces, never the proven core. */
+enum { SC_TRIO, SC_COUNT, SC_PIECES };
+static const uint32_t k_hud_sprod[SC_PIECES][3] = {
+    [SC_TRIO]  = { 0xFFFD0u, 0x120u, 0x100u },
+    [SC_COUNT] = { 0x101F20u, 0x138u, 0x20000000u },
+};
+enum { SO_COUNT, SO_BASE, SO_MULT, SO_ACCUM, SO_TRIO_SLOT, SO_COUNT_SLOT,
+       SO_TRIO_FADE, SO_COUNT_ALPHA, SO_N };
+static const uint32_t k_hud_soff[SO_N] = {
+    [SO_COUNT] = 0x16C4u, [SO_BASE] = 0x16CCu, [SO_MULT] = 0x16D0u,
+    [SO_ACCUM] = 0x16D4u, [SO_TRIO_SLOT] = 0x9Cu, [SO_COUNT_SLOT] = 0x98u,
+    [SO_TRIO_FADE] = 0x114u, [SO_COUNT_ALPHA] = 0x134u,
+};
+static uint32_t s_sc_va[SC_PIECES], s_sc_idoff[SC_PIECES];
+static uint32_t s_sc_mask[SC_PIECES], s_hud_soff[SO_N];
+static int s_sc_any = -1;           /* -1 unread, else 0/1 */
 static uint32_t s_hud_va[HUD_PIECES], s_hud_idoff[HUD_PIECES];
 static uint32_t s_hud_mask[HUD_PIECES], s_hud_lk[LK_N], s_hud_fl[FL_N];
 static int s_hud_any = -1;          /* -1 unread, -2 reading, else pieces */
@@ -7427,8 +7469,23 @@ static struct {
     int32_t hp, hpmax, cans, cap;
     float gauge, gaugemax;
     int boosting, ready;
+    int32_t score;
 } s_snap;
 static uint32_t s_snap_seq;
+/* The scoring snapshot, published by the trio/count catches and the
+ * setter wrapper on the game thread and read by the renderer through
+ * its own sequence lock: the trio's session values and fade, and the
+ * trick count with the times it was consumed and the count node was
+ * last seen drawing. */
+static struct {
+    double seen, multi_until, tricks_seen, count_seen;
+    int visible, valid, tricks_valid;
+    int32_t base, mult, accum, total;
+    float fade;
+    uint32_t tricks;
+} s_trio;
+static uint32_t s_trio_seq;
+static unsigned long s_cnt_trio_skip, s_cnt_count_skip;
 static unsigned long s_cnt_skip[HUD_PIECES], s_cnt_through, s_cnt_other;
 static const char *s_hud_reason = "none";
 
@@ -7486,6 +7543,28 @@ int xbox_hud_known(void)
             ok = hud_field_ok(s_hud_fl[i], k[LK_CHR_NEED]);
         for (i = 0; ok && i < HUD_PIECES; i++)
             ok = s_hud_idoff[i] <= 0xFFFFFFFBu;
+    }
+    /* The scoring interface is validated on its own: the session
+     * offsets must lie inside the session need and the node offsets
+     * must be sane; a failure disables only the scoring pieces. */
+    {
+        int sok = 1, j;
+        memcpy(s_hud_soff, k_hud_soff, sizeof s_hud_soff);
+        for (j = 0; j < SC_PIECES; j++) {
+            s_sc_va[j] = k_hud_sprod[j][0]; s_sc_idoff[j] = k_hud_sprod[j][1];
+            s_sc_mask[j] = k_hud_sprod[j][2];
+            if (!s_sc_va[j] || !s_sc_idoff[j] || !s_sc_mask[j]) sok = 0;
+            if (s_sc_idoff[j] > 0xFFFFFFFBu) sok = 0;
+        }
+        for (j = 0; sok && j < SO_N; j++) {
+            if (j == SO_TRIO_FADE || j == SO_COUNT_ALPHA) {
+                if (!s_hud_soff[j] || s_hud_soff[j] > 0xFFFFFFFBu) sok = 0;
+            } else if (!hud_field_ok(s_hud_soff[j], s_hud_lk[LK_SES_NEED]))
+                sok = 0;
+        }
+        __atomic_store_n(&s_sc_any, sok ? 1 : 0, __ATOMIC_RELEASE);
+        fprintf(stderr, "[HUD] scoring interface %s\n",
+                sok ? "configured" : "invalid, scoring pieces off");
     }
     v = ok ? HUD_PIECES : 0;
     fprintf(stderr, "[HUD] built-in lookup %s pieces %d\n",
@@ -7564,6 +7643,7 @@ static void hud_caught(int piece)
     s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0;
     s_snap.ready = (int32_t)MEM32(chr + s_hud_fl[FL_READY]) != -1
                 || s_snap.cans >= (int32_t)s_hud_lk[LK_BOOST_COST];
+    s_snap.score = (int32_t)MEM32(chr + s_hud_fl[FL_SCORE]);
     s_snap.seen[piece] = now; s_snap.visible[piece] = visible;
     s_snap.valid = 1;
     hud_seq_end();
@@ -7572,13 +7652,16 @@ static void hud_caught(int piece)
         fprintf(stderr, "[HUD] t=%.2f style %d hp %d/%d cans %d/%d "
                 "gauge %.3f/%.3f boosting %d ready %d visible %d%d%d%d "
                 "skipped %lu/%lu/%lu/%lu through %lu otherpass %lu "
-                "fallback %s\n", now, xbox_hud_style(), s_snap.hp,
+                "fallback %s score %d trio %d x%d %d total %d fade %.2f "
+                "tvis %d tricks %u cskip %lu/%lu\n", now, xbox_hud_style(), s_snap.hp,
                 s_snap.hpmax, s_snap.cans, s_snap.cap, s_snap.gauge,
                 s_snap.gaugemax, s_snap.boosting, s_snap.ready,
                 s_snap.visible[0], s_snap.visible[1], s_snap.visible[2],
                 s_snap.visible[3], s_cnt_skip[0], s_cnt_skip[1],
                 s_cnt_skip[2], s_cnt_skip[3], s_cnt_through, s_cnt_other,
-                s_hud_reason);
+                s_hud_reason, s_snap.score, s_trio.base, s_trio.mult,
+                s_trio.accum, s_trio.total, s_trio.fade, s_trio.visible,
+                s_trio.tricks, s_cnt_trio_skip, s_cnt_count_skip);
     }
     skip = xbox_hud_style() != 0 && visible;
     /* The boost icon has no piece of its own in the kit: it goes only
@@ -7595,6 +7678,8 @@ static void hud_hook_health(void) { hud_caught(HUD_HEALTH); }
 static void hud_hook_gauge(void)  { hud_caught(HUD_GAUGE); }
 static void hud_hook_spray(void)  { hud_caught(HUD_SPRAY); }
 static void hud_hook_boost(void)  { hud_caught(HUD_BOOST); }
+static void hud_hook_trio(void);
+static void hud_hook_count(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -7605,6 +7690,10 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     if (va == s_hud_va[HUD_GAUGE])  return hud_hook_gauge;
     if (va == s_hud_va[HUD_SPRAY])  return hud_hook_spray;
     if (va == s_hud_va[HUD_BOOST])  return hud_hook_boost;
+    if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0) {
+        if (va == s_sc_va[SC_TRIO])  return hud_hook_trio;
+        if (va == s_sc_va[SC_COUNT]) return hud_hook_count;
+    }
     return (recomp_func_t)0;
 }
 
@@ -7641,4 +7730,219 @@ void xbox_hud_read(int *show, float *health, int *cans, int *cap,
     if (!(*speed > 0)) *speed = 0;
     if (*speed > 1) *speed = 1;
     *boosting = show[2] && sn.boosting;
+}
+
+/* ---- The scoring catches and the setter wrapper ------------------------
+ * The trio and count catches share the core's lookup shape: the
+ * node's player id through the manager to the session, every read
+ * bounds-checked, a failed shape called through. Only the proven
+ * draw pass (argument 0, the core's LK_DRAW_PASS) is ever caught;
+ * other passes call through, preserving their node writes. */
+
+static void hud_sc_through(int piece)
+{
+    recomp_func_t f = recomp_lookup(s_sc_va[piece]);
+    s_cnt_through++;
+    if (f) f(); else g_esp += 8;
+}
+
+/* The manager/session lookup for a scoring node: the session the
+ * node's player id resolves to, with its visibility bits, or 0. */
+static uint32_t hud_sc_session(uint32_t node, uint32_t idoff, uint32_t *bits)
+{
+    uint32_t mgr = 0, ses = 0, id;
+    if (!hud_ptr_ok(node, idoff + 4u)) return 0;
+    id = MEM32(node + idoff);
+    if (hud_ptr_ok(s_hud_lk[LK_MGR], 4u)) mgr = MEM32(s_hud_lk[LK_MGR]);
+    if (!hud_ptr_ok(mgr, s_hud_lk[LK_MGR_NEED])) mgr = 0;
+    if (mgr && (int32_t)id >= 0 && id < s_hud_lk[LK_ID_MAX])
+        ses = MEM32(mgr + id * 4u + s_hud_lk[LK_TABLE]);
+    if (!hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) return 0;
+    *bits = MEM32(ses + s_hud_lk[LK_SES_BITS]);
+    return ses;
+}
+
+static void hud_trio_caught(void)
+{
+    static int id_valid;
+    static uint32_t latched;
+    static double id_seen, multi_until;
+    uint32_t node = g_ecx, arg, ses, bits = 0, id;
+    double now = jsrf_now();
+    float fade;
+    int visible;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_TRIO); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
+        hud_sc_through(SC_TRIO); return;
+    }
+    ses = hud_sc_session(node, s_sc_idoff[SC_TRIO], &bits);
+    if (!ses) { hud_sc_through(SC_TRIO); return; }
+    /* The trio node is the one the setter stores in the session's
+     * trio slot; any other node this draw serves calls through. */
+    if (MEM32(ses + s_hud_soff[SO_TRIO_SLOT]) != node) {
+        hud_sc_through(SC_TRIO); return;
+    }
+    id = MEM32(node + s_sc_idoff[SC_TRIO]);
+    if (id_valid && id != latched && (now - id_seen < 0.25 || now < multi_until))
+        multi_until = now + 0.5;
+    if (now < multi_until) {
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+        s_trio.multi_until = multi_until;
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+        hud_sc_through(SC_TRIO); return;
+    }
+    latched = id; id_valid = 1; id_seen = now;
+    if (!hud_ptr_ok(node, s_hud_soff[SO_TRIO_FADE] + 4u)) {
+        hud_sc_through(SC_TRIO); return;
+    }
+    fade = MEMF(node + s_hud_soff[SO_TRIO_FADE]);
+    visible = (bits & s_sc_mask[SC_TRIO]) != 0 && fade > 0.0f;
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+    s_trio.base = (int32_t)MEM32(ses + s_hud_soff[SO_BASE]);
+    s_trio.mult = (int32_t)MEM32(ses + s_hud_soff[SO_MULT]);
+    s_trio.accum = (int32_t)MEM32(ses + s_hud_soff[SO_ACCUM]);
+    /* The guest credits the current trick after its own display
+     * read, so the finished combo's total is the accumulated field
+     * plus this trick's base x multiplier; the raw accumulated
+     * field alone would drop the last trick. */
+    s_trio.total = s_trio.accum + s_trio.base * s_trio.mult;
+    s_trio.fade = fade;
+    s_trio.visible = visible;
+    s_trio.seen = now;
+    s_trio.valid = 1;
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+    if (xbox_hud_style() != 0 && visible) {
+        s_cnt_trio_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_sc_through(SC_TRIO);
+}
+static void hud_hook_trio(void) { hud_trio_caught(); }
+
+static void hud_count_caught(void)
+{
+    uint32_t node = g_ecx, arg, ses, bits = 0;
+    double now = jsrf_now();
+    float alpha;
+    int visible, skip;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_COUNT); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
+        hud_sc_through(SC_COUNT); return;
+    }
+    ses = hud_sc_session(node, s_sc_idoff[SC_COUNT], &bits);
+    if (!ses) { hud_sc_through(SC_COUNT); return; }
+    /* The count node is the one the setter stores in the session's
+     * count slot; any other node this draw serves calls through. */
+    if (MEM32(ses + s_hud_soff[SO_COUNT_SLOT]) != node) {
+        hud_sc_through(SC_COUNT); return;
+    }
+    if (!hud_ptr_ok(node, s_hud_soff[SO_COUNT_ALPHA] + 4u)) {
+        hud_sc_through(SC_COUNT); return;
+    }
+    alpha = MEMF(node + s_hud_soff[SO_COUNT_ALPHA]);
+    visible = (bits & s_sc_mask[SC_COUNT]) != 0 && alpha > 0.0f;
+    if (visible) {
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+        s_trio.count_seen = now;
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+    }
+    /* The guest count is left out only while the host is showing the
+     * consumed count in its place: Deck, the node itself visible, a
+     * count consumed at the setter's count case, no second player in
+     * the window, and the core live (in pause the core is stale and
+     * the guest count, which the pause map reuses for the soul
+     * total, draws as the game's own). */
+    skip = xbox_hud_style() != 0 && visible
+        && s_trio.tricks_valid
+        && now >= s_snap.multi_until && now >= s_trio.multi_until
+        && s_snap.valid && s_snap.visible[HUD_HEALTH]
+        && now - s_snap.seen[HUD_HEALTH] < 0.1;
+    if (skip) { s_cnt_count_skip++; g_esp += 8; return; }   /* ret 4 */
+    hud_sc_through(SC_COUNT);
+}
+static void hud_hook_count(void) { hud_count_caught(); }
+
+/* The four-case setter, wrapped: the generated body always runs
+ * (the build renames it sub_001077D0_gen for the declaration below).
+ * The hub writes the session's count field from the character's
+ * trick counter just before it calls the setter with its count case
+ * (CASE=1), so the finished combo's trick count is consumed here, at
+ * the setter's entry -- never sampled from the count node, which the
+ * pause map reuses to display the soul total. */
+extern void sub_001077D0_gen(void);
+void sub_001077D0(void)
+{
+    if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
+    if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0
+        && hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == 1u) {
+        uint32_t ses = g_ecx;
+        if (hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) {
+            __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+            s_trio.tricks = MEM32(ses + s_hud_soff[SO_COUNT]);
+            s_trio.tricks_seen = jsrf_now();
+            s_trio.tricks_valid = 1;
+            __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+        }
+    }
+    sub_001077D0_gen();
+}
+
+/* The overlay's view of the scoring pieces: the score while the
+ * core's anchor piece is fresh and visible (the guest score node is
+ * silent in free skate; in missions it may draw its own, which is
+ * unflown -- the plate follows the core's discipline meanwhile), the
+ * combo while the trio node is fresh and visible, and the trick
+ * count while the guest count node is itself drawing and the core
+ * is live. A second player identity in either window hides all of
+ * it, as with the core. */
+void xbox_hud_read_score(int *show_score, uint32_t *score,
+                         int *show_combo, uint32_t *base, uint32_t *mult,
+                         uint32_t *accum, uint32_t *total, float *fade,
+                         int *finished, int *show_tricks, uint32_t *tricks)
+{
+    double now = jsrf_now();
+    int tries, core_live;
+    typeof(s_snap) sn;
+    typeof(s_trio) tr;
+    memset(&sn, 0, sizeof sn);
+    memset(&tr, 0, sizeof tr);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_trio_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        tr = s_trio;
+        if (__atomic_load_n(&s_trio_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show_score = 0; *score = 0;
+    *show_combo = 0; *base = 0; *mult = 0; *accum = 0; *total = 0;
+    *fade = 0; *finished = 0;
+    *show_tricks = 0; *tricks = 0;
+    core_live = sn.valid && now >= sn.multi_until
+        && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
+    if (core_live) {
+        *show_score = 1;
+        *score = sn.score < 0 ? 0u : (uint32_t)sn.score;
+    }
+    if (tr.valid && now >= tr.multi_until && now >= sn.multi_until) {
+        if (tr.visible && now - tr.seen < 0.1) {
+            *show_combo = 1;
+            *base = tr.base < 0 ? 0u : (uint32_t)tr.base;
+            *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
+            *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
+            *total = tr.total < 0 ? 0u : (uint32_t)tr.total;
+            *fade = tr.fade;
+            *finished = tr.fade < 1.0f;
+        }
+        if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1) {
+            *show_tricks = 1;
+            *tricks = tr.tricks;
+        }
+    }
 }

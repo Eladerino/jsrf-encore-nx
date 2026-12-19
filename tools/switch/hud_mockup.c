@@ -143,7 +143,7 @@ static void state_for(HkState *s, const char *scene)
     s->show_cans = 1;   s->cans = 23; s->cans_cap = 30;
     s->show_speed = 1;  s->speed = 0.6f;
     s->show_score = 1;  s->score = 118520;
-    s->show_combo = 1;  s->combo_points = 1250; s->combo_mult = 4; s->tricks = 7;
+    s->show_combo = 1;  s->combo_base = 150; s->combo_mult = 4; s->combo_accum = 1250; s->combo_total = 1850; s->combo_fade = 1.0f; s->show_tricks = 1; s->tricks = 7;
     s->show_tags = 1;   s->tags_done = 5; s->tags_total = 16;
     s->show_area = 1;   strcpy(s->area, "SHIBUYA TERMINAL");
     strcpy(s->rider, "NOVA");     /* made up, not one of the game's riders */
