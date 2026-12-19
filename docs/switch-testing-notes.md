@@ -87,6 +87,53 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## The draw on its own thread (draw_behind)
+
+Experimental and off by default. `draw_behind` moves the game's draw
+phase (CActMan::draw, sub_00013930, about 12 ms of a 36.7 ms pass at
+99th Street) onto a host thread of its own. It is a new wrap in
+port/recomp_manual.c, so it needs a gen run: a build that reuses an
+older port/recomp/gen (SKIP_RECOMP=1) may never call it, and then the
+`[DRAWB]` lines count no draws. The code and the list of what the two
+threads share without a lock are in port/draw_behind.c.
+
+- `draw_behind=0`: as before; nothing runs.
+- `draw_behind=1`: the draw runs on the other thread and the game
+  waits for it. No speedup. It checks that the draw is correct off
+  the game's thread (registers, x87 and SSE state, its own TIB and
+  guest stack, kernel calls, running outside the guest lock).
+- `draw_behind=2`: one pass behind. The game waits for the previous
+  draw, hands this one over and goes on with the next pass's logic
+  at once. The first three draws are waited for, to learn how the
+  function returns; if a later one returns differently, every draw is
+  waited for from then on (a `CONTRACT` line says so).
+- `draw_behind=3`: as 1, but the draw thread takes the guest lock like
+  any other guest thread. Only for bisecting: if 3 plays and 1 does
+  not, running outside the lock is what breaks.
+
+Every 2 s, three `[DRAWB]` lines: draws handed over, overlapped,
+waited for and run in place; how long the game waited (for the draw
+before, and on draws it waited for); how busy the draw thread was and
+its longest draw; KickOffs on each thread and how many on the game's
+thread found a draw running and waited (the render lock); how often
+the pushbuffer's put moved between draws; the draw thread's kernel
+calls and IRQL raises; and pointers into the game's stack the draw
+was given. A `WATCHDOG` line means a draw has been in flight over
+500 ms.
+
+What decides it:
+
+- Mode 1 first. It must play like 0. "Pushbuffer put moved outside
+  the draw" near zero and "0 on the engine" KickOffs mean the logic
+  issues no D3D of its own; if both are high (Present, say), mode 2
+  as built cannot be safe. "Holding a lock" must stay 0.
+- Mode 2 then. "Engine waited ... for the draw before" near 0 ms/s
+  with the pass shorter means the overlap is real. Any KickOffs "while
+  a draw ran" on the engine, any `CONTRACT` line, engine-stack refs,
+  IRQL raises or a crash a few minutes in (an object the logic freed
+  while the draw still read it, the main risk) is a no-go for that
+  build.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's

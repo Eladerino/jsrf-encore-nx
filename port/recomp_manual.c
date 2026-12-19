@@ -3350,12 +3350,20 @@ void sub_0013AA80(void)
 extern void xbox_nv2a_kick(void);
 extern void xbox_nv2a_hurry(int on);
 extern void sub_001912A0_gen(void);
+/* draw_behind (port/draw_behind.c): with the draw on its own thread, a
+ * KickOff anywhere else waits until the draw in flight has returned (the
+ * render lock), and is counted, because it means LOGIC issues D3D. */
+extern int g_draw_behind_mode;
+extern int draw_behind_kick_enter(void);
+extern void draw_behind_kick_leave(int token);
 void sub_001912A0(void)
 {
+    int db = g_draw_behind_mode ? draw_behind_kick_enter() : 0;
     xbox_nv2a_hurry(1);
     sub_001912A0_gen();
     xbox_nv2a_hurry(0);
     xbox_nv2a_kick();
+    if (db) draw_behind_kick_leave(db);
 }
 
 /* ---- sub_00194210: D3D's PGRAPH interrupt handler --------------------------
@@ -3730,6 +3738,20 @@ static unsigned fq_pres_sec[3];
 static unsigned long fq_vblanks_last;       /* at the last [SPEED] print */
 static unsigned long fq_vblanks_last_pres;  /* at the last presented pass */
 static int fq_have_pres_ref;
+
+/* ---- sub_00013930: CActMan::draw, the pass's draw phase ------------------
+ * options.txt draw_behind=1/2/3 (RECOMP_DRAW_BEHIND) runs it on a host
+ * thread of its own, and with 2 one pass behind the engine; see
+ * port/draw_behind.c. 0 (the default) calls the generated body here, as
+ * before the wrap. A new wrap: the generated code has to be made again
+ * (not SKIP_RECOMP=1 on an older port/recomp/gen) for this to be called. */
+extern void sub_00013930_gen(void);
+extern void draw_behind_call(void (*gen)(void));
+void sub_00013930(void)
+{
+    if (g_draw_behind_mode == 0) { sub_00013930_gen(); return; }
+    draw_behind_call(sub_00013930_gen);
+}
 
 /* ---- sub_00013A80: one pass of the game's main loop (test only log) ------
  * JSRF_FRAME_LOG=1: once a second, how many passes ran, how many of them

@@ -417,6 +417,19 @@ static long kernel_log_budget(void)
 /* Guest return address of the call currently in a bridge. */
 RECOMP_TLS uint32_t g_xbox_kernel_caller;
 
+/* A thread that runs lifted code without the guest lock, by design: the
+ * draw thread of draw_behind (port/draw_behind.c). Set and cleared by
+ * xbox_guest_lock_set_exempt, beside the lock below. Declared up here
+ * because the bridges that count what such a thread asks the kernel for
+ * come long before the lock's own section. */
+static RECOMP_TLS int t_guest_exempt;
+/* What exempt threads asked the kernel for since the last report, and how
+ * often they raised IRQL to DISPATCH_LEVEL or above. Only exempt threads
+ * write them and only xbox_guest_exempt_kernel_take reads them, so a count
+ * costs nothing on any other thread. */
+static unsigned long g_exempt_calls[XBOX_KERNEL_THUNK_TABLE_SIZE];
+static unsigned long g_exempt_raises;
+
 /* ── Per-ordinal bridge functions ─────────────────────────
  *
  * Each bridge reads args from the Xbox stack, translates pointer
@@ -1374,6 +1387,11 @@ static void bridge_ExAllocatePoolWithTag(void)
  * so it nearly always sat at DISPATCH_LEVEL or above. */
 static void bridge_KfRaiseIrql(void)
 {
+    /* On an exempt thread a raise keeps nothing out: the timer thread's
+     * DPCs are kept away only by the guest lock, which that thread does not
+     * hold. Counted, so draw_behind can say how often it happens. */
+    if (t_guest_exempt && (UCHAR)g_ecx >= DISPATCH_LEVEL)
+        __atomic_add_fetch(&g_exempt_raises, 1, __ATOMIC_RELAXED);
     g_eax = (uint32_t)xbox_KfRaiseIrql((UCHAR)g_ecx);
 }
 
@@ -1386,6 +1404,8 @@ static void bridge_KfLowerIrql(void)
 /* ── KeRaiseIrqlToDpcLevel (ordinal 129) ─────────────────── */
 static void bridge_KeRaiseIrqlToDpcLevel(void)
 {
+    if (t_guest_exempt)
+        __atomic_add_fetch(&g_exempt_raises, 1, __ATOMIC_RELAXED);
     g_eax = (uint32_t)xbox_KeRaiseIrqlToDpcLevel();
 }
 
@@ -1478,6 +1498,15 @@ void xbox_guest_cs_report(void)
     if (printed) fflush(stderr);
 }
 
+/* How many guest critical sections this thread holds (enters less leaves).
+ *
+ * For draw_behind: handing the draw to another host thread while this one
+ * holds a section the draw also takes would deadlock, since the sections
+ * are host locks and the draw thread is a different owner. One add and one
+ * subtract per section, on a path that already takes a mutex. */
+static RECOMP_TLS int t_cs_held;
+int xbox_guest_cs_held_here(void) { return t_cs_held; }
+
 static void bridge_RtlEnterCriticalSection(void)
 {
     uint32_t cs_va = STACK_ARG(0);
@@ -1493,6 +1522,7 @@ static void bridge_RtlEnterCriticalSection(void)
           g_gcs_wait[w].tid = me;      /* published last: it is the flag */
       } }
     xbox_RtlEnterCriticalSection(XBOX_TO_NATIVE(cs_va));
+    t_cs_held++;
     if (w >= 0) g_gcs_wait[w].tid = 0;
     h = gcs_find(cs_va);
     if (h >= 0) {
@@ -1514,6 +1544,7 @@ static void bridge_RtlLeaveCriticalSection(void)
     if (h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId())
         g_gcs[h].owner = 0;
     xbox_RtlLeaveCriticalSection(XBOX_TO_NATIVE(cs_va));
+    if (t_cs_held > 0) t_cs_held--;
 
     /* Let a waiter actually have it.
      *
@@ -7199,6 +7230,10 @@ static int guest_lock_on(void)
 void xbox_guest_lock_acquire(void)
 {
     if (!guest_lock_on() || t_guest_holds) return;
+    /* An exempt thread never takes it: every take in the runtime (a kernel
+     * call's retake, a spin's yield, a slice hand-over) then leaves it
+     * running outside the lock, which is what it was made exempt for. */
+    if (t_guest_exempt) return;
     /* Idle-priority threads run outside the lock (see above). The priority
      * may have been set by another thread through a handle, so ask the
      * thread object rather than relying on a flag set by the thread itself.
@@ -7533,8 +7568,12 @@ void recomp_guest_spin_yield(uint32_t site_va, uint32_t obj_va, uint32_t flags)
          * Off unless asked for. Running a driver's interrupt handler when its
          * device did not ask is not something to do quietly in a shipping
          * build. */
+        /* Not on an exempt thread (draw_behind's draw thread): it holds no
+         * lock, so a handler run here would run beside the timer thread's
+         * delivery instead of in place of it. */
         if (force_polls > 0 && polls == (unsigned long)force_polls
-            && !in_isr && xbox_GetConnectedInterrupt(APU_VECTOR)) {
+            && !in_isr && !t_guest_exempt
+            && xbox_GetConnectedInterrupt(APU_VECTOR)) {
             uint32_t s_eax = g_eax, s_ecx = g_ecx, s_edx = g_edx;
             uint32_t s_ebx = g_ebx, s_esi = g_esi, s_edi = g_edi;
             uint32_t s_esp = g_esp, s_seh = g_seh_ebp;
@@ -7571,7 +7610,7 @@ void recomp_guest_spin_yield(uint32_t site_va, uint32_t obj_va, uint32_t flags)
                             " polls; it returned %d\n", polls, r);
             fflush(stderr);
         }
-        if (on && !in_isr && xbox_KeCurrentIrql() < irql_gate
+        if (on && !in_isr && !t_guest_exempt && xbox_KeCurrentIrql() < irql_gate
             && mcpx_apu_irq_pending_global
             && xbox_GetConnectedInterrupt(APU_VECTOR)
             && mcpx_apu_irq_pending_global()) {
@@ -7922,6 +7961,53 @@ void xbox_guest_lock_mark_idle(void)
 {
     xbox_guest_lock_release();
     t_guest_idle = 1;
+}
+
+/* Run this thread's lifted code outside the guest lock from now on, or
+ * stop (draw_behind's draw thread; port/draw_behind.c says why it needs
+ * to). Unlike mark_idle this is a flag of its own, because acquire takes
+ * the lock again for any thread whose priority is above idle.
+ *
+ * What it gives up, for whoever reads the [DRAWB] numbers: the thread
+ * never holds the lock, so the slice hand-over never stops it, a back
+ * edge never hands it the lock (xbox_GuestCpuPreempt returns at once for
+ * a thread that does not hold it), and no interrupt is delivered on it
+ * (recomp_guest_spin_yield skips its delivery here). Interrupts, DPCs and
+ * every other guest thread then run beside it rather than between its
+ * instructions, so anything the title keeps safe by raising IRQL or by
+ * the console having one CPU is no longer safe against it. */
+void xbox_guest_lock_set_exempt(int on)
+{
+    if (on && !t_guest_exempt) {
+        xbox_guest_lock_release();
+        t_guest_exempt = 1;
+    } else if (!on) {
+        t_guest_exempt = 0;
+    }
+}
+
+/* The kernel calls exempt threads made since the last take: the k most
+ * frequent ordinals (ord[i] with n[i] calls, unused slots n = 0), the
+ * total, and the IRQL raises to DISPATCH_LEVEL or above. Resets them. */
+void xbox_guest_exempt_kernel_take(unsigned long *raises, unsigned long *total,
+                                   unsigned *ord, unsigned long *n, int k)
+{
+    unsigned long snap[XBOX_KERNEL_THUNK_TABLE_SIZE];
+    int i, j;
+    *total = 0;
+    for (i = 0; i < XBOX_KERNEL_THUNK_TABLE_SIZE; i++) {
+        snap[i] = __atomic_exchange_n(&g_exempt_calls[i], 0, __ATOMIC_RELAXED);
+        *total += snap[i];
+    }
+    *raises = __atomic_exchange_n(&g_exempt_raises, 0, __ATOMIC_RELAXED);
+    for (j = 0; j < k; j++) {
+        int best = -1;
+        for (i = 0; i < XBOX_KERNEL_THUNK_TABLE_SIZE; i++)
+            if (snap[i] && (best < 0 || snap[i] > snap[best])) best = i;
+        ord[j] = best < 0 ? 0u : (unsigned)best;
+        n[j] = best < 0 ? 0ul : snap[best];
+        if (best >= 0) snap[best] = 0;
+    }
 }
 
 /* ---- RECOMP_WAITLOG: who waits on what, and whether it is ever signalled --
@@ -8612,8 +8698,11 @@ static void kernel_thunk_dispatch(void)
     bridge = g_slot_bridges[slot];
 
     g_kernel_call_count++;
-    if (ordinal < XBOX_KERNEL_THUNK_TABLE_SIZE)
+    if (ordinal < XBOX_KERNEL_THUNK_TABLE_SIZE) {
         g_ordinal_calls[ordinal]++;
+        if (t_guest_exempt)
+            __atomic_add_fetch(&g_exempt_calls[ordinal], 1, __ATOMIC_RELAXED);
+    }
     {
         KThreadState *k = kthread_slot();
         k->ordinal = (uint32_t)ordinal;
