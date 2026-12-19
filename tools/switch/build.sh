@@ -477,6 +477,12 @@ write_default_options() {
         "# Logs [DRAWB] lines every 2 s. Leave 0 for normal play." \
         "draw_behind=0" \
         "" \
+        "# Hazard trace, for draw_behind work. Only a hazard build reads it" \
+        "# (JSRF_GEN_OPT=\"-O2 -DRECOMP_HAZARD_TRACE\"); others ignore it." \
+        "# 1 = record what the draw shares with the rest of each frame in" \
+        "# Logs/hazards.txt (needs log=1 and draw_behind 0 or 1; slow)." \
+        "# hazard_trace=1" \
+        "" \
         "# Write the run's log (Logs/last-run.log). Off for normal play:" \
         "# nothing is written to the card, and a crash leaves no log" \
         "# behind. Set 1 when something goes wrong and you want to send" \
