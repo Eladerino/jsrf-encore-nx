@@ -246,6 +246,28 @@ static BOOL CALLBACK xbox_cs_single_init(PINIT_ONCE o, PVOID p, PVOID *c)
     return TRUE;
 }
 
+/* RECOMP_CS_LEAN=1 (options.txt cs_lean=1): the title's critical sections do
+ * less bookkeeping per take and release, and nothing else changes. The
+ * guest-lock drop on every take stays exactly where it is: that drop is where
+ * a queued guest thread (the timer thread with an interrupt, the sound
+ * threads) gets its turn, and the trial that skipped it for free sections
+ * (cs_fast, PR 27) measured no gain at stock clocks. Read once: the bridge
+ * keeps a waiter count only when this is on, so every caller has to agree for
+ * the whole run. */
+int xbox_cs_lean_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_CS_LEAN");
+        on = (e && atoi(e)) ? 1 : 0;
+        if (on)
+            fprintf(stderr, "  [CS] RECOMP_CS_LEAN=1: critical sections skip "
+                            "their table lock and waiter scans; the guest "
+                            "lock still changes hands where it did\n");
+    }
+    return on;
+}
+
 static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
 {
     if (g_cs_single_mode < 0) {
@@ -269,6 +291,25 @@ static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
         return NULL;
     home = (size_t)((key >> 4) % XBOX_CS_TABLE_SIZE);
 
+    /* RECOMP_CS_LEAN: the hit pass without the table lock.
+     *
+     * On Switch the shared lock is a pthread rwlock, which takes and drops a
+     * mutex on the way in and again on the way out, all on one cache line
+     * that every guest thread's every take and release goes through. A slot
+     * is only ever filled (0 to key, under the exclusive lock, the key stored
+     * last with release order) and never emptied, so a key loaded with
+     * acquire order that matches names a lock that is already initialised.
+     * A miss, or a free slot, falls through to the locked passes as before.
+     * The same pass PR 27 flew at stock clocks with no crash. */
+    if (xbox_cs_lean_on()) {
+        for (i = 0; i < XBOX_CS_TABLE_SIZE; i++) {
+            XBOX_CS_SLOT* slot = &g_cs_table[(home + i) % XBOX_CS_TABLE_SIZE];
+            uintptr_t k = __atomic_load_n(&slot->key, __ATOMIC_ACQUIRE);
+            if (k == key) return &slot->cs;
+            if (k == 0) break;
+        }
+    }
+
     /* Shared pass first: after start-up almost every call finds an existing
      * entry, and taking the table exclusively for each of those would put a
      * global serialisation point in front of the title's own locks. */
@@ -288,7 +329,8 @@ static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
         if (slot->key == key) { found = &slot->cs; break; }
         if (slot->key == 0) {
             InitializeCriticalSection(&slot->cs);
-            slot->key = key;             /* published last: a shared reader
+            __atomic_store_n(&slot->key, key, __ATOMIC_RELEASE);
+                                         /* published last: a shared reader
                                           * that sees the key sees a live
                                           * lock behind it */
             found = &slot->cs;

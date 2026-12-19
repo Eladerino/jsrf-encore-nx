@@ -87,6 +87,24 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## Lean critical sections (cs_lean)
+
+cs_lean=1 (off by default) cuts the bookkeeping around the game's own
+critical sections without moving the point where the guest lock
+changes hands, which is what the closed cs_fast trial (PR 27) moved.
+With it on, a take or release finds its host lock without the
+table's rwlock, the lock watchdog's owner record is found from a
+per-thread cache instead of a 64-slot scan, a release skips the
+waiter scan when nobody is waiting, the guest lock's retake reads
+the thread's priority without the handle table's mutex, and the 2 s
+kernel summary reuses the call's clock read. Host test:
+`python3 tests/cs_lean/run.py`.
+
+What to watch in a flight: nothing should look different. Audio,
+loading screens and New Game behave as with cs_lean=0; a stall, or
+`[CS]` or `[LOCK]` lines the cs_lean=0 run does not print, is a
+regression.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's
