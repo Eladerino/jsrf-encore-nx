@@ -630,6 +630,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "profile",      "RECOMP_GL_PROFILE",   1 },
     { "sample",       "JSRF_SAMPLE",         0 },
     { "kick_time",    "RECOMP_KICK_TIME",    0 },
+    { "kick_lean",    "RECOMP_KICK_LEAN",    0 },
     { "log_direct",   "JSRF_LOG_DIRECT",     0 },
     { "log",          "JSRF_LOG",            0 },
     { "clock_watch",  "JSRF_CLOCK_WATCH",    0 },
