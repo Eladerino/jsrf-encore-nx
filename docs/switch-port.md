@@ -59,7 +59,8 @@ stability. Testing detail lives in docs/switch-testing-notes.md.
   own music path.
 - Mod packs in the `mods/` folder beside the NRO replace the
   game's own files when the game reads them, read-only, from the
-  next launch. See [mods.md](mods.md). Not yet tested on a Switch.
+  next launch. See [mods.md](mods.md). Song packs have played on a
+  Switch in a development build; graffiti packs are not yet tested.
 - fast_gpu is the default on Switch (see the testing notes for
   the machinery and its guards). The serial path remains
   available with fast_gpu=0.

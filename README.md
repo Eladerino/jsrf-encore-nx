@@ -60,8 +60,9 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   folder. A NOW PLAYING banner names each new song.
 - **Mods folder.** Packs in `mods/` beside the game folder stand in for
   the game's own files, read-only, so graffiti and song packs need no
-  change to your game folder. Built and tested on a desktop; NOT TESTED on
-  a Switch yet. See [docs/mods.md](docs/mods.md).
+  change to your game folder. A song pack has played on a Switch in a
+  development build; graffiti packs are NOT TESTED on a Switch yet. See
+  [docs/mods.md](docs/mods.md).
 - **Cheats and map select.** Session-only effects are kept apart from map
   jumps that can affect your save. The 14 free-skate destinations follow
   JuMatt's 0.6.6 selector.

@@ -1,7 +1,8 @@
 # The mods folder
 
-Status: built and tested on a desktop host (`tests/mods_folder`). NOT TESTED
-on a Switch yet.
+Status: built and tested on a desktop host (`tests/mods_folder`). A song pack
+has played on a Switch in a development build. Graffiti packs are NOT
+TESTED on a Switch yet.
 
 JSRF Encore reads mod packs from a `mods` folder beside the game folder. On
 the Switch that is `sdmc:/switch/jsrf-encore/mods/`. The first launch makes
@@ -49,7 +50,6 @@ folder listings are not redirected.
 
 ## Still to prove on a Switch
 
-- A replaced song plays in its place, from the Music page and in its area.
 - A graffiti pack shows in the graffiti editor and on walls after a
   relaunch. The game builds a cache of graffiti sheets in a partition image
   that Encore empties at each launch, so a relaunch should be enough.
