@@ -302,6 +302,20 @@ static void guest_priority_set(HANDLE h, int prio) { SetThreadPriority(h, prio);
 /* The priority the title gave a thread (the guest lock asks it). */
 int xbox_thread_guest_priority(HANDLE h) { return guest_priority_get(h); }
 
+/* The guest lock asks the taking thread's priority on every take, which is
+ * every blocking kernel call and every critical-section take. Off Windows, GetCurrentThread() is the
+ * thread's real object, so asking through it validates that pointer against
+ * the handle table under the one mutex every handle operation in the process
+ * shares. The pseudo handle (-2) reads the calling thread's own object
+ * directly, and on Windows GetCurrentThread() already is -2, so the answer is
+ * the same everywhere. GetCurrentThread() still runs first because it makes
+ * the thread's object on first use, which the old call did too. */
+int xbox_thread_guest_priority_self(void)
+{
+    (void)GetCurrentThread();
+    return guest_priority_get((HANDLE)(LONG_PTR)-2);
+}
+
 LONG __stdcall xbox_KeSetBasePriorityThread(PVOID Thread, LONG Increment)
 {
     HANDLE hThread = (HANDLE)Thread;

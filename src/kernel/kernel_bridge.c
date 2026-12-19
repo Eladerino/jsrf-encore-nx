@@ -1443,6 +1443,55 @@ static int gcs_find(uint32_t cs)
     return free_slot;
 }
 
+/* RECOMP_CS_LEAN (kernel_rtl.c): read once, here, so the take and release
+ * paths pay a load rather than a call into another file. */
+static int cs_lean(void)
+{
+    static int v = -1;
+    if (v < 0) v = xbox_cs_lean_on();
+    return v;
+}
+
+/* gcs_find, remembered per thread, for the take and release bridges.
+ *
+ * gcs_find walks the table from the start, and a section that is not in it
+ * walks all 64 slots, two of them to a cache line that the threads taking
+ * other sections keep writing to. A take and its release each did that.
+ * The answer only goes stale one way: a slot's section never changes once
+ * set, except when two threads claim the same free slot at once and the
+ * second overwrites the first, so a remembered slot is checked against the
+ * table before it is used and looked up again if it lost. A miss means every
+ * slot was in use when it was looked up, and slots are never freed, so a
+ * miss is remembered too. A null section goes the old way: gcs_find matches
+ * it to a free slot, and that is left exactly as it was. */
+#define GCS_CACHE 16
+static RECOMP_TLS struct { uint32_t cs; int h; } t_gcs_cache[GCS_CACHE];
+
+static int gcs_find_lean(uint32_t cs)
+{
+    unsigned c = (cs >> 3) & (GCS_CACHE - 1);
+    int h;
+    if (!cs) return gcs_find(cs);
+    if (t_gcs_cache[c].cs == cs) {
+        h = t_gcs_cache[c].h;
+        if (h < 0 || g_gcs[h].cs == cs) return h;
+    }
+    h = gcs_find(cs);
+    t_gcs_cache[c].cs = cs;
+    t_gcs_cache[c].h = h;
+    return h;
+}
+
+/* Threads published in g_gcs_wait right now, kept only under cs_lean, so a
+ * release can skip its scan of the wait table when nobody is queued. A
+ * waiter that publishes just after the count is read is missed, as one that
+ * publishes just after the scan always was. */
+static volatile long g_gcs_waiting;
+
+/* When the dispatcher took this call, for the wait record (defined beside
+ * gcs_caller, for the same reason). */
+static long long gcs_entered_ms(void);
+
 void xbox_guest_cs_report(void)
 {
     static long long said;
@@ -1482,19 +1531,28 @@ static void bridge_RtlEnterCriticalSection(void)
 {
     uint32_t cs_va = STACK_ARG(0);
     unsigned long me = (unsigned long)GetCurrentThreadId();
+    int lean = cs_lean();
     int w = -1, h;
     { int i;
       for (i = 0; i < GCS_SLOTS; i++)
           if (!g_gcs_wait[i].tid) { w = i; break; }
       if (w >= 0) {
+          long long since = lean ? gcs_entered_ms() : 0;
           g_gcs_wait[w].cs = cs_va;
           g_gcs_wait[w].site = gcs_caller();
-          g_gcs_wait[w].since = (long long)GetTickCount64();
+          /* cs_lean: the dispatcher read the clock a moment ago, on this
+           * thread, and the report this feeds only looks at waits of two
+           * seconds or more. */
+          g_gcs_wait[w].since = since ? since : (long long)GetTickCount64();
           g_gcs_wait[w].tid = me;      /* published last: it is the flag */
+          if (lean) __atomic_add_fetch(&g_gcs_waiting, 1, __ATOMIC_RELEASE);
       } }
     xbox_RtlEnterCriticalSection(XBOX_TO_NATIVE(cs_va));
-    if (w >= 0) g_gcs_wait[w].tid = 0;
-    h = gcs_find(cs_va);
+    if (w >= 0) {
+        g_gcs_wait[w].tid = 0;
+        if (lean) __atomic_sub_fetch(&g_gcs_waiting, 1, __ATOMIC_RELEASE);
+    }
+    h = lean ? gcs_find_lean(cs_va) : gcs_find(cs_va);
     if (h >= 0) {
         g_gcs[h].owner = me;
         g_gcs[h].since = (long long)GetTickCount64();
@@ -1510,7 +1568,8 @@ static unsigned long g_cs_handoffs, g_cs_free_releases;
 static void bridge_RtlLeaveCriticalSection(void)
 {
     uint32_t cs_va = STACK_ARG(0);
-    int h = gcs_find(cs_va);
+    int lean = cs_lean();
+    int h = lean ? gcs_find_lean(cs_va) : gcs_find(cs_va);
     if (h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId())
         g_gcs[h].owner = 0;
     xbox_RtlLeaveCriticalSection(XBOX_TO_NATIVE(cs_va));
@@ -1538,8 +1597,10 @@ static void bridge_RtlLeaveCriticalSection(void)
      * a table that already exists for the lock watchdog; it costs nothing on
      * the uncontended path, which is nearly all of them. */
     { int i, waiting = 0;
-      for (i = 0; i < GCS_SLOTS; i++)
-          if (g_gcs_wait[i].tid && g_gcs_wait[i].cs == cs_va) { waiting = 1; break; }
+      if (!lean || __atomic_load_n(&g_gcs_waiting, __ATOMIC_ACQUIRE) > 0) {
+          for (i = 0; i < GCS_SLOTS; i++)
+              if (g_gcs_wait[i].tid && g_gcs_wait[i].cs == cs_va) { waiting = 1; break; }
+      }
       /* A yield was not enough: measured over three runs it left one still
        * stuck for 58 seconds. sched_yield only offers the CPU up -- the
        * releasing thread stays runnable and on a machine with spare cores it
@@ -7232,7 +7293,9 @@ void xbox_guest_lock_acquire(void)
      * to decide without measuring both.
      */
     if (!xbox_guest_lock_idle_takes_lock()
-     && xbox_thread_guest_priority(GetCurrentThread()) <= THREAD_PRIORITY_IDLE) {
+     && (cs_lean() ? xbox_thread_guest_priority_self()
+                   : xbox_thread_guest_priority(GetCurrentThread()))
+        <= THREAD_PRIORITY_IDLE) {
         t_guest_idle = 1;
         return;
     }
@@ -8340,6 +8403,11 @@ static uint32_t gcs_caller(void)
     return t_kthread ? t_kthread->caller : 0u;
 }
 
+static long long gcs_entered_ms(void)
+{
+    return t_kthread ? t_kthread->entered_ms : 0;
+}
+
 static KThreadState *kthread_slot(void)
 {
     if (!t_kthread) {
@@ -8600,6 +8668,7 @@ static void kernel_thunk_dispatch(void)
     int slot = g_kernel_dispatch_slot;
     bridge_func_t bridge;
     ULONG ordinal;
+    long long entered_ms;
 
     if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
         fprintf(stderr, "  [KERNEL] bad slot %d\n", slot);
@@ -8618,7 +8687,8 @@ static void kernel_thunk_dispatch(void)
         KThreadState *k = kthread_slot();
         k->ordinal = (uint32_t)ordinal;
         k->caller = g_esp ? BRIDGE_MEM32(g_esp) : 0;
-        k->entered_ms = (long long)GetTickCount64();
+        entered_ms = (long long)GetTickCount64();
+        k->entered_ms = entered_ms;
         k->left_ms = 0;
         k->wait_obj = 0;
         k->wait_no_timeout = 0;
@@ -8640,7 +8710,9 @@ static void kernel_thunk_dispatch(void)
 
     {
         static DWORD last_summary_tick = 0;
-        DWORD now = GetTickCount();
+        /* cs_lean: the clock was read for this call a few lines up; the
+         * summary is every two seconds and does not need its own read. */
+        DWORD now = cs_lean() ? (DWORD)entered_ms : GetTickCount();
         if (last_summary_tick == 0) last_summary_tick = now;
         if (now - last_summary_tick >= 2000 && g_kernel_call_count > 200) {
             fprintf(stderr, "  [KERNEL] summary: %d total calls, latest ordinal %u (slot %d) esp=0x%08X\n",
