@@ -496,6 +496,11 @@ write_default_options() {
         "# 0 = the floor is off. This is not a performance claim." \
         "clock_floor=1" \
         "" \
+        "# 1 = calls into the system look themselves up first, skipping" \
+        "# three searches that can never match them (a CPU saving being" \
+        "# tested). 0 = as before." \
+        "icall_kfirst=0" \
+        "" \
         "# Log time spent busy-waiting (spinning)." \
         "JSRF_SPIN_LOG=0" \
         "" \
