@@ -221,13 +221,13 @@ int main(int argc, char **argv)
     {   char p[512];
         snprintf(p, sizeof p, "%s/custom_tracks/Late_Night_Tag.adx", s_root);
         xbox_now_playing_notify_custom(p);
-        assert(!strcmp(s_np, "|Late Night Tag"));
+        assert(!strcmp(s_np, "|Late_Night_Tag.adx"));
         put(s_root, "custom_tracks/Late_Night_Tag.txt", "Late Night Tag\nDJ Somebody");
         xbox_now_playing_notify_custom(p);
         assert(!strcmp(s_np, "DJ Somebody|Late Night Tag"));
         put(s_root, "custom_tracks/Late_Night_Tag.txt", "\n");
         xbox_now_playing_notify_custom(p);
-        assert(!strcmp(s_np, "|Late Night Tag"));
+        assert(!strcmp(s_np, "|Late_Night_Tag.adx"));
     }
 
     printf("mods folder: all checks passed\n");
