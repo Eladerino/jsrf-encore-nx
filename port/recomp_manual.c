@@ -7394,7 +7394,14 @@ void sub_0014C410(void)
  * RECOMP_DK_HUD_LOG=1 all seventeen stats are logged beside them
  * whenever one changes, and each finished combo's two candidate totals
  * (the running total, and accumulated + base x multiplier) are graded
- * against what the score actually gained. */
+ * against what the score actually gained.
+ *
+ * Deck also draws its own of some of the game's popups, caught at their
+ * draw the same way: the graffiti soul's "GET No. N" (with the 3D title
+ * the game shows beside it). A popup's own fields are read only where the
+ * game's own count agrees with them (port/hud_rules.h decides), so an
+ * offset that is wrong on this disc leaves the game's popup drawing. */
+#include "hud_rules.h"
 enum { HUD_HEALTH, HUD_GAUGE, HUD_SPRAY, HUD_BOOST, HUD_PIECES };
 enum { LK_FLOOR, LK_END, LK_MGR, LK_MGR_NEED, LK_TABLE, LK_ID_MAX,
        LK_SES_NEED, LK_SES_CID, LK_SES_BITS, LK_HOLD_NEED, LK_HOLD_CHR,
@@ -7480,6 +7487,24 @@ enum { ST_HPMAX, ST_HP, ST_F2, ST_F3, ST_CAP, ST_CANS, ST_SCORE, ST_7,
        ST_PLACE, ST_LAP, ST_TRICKS, ST_SOUL, ST_ITEM, ST_CPOINTS, ST_CMULT,
        ST_CTOTAL, ST_16, ST_N };
 static recomp_func_t s_stat_fn;     /* resolved by xbox_hud_known, or 0 */
+/* The popups and titles Deck draws its own of: producer addresses only,
+ * since none is read through a player id of its own (in single player
+ * each takes the session the core resolved), and the node offsets read
+ * from them. The addresses are this disc's, matched from the PAL disc by
+ * ReJet's disc map; the offsets are the PAL disc's and still to be named
+ * here by a logged session. Validated separately in xbox_hud_known. */
+enum { PX_SOUL, PX_TITLE, PX_PIECES };
+static const uint32_t k_hud_pprod[PX_PIECES] = {
+    [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
+    [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
+};
+enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_N };
+static const uint32_t k_hud_poff[PO_N] = {
+    [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
+};
+#define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
+static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
+static int s_px_any = -1;           /* -1 unread, else 0/1 */
 static uint32_t s_sc_va[SC_PIECES], s_sc_idoff[SC_PIECES];
 static uint32_t s_sc_mask[SC_PIECES], s_hud_soff[SO_N];
 static int s_sc_any = -1;           /* -1 unread, else 0/1 */
@@ -7592,6 +7617,20 @@ int xbox_hud_known(void)
         fprintf(stderr, "[HUD] scoring interface %s\n",
                 sok ? "configured" : "invalid, scoring pieces off");
     }
+    /* The popups' table on its own too: a bad entry turns off only the
+     * popups Deck draws its own of. */
+    {
+        int pok = 1, j;
+        memcpy(s_px_va, k_hud_pprod, sizeof s_px_va);
+        memcpy(s_hud_poff, k_hud_poff, sizeof s_hud_poff);
+        for (j = 0; j < PX_PIECES; j++)
+            if (!s_px_va[j]) pok = 0;
+        for (j = 0; j < PO_N; j++)
+            if (!s_hud_poff[j] || s_hud_poff[j] > 0xFFCu) pok = 0;
+        __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
+        fprintf(stderr, "[HUD] popup interface %s\n",
+                pok ? "configured" : "invalid, popups stay the game's");
+    }
     /* Only a function this build translated can be called; without it
      * every piece reads its hand-found fields, as before the getter. */
     s_stat_fn = recomp_lookup(HUD_STAT_FN);
@@ -7665,6 +7704,20 @@ static int32_t hud_stat_call(uint32_t ses, uint32_t id, float *fl)
  * which runs once a frame while the HUD is walked). The game thread's
  * own; the overlay sees only what s_snap publishes. */
 static struct { int32_t v[ST_N]; float f2, f3; int ok; } s_stat;
+
+/* The session the health catch resolved, and when: what a popup with no
+ * player id of its own is read against (game thread only). */
+static struct { uint32_t ses; double at; } s_core;
+
+/* The popups' snapshot, published by their catches on the game thread
+ * and read by the renderer through its own sequence lock. */
+static struct {
+    double soul_seen;
+    uint32_t soul_no, soul_state, soul_fade;
+    int soul_ok;
+} s_px;
+static uint32_t s_px_seq;
+static unsigned long s_cnt_soul_skip, s_cnt_title_skip;
 
 /* Which candidate for a finished combo's total the game credited (HUD
  * log only): when the combo ends both candidates and the score are
@@ -7817,7 +7870,11 @@ static void hud_caught(int piece)
     visible = (bits & s_hud_mask[piece]) != 0;
     /* Before the snapshot opens, not inside it: the getter is guest code,
      * and the overlay's reader would spin on an open sequence meanwhile. */
-    if (piece == HUD_HEALTH) hud_stats_read(ses, chr, now);
+    if (piece == HUD_HEALTH) {
+        hud_stats_read(ses, chr, now);
+        s_core.ses = ses;
+        s_core.at = now;
+    }
     hud_seq_begin();
     s_snap.hp = (int32_t)MEM32(chr + s_hud_fl[FL_HP]);
     s_snap.hpmax = (int32_t)MEM32(chr + s_hud_fl[FL_HPMAX]);
@@ -7869,6 +7926,8 @@ static void hud_hook_spray(void)  { hud_caught(HUD_SPRAY); }
 static void hud_hook_boost(void)  { hud_caught(HUD_BOOST); }
 static void hud_hook_trio(void);
 static void hud_hook_count(void);
+static void hud_hook_soul(void);
+static void hud_hook_title(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -7882,6 +7941,10 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0) {
         if (va == s_sc_va[SC_TRIO])  return hud_hook_trio;
         if (va == s_sc_va[SC_COUNT]) return hud_hook_count;
+    }
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
+        if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
+        if (va == s_px_va[PX_TITLE]) return hud_hook_title;
     }
     return (recomp_func_t)0;
 }
@@ -8185,4 +8248,152 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
             *tricks = tr.tricks;
         }
     }
+}
+
+/* ---- The popups: the graffiti soul -------------------------------------
+ * Caught at their draw like the rest, with no player id of their own:
+ * each is taken only in single player, against the session the core
+ * resolved within the last half second, so the popup in hand can only
+ * be that player's. */
+
+static void hud_px_through(int piece)
+{
+    recomp_func_t f = recomp_lookup(s_px_va[piece]);
+    s_cnt_through++;
+    if (f) f(); else g_esp += 8;
+}
+
+static uint32_t hud_core_session(double now, uint32_t *bits)
+{
+    uint32_t ses = s_core.ses;
+    if (!ses || now - s_core.at > 0.5 || now < s_snap.multi_until) return 0;
+    if (!hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) return 0;
+    if (bits) *bits = MEM32(ses + s_hud_lk[LK_SES_BITS]);
+    return ses;
+}
+
+/* The soul popup's raw fields under the HUD log: a line whenever what
+ * decides the takeover changes (and once a second while it lives, with
+ * the fade as it stands), and the words around the read offsets once per
+ * new node, so one session names the offsets on this disc. */
+static void hud_soul_log(uint32_t node, uint32_t no, uint32_t state, uint32_t fade,
+                         int32_t found, uint32_t bits, int ok, double now)
+{
+    static uint32_t l_node, l_no, l_state, l_bit;
+    static int32_t l_found = -9;
+    static int l_ok = -1;
+    static double l_at;
+    uint32_t bit = (bits & HUD_SOUL_BIT) != 0;
+    if (node != l_node && hud_ptr_ok(node, 0x140u)) {
+        int k;
+        fprintf(stderr, "[HUDSOUL] t=%.2f new node %08X, words +0x100..+0x13C:", now, node);
+        for (k = 0; k < 16; k++)
+            fprintf(stderr, " %08X", MEM32(node + 0x100u + 4u * (uint32_t)k));
+        fprintf(stderr, "\n");
+    }
+    if (node == l_node && no == l_no && state == l_state && found == l_found && ok == l_ok
+        && bit == l_bit && now - l_at < 1.0)
+        return;
+    l_node = node; l_no = no; l_state = state; l_found = found; l_ok = ok; l_bit = bit;
+    l_at = now;
+    fprintf(stderr, "[HUDSOUL] t=%.2f node %08X no %u state %u fade raw %08X (alpha %.2f) "
+            "stat 0xB %d (+1 = %d) flag %u confirmed %d style %d skipped %lu title skipped %lu\n",
+            now, node, no, state, fade, hud_soul_alpha(fade), found, found + 1, bit, ok,
+            xbox_hud_style(), s_cnt_soul_skip, s_cnt_title_skip);
+}
+
+static void hud_soul_caught(void)
+{
+    static uint32_t held_node, held_no, shown_node;
+    uint32_t node = g_ecx, arg, no, state, fade, ses, bits = 0;
+    double now = jsrf_now();
+    int32_t found = -1;
+    int ok;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_SOUL); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
+        || !hud_ptr_ok(node, s_hud_poff[PO_SOUL_FADE] + 4u)) {
+        hud_px_through(PX_SOUL); return;
+    }
+    no = MEM32(node + s_hud_poff[PO_SOUL_NO]);
+    state = MEM32(node + s_hud_poff[PO_SOUL_STATE]);
+    fade = MEM32(node + s_hud_poff[PO_SOUL_FADE]);
+    ses = hud_core_session(now, &bits);
+    if (ses && s_stat_fn) found = hud_stat_call(ses, ST_SOUL, NULL);
+    ok = hud_soul_confirmed(no, state, found);
+    /* Once confirmed, a popup stays ours for the rest of its life even if
+     * the core goes unseen meanwhile, so ours and the game's never take
+     * turns mid-popup. A second player ends it. */
+    if (ok) {
+        held_node = node; held_no = no;
+    } else if (node == held_node && no == held_no && state <= HUD_SOUL_DONE
+               && now >= s_snap.multi_until) {
+        ok = 1;
+    }
+    if (state >= HUD_SOUL_DONE) held_node = 0;
+    /* Two pickups close together leave two popups drawing: the newest
+     * confirmed one is what ours shows, and an older one (whose number
+     * the count has moved past) never overwrites it while it shows. */
+    if (ok || node == shown_node
+        || !hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
+        shown_node = node;
+        __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+        s_px.soul_seen = now;
+        s_px.soul_no = no;
+        s_px.soul_state = state;
+        s_px.soul_fade = fade;
+        s_px.soul_ok = ok;
+        __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+    }
+    if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
+    if (xbox_hud_style() != 0 && ok && state < HUD_SOUL_DONE) {
+        s_cnt_soul_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_SOUL);
+}
+static void hud_hook_soul(void) { hud_soul_caught(); }
+
+/* The 3D title the game shows with a soul popup. Its class may draw
+ * other titles, so it is left out only beside ours: Deck, and ours
+ * showing by the same rule the overlay uses. */
+static void hud_title_caught(void)
+{
+    double now = jsrf_now();
+    if (hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == s_hud_lk[LK_DRAW_PASS]
+        && xbox_hud_style() != 0 && now >= s_snap.multi_until
+        && hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
+        s_cnt_title_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_TITLE);
+}
+static void hud_hook_title(void) { hud_title_caught(); }
+
+/* The overlay's view of the soul popup: ours shows by hud_soul_shown,
+ * one player only, and fades out with the game's own fade. */
+void xbox_hud_read_soul(int *show, int *number, float *out)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    typeof(s_px) px;
+    memset(&sn, 0, sizeof sn);
+    memset(&px, 0, sizeof px);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        px = s_px;
+        if (__atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show = sn.valid && now >= sn.multi_until
+         && hud_soul_shown(px.soul_ok, px.soul_state, now - px.soul_seen);
+    *number = (int)px.soul_no;
+    *out = *show ? hud_soul_out(px.soul_state, px.soul_fade) : 0.0f;
 }

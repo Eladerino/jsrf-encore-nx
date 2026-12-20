@@ -1,0 +1,41 @@
+"""Compile the HUD catches' decisions (port/hud_rules.h) and the Deck kit
+(src/nv2a_dk/dk_hudkit.c), and drive both without the game.
+
+soul_rules: the soul popup's number is taken only when the game's own
+count agrees; its fade reads as 0..1 in whichever form the field holds,
+and a word that is no fade reads as fully shown; ours shows from the
+first confirmed frame until the fade ends, through a moment unseen.
+soul_draw: GET No. N is drawn large in the middle, fades out with the
+popup and pops in from small when it first shows.
+Requires GCC on PATH, including MinGW on Windows.
+CC, when set, is the compiler instead of gcc.
+"""
+import os
+import pathlib
+import shlex
+import subprocess
+import tempfile
+
+root = pathlib.Path(__file__).resolve().parents[2]
+cc = shlex.split(os.environ.get("CC", "gcc"))
+
+cases = {
+    "soul_rules": ["soul_rules: confirm, fade and show rules hold"],
+    "soul_draw": ["soul_draw:", "faded alpha"],
+}
+
+with tempfile.TemporaryDirectory(prefix="hud_pieces-") as directory:
+    exe = str(pathlib.Path(directory) / "test.exe")
+    subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Isrc/nv2a_dk", "-Iport",
+                         "src/nv2a_dk/dk_hudkit.c",
+                         "tests/hud_pieces/test_main.c", "-o", exe, "-lm"],
+                   cwd=root, check=True)
+    for name, logs in cases.items():
+        run = subprocess.run([exe, name], capture_output=True, text=True, timeout=10)
+        if run.returncode != 0:
+            raise SystemExit(f"{name}: exit {run.returncode}\n{run.stdout}{run.stderr}")
+        for line in logs:
+            if line not in run.stdout:
+                raise SystemExit(f"{name}: no '{line}' in the output:\n{run.stdout}")
+        print(run.stdout.strip())
+print("hud_pieces: all", len(cases), "cases pass")

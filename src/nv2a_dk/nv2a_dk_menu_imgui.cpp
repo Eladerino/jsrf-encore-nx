@@ -2496,6 +2496,7 @@ __attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
                                                uint32_t *accum, uint32_t *total, float *fade,
                                                int *finished, int *show_tricks, uint32_t *tricks);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
+__attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
 }
 
 static int hud_pending(void)
@@ -2507,6 +2508,14 @@ static int hud_pending(void)
     xbox_hud_read(show, &hp, &cans, &cap, &speed, &boosting);
     if (show[0] || show[1] || show[2])
         return 1;
+    if (xbox_hud_read_soul) {
+        /* The soul piece stays up through the pickup's camera spin,
+         * while the rest of the HUD can be hidden. */
+        int sh, no;
+        float out;
+        xbox_hud_read_soul(&sh, &no, &out);
+        if (sh) return 1;
+    }
     if (xbox_hud_read_score) {
         /* A combo, or a finished combo's count, can be the only piece
          * live: it still needs frames. */
@@ -2552,6 +2561,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
                             &s.show_tricks, &s.tricks);
         s.combo_finished = fin;
     }
+    if (xbox_hud_read_soul)
+        xbox_hud_read_soul(&s.show_soul, &s.soul_no, &s.soul_out);
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */

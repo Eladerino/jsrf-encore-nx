@@ -1,0 +1,66 @@
+/* The HUD catches' decisions (port/recomp_manual.c) as pure functions of
+ * what a catch read, so they can be checked on a computer
+ * (tests/hud_pieces). Each one leans toward the game's own piece: when
+ * what was read does not hold together, the catch calls the game's draw
+ * through and the overlay draws nothing in its place.
+ *
+ * The node offsets these read are the PAL disc's, from ReJet's HUD notes
+ * (Rossybergg), and are still to be confirmed on this disc by a logged
+ * session; the checks against the game's own counts below are what keep
+ * a wrong offset from showing a wrong number. */
+#ifndef JSRF_HUD_RULES_H
+#define JSRF_HUD_RULES_H
+
+#include <stdint.h>
+#include <string.h>
+
+/* ---- the graffiti soul popup, "GET No. N" -------------------------------- */
+
+/* Its state: 3 while it holds, 5 while it fades, 6 once it is done. */
+#define HUD_SOUL_FADING 5u
+#define HUD_SOUL_DONE   6u
+
+/* The number is taken only when the game's own count agrees: stat 0xB is
+ * the last soul found, counted from 0, and the popup shows it counted
+ * from 1. A number read where the field is not fails this. found < 0:
+ * the count could not be read, so nothing is taken. */
+static inline int hud_soul_confirmed(uint32_t no, uint32_t state, int32_t found)
+{
+    return found >= 0 && no >= 1u && no <= 99u && (uint32_t)found + 1u == no
+        && state <= HUD_SOUL_DONE;
+}
+
+/* The popup's fade as 0..1. The notes give it as 0..255; until a session
+ * names its form on this disc it is read as an integer or a float in that
+ * range, or as a float 0..1. Anything else is not a fade and reads as
+ * fully shown, so a wrong guess can never hide the number: that includes
+ * a float under a millionth, which is what a guest pointer or a small
+ * count looks like when read as a float, never a fade a game would keep. */
+static inline float hud_soul_alpha(uint32_t raw)
+{
+    float f;
+    if (raw <= 255u) return (float)raw / 255.0f;
+    memcpy(&f, &raw, sizeof f);
+    if (f >= 1e-6f && f <= 1.0f) return f;
+    if (f > 1.0f && f <= 255.0f) return f / 255.0f;
+    return 1.0f;
+}
+
+/* How far ours has faded out, 0..1. Only the popup's own fade moves it:
+ * before that ours is fully shown, whatever the fade field holds. */
+static inline float hud_soul_out(uint32_t state, uint32_t fade_raw)
+{
+    return state == HUD_SOUL_FADING ? 1.0f - hud_soul_alpha(fade_raw) : 0.0f;
+}
+
+/* Ours shows from the popup's first confirmed frame until its fade ends:
+ * while its draw is being seen, and before the fade even when the draw
+ * goes unseen for a moment (the pickup's camera spin), up to 3 s. */
+static inline int hud_soul_shown(int confirmed, uint32_t state, double since_seen)
+{
+    if (!confirmed || state >= HUD_SOUL_DONE) return 0;
+    if (since_seen < 0.15) return 1;
+    return state < HUD_SOUL_FADING && since_seen < 3.0;
+}
+
+#endif

@@ -1313,9 +1313,19 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         for (k = 0; k < 4; k++) a->lamp_age[k] = DK_LONG_AGO;
         a->was_ready = ready;
         a->lamps_lit = lit;
+        a->soul_age = DK_LONG_AGO;
+        a->was_soul = s->show_soul;
+        a->soul_no = s->soul_no;
         return;
     }
     a->clock += dt;
+    /* a soul pops in when it first shows, and again for a second soul
+     * found while the first is still up */
+    a->soul_age += dt;
+    if (s->show_soul && (!a->was_soul || s->soul_no != a->soul_no))
+        a->soul_age = 0;
+    a->was_soul = s->show_soul;
+    a->soul_no = s->soul_no;
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -1604,6 +1614,56 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
+/* A graffiti soul found: GET No. N, large in the middle of the screen, as
+ * a cassette label on the deck's own plate (its screws, the black tab with
+ * three cyan slashes, ink lettering on the yellow label), tilted a little
+ * like BOOST!. It pops in when a soul shows and fades out with the game's
+ * own popup (soul_out). Centred on the frame, so a widescreen frame keeps
+ * it in the middle. */
+static void deck_soul(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    char num[12];
+    const HkDeckAnim *an = s->anim;
+    const float gs = 14 * u, ns = 30 * u, tab = 30 * u, cx = w / 2, cy = h * 0.36f;
+    const int n0 = b->n;
+    float gw, nw, lw, L, R, T, B, x, p[8];
+    int k;
+    snprintf(num, sizeof num, "%d", s->soul_no < 0 ? 0 : s->soul_no);
+    gw = text_width("GET No.", gs);
+    nw = text_width(num, ns);
+    /* the label's run: margin, tab, gap, GET No., gap, the number, margin */
+    lw = 10 * u + tab + 10 * u + gw + 9 * u + nw + 14 * u;
+    L = cx - lw / 2 - 9 * u; R = cx + lw / 2 + 9 * u;
+    T = cy - ns / 2 - 14 * u; B = cy + ns / 2 + 14 * u;
+    round_rect(b, L + 1.4f * u, T + 1.4f * u, R + 4.6f * u, B + 4.6f * u, 9.6f * u, C_SHADOW);
+    round_rect(b, L - 1.6f * u, T - 1.6f * u, R + 1.6f * u, B + 1.6f * u, 9.6f * u, C_INK);
+    round_rect(b, L, T, R, B, 8 * u, C_PLATE);
+    disc(b, L + 4.8f * u, T + 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    disc(b, R - 4.8f * u, T + 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    disc(b, L + 4.8f * u, B - 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    disc(b, R - 4.8f * u, B - 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    rect(b, L + 9 * u, T + 8 * u, R - 9 * u, B - 8 * u, C_YEL_T, C_YEL_B);
+    x = L + 9 * u + 10 * u;
+    para(p, x, cy - 12 * u, tab, 24 * u, 4 * u);
+    quad(b, p, C_INK, C_INK);
+    for (k = 0; k < 3; k++) {
+        para(p, x + 7 * u + k * 6.4f * u, cy - 8.5f * u, 3 * u, 17 * u, 3 * u);
+        quad(b, p, C_CYAN_T, C_CYAN_B);
+    }
+    x += tab + 10 * u;
+    /* GET No. sits on the number's baseline */
+    label(b, "GET No.", x, cy + ns / 2 - gs, gs, C_INK);
+    label(b, num, x + gw + 9 * u, cy - ns / 2, ns, C_INK);
+    rotate_since(b, n0, cx, cy, -0.04f);
+    if (an && an->soul_age < DK_POP_S) {
+        const float f = an->soul_age / DK_POP_S;
+        scale_since(b, n0, cx, cy, 0.3f + 0.7f * ease_back(f));
+        fade_since(b, n0, f < 0.25f ? f / 0.25f : 1);
+    }
+    if (s->soul_out > 0)
+        fade_since(b, n0, 1 - (s->soul_out > 1 ? 1 : s->soul_out));
+}
+
 int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
 {
     const float u = h / 480.0f;
@@ -1626,7 +1686,7 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_area && s->area[0]) area_block(b, s, h, u);
     if (s->show_tags)   tags_block(b, s, h, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
-    if (s->show_soul)   soul_block(b, s, w, h, u);
+    if (s->show_soul)   deck_soul(b, s, w, h, u);
     return b->n - n0;
 }
 
