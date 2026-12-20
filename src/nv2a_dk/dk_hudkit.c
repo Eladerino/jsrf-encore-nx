@@ -404,6 +404,15 @@ static void chevron(HkBuf *b, float x, float y, float h, float u, uint32_t ct, u
  * resolution. x is measured from the frame's left or right edge. */
 #define EDGE 22.0f
 
+/* A boost ready: the game's own item stat says so (0) when the port read
+ * it, so a pickup held, which takes the boost's place on the button,
+ * reads as not ready; without the stat, ten cans, the price of a boost. */
+static int boost_ready(const HkState *s)
+{
+    const int cans = s->cans < 0 ? 0 : s->cans;
+    return s->item_known ? s->item == 0 : cans >= 10;
+}
+
 /* Health: one slanted bar of segments, keylined, top right. A hit leaves
  * the lost part white for a moment (health_trail) before it drains. */
 static void health_bar(HkBuf *b, const HkState *s, float w, float u)
@@ -460,7 +469,7 @@ static void paint_row(HkBuf *b, const HkState *s, float w, float u)
                 filled ? (s->boosting ? C_PINK_B : C_YEL_B)
                        : filling ? C_OCHRE : C_DIM);
     }
-    if (s->boosting || cans >= 10) {
+    if (s->boosting || boost_ready(s)) {
         /* Same plate geometry either way: sized for BOOST READY, with
          * the shorter BOOSTING centred in it. */
         const char *msg = s->boosting ? "BOOSTING" : "BOOST READY";
@@ -893,7 +902,7 @@ static void refined_cans(HkBuf *b, const HkState *s, float w, float u)
     heavy(b, num, x, y + ch - dh - 1 * u, dh, C_WHITE);
     x -= ch * 0.42f + 8 * u;
     refined_can(b, x, y, ch, u, cans > 0);
-    if (cans >= 10) {
+    if (boost_ready(s)) {
         const float ts = 28 * u;
         x -= ts + 10 * u;
         round_tile(b, x, y + 4 * u, ts, u, C_YEL_T, C_YEL_B);
@@ -1297,7 +1306,7 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
     const float hp = s->health < 0 ? 0 : s->health > 1 ? 1 : s->health;
     const float sp = s->speed < 0 ? 0 : s->speed > 1 ? 1 : s->speed;
     const int cans = s->cans < 0 ? 0 : s->cans;
-    const int ready = s->show_cans && cans >= 10;
+    const int ready = s->show_cans && boost_ready(s);
     int boosts = s->cans_cap > 0 ? (s->cans_cap + 9) / 10 : 3, lit, k;
     if (dt < 0) dt = 0;
     if (dt > 0.1f) dt = 0.1f;                 /* a pause or a hitch doesn't skip the motion */
@@ -1396,7 +1405,7 @@ static void rider_name(HkBuf *b, const char *name, float x, float ymid, float ma
 static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
 {
     const float R = w - EDGE * u, T = 9 * u, PW = 220 * u, PH = 73 * u, L = R - PW;
-    const int cans = s->cans < 0 ? 0 : s->cans, ready = s->show_cans && cans >= 10;
+    const int cans = s->cans < 0 ? 0 : s->cans, ready = s->show_cans && boost_ready(s);
     const HkDeckAnim *an = s->anim;
     const int blur = s->boosting && (s->deck_fx & HK_FX_GLOW);
     float x, i;

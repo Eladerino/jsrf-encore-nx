@@ -10,6 +10,10 @@
  * the first confirmed frame until the fade ends, through a moment unseen.
  * soul_draw: GET No. N sits large in the middle of the frame, fades out
  * with soul_out and pops in from small when it first shows.
+ * item_rules: the game's item slot is left to Deck only with no pickup
+ * held or spinning in; a boost is ready by the item stat when it is known
+ * (a pickup held is no boost), by ten cans when it is not.
+ * item_draw: the deck's BOOST! and Remade's BOOST READY plate follow it.
  */
 #include <math.h>
 #include <stdio.h>
@@ -146,11 +150,74 @@ static void soul_draw(void)
            popping.x1 - popping.x0);
 }
 
+static void item_rules(void)
+{
+    if (!hud_item_plausible(-1) || !hud_item_plausible(0) || !hud_item_plausible(8))
+        fail("item_rules: a real item not plausible");
+    if (hud_item_plausible(9) || hud_item_plausible(-2) || hud_item_plausible(0x41200000))
+        fail("item_rules: a value the stat cannot hold taken");
+    /* idle: a boost ready or nothing, no spin */
+    if (!hud_item_slot_idle(2, 0, 1, 0)) fail("item_rules: boost ready not idle");
+    if (!hud_item_slot_idle(2, -1, 1, -1)) fail("item_rules: empty slot not idle");
+    if (hud_item_slot_idle(HUD_ITEM_SPIN, 0, 1, 0)) fail("item_rules: idle while spinning");
+    if (hud_item_slot_idle(2, 3, 1, 0)) fail("item_rules: idle with a pickup's icon");
+    if (hud_item_slot_idle(2, 0, 1, 4)) fail("item_rules: idle with a pickup held");
+    if (!hud_item_slot_idle(2, 0, 0, 4)) fail("item_rules: an unknown item blocked the slot");
+    /* ready: the stat when known, whatever the cans; else ten cans */
+    if (!hud_boost_ready(1, 0, 3, 10)) fail("item_rules: item 0 not ready");
+    if (hud_boost_ready(1, 3, 30, 10)) fail("item_rules: a pickup read as a boost ready");
+    if (hud_boost_ready(1, -1, 30, 10)) fail("item_rules: ready with the stat saying nothing");
+    if (!hud_boost_ready(0, 3, 12, 10) || hud_boost_ready(0, 0, 9, 10))
+        fail("item_rules: the cans fallback");
+    printf("item_rules: slot and boost-ready rules hold\n");
+}
+
+/* The cassette deck with 30 cans, held item as given. */
+static int deck_with_item(HkBuf *b, int known, int item)
+{
+    HkState s;
+    memset(&s, 0, sizeof s);
+    s.group = ',';
+    s.show_health = 1; s.health = 0.7f; s.health_trail = 0.7f;
+    s.show_cans = 1; s.cans = 30; s.cans_cap = 30;
+    s.item_known = known; s.item = item;
+    return draw(b, &s);
+}
+
+static void item_draw(void)
+{
+    HkBuf b;
+    HkState s;
+    int ready, pickup, nothing, cans_only, remade_ready, remade_pickup;
+    ready = deck_with_item(&b, 1, 0);
+    pickup = deck_with_item(&b, 1, 3);
+    nothing = deck_with_item(&b, 1, -1);
+    cans_only = deck_with_item(&b, 0, 0);
+    if (!(ready > pickup)) fail("item_draw: no BOOST! with a boost ready");
+    if (pickup != nothing) fail("item_draw: a pickup drew something BOOST!-like");
+    if (cans_only != ready) fail("item_draw: the cans fallback lost BOOST!");
+    /* Remade's BOOST READY plate follows the same rule */
+    memset(&s, 0, sizeof s);
+    s.group = ',';
+    s.show_cans = 1; s.cans = 30; s.cans_cap = 30;
+    s.item_known = 1; s.item = 0;
+    b.v = s_verts; b.n = 0; b.cap = HK_MAX_VERTS; b.dropped = 0;
+    remade_ready = hk_draw(&b, &s, 640.0f, 480.0f);
+    s.item = 5;
+    b.n = 0;
+    remade_pickup = hk_draw(&b, &s, 640.0f, 480.0f);
+    if (!(remade_ready > remade_pickup)) fail("item_draw: Remade's plate ignored the item");
+    printf("item_draw: deck %d verts ready, %d with a pickup, %d with nothing, %d by cans\n",
+           ready, pickup, nothing, cans_only);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "soul_rules")) soul_rules();
     else if (!strcmp(argv[1], "soul_draw")) soul_draw();
+    else if (!strcmp(argv[1], "item_rules")) item_rules();
+    else if (!strcmp(argv[1], "item_draw")) item_draw();
     else return 2;
     return 0;
 }

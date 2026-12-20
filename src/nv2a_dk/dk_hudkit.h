@@ -58,6 +58,8 @@ typedef struct {
     float health_trail;     /* 0..1, health a moment ago: drawn white above `health` */
     int   show_cans;
     int   cans, cans_cap;   /* cap 0: not known, one arrow per 10 cans held */
+    int   item_known;       /* item is the game's item stat; 0: BOOST! counts cans instead */
+    int   item;             /* -1 nothing, 0 a boost ready, 1-8 a pickup (whose slot stays the game's) */
     int   show_speed;
     float speed;            /* 0..1 */
     int   boosting;

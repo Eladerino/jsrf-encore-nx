@@ -63,4 +63,32 @@ static inline int hud_soul_shown(int confirmed, uint32_t state, double since_see
     return state < HUD_SOUL_FADING && since_seen < 3.0;
 }
 
+/* ---- the item slot and a boost ready --------------------------------------- */
+
+/* The item stat (0xC): -1 nothing, 0 a boost ready, 1-8 a pickup. Any
+ * other value is not this stat, and the item counts as unknown. */
+static inline int hud_item_plausible(int32_t item) { return item >= -1 && item <= 8; }
+
+/* The slot's state while it spins through the icons after a pickup. */
+#define HUD_ITEM_SPIN 8u
+
+/* The game's item slot is left to Deck only while it shows nothing Deck
+ * draws in its place: no pickup held, no pickup's spin. A boost ready
+ * (item and icon 0) is BOOST! on the deck; a pickup is the game's own
+ * slot, since Deck draws none. Every sign of a pickup counts: the slot's
+ * state, the icon it shows, and the item stat when it is known. */
+static inline int hud_item_slot_idle(uint32_t state, int32_t icon, int item_known, int32_t item)
+{
+    if (state == HUD_ITEM_SPIN || icon > 0) return 0;
+    return !(item_known && item > 0);
+}
+
+/* A boost is ready when the item stat says so (0), whatever the cans: a
+ * pickup held (1-8) takes the boost's place on the button. Without the
+ * stat, the cans as before: a boost costs `cost` of them. */
+static inline int hud_boost_ready(int item_known, int32_t item, int32_t cans, int32_t cost)
+{
+    return item_known ? item == 0 : cans >= cost;
+}
+
 #endif

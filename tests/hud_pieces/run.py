@@ -7,6 +7,11 @@ and a word that is no fade reads as fully shown; ours shows from the
 first confirmed frame until the fade ends, through a moment unseen.
 soul_draw: GET No. N is drawn large in the middle, fades out with the
 popup and pops in from small when it first shows.
+item_rules: the game's item slot is left to Deck only with no pickup
+held or spinning in; a boost is ready by the item stat when it is
+known (a pickup held is not a boost), by ten cans when it is not.
+item_draw: the deck's BOOST! and Remade's BOOST READY plate follow
+that rule.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -22,6 +27,8 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 cases = {
     "soul_rules": ["soul_rules: confirm, fade and show rules hold"],
     "soul_draw": ["soul_draw:", "faded alpha"],
+    "item_rules": ["item_rules: slot and boost-ready rules hold"],
+    "item_draw": ["item_draw: deck"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_pieces-") as directory:

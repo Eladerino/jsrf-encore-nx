@@ -7498,9 +7498,15 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
 };
-enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_N };
+/* The item slot's fields too (the core's boost-icon piece, the same
+ * node): the item it holds, the icon shown, the icon its spin is on, its
+ * state and its fade. */
+enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_ITEM_HELD, PO_ITEM_ICON,
+       PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_N };
 static const uint32_t k_hud_poff[PO_N] = {
     [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
+    [PO_ITEM_HELD] = 0x74u, [PO_ITEM_ICON] = 0x7Cu, [PO_ITEM_SPIN] = 0x80u,
+    [PO_ITEM_STATE] = 0x8Cu, [PO_ITEM_FADE] = 0x94u,
 };
 #define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
 static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
@@ -7627,6 +7633,10 @@ int xbox_hud_known(void)
             if (!s_px_va[j]) pok = 0;
         for (j = 0; j < PO_N; j++)
             if (!s_hud_poff[j] || s_hud_poff[j] > 0xFFCu) pok = 0;
+        /* The slot's fields lie below its player id, whose read in the
+         * core catch already proved that much of the node is there. */
+        for (j = PO_ITEM_HELD; j <= PO_ITEM_FADE; j++)
+            if (s_hud_poff[j] > s_hud_idoff[HUD_BOOST]) pok = 0;
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
                 pok ? "configured" : "invalid, popups stay the game's");
@@ -7810,6 +7820,41 @@ static void hud_stats_log(uint32_t ses, uint32_t chr, double now)
             s_hud_soff[SO_COUNT], sf[0], sf[1], sf[2], sf[3], sf[4]);
 }
 
+/* Whether the boost icon's node, which is the game's item slot, shows
+ * nothing Deck draws in its place (hud_item_slot_idle). Its fields are
+ * read only once the popup offsets passed their check; without them the
+ * item stat alone decides. Under the HUD log, a [HUDITEM] line whenever
+ * the slot's fields, the item or the decision change. */
+static int hud_slot_idle(uint32_t node, uint32_t chr, double now, int would_skip)
+{
+    static uint32_t l_held, l_icon, l_spin, l_state;
+    static int32_t l_item = -9;
+    static int l_idle = -1, l_skip = -1;
+    int32_t item = s_stat.v[ST_ITEM], icon = -1;
+    int known = s_stat.ok && hud_item_plausible(item), idle;
+    uint32_t held = 0, spin = 0, state = 0, fade = 0;
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
+        held = MEM32(node + s_hud_poff[PO_ITEM_HELD]);
+        icon = (int32_t)MEM32(node + s_hud_poff[PO_ITEM_ICON]);
+        spin = MEM32(node + s_hud_poff[PO_ITEM_SPIN]);
+        state = MEM32(node + s_hud_poff[PO_ITEM_STATE]);
+        fade = MEM32(node + s_hud_poff[PO_ITEM_FADE]);
+    }
+    idle = hud_item_slot_idle(state, icon, known, item);
+    if (hud_logging() && (held != l_held || (uint32_t)icon != l_icon || spin != l_spin
+                          || state != l_state || item != l_item || idle != l_idle
+                          || would_skip != l_skip)) {
+        l_held = held; l_icon = (uint32_t)icon; l_spin = spin; l_state = state;
+        l_item = item; l_idle = idle; l_skip = would_skip;
+        fprintf(stderr, "[HUDITEM] t=%.2f node %08X held %d icon %d spin %d state %u fade raw "
+                "%08X | stat 0xC %d (known %d) cans %d chr+%X %d | idle %d, left out %d\n",
+                now, node, (int32_t)held, icon, (int32_t)spin, state, fade, item, known,
+                (int32_t)MEM32(chr + s_hud_fl[FL_CANS]), s_hud_fl[FL_READY],
+                (int32_t)MEM32(chr + s_hud_fl[FL_READY]), idle, would_skip && idle);
+    }
+    return idle;
+}
+
 /* The health catch's read: the score and the held item, or under the
  * HUD log all seventeen. ses and chr have passed the core's lookup. */
 static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
@@ -7874,6 +7919,10 @@ static void hud_caught(int piece)
         hud_stats_read(ses, chr, now);
         s_core.ses = ses;
         s_core.at = now;
+    } else if (piece == HUD_BOOST && s_stat_fn) {
+        /* the slot's own frame: its item fresh, for its own decision */
+        s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
+        s_stat.ok = 1;
     }
     hud_seq_begin();
     s_snap.hp = (int32_t)MEM32(chr + s_hud_fl[FL_HP]);
@@ -7883,11 +7932,13 @@ static void hud_caught(int piece)
     s_snap.gauge = MEMF(chr + s_hud_fl[FL_GAUGE]);
     s_snap.gaugemax = MEMF(chr + s_hud_fl[FL_GAUGEMAX]);
     s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0;
-    s_snap.ready = (int32_t)MEM32(chr + s_hud_fl[FL_READY]) != -1
-                || s_snap.cans >= (int32_t)s_hud_lk[LK_BOOST_COST];
-    s_snap.score = s_stat.ok ? s_stat.v[ST_SCORE] : (int32_t)MEM32(chr + s_hud_fl[FL_SCORE]);
-    s_snap.item_ok = s_stat.ok;
+    /* Ready by the item stat, not by +0xFB4 != -1: that reads as ready
+     * for any pickup held, if it is the item (the HUD log has both). */
+    s_snap.item_ok = s_stat.ok && hud_item_plausible(s_stat.v[ST_ITEM]);
     s_snap.item = s_stat.v[ST_ITEM];
+    s_snap.ready = hud_boost_ready(s_snap.item_ok, s_snap.item, s_snap.cans,
+                                   (int32_t)s_hud_lk[LK_BOOST_COST]);
+    s_snap.score = s_stat.ok ? s_stat.v[ST_SCORE] : (int32_t)MEM32(chr + s_hud_fl[FL_SCORE]);
     s_snap.seen[piece] = now; s_snap.visible[piece] = visible;
     s_snap.valid = 1;
     hud_seq_end();
@@ -7914,6 +7965,12 @@ static void hud_caught(int piece)
      * while the redrawn meter it belongs to is fresh and visible. */
     if (skip && piece == HUD_BOOST
         && !(s_snap.visible[HUD_GAUGE] && now - s_snap.seen[HUD_GAUGE] < 0.1))
+        skip = 0;
+    /* The same node is the game's item slot: Deck draws no pickups, so
+     * while one is held or spinning in, the slot is the game's own (the
+     * bit alone had Deck leave out every pickup, in practice races and
+     * Flag among them). */
+    if (piece == HUD_BOOST && !hud_slot_idle(node, chr, now, skip))
         skip = 0;
     if (!visible) s_hud_reason = "hidden";
     else if (skip) s_hud_reason = "none";
@@ -8396,4 +8453,24 @@ void xbox_hud_read_soul(int *show, int *number, float *out)
          && hud_soul_shown(px.soul_ok, px.soul_state, now - px.soul_seen);
     *number = (int)px.soul_no;
     *out = *show ? hud_soul_out(px.soul_state, px.soul_fade) : 0.0f;
+}
+
+/* The overlay's view of the item: the stat as the core last read it,
+ * while the core is fresh, one player only, and only a value the stat
+ * can hold. known 0 leaves the kit to count cans for BOOST!. */
+void xbox_hud_read_item(int *known, int *item)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    memset(&sn, 0, sizeof sn);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *known = sn.valid && sn.item_ok && now >= sn.multi_until
+          && now - sn.seen[HUD_HEALTH] < 0.25;
+    *item = *known ? sn.item : -1;
 }

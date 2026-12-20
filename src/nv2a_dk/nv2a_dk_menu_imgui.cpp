@@ -2497,6 +2497,7 @@ __attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
                                                int *finished, int *show_tricks, uint32_t *tricks);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
+__attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
 }
 
 static int hud_pending(void)
@@ -2563,6 +2564,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     }
     if (xbox_hud_read_soul)
         xbox_hud_read_soul(&s.show_soul, &s.soul_no, &s.soul_out);
+    if (xbox_hud_read_item)
+        xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */
