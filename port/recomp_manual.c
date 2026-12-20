@@ -7767,6 +7767,8 @@ static unsigned long s_cnt_soul_skip, s_cnt_title_skip, s_cnt_tags_skip;
 /* The area's tag count as the game's own summary last gave it, for the
  * stage it was given in (game thread only; s_px publishes it). */
 static struct { int stage, known; int32_t total, done; } s_tags = { -2, 0, 0, 0 };
+static int s_tags_probing;       /* our own call of the summary is running */
+static void hud_tags_probe(double now);
 
 static void hud_tags_publish(void)
 {
@@ -7982,6 +7984,7 @@ static void hud_caught(int piece)
         s_core.ses = ses;
         s_core.at = now;
         hud_tags_stage_check(now);
+        hud_tags_probe(now);
     } else if (piece == HUD_BOOST && s_stat_fn) {
         /* the slot's own frame: its item fresh, for its own decision */
         s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
@@ -8575,6 +8578,7 @@ static void hud_tags_summary(uint32_t self, uint32_t buf, uint32_t popped)
     int32_t total, done;
     int ok;
     calls++;
+    if (s_tags_probing) return;     /* our own read: hud_tags_probe takes it */
     if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) <= 0 || !buf || !hud_ptr_ok(buf, 8u))
         return;
     hud_tags_stage_check(now);
@@ -8618,6 +8622,95 @@ void sub_0004D460(void)
     if (hud_ptr_ok(g_esp, 8u)) buf = MEM32(g_esp + 4u);
     sub_0004D460_gen();
     hud_tags_summary(self, buf, g_esp - sp);
+}
+
+/* ---- The area's tags before its first tag --------------------------------
+ * The summary above runs on object 9, the stage (jsrf-decomp names it:
+ * func_0004EA50 looks object 9 up with the game's own table lookup and
+ * calls the summary on it only when it exists), and fills a 0x118-byte
+ * block whose first two words are the stage's tag spots and those done.
+ * So once play has started and no count is known for this stage, the
+ * health catch asks for it the same way, at most twice a second, with
+ * the block on the guest stack below where the catch was entered. The
+ * game's own call on a tag still overwrites what this finds.
+ * RECOMP_HUD_TAGS_EARLY=0 turns it off: the count then shows from the
+ * first tag, as before. */
+#define HUD_TAGS_INFO_FN   0x0004EA50u
+#define HUD_TAGS_INFO_SIZE 0x118u
+
+static int hud_tags_early_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_HUD_TAGS_EARLY"); on = !(e && *e == '0'); }
+    return on;
+}
+
+static void hud_tags_probe(double now)
+{
+    static recomp_func_t fn;
+    static int looked, cand_stage = -3;
+    static double last_try = -1.0, cand_at = -1.0;
+    static int32_t cand_total = -1, cand_done = -1;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t sv[8], buf;
+    int top = g_fp_top;
+    int32_t total, done;
+    if (s_tags.known || !hud_tags_early_on()) return;
+    if (cand_stage != s_tags.stage) {
+        cand_stage = s_tags.stage;
+        cand_total = cand_done = -1;
+        cand_at = last_try = -1.0;
+    }
+    if (last_try >= 0.0 && now - last_try < 0.5) return;
+    last_try = now;
+    if (!looked) {
+        looked = 1;
+        fn = recomp_lookup(HUD_TAGS_INFO_FN);
+        fprintf(stderr, "[HUDTAGS] stage summary %08X %s\n", HUD_TAGS_INFO_FN,
+                fn ? "found: the count shows from the stage's start"
+                   : "not in this build: the count shows from the first tag");
+    }
+    if (!fn) return;
+    /* Below the stack pointer the catch was entered with, 16-aligned,
+     * with room left for the argument, the return slot and the callee's
+     * own frames. -1 in the two words, so a block the call never filled
+     * reads as no count. */
+    buf = (g_esp - HUD_TAGS_INFO_SIZE - 0x40u) & ~0xFu;
+    if (buf >= g_esp || !xbox_guest_span(buf, HUD_TAGS_INFO_SIZE)) return;
+    memset(m + buf, 0, HUD_TAGS_INFO_SIZE);
+    MEMW32(buf, 0xFFFFFFFFu);
+    MEMW32(buf + 4u, 0xFFFFFFFFu);
+    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
+    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
+    g_esp = buf;
+    g_esp -= 4; MEMW32(g_esp, buf);                 /* the block, the one argument */
+    g_esp -= 4; MEMW32(g_esp, HUD_TAGS_INFO_FN);    /* return slot, only popped */
+    s_tags_probing = 1;
+    fn();
+    s_tags_probing = 0;
+    total = (int32_t)MEM32(buf);
+    done = (int32_t)MEM32(buf + 4u);
+    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
+    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
+    g_fp_top = top;
+    if (hud_tags_early_stable(cand_total, cand_done, cand_at, total, done, now)) {
+        s_tags.known = 1;
+        s_tags.total = total;
+        s_tags.done = done;
+        hud_tags_publish();
+        if (hud_logging())
+            fprintf(stderr, "[HUDTAGS] t=%.2f stage %d before its first tag: %d in the stage, "
+                    "%d done\n", now, s_tags.stage, total, done);
+    } else if (hud_tags_plausible(total, done)) {
+        if (total != cand_total || done != cand_done) {
+            cand_total = total;
+            cand_done = done;
+            cand_at = now;
+        }
+    } else {
+        cand_total = cand_done = -1;
+        cand_at = -1.0;
+    }
 }
 
 static void hud_tags_caught(void)

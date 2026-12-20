@@ -16,7 +16,8 @@
  * item_draw: the deck's BOOST! and Remade's BOOST READY plate follow it.
  * tags_rules: a count is an area's only if it could be one, and a popup's
  * count is the area's tags only with the area's own total and no step
- * back (the police in a fight count with a total of their own).
+ * back (the police in a fight count with a total of their own); our
+ * own read of the count before the first tag only once it holds steady.
  * tags_draw: the count sits under the deck at the right edge, its tape
  * fills as tags are done, every tag done turns it cyan, one more tag
  * kicks it (a new area's count does not), and Deck leaves the area strip
@@ -236,6 +237,12 @@ static void tags_rules(void)
     if (hud_tags_is_area(6, 21, 1, 35, 20)) fail("tags_rules: the police taken for tags");
     if (hud_tags_is_area(19, 35, 1, 35, 20)) fail("tags_rules: a count that went back taken");
     if (hud_tags_is_area(21, 35, 0, 35, 20)) fail("tags_rules: taken with no area count");
+    /* our own read at the stage's start: two agreeing reads a second apart */
+    if (!hud_tags_early_stable(35, 0, 10.0, 35, 0, 11.0)) fail("tags_rules: a steady early count refused");
+    if (hud_tags_early_stable(35, 0, -1.0, 35, 0, 11.0)) fail("tags_rules: an early count taken on one read");
+    if (hud_tags_early_stable(35, 0, 10.0, 35, 0, 10.5)) fail("tags_rules: two early reads too close taken");
+    if (hud_tags_early_stable(30, 0, 10.0, 35, 0, 11.0)) fail("tags_rules: an early total still growing taken");
+    if (hud_tags_early_stable(0, 0, 10.0, 0, 0, 11.0)) fail("tags_rules: an empty early count taken");
     printf("tags_rules: plausibility and the area's total hold\n");
 }
 

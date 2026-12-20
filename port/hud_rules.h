@@ -112,6 +112,20 @@ static inline int hud_tags_is_area(int32_t done, int32_t total, int area_known,
         && done >= area_done;
 }
 
+/* A count from our own call of the stage's summary, made before the
+ * area's first tag, is taken only when two reads at least a second apart
+ * give the same numbers. The summary counts the tag spots that have
+ * reached their ready state, so a read while the stage is still setting
+ * them up could give a total short of the area's; the game's own call,
+ * on the first tag, overwrites ours either way. prev_at < 0: no earlier
+ * read this stage. */
+static inline int hud_tags_early_stable(int32_t prev_total, int32_t prev_done, double prev_at,
+                                        int32_t total, int32_t done, double now)
+{
+    return prev_at >= 0.0 && now - prev_at >= 1.0 && hud_tags_plausible(total, done)
+        && total == prev_total && done == prev_done;
+}
+
 /* ---- the race: timer, place and lap ------------------------------------- */
 
 #define HUD_TIMER_HIDDEN 0x80000000u   /* the timer node's flags: set, it draws nothing */
