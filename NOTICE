@@ -253,3 +253,9 @@ Design credit -- ReJet, by Rossybergg
   and shapes. Deck is drawn from scratch in this project's own code,
   with its own lettering. No ReJet code, art, fonts or sprites are
   included here. The design credit is Rossybergg's regardless.
+
+  The cutscene skip (port/cutscene_skip.c and its hooks in
+  port/recomp_manual.c) follows ReJet's: how the game's own skip and
+  its seen bits work, and their addresses on the US disc, come from
+  ReJet's documentation and its table of US addresses. The code was
+  written here from those notes; none of ReJet's code is in it.

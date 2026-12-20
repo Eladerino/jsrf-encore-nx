@@ -55,6 +55,10 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Camera.** The right-stick camera eases back when you let go, with an
   option to hold its view, an option to keep the follow camera out of walls,
   and the Xbox's graffiti camera cuts on by default.
+- **Cutscene skip.** Hold + during a cutscene to skip it, even one you have
+  not seen yet; a small prompt shows the hold filling. A tap still does only
+  what it did on the Xbox. On by default (Controller > Pad). Not yet tried
+  on a console.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
@@ -761,7 +765,10 @@ empty tables in their place.
   work, and his presentation work inspired the direction Encore is
   taking. Deck is drawn from scratch in this project's own code, with
   its own lettering and no ReJet code, art, fonts or sprites used, but
-  the inspiration is direct and the credit is his.
+  the inspiration is direct and the credit is his. The cutscene skip
+  follows ReJet's too: how the game's own skip works, its seen bits and
+  their US addresses come from ReJet's notes, and the code is this
+  project's own.
 - Smilebit and SEGA, who made the game.
 
 Licences and full attributions for third-party code are in [NOTICE](NOTICE).

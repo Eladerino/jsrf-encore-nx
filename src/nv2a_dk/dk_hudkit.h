@@ -107,6 +107,14 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h);
  * s->anim pointing at a. */
 void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt);
 
+/* The cutscene skip's prompt, bottom right of a w x h frame, in the Deck's
+ * dress: a small plate with the button as a cap (key: "+" on the Switch),
+ * what it does (verb, the kit's capitals), and with bar set a track the
+ * hold sprays along, fill 0..1. alpha 0..1 fades the whole of it; at 0
+ * nothing is drawn. Returns the vertices written. */
+int hk_draw_skip(HkBuf *b, const char *key, const char *verb, float fill, int bar, float alpha,
+                 float w, float h);
+
 /* A sheet of the kit's lettering and icons at large size, for judging the
  * shapes (the host mockup only; nothing in game calls it). */
 int hk_draw_specimen(HkBuf *b, float w, float h);

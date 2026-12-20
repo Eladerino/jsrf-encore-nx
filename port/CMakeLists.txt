@@ -402,6 +402,7 @@ if(ANDROID)
         main.c
         recomp_manual.c
         camera_walls.c
+        cutscene_skip.c
         resource_load.c
         xbe_check.c
         android/jsrf_android.c
@@ -414,6 +415,7 @@ else()
         main.c
         recomp_manual.c
         camera_walls.c
+        cutscene_skip.c
         resource_load.c
         xbe_check.c
         ios/xiso.c

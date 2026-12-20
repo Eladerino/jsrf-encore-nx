@@ -10,7 +10,8 @@
  * Scenes: play (default: a combo running, a boost ready), boost (boosting,
  * low health just after a hit, few cans, every tag done), race (position,
  * laps and timer, a graffiti soul found), wired (only what the port
- * catches today), specimen (the lettering and icons large). refined-<scene>
+ * catches today), specimen (the lettering and icons large), skip and
+ * skip-seen (the cutscene skip's prompt, held and not). refined-<scene>
  * and deck-<scene> draw the same scenes in the Refined and Deck styles; the
  * Deck scenes name a made-up rider (a long name in boost, to test the
  * label's fit, and none in wired, to show the SIDE B fallback).
@@ -279,7 +280,7 @@ int main(int argc, char **argv)
     const char *scene = argc > 2 ? argv[2] : "play";
     int i;
     if (argc < 2) {
-        fprintf(stderr, "usage: %s out.ppm [play|boost|race|wired|specimen|refined[-boost|-race|-wired]|deck[-boost|-race|-wired]|deck-clip] [width height]\n", argv[0]);
+        fprintf(stderr, "usage: %s out.ppm [play|boost|race|wired|specimen|skip|skip-seen|refined[-boost|-race|-wired]|deck[-boost|-race|-wired]|deck-clip] [width height]\n", argv[0]);
         return 2;
     }
     if (getenv("HUD_MOCKUP_SS")) {
@@ -312,6 +313,14 @@ int main(int argc, char **argv)
         b.cap = 8 * HK_MAX_VERTS;
         backdrop(1);
         hk_draw_specimen(&b, (float)W, (float)H);
+    } else if (!strncmp(scene, "skip", 4)) {
+        /* skip, skip-seen: the cutscene skip's prompt over the city (no
+         * HUD, as in a cutscene), its hold two thirds of the way; or, for
+         * a cutscene seen before, the tap's wording with no bar. */
+        int seen = !strcmp(scene, "skip-seen");
+        backdrop(0);
+        hk_draw_skip(&b, "+", seen ? "PRESS TO SKIP" : "HOLD TO SKIP", 0.66f, !seen, 1.0f,
+                     (float)W, (float)H);
     } else if (!strncmp(scene, "refined", 7)) {
         /* refined, refined-boost, refined-race, refined-wired: the same
          * scenes in the Refined style. */

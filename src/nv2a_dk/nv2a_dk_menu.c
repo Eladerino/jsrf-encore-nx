@@ -842,6 +842,20 @@ static int  camwalls_get(intptr_t a)
 static void camwalls_set(intptr_t a, int on)
 { (void)a; options_set_int("RECOMP_CAM_WALLS", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
+/* Hold + to skip a cutscene (port/recomp_manual.c). The port keeps the
+ * switch, read from RECOMP_CUTSCENE_SKIP at its first cutscene, and the
+ * row sets it live; options.txt carries it to the next start. Absent or
+ * 1 is on: without the hold it changes nothing the game does. Weak, so
+ * a build without the port's half links and reads the environment. */
+__attribute__((weak)) int  xbox_cutscene_skip(void);
+__attribute__((weak)) int  xbox_cutscene_skip(void)
+{ const char *e = getenv("RECOMP_CUTSCENE_SKIP"); return !(e && e[0] == '0'); }
+__attribute__((weak)) void xbox_cutscene_skip_set(int on);
+__attribute__((weak)) void xbox_cutscene_skip_set(int on) { (void)on; }
+static int  cskip_get(intptr_t a) { (void)a; return xbox_cutscene_skip(); }
+static void cskip_set(intptr_t a, int on)
+{ (void)a; xbox_cutscene_skip_set(on); setenv("RECOMP_CUTSCENE_SKIP", on ? "1" : "0", 1);
+  options_set_int("RECOMP_CUTSCENE_SKIP", on); }
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
@@ -857,6 +871,7 @@ static const DkRow k_controller_rows[] = {
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+    CHECK("CUTSCENE SKIP", "Hold + for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
 };
 
 /* Cheats */
@@ -2076,6 +2091,7 @@ static void reset_apply(void)
     camwalls_set(0, 0);
     layout_set(0);          /* nintendo_layout=0 */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
+    cskip_set(0, 1);        /* the shipped RECOMP_CUTSCENE_SKIP=1 */
     /* Cheats */
     warn_set(0, 1);         /* cheat_warnings back on */
     /* Music: district assignments back to DEFAULT (their settings

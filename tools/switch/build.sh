@@ -452,6 +452,13 @@ write_default_options() {
         "# in the menu (Controller > Camera)." \
         "RECOMP_CAM_GRAFFITI=1" \
         "" \
+        "# Cutscene skip: 1 = hold + for a moment during a cutscene to" \
+        "# skip it, a first viewing too (a prompt at the bottom right" \
+        "# shows the hold); a tap still only ends one you have seen, as" \
+        "# on the Xbox. 0 = no prompt and no skip. Also the CUTSCENE SKIP" \
+        "# row in the menu (Controller > Pad)." \
+        "RECOMP_CUTSCENE_SKIP=1" \
+        "" \
         "# Settings menu look: graffiti (the default) or classic." \
         "RECOMP_MENU_LOOK=graffiti" \
         "" \
