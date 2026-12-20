@@ -636,6 +636,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "clock_gpu",    "JSRF_CLOCK_GPU",      0 },
     { "clock_mem",    "JSRF_CLOCK_MEM",      0 },
     { "clock_floor",  "JSRF_CLOCK_FLOOR",    0 },
+    { "draw_sort",    "JSRF_DRAW_SORT",      0 },
     { "dkserver",     "JSRF_DKSERVER",       0 },
     { "fast_gpu",     "RECOMP_NV2A_FLUSH_ACK", 0 },
     { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },

@@ -87,6 +87,16 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## The host draw sort (draw_sort)
+
+Every frame the game sorts its draw list by a 32-bit key with four
+radix passes of its own code. draw_sort=1 (off by default) sorts it
+once on the Switch's own CPU instead and leaves the list, its tail and
+the 512 chain words exactly as the four passes would; tests/draw_sort
+checks that byte for byte against a model of the passes. A list it
+cannot trust is left to the game's code, with a `[DRAWSORT]` line for
+the first few. Its saving on a Switch is not measured yet.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's
