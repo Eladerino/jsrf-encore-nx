@@ -624,6 +624,9 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "stretch",      "JSRF_WIDE_STRETCH",   0 },
     { "scale",        JSRF_SCALE_ENV,          0 },
     { "aniso",        "RECOMP_GL_ANISO",     0 },
+    /* Deko3D only; listed for both builds because the shipped file has
+     * the line for both, and the GLES build would log it as unknown. */
+    { "precise_depth", "RECOMP_DK_PRECISE_DEPTH", 0 },
     { "fps",          "RECOMP_FPS",          0 },
     { "mute",         "RECOMP_MUTE",         0 },
     { "shader_cache", "RECOMP_SHADER_CACHE", 0 },

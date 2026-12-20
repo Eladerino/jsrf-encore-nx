@@ -422,6 +422,14 @@ write_default_options() {
         "# once made, stands over this line." \
         "aniso=4" \
         "" \
+        "# Precise depth (Deko3D build only), the Graphics page's" \
+        "# PRECISE DEPTH row: 1 keeps depth as 32-bit floating point" \
+        "# instead of the Xbox's 24 bits, for distant windows and signs" \
+        "# that flicker against the walls they sit on. It doubles" \
+        "# the depth's memory and its GPU cost is not measured yet," \
+        "# so 0 (off) is the default. Read at start." \
+        "precise_depth=0" \
+        "" \
         "# Post-processing, the Graphics page's CRT FILTER and" \
         "# VIGNETTE rows: 0 = off, 1 to 4 = LOW, MED, HIGH, MAX." \
         "RECOMP_DK_POST_CRT=0" \

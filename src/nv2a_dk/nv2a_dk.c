@@ -80,6 +80,9 @@
  *                           at an internal resolution (as before)
  *   RECOMP_DK_ZCLAMP=vertex depth clamped per vertex, as before, not only per
  *                           pixel
+ *   RECOMP_DK_PRECISE_DEPTH=1 depth kept as 1 - z in 32-bit float instead of
+ *                           the console's 24 bits (zrev_on; read once, at
+ *                           start; the Graphics page's PRECISE DEPTH)
  *   RECOMP_DK_HEARTBEAT=1   a moving square in the corner (live vs hung)
  *   RECOMP_DK_TRACE=1       surfaces, depth buffers and textures as made
  *   RECOMP_DK_TEX_MB=<n>    texture memory (default 256)
@@ -96,6 +99,7 @@
 #include "dk_compile.h"
 #include "dk_font.h"
 #include "dk_tilefix.h"
+#include "dk_zrev.h"
 #include "../kernel/nv2a_backend.h"
 #include "../kernel/nv2a_ae16_neon.h"   /* nv2a_u16_rebase (RECOMP_PB_U16IDX) */
 #if defined(XBOXRECOMP_DK_MENU)
@@ -1504,6 +1508,8 @@ static void screen_poll(void)
 
 /* ── Bring-up ──────────────────────────────────────────────────────── */
 
+static int zrev_on(void);               /* PRECISE DEPTH, with the depth buffers */
+
 static int device_up(void)
 {
     DkDeviceMaker dm;
@@ -1657,6 +1663,7 @@ static int device_up(void)
             return 0;
     }
     s_scale = s_scale_want = scale_for_screen(s_fb_h);
+    zrev_on();                          /* latched (and logged) before the first depth buffer */
 
     s_slot = 0;
     s_chunk = 0;
@@ -1889,6 +1896,26 @@ static uint32_t rt_flags(void)
     return on ? DkImageFlags_HwCompression : 0;
 }
 
+/* PRECISE DEPTH (RECOMP_DK_PRECISE_DEPTH=1; dk_zrev.h has the why): depth
+ * buffers ZF32_X24S8 holding 1 - z, the comparisons, clears and polygon
+ * offset turned round to match. Read once and kept: every depth buffer,
+ * clear and comparison of the run must agree on the direction, so a change
+ * in the menu waits for the next start. Off by default: the buffer doubles to
+ * 8 bytes a pixel, and its GPU cost at stock clocks is not measured yet. Off,
+ * nothing here changes a command the renderer sends. */
+static int zrev_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DK_PRECISE_DEPTH");
+        on = e && e[0] == '1';
+        fprintf(stderr, "  [DK] depth: %s\n",
+                on ? "precise, 1 - z in 32-bit float (RECOMP_DK_PRECISE_DEPTH=1)"
+                   : "24-bit, as the console keeps it (RECOMP_DK_PRECISE_DEPTH=1: precise)");
+    }
+    return on;
+}
+
 /* A memory block holding one image of `layout`, at the alignment it needs. */
 static DkMemBlock image_alloc(DkImage *img, DkImageLayout const *layout)
 {
@@ -2045,7 +2072,9 @@ static DkDepth *depth_get(uint32_t va, uint32_t w, uint32_t h, int *fresh)
     memset(d, 0, sizeof *d);
     dkImageLayoutMakerDefaults(&lm, s_dev);
     lm.flags = DkImageFlags_UsageRender | rt_flags();
-    lm.format = DkImageFormat_Z24S8;
+    /* Float depth with the stencil beside it: JSRF's shadows are stencil
+     * volumes, so a stencil-less float format is not an option. */
+    lm.format = zrev_on() ? DkImageFormat_ZF32_X24S8 : DkImageFormat_Z24S8;
     lm.dimensions[0] = w;
     lm.dimensions[1] = h;
     dkImageLayoutInitialize(&layout, &lm);
@@ -2083,7 +2112,7 @@ static DkSurf *surf_bind(const Nv2aSurface *sf, uint32_t zeta_va)
         bind_targets(s, d);
     if (fresh) {                        /* new storage is undefined */
         full_rect(s->pw, s->ph);
-        dkCmdBufClearDepthStencil(s_cmd, true, 1.0f, 0xFF, 0);
+        dkCmdBufClearDepthStencil(s_cmd, true, zrev_on() ? 0.0f : 1.0f, 0xFF, 0);
     }
     return s;
 }
@@ -4640,13 +4669,19 @@ static void surface_scissor(const uint32_t *r, const DkSurf *s, uint32_t sc[4])
     phys_rect(s, x0, y0, x1, y1, sc);
 }
 
+/* The viewport's depth direction as last set: 1 while it turns depth round
+ * for PRECISE DEPTH (dk_zrev_vp_flip). Always 0 with that off. */
+static int s_vp_zflip;
+
 /* The title's real pixels onto the surface's image (u_surf stays in the
  * title's: the vertex shaders are unchanged by the internal resolution). */
-static void surf_viewport(const DkSurf *s)
+static void surf_viewport(const DkSurf *s, int zflip)
 {
     DkViewport vp = { 0.0f, 0.0f, (float)((double)s->w * s->scx),
                       (float)((double)s->h * s->scy), 0.0f, 1.0f };
+    dk_zrev_range(zflip, &vp.near, &vp.far);
     dkCmdBufSetViewports(s_cmd, 0, &vp, 1);
+    s_vp_zflip = zflip;
 }
 
 /* RECOMP_DK_FOG=0: the fog unit off -- no fog anywhere (to compare). */
@@ -4716,7 +4751,11 @@ static int poff_on(void)
     return on;
 }
 
-static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
+/* zflip: the viewport turns this draw's depth round (PRECISE DEPTH, a draw
+ * the uniforms do not reverse: dk_zrev_vp_flip). Kept out of DkRState so a
+ * switch between fixed-function and program draws resets the viewport alone,
+ * not every state below; 0 throughout with PRECISE DEPTH off. */
+static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s, int zflip)
 {
     DkRState want;
 
@@ -4753,8 +4792,13 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
         want.zmax = zmax_of(r);
         want.pscale = (float)s->scx;
     }
-    if (s_rs_valid && !memcmp(&want, &s_rs, sizeof want))
+    if (s_rs_valid && !memcmp(&want, &s_rs, sizeof want)) {
+        /* s_rs_valid says the last viewport set was this function's, so
+         * s_vp_zflip is current. */
+        if (zflip != s_vp_zflip)
+            surf_viewport(s, zflip);
         return;
+    }
     s_rs = want;
     s_rs_valid = 1;
     if (s_front_flip < 0)
@@ -4762,7 +4806,7 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
 
     {
         DkScissor sc = { want.sc[0], want.sc[1], want.sc[2], want.sc[3] };
-        surf_viewport(s);
+        surf_viewport(s, zflip);
         dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
     }
     {
@@ -4781,8 +4825,11 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
             memcpy(&bias, &want.pbias, 4);
             if (want.zmax == 0xFFFFu)
                 bias *= 256.0f;
+            factor *= want.pscale > 0.0f ? want.pscale : 1.0f;
+            if (zrev_on())
+                dk_zrev_bias(&bias, &factor);
             rs.depthBiasEnableMask = want.poff;
-            dkCmdBufSetDepthBias(s_cmd, bias, 0.0f, factor * (want.pscale > 0.0f ? want.pscale : 1.0f));
+            dkCmdBufSetDepthBias(s_cmd, bias, 0.0f, factor);
         }
         if (want.cull) {
             rs.cullMode = want.cullface == 0x404 ? DkFace_Front
@@ -4827,7 +4874,12 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
         /* As the GL renderer: with the test off nothing is written either. */
         ds.depthTestEnable = want.depth;
         ds.depthWriteEnable = want.dmask;
-        ds.depthCompareOp = compare_op(want.dfunc, DkCompareOp_Lequal);
+        /* With PRECISE DEPTH nearer is larger (dk_zrev.h), the fallback
+         * for a register outside 0x200-0x207 included. */
+        if (zrev_on())
+            ds.depthCompareOp = compare_op(dk_zrev_func(want.dfunc), DkCompareOp_Gequal);
+        else
+            ds.depthCompareOp = compare_op(want.dfunc, DkCompareOp_Lequal);
         ds.stencilTestEnable = want.stencil;
         if (want.stencil) {
             ds.stencilFrontFailOp = ds.stencilBackFailOp = stencil_op(want.sop[0]);
@@ -5205,7 +5257,9 @@ static void dk_clear_body(const Nv2aSurface *sf, const Nv2aRenderState *rs,
             sc.x = r4[0]; sc.y = r4[1]; sc.width = r4[2]; sc.height = r4[3];
         }
     }
-    surf_viewport(s);
+    /* A clear writes its value directly: the viewport's depth range does
+     * not touch it, so the plain one does (apply_state resets it after). */
+    surf_viewport(s, 0);
     dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
     if (flags & 0xF0) {
         uint32_t mask = ((flags & 0x10) ? DkColorMask_R : 0) | ((flags & 0x20) ? DkColorMask_G : 0)
@@ -5218,7 +5272,8 @@ static void dk_clear_body(const Nv2aSurface *sf, const Nv2aRenderState *rs,
     if ((flags & 0x3) && s_bound_depth) {
         uint32_t zmax = s_regs ? zmax_of(s_regs) : 0xFFFFFFu;
         uint32_t z = zmax == 0xFFFFu ? (zstencil & 0xFFFF) : (zstencil >> 8);
-        dkCmdBufClearDepthStencil(s_cmd, (flags & 0x1) != 0, (float)((double)z / (double)zmax),
+        float depth = zrev_on() ? dk_zrev_clear(z, zmax) : (float)((double)z / (double)zmax);
+        dkCmdBufClearDepthStencil(s_cmd, (flags & 0x1) != 0, depth,
                                   (flags & 0x2) ? 0xFF : 0, (uint8_t)(zstencil & 0xFF));
     }
     s->written = 1;
@@ -6120,7 +6175,7 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
     UboFsDraw fd;
     DkIdxFormat ifmt;
     uint32_t n, i;
-    int has_depth, lit, texed;
+    int has_depth, lit, texed, zrev;
 
     if (!ready())
         return;
@@ -6363,7 +6418,8 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
     }
 
     has_depth = b->zeta_va != 0 && s_bound_depth != NULL;
-    apply_state(r, has_depth, s);
+    zrev = zrev_on();
+    apply_state(r, has_depth, s, zrev && dk_zrev_vp_flip(b->xform));
     n = upload_draw(b, &ifmt);
     if (!n || s_up <= 0)
         return;
@@ -6371,6 +6427,11 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
      * candidate box/UV layout and before the VSD push. Identity
      * outside a live wide scene. */
     ws_squeeze_set(b, r, &vd, has_depth, texed);
+    /* PRECISE DEPTH for a fixed-function draw: the reversed z row goes in
+     * its uniforms, worked out in double (dk_zrev_ff); every other draw had
+     * the viewport turn its depth round in apply_state. */
+    if (zrev && !dk_zrev_vp_flip(b->xform))
+        dk_zrev_ff(vd.m, vd.vpoff, vd.surf, (double)zmax_of(r));
     if (memcmp(&vd, &s_sh_vsd, sizeof vd)) {
         s_sh_vsd = vd;
         dkCmdBufPushConstants(s_cmd, s_ubo + UBO_VSD, UBO_VSD_SZ, 0, sizeof vd, &vd);
