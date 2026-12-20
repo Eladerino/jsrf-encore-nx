@@ -96,6 +96,7 @@
 #include "dk_compile.h"
 #include "dk_font.h"
 #include "dk_tilefix.h"
+#include "dk_dxtfix.h"
 #include "../kernel/nv2a_backend.h"
 #include "../kernel/nv2a_ae16_neon.h"   /* nv2a_u16_rebase (RECOMP_PB_U16IDX) */
 #if defined(XBOXRECOMP_DK_MENU)
@@ -2583,6 +2584,23 @@ static uint8_t bgra_amin(const uint32_t *px, size_t n)
     return amin_class(lo);
 }
 
+/* BC1's three-colour mode stores cut-out texels as transparent black,
+ * and above 1x the bilinear filter pulls that black into the edge of
+ * every leaf and fence. Off by default so the original look stays one
+ * setting away (RECOMP_DK_DXT_FIX, read once at start). */
+static uint8_t *s_dxtfix;
+static uint32_t s_dxtfix_cap, s_dxtfix_made;
+
+static int dxt_fix_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DK_DXT_FIX");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
 /* The image descriptor for the texture at `va`, made or refreshed. */
 static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t pitch,
                         uint32_t levels, uint32_t pal_reg, uint32_t pal_va)
@@ -2590,6 +2608,7 @@ static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uin
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     DkTex *t = NULL, *victim = NULL;
     uint32_t i, hash;
+    int fixed = 0;
     Nv2aTexture nt;
 
     s_tex_amin = 0;
@@ -2683,7 +2702,43 @@ static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uin
                         " content %08X\n",
                 va, color, w, h, pitch, levels, t->content);
 
-    if (color == 0x0C || color == 0x0E || color == 0x0F) {
+    if (color == 0x0C && dxt_fix_on() && dk_bc1_has_transparency(mem + va, w, h)) {
+        /* The DXT edge fix (dk_dxtfix.h): BC1 with transparent texels
+         * goes up as BC3, each level transcoded on its own. A level
+         * that cannot be transcoded leaves the whole texture as BC1. */
+        uint32_t l, off = 0, out_bytes = 0;
+        int ok = 1;
+        for (l = 0; l < levels; l++)
+            out_bytes += 2 * level_bytes(color, w, h, l);
+        if (out_bytes > s_dxtfix_cap) {
+            free(s_dxtfix);
+            s_dxtfix = (uint8_t *)malloc(out_bytes);
+            s_dxtfix_cap = s_dxtfix ? out_bytes : 0;
+        }
+        ok = s_dxtfix != NULL;
+        for (l = 0, out_bytes = 0; ok && l < levels; l++) {
+            uint32_t n = level_bytes(color, w, h, l);
+            ok = dk_bc1_to_bc3(mem + va + off, lvl_dim(w, l), lvl_dim(h, l),
+                               s_dxtfix + out_bytes);
+            off += n;
+            out_bytes += 2 * n;
+        }
+        if (ok) {
+            if (!tex_storage(t, DkImageFormat_RGBA_BC3))
+                return DESC_DUMMY;
+            for (l = 0, off = 0; l < levels; l++) {
+                uint32_t n = 2 * level_bytes(color, w, h, l);
+                tex_upload(t, s_dxtfix + off, n, 0, l);
+                off += n;
+            }
+            t->amin = dxt_amin(0x0F, s_dxtfix, off);
+            s_dxtfix_made++;
+            fixed = 1;
+        }
+    }
+    if (fixed) {
+        /* uploaded above, as BC3 */
+    } else if (color == 0x0C || color == 0x0E || color == 0x0F) {
         /* DXT: the GPU samples it as it is (BC1/2/3), no decode. */
         DkImageFormat f = color == 0x0C ? DkImageFormat_RGBA_BC1
                         : color == 0x0E ? DkImageFormat_RGBA_BC2 : DkImageFormat_RGBA_BC3;
@@ -6626,7 +6681,8 @@ void nv2a_dk_perf(char *buf, size_t n, double secs)
              " %.0f KB, textures %.0f KB, uniforms %.0f KB (data ring %s, cleaning %.2f ms);"
              " made %u surfaces %u depth %u textures;"
              " %u new keys recorded (%u pending); %u shaders built on the console taken into use;"
-             " %u lit draws (%u light changes), %u fogged, %u texgen + %u texture-matrix draws",
+             " %u lit draws (%u light changes), %u fogged, %u texgen + %u texture-matrix draws,"
+             " %u BC1 cut-outs re-encoded so far",
              s_st.gpu_frames ? s_st.gpu_ns / 1e6 / s_st.gpu_frames : 0.0,
              (double)s_scale, s_scale_mode == DYN_AUTO ? " dynamic" : "",
              s_last ? s_last->pw : 0u, s_last ? s_last->ph : 0u, s_fb_w, s_fb_h,
@@ -6646,7 +6702,8 @@ void nv2a_dk_perf(char *buf, size_t n, double secs)
              s_st.b_vtx / 1024.0 / f, s_st.b_idx / 1024.0 / f, s_st.b_tex / 1024.0 / f,
              s_st.b_push / 1024.0 / f, s_data_cached > 0 ? "cached" : "uncached",
              (double)s_data_clean_ticks * tick_ms / f, s_st.surfs, s_st.depths, s_st.texs,
-             s_keys_new, s_keylen, s_st.built, s_st.lit, s_st.lit_push, s_st.fogged, s_st.texgen, s_st.texmat);
+             s_keys_new, s_keylen, s_st.built, s_st.lit, s_st.lit_push, s_st.fogged, s_st.texgen, s_st.texmat,
+             s_dxtfix_made);
     /* What the executor thread reads per frame, and its time in the walk
      * with everything under it (the renderer's share is the line above):
      * the rest is reading the stream and gathering each draw. */

@@ -431,6 +431,11 @@ write_default_options() {
         "# 0 = CLASSIC, the game's own; 3 = DECK (the default). Anything else is DECK." \
         "RECOMP_DK_HUD=3" \
         "" \
+        "# Smooth cut-out edges: 1 removes the dark outline leaves and" \
+        "# fences get above scale=1, at a little memory. The Graphics" \
+        "# page's SMOOTH CUT-OUT EDGES row. Read at start." \
+        "RECOMP_DK_DXT_FIX=0" \
+        "" \
         "# Frame rate cap: 60 as on the Xbox. 0 removes the cap (testing only)." \
         "fps=60" \
         "" \
