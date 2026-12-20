@@ -3040,9 +3040,15 @@ void kernel_vblank_grid(unsigned long *count, uint64_t *next_ns, uint64_t *perio
     }
 }
 
+/* Quick start (port/recomp_manual.c): a factor the period is divided
+ * by while the player hurries the screens before the title. Weak, so a
+ * build without that hook ticks at its own rate. */
+__attribute__((weak)) int recomp_vblank_hurry(void) { return 1; }
+
 static void kernel_vblank_tick(void)
 {
     long long now;
+    int hurry = recomp_vblank_hurry();
 
     if (s_vblank_enabled < 0)
         s_vblank_enabled = getenv("RECOMP_VBLANK") != NULL;
@@ -3073,6 +3079,9 @@ static void kernel_vblank_tick(void)
         {
             uint64_t now_ns = vblank_now_ns();
             uint64_t due = s_vblank_next_ns;
+            uint64_t per = s_vblank_period_ns;
+            if (hurry > 1 && per / (uint64_t)hurry > 0)
+                per /= (uint64_t)hurry;
             if (due && now_ns < due)
                 return;
             if (due)
@@ -3082,9 +3091,9 @@ static void kernel_vblank_tick(void)
              * re-anchor at now + period — the shipped rule, in
              * nanoseconds. A re-anchored delivery sampled above
              * lands in the jitter histogram's top bucket. */
-            s_vblank_next_ns = (due && now_ns - due < s_vblank_period_ns * 4)
-                             ? due + s_vblank_period_ns
-                             : now_ns + s_vblank_period_ns;
+            s_vblank_next_ns = (due && now_ns - due < per * 4)
+                             ? due + per
+                             : now_ns + per;
         }
     } else {
             if (s_vblank_period_ms < 0) {
@@ -3097,10 +3106,15 @@ static void kernel_vblank_tick(void)
             now = (long long)GetTickCount64();
             if (now < s_vblank_next_ms)
                 return;
+            {
+                long long per = s_vblank_period_ms;
+                if (hurry > 1 && per / hurry > 0)
+                    per /= hurry;
             /* Catch up rather than drift: a late tick should not push the next one
              * a full period further out. */
-            s_vblank_next_ms = (s_vblank_next_ms && now - s_vblank_next_ms < s_vblank_period_ms * 4) ? s_vblank_next_ms + s_vblank_period_ms
-                                                              : now + s_vblank_period_ms;
+            s_vblank_next_ms = (s_vblank_next_ms && now - s_vblank_next_ms < per * 4) ? s_vblank_next_ms + per
+                                                              : now + per;
+            }
     }
 
     if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))

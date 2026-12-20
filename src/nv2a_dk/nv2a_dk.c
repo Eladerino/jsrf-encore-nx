@@ -3416,6 +3416,12 @@ static int      s_pace_seen_scene;
 static uint32_t s_pace_prev_draws;
 static int      s_pace_interval = -1;  /* swap interval the divider last set; -1 = untouched */
 
+/* Quick start (port/recomp_manual.c); weak so a build without it links. */
+__attribute__((weak)) void recomp_boot_scene_seen(void);
+__attribute__((weak)) void recomp_boot_scene_seen(void) {}
+__attribute__((weak)) int recomp_boot_skip_present(void);
+__attribute__((weak)) int recomp_boot_skip_present(void) { return 0; }
+
 static uint64_t pace_now_ns(void)
 {
     struct timespec ts;
@@ -3521,6 +3527,7 @@ static void fpscap_throttle(int show_loading)
         if (!show_loading && frame_draws >= 100 && !s_pace_seen_scene) {
             s_pace_seen_scene = 1;
             pace_interval();    /* the vsync divider starts with the scene */
+            recomp_boot_scene_seen();   /* quick start's hurry stops here */
         }
     }
     if (show_loading || !s_pace_seen_scene || !s_frame_period)
@@ -4096,6 +4103,23 @@ static void present(int show_loading)
     dk_menu_apply_pending();
     fpscap_throttle(show_loading);
 #endif
+    /* Quick start's hurried frames (port/recomp_manual.c): the frame's
+     * work is submitted and fenced as usual, so the guest's GPU state
+     * and the fence ring stay exactly as after a present, but no
+     * swapchain image is taken, so nothing waits for the display. Asked
+     * after the pre-scene gate above, which ends the hurry on the first
+     * scene, so that frame is shown. */
+    if (!show_loading && recomp_boot_skip_present()) {
+        dkCmdBufSignalFence(s_cmd, &s_fence[s_slot], false);
+        list = dkCmdBufFinishList(s_cmd);
+        if (queue_failed("present"))
+            return;
+        s_fence_set[s_slot] = 1;
+        data_clean();
+        dkQueueSubmitCommands(s_queue, list);
+        frame_begin();
+        return;
+    }
     if (s_ts_cpu) {
         dkCmdBufReportCounter(s_cmd, DkCounter_Timestamp, s_ts_gpu + s_slot * 32 + 16);
         s_ts_set[s_slot] = 1;

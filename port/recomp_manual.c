@@ -4176,6 +4176,103 @@ void sub_001C3C22(void)
 }
 /* XInputGetState(h, state) */
 static void rcam_note_pad(XBOX_INPUT_STATE *s);   /* the camera on the right stick, below */
+/* ---- quick start: hurrying the screens before the title ------------
+ * The graffiti warning at start-up waits out a timer the
+ * game counts in display interrupts and ignores the pad. With QUICK
+ * START on (Controller page, settings key quick_start, off by
+ * default), a Start or A press before the first 3D scene makes the
+ * vblank clock tick eight times as fast (kernel_bridge.c asks
+ * recomp_vblank_hurry each tick), so that timer runs out in a
+ * fraction of the time. The hurry ends at the first frame with a
+ * scene in it (the renderer calls recomp_boot_scene_seen) or three
+ * seconds after the press, whichever comes first, so a screen that
+ * follows the warning is never fast-forwarded for long. Once a scene
+ * has been seen a press does nothing for the rest of the run.
+ * A faster clock alone is not enough: the warning is 600 game frames,
+ * and while each of them is still put on the screen, each one waits
+ * for the display, so the faster timer is held back to the panel's
+ * rate (ReJet measured about 670 refreshes for the 600 frames this
+ * way). So the renderer also leaves the hurried frames unshown
+ * (recomp_boot_skip_present); the first frame with a scene ends the
+ * hurry before it is presented, so it is shown as usual. */
+#define BOOT_HURRY_FACTOR 8
+#define BOOT_HURRY_MAX_S  3.0
+static volatile int s_boot_state;      /* 0 waiting, 1 hurrying, 2 over */
+static double s_boot_hurry_at;
+static int s_quick_start = -1;
+static volatile unsigned s_boot_unshown;   /* frames the renderer left unshown */
+
+static int quick_start_enabled(void)
+{
+    const char *sf;
+    FILE *f;
+    char line[256];
+    if (s_quick_start >= 0) return s_quick_start;
+    s_quick_start = 0;
+    sf = getenv("JSRF_SETTINGS_FILE");
+    if (sf && *sf && (f = fopen(sf, "r")) != NULL) {
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "quick_start=", 12)) {
+                s_quick_start = atoi(line + 12) != 0;
+                break;
+            }
+        fclose(f);
+    }
+    return s_quick_start;
+}
+
+static void boot_hurry_end(const char *why)
+{
+    int was = __atomic_exchange_n(&s_boot_state, 2, __ATOMIC_ACQ_REL);
+    if (was == 1)
+        fprintf(stderr, "[BOOT] t=%.1f hurry ended: %s, %u frames not shown\n", pad_now(), why,
+                __atomic_load_n(&s_boot_unshown, __ATOMIC_ACQUIRE));
+}
+
+void recomp_boot_scene_seen(void) { boot_hurry_end("first scene"); }
+
+/* 1 while the hurry runs; the time limit is checked here, so whichever
+ * of the vblank thread and the renderer asks first ends it. */
+static int boot_hurrying(void)
+{
+    if (__atomic_load_n(&s_boot_state, __ATOMIC_ACQUIRE) != 1) return 0;
+    if (pad_now() - s_boot_hurry_at > BOOT_HURRY_MAX_S) {
+        boot_hurry_end("time limit");
+        return 0;
+    }
+    return 1;
+}
+
+int recomp_vblank_hurry(void)
+{
+    return boot_hurrying() ? BOOT_HURRY_FACTOR : 1;
+}
+
+/* The renderer asks once per game frame, after its pre-scene gate:
+ * 1 means record and submit the frame's work but do not present it. */
+int recomp_boot_skip_present(void)
+{
+    if (!boot_hurrying()) return 0;
+    __atomic_add_fetch(&s_boot_unshown, 1u, __ATOMIC_ACQ_REL);
+    return 1;
+}
+
+static void boot_hurry_note_pad(const XBOX_INPUT_STATE *ps)
+{
+    static int was_down = 1;   /* a button held through boot is not a press */
+    int down;
+    if (__atomic_load_n(&s_boot_state, __ATOMIC_ACQUIRE) != 0) return;
+    down = (ps->Gamepad.wButtons & XBOX_GAMEPAD_START)
+        || ps->Gamepad.bAnalogButtons[0] > 30;
+    if (down && !was_down && quick_start_enabled()) {
+        s_boot_hurry_at = pad_now();
+        __atomic_store_n(&s_boot_state, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "[BOOT] t=%.1f hurry: vblank x%d until the first scene\n",
+                s_boot_hurry_at, BOOT_HURRY_FACTOR);
+    }
+    was_down = down;
+}
+
 void sub_001C3E14(void)
 {
     uint32_t h = GARG(1), st = GARG(2); uint8_t *m = (uint8_t *)g_xbox_mem_offset;
@@ -4184,6 +4281,7 @@ void sub_001C3E14(void)
     if ((h & 0xFFFF0000u) != XPP_HANDLE_BASE || !st) { g_eax = 0x57; g_esp += 12; return; }
     if (!pad_read(h & 3, &s)) { g_eax = 0x48F; g_esp += 12; return; }   /* ERROR_DEVICE_NOT_CONNECTED */
     if ((h & 3) == 0) rcam_note_pad(&s);
+    boot_hurry_note_pad(&s);
     *(uint32_t *)(m + st) = s.dwPacketNumber;
     *(uint16_t *)(m + st + 4) = s.Gamepad.wButtons;
     memcpy(m + st + 6, s.Gamepad.bAnalogButtons, 8);

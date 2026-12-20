@@ -144,10 +144,12 @@ static void file_set(const char *path, const char *key, const char *val, int dro
  * so a change still lands the moment it is made. np_get (the Music
  * page's SHOW TRACK NAMES row) and vsync_get's settings-file
  * fallback (the Display page's VSYNC row) are drawn the same way
- * and cache the same way. */
+ * and cache the same way, as does quick_get (the Controller page's
+ * QUICK START row). */
 static int s_warn_cache = -1;
 static int s_np_cache = -1;
 static int s_vsync_cache = -1;
+static int s_quick_cache = -1;
 
 static void cfg_set(const char *key, int val)
 {
@@ -158,6 +160,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "cheat_warnings")) s_warn_cache = -1;
     if (!strcmp(key, "now_playing")) s_np_cache = -1;
     if (!strcmp(key, "vsync")) s_vsync_cache = -1;
+    if (!strcmp(key, "quick_start")) s_quick_cache = -1;
 }
 
 /* options.txt: the file beside the settings file. val NULL drops the
@@ -818,6 +821,10 @@ static int  ease_get(intptr_t a) { (void)a; return nv_window_pref_rstick_ease();
 static void ease_set(intptr_t a, int on) { (void)a; rcam_set_ease(on); }
 static int  hold_get(intptr_t a) { (void)a; return nv_window_pref_rstick_holdview(); }
 static void hold_set(intptr_t a, int on) { (void)a; rcam_set_hold(on); }
+/* Quick start (port/recomp_manual.c): read once, at the first pad
+ * poll of a run, so a change here is for the next start. */
+static int  quick_get(intptr_t a) { (void)a; if (s_quick_cache < 0) s_quick_cache = cfg_get("quick_start", 0) != 0; return s_quick_cache; }
+static void quick_set(intptr_t a, int on) { (void)a; cfg_set("quick_start", !!on); }
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
 static int  sw_get(intptr_t a) { return switch_get(&k_sw[a]); }
@@ -856,6 +863,7 @@ static const DkRow k_controller_rows[] = {
     */
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
+    CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
 };
 
@@ -2075,6 +2083,7 @@ static void reset_apply(void)
      * value while =1 crashes in gameplay. */
     camwalls_set(0, 0);
     layout_set(0);          /* nintendo_layout=0 */
+    quick_set(0, 0);        /* quick start off */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
     /* Cheats */
     warn_set(0, 1);         /* cheat_warnings back on */
