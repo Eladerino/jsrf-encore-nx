@@ -446,6 +446,13 @@ write_default_options() {
         "# widescreen). 0 = the game's behaviour exactly." \
         "RECOMP_CAM_WALLS=0" \
         "" \
+        "# Right-stick camera turns kept out of walls (experimental):" \
+        "# 1 = the right stick turns the game's own camera round your" \
+        "# skater, so its own wall test applies, and the camera stays" \
+        "# where you put it. 0 = the stick turns the picture, as before." \
+        "# Also the TURNS KEPT OUT OF WALLS row (Controller > Camera)." \
+        "RECOMP_RCAM_WALLTEST=0" \
+        "" \
         "# Graffiti camera: 1 = spraying cuts the camera to the spot and" \
         "# talking turns the view to face them, as on the Xbox. 0 = the" \
         "# camera stays behind your skater. Also the GRAFFITI CAMERA row" \

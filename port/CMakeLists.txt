@@ -404,6 +404,7 @@ if(ANDROID)
         camera_walls.c
         resource_load.c
         xbe_check.c
+        rcam_turn.c
         android/jsrf_android.c
         ios/xiso.c
         ${JSRF_GEN_SOURCES}
@@ -416,6 +417,7 @@ else()
         camera_walls.c
         resource_load.c
         xbe_check.c
+        rcam_turn.c
         ios/xiso.c
         ${JSRF_GEN_SOURCES}
     )

@@ -53,8 +53,11 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
   sharpening filters, all off by default.
 - **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, an option to keep the follow camera out of walls,
-  and the Xbox's graffiti camera cuts on by default.
+  option to hold its view, an experimental option (off by default, not yet
+  tried on a console) that turns the game's own camera instead of the
+  picture so the game's wall test applies to every turn, an option to keep
+  the follow camera out of walls, and the Xbox's graffiti camera cuts on by
+  default.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
