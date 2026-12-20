@@ -87,7 +87,10 @@ void xbox_music_mix_select(int set)
  * reading; the other candidate, "Humming the Bassline", then
  * exists only inside the set streams. Custom tracks are not in
  * this table at all: their display name is the file name itself,
- * minus .adx, with underscores shown as spaces. */
+ * minus .adx, with underscores shown as spaces. A song from a mods
+ * pack takes the name in its name file, or the pack's name, never
+ * the stock name; a name file beside a custom track wins over its
+ * file name (xbox_song_name_file in kernel_mods.c). */
 extern void recomp_now_playing_publish(const char *artist, const char *title);
 
 typedef struct { const char *stem; const char *artist; const char *title; } NpName;
@@ -190,6 +193,13 @@ void xbox_now_playing_notify_leaf(const char *leaf)
     }
     stem[i] = 0;
     {
+        char artist[96], title[160];
+        if (xbox_mods_song_name(stem, artist, sizeof artist, title, sizeof title)) {
+            recomp_now_playing_publish(artist[0] ? artist : NULL, title);
+            return;
+        }
+    }
+    {
         const NpName *np = np_name_for_stem(stem);
         if (np) recomp_now_playing_publish(np->artist, np->title);
         else recomp_now_playing_publish("Jet Set Radio Future", "BGM");
@@ -215,6 +225,13 @@ void xbox_now_playing_notify_custom(const char *path)
     char disp[160];
     size_t i, n;
     if (!path) return;
+    {
+        char artist[96], title[160];
+        if (xbox_song_name_file(path, artist, sizeof artist, title, sizeof title)) {
+            recomp_now_playing_publish(artist[0] ? artist : NULL, title);
+            return;
+        }
+    }
     leaf = strrchr(path, '/');
     { const char *back = strrchr(path, '\\');
       if (!leaf || (back && back > leaf)) leaf = back; }
@@ -1299,7 +1316,27 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         }
 #endif
     } else {
-        fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
+        int flags = posix_open_flags(DesiredAccess, CreateDisposition);
+        /* The mods folder (kernel_mods.c): a plain open of an existing file in
+         * the game folder reads a pack's copy when one has it. Only an open
+         * that creates or truncates nothing is redirected, and the pack's file
+         * is always opened read-only, so neither it nor the game folder can
+         * change. The game folder stands for the disc, which no title can
+         * write either. A custom track keeps its own host path. */
+        char mod_path[MAX_PATH];
+        int use_mod = CreateDisposition == XBOX_FILE_OPEN
+#if defined(__SWITCH__)
+            && !use_custom
+#endif
+            && xbox_mods_lookup(host_path, mod_path, sizeof mod_path);
+        if (use_mod) {
+            if ((flags & O_ACCMODE) != O_RDONLY)
+                fprintf(stderr, "[MODS] %s asked to write; the pack's copy opens read-only\n", xbox_path);
+            fprintf(stderr, "[MODS] open %s -> %s\n", xbox_path, mod_path);
+            snprintf(host_path, MAX_PATH, "%s", mod_path);
+            flags = O_RDONLY | (flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_EXCL | O_APPEND));
+        }
+        fd = open(host_path, flags, 0644);
     }
 
     if (fd < 0) {
@@ -1701,6 +1738,11 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
     const char* xbox_path = get_xbox_path(ObjectAttributes);
     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_PATH_NOT_FOUND);
+    {   /* A pack's file answers for its size and times too (kernel_mods.c). */
+        char mod_path[MAX_PATH];
+        if (xbox_mods_lookup(host_path, mod_path, sizeof mod_path))
+            snprintf(host_path, MAX_PATH, "%s", mod_path);
+    }
     if (stat(host_path, &st) != 0)
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_NAME_NOT_FOUND);
 

@@ -216,6 +216,12 @@ static const signed char *glyph(char c, float *adv)
     static const signed char comma[] = { 1,5, 0,7, -1, -2 };
     static const signed char colon[] = { 1,2, 1,2, -1, 1,5, 1,5, -1, -2 };
     static const signed char bang[]  = { 1,0, 1,4, -1, 1,6, 1,6, -1, -2 };
+    /* for song names on the Deck tape: "Rockin' the Mic (Remix)", "Grace & Glory" */
+    static const signed char apos[]  = { 1,0, 1,2, -1, -2 };
+    static const signed char lpar[]  = { 2,0, 1,1, 1,5, 2,6, -1, -2 };
+    static const signed char rpar[]  = { 0,0, 1,1, 1,5, 0,6, -1, -2 };
+    static const signed char amp[]   = { 4,6, 0,2, 1,0, 2,1, 0,4, 0,6, 2,6, 4,3, -1, -2 };
+    static const signed char qmark[] = { 0,1, 1,0, 3,0, 4,1, 4,2, 2,3, 2,4, -1, 2,6, 2,6, -1, -2 };
     *adv = 6.0f;
     if (c == '1') *adv = 3.8f;     /* a narrow one keeps numbers from gapping */
     if (c >= '0' && c <= '9') return g_digits[c - '0'];
@@ -229,6 +235,11 @@ static const signed char *glyph(char c, float *adv)
     case ',': *adv = 3.2f; return comma;
     case ':': *adv = 3.2f; return colon;
     case '!': *adv = 3.2f; return bang;
+    case '\'': *adv = 3.2f; return apos;
+    case '(': *adv = 4.0f; return lpar;
+    case ')': *adv = 4.0f; return rpar;
+    case '&': return amp;
+    case '?': return qmark;
     default:  *adv = 4.0f; return NULL;     /* space and anything unknown */
     }
 }
@@ -1410,6 +1421,65 @@ static void rider_name(HkBuf *b, const char *name, float x, float ymid, float ma
     label(b, t, x, ymid - size / 2, size, C_INK);
 }
 
+/* The track playing on the label, like a hand-written tape insert. A name
+ * that fits is drawn as it is. A longer one runs past as a ticker: the kit
+ * has no clip rectangle, so the ticker moves a whole letter at a time and
+ * cuts the window to the label's width, rather than sliding pixels under a
+ * mask. Each pass holds on the start of the name for TAPE_HOLD seconds so
+ * it can be read before it moves, then the name and a gap wrap around once.
+ * Returns the letter the window starts at, for the host test. */
+#define TAPE_HOLD 1.5f
+#define TAPE_RATE 6.0f   /* letters a second */
+static const char k_tape_gap[] = "   *   ";
+static size_t tape_window(const char *name, float maxw, float size, float clock, char *out, size_t cap)
+{
+    char up[sizeof ((HkState *)0)->tape], loop[2 * sizeof up + sizeof k_tape_gap];
+    size_t i, n = 0, len, start = 0, k;
+    for (i = 0; name[i] && n + 1 < sizeof up; i++) {
+        const unsigned char c = (unsigned char)name[i];
+        if (c == 0xC3 && (unsigned char)name[i + 1] >= 0x80) {
+            /* Latin-1 letters from a song's name file (UTF-8): the kit
+             * draws plain capitals only, so an accent folds to its letter */
+            static const char k_fold[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPSAAAAAAACEEEEIIIIDNOOOOO/OUUUUYPY";
+            up[n++] = k_fold[((unsigned char)name[++i] - 0x80) & 63];
+        } else if (c >= 0x80) {
+            continue;     /* any other non-ASCII byte: dropped */
+        } else {
+            up[n++] = c >= 'a' && c <= 'z' ? (char)(c - 32) : (char)c;
+        }
+    }
+    up[n] = 0;
+    if (text_width(up, size) <= maxw) {
+        snprintf(out, cap, "%s", up);
+        return 0;
+    }
+    snprintf(loop, sizeof loop, "%s%s%s", up, k_tape_gap, up);
+    len = n + strlen(k_tape_gap);
+    {
+        const float period = TAPE_HOLD + (float)len / TAPE_RATE;
+        const float t = clock - period * floorf(clock / period);
+        if (t >= TAPE_HOLD) start = (size_t)((t - TAPE_HOLD) * TAPE_RATE);
+        if (start >= len) start = 0;
+    }
+    out[0] = 0;
+    for (k = 0; loop[start + k] && k + 1 < cap; k++) {
+        out[k] = loop[start + k];
+        out[k + 1] = 0;
+        if (text_width(out, size) > maxw) {
+            out[k] = 0;
+            break;
+        }
+    }
+    return start;
+}
+
+static void tape_name(HkBuf *b, const char *name, float x, float ymid, float maxw, float size, float clock)
+{
+    char win[sizeof ((HkState *)0)->tape];
+    tape_window(name, maxw, size, clock, win, sizeof win);
+    label(b, win, x, ymid - size / 2, size, C_INK);
+}
+
 /* The cassette deck, top right: health, cans, boosts and the rider. */
 static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
 {
@@ -1448,8 +1518,12 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
             para(p, L + 19 * u + k * 5.4f * u, T + 11 * u, 2.6f * u, 10 * u, 2.4f * u);
             quad(b, p, C_CYAN_T, C_CYAN_B);
         }
-        rider_name(b, s->rider, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
-                   12 * u, u);
+        if (s->tape[0])
+            tape_name(b, s->tape, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
+                      10 * u, an ? an->clock : 0);
+        else
+            rider_name(b, s->rider, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
+                       12 * u, u);
     }
     /* the tape window, its reels and the health sprayed along the tape */
     {

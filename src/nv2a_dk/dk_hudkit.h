@@ -86,6 +86,7 @@ typedef struct {
     float soul_out;         /* 0 while the soul popup holds, rising to 1 as it fades out */
     char  group;            /* thousands separator: ',' '.' or ' ' */
     char  rider[24];        /* the active rider's name for the Deck style's label; empty shows SIDE B */
+    char  tape[128];        /* the track playing, for the Deck's label in place of the rider; empty keeps the rider */
     const HkDeckAnim *anim; /* the Deck style's motion; NULL draws it still */
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;

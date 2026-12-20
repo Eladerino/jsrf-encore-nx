@@ -312,6 +312,42 @@ static void mkdir_p(const char *path)
     mkdir(buf, 0755);
 }
 
+/* The mods folder (src/kernel/kernel_mods.c) gets a note on first run
+ * too, written once and then left alone. */
+static void drop_mods_readme(const char *dir)
+{
+    char path[1100];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/README.txt", dir);
+    f = fopen(path, "r");
+    if (f) { fclose(f); return; }
+    f = fopen(path, "w");
+    if (!f) return;
+    fputs(
+"Mods for JSRF Encore\n"
+"\n"
+"Each folder in here is one mod pack. Inside a pack, lay files out\n"
+"the way the game folder is laid out, for example:\n"
+"\n"
+"  mods/My Graffiti/Media/Mark/TEX/grf_0_1.prs\n"
+"\n"
+"When the game reads a file, a pack's copy is read instead. The game\n"
+"folder is never changed, and a pack's files are only ever read.\n"
+"\n"
+"Packs are read when the game starts. To turn a pack off, move its\n"
+"folder out of mods and restart. Delete the whole mods folder to go\n"
+"back to the stock game.\n"
+"\n"
+"When two packs have the same file, the pack whose name comes later\n"
+"in the alphabet wins. Folders and files whose names start with a dot\n"
+"are skipped. The run log lists every file a pack replaces, in lines\n"
+"that start with [MODS].\n"
+"\n"
+"Encore Studio can build packs for you: graffiti from your own PNGs,\n"
+"and your own songs in place of the stock ones.\n", f);
+    fclose(f);
+}
+
 /* The custom tracks folder gets a note on first run: what belongs
  * there (the menu's CUSTOM TRACKS section reads the folder). Written
  * once; a folder the user has taken over is left alone. */
@@ -1736,7 +1772,7 @@ int nv_switch_main(int argc, char **argv, int (*host)(void));
 int nv_switch_main(int argc, char **argv, int (*host)(void))
 {
     const char *base = SWITCH_BASE;
-    char game[1024], save[1024], cfg[1024], tmp[1024], tracks[1024], scale[8];
+    char game[1024], save[1024], cfg[1024], tmp[1024], tracks[1024], mods[1024], scale[8];
     struct host_call call;
     pthread_attr_t a;
     pthread_t t;
@@ -1756,12 +1792,15 @@ int nv_switch_main(int argc, char **argv, int (*host)(void))
     snprintf(cfg, sizeof cfg, "%s/settings", base);
     snprintf(tmp, sizeof tmp, "%s/tmp", base);
     snprintf(tracks, sizeof tracks, "%s/custom_tracks", base);
+    snprintf(mods, sizeof mods, "%s/mods", base);
     mkdir_p(base);
     mkdir_p(game);
     mkdir_p(save);
     mkdir_p(tmp);
     mkdir_p(tracks);
     drop_custom_tracks_readme(tracks);
+    mkdir_p(mods);
+    drop_mods_readme(mods);
 
     open_log(base);
 #if defined(JSRF_PGO_GENERATE)

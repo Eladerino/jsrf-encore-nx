@@ -58,6 +58,10 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
+- **Mods folder.** Packs in `mods/` beside the game folder stand in for
+  the game's own files, read-only, so graffiti and song packs need no
+  change to your game folder. Song and graffiti packs have both worked
+  on a Switch in development builds. See [docs/mods.md](docs/mods.md).
 - **Cheats and map select.** Session-only effects are kept apart from map
   jumps that can affect your save. The 14 free-skate destinations follow
   JuMatt's 0.6.6 selector.
@@ -94,6 +98,8 @@ In v0.6.0, with bounded hardware testing in development builds:
   sprayed speed band. Deck is the default, and it
   is what resetting the settings returns to. Classic, the game's own
   display, is the other option. Those are the two HUD styles offered.
+  With SHOW TRACK NAMES on, the tape's label shows the song playing
+  (TAPE LABEL, Graphics page); it reads SIDE B until a song is named.
   Both have been captured on real hardware. Deck also draws its own
   score, combo, trick count, graffiti soul popup, area tag count and,
   in races, the timer, place and lap; those are NOT TESTED on hardware
