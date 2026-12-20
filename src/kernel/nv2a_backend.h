@@ -123,6 +123,7 @@ typedef struct {
     float           composite[16];      /* clip[i] = sum_j m[4i+j] * pos[j] */
     float           vp_offset[4];
     uint32_t        ws_tag;             /* widescreen producer tag in stream order (0 none, 1 boost icon) */
+    uint32_t        ws_hud;             /* 1 after the port's HUD edge marker, until the flip */
     float           aa_sx, aa_sy;       /* logical -> real pixels */
     uint32_t        vp_start;           /* first program slot */
     /* Only for a back end registered with NV2A_BACKEND_RAW_DIRECT: the

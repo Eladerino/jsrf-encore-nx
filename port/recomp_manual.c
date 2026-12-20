@@ -5982,6 +5982,27 @@ static int ws_inject_tag(uint32_t id)
     return ws_inject_words(w, 2);
 }
 
+/* The HUD marker: from here to the flip, the HUD is being moved to the
+ * edges, so the renderer's 4:3 band must not cut what follows (dk_ws_43.h).
+ * Sent at every scope that moves something, not once a frame: the port has
+ * no frame boundary of its own on this thread, and a frame without it would
+ * cut the edge HUD. Two words a scope. */
+static unsigned ws_hud_marks, ws_hud_mark_fail;
+static void ws_mark_hud(void)
+{
+    static int on = -1;
+    uint32_t w[2];
+    /* Only the band reads it: with true wide off, or RECOMP_WS_CLIP43=0,
+     * nothing is sent. */
+    if (on < 0) on = ws_flag("RECOMP_WS_CLIP43");
+    if (!on || !nv2a_ws_true_wide())
+        return;
+    w[0] = (1u << 18) | 0x0100u;
+    w[1] = 0x57534801u;
+    if (ws_inject_words(w, 2) > 0) ws_hud_marks++;
+    else ws_hud_mark_fail++;
+}
+
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
  * changed. A failure also logs its first occurrence at once: a silent
@@ -6013,10 +6034,11 @@ static void ws_inj_summary(void)
         return;
     last = now;
     ws_inj_dirty = 0;
-    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u makespace %u ptr %08X thr %08X\n",
+    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
             now, ws_inj_ok, ws_inj_bad, ws_inj_reason[1], ws_inj_reason[2],
             ws_inj_reason[3], ws_inj_reason[4], ws_inj_reason[5], ws_inj_reason[6],
-            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail, ws_inj_makespace,
+            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail,
+            ws_hud_marks, ws_hud_mark_fail, ws_inj_makespace,
             ws_inj_last_ptr, ws_inj_last_thr);
 }
 
@@ -6061,6 +6083,8 @@ static void ws_enter(uint32_t addr)
         int screen = anchor / 3;
         float extra = ws_hud_on() ? ws_half_extra() : 0.0f;
         ws_inj_summary();
+        if (extra != 0.0f)
+            ws_mark_hud();
         if (addr == 0x00109B70u && extra != 0.0f) {
             if (ws_inject_tag(1) > 0) { s->tagged = 1; ws_boost_tags++; }
             else ws_boost_tag_fail++;
@@ -6094,8 +6118,16 @@ static void ws_enter(uint32_t addr)
         }
     } else if (anchor == 1 || anchor == -1) {
         float extra = ws_hud_on() ? ws_half_extra() : 0.0f;
-        if (extra != 0.0f)
+        if (extra != 0.0f) {
+            ws_mark_hud();
             ws_log_enter(addr, anchor, (float)anchor * extra);
+        }
+    } else if (anchor == 9 && ws_letterbox_on()) {
+        /* The bars are widened by 1/k so they reach the edges; cut to
+         * the band they would be a 4:3 strip again. */
+        float k = ws_current_k();
+        if (k > 0.2f && k < 0.9999f)
+            ws_mark_hud();
     }
 }
 

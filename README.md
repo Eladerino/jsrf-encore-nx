@@ -47,7 +47,8 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   Info, with help text for the selected row. Choices are saved and survive
   restarts unless a row says it lasts one session.
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
-  option (the graffiti editor's canvas stays 4:3 in it), or the original 4:3. Wide culling is a separate option, off by
+  option (menus and the graffiti editor's canvas stay inside the centred
+  4:3 picture in it), or the original 4:3. Wide culling is a separate option, off by
   default, and the extra scenery it draws costs performance.
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and

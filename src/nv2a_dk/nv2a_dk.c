@@ -503,6 +503,8 @@ static uint32_t s_ws_fx_nsig, s_ws_fx_sig_overflow;
 static uint32_t s_ws_haze_frame;
 static int      s_ws_haze_seen;
 static uint32_t s_ws_fx_idle;
+/* The 4:3 band's counters (ws_band_apply). */
+static uint32_t s_ws_band_cut, s_ws_band_hud, s_ws_band_log_frame = 0xFFFFFFFFu;
 
 /* GPU time per render target: a timestamp each time the target changes
  * (bind_targets), in the timestamp block after the frame ones, so a frame
@@ -4597,6 +4599,11 @@ typedef struct {
     float    pscale;                        /* the surface's internal factor */
 } DkRState;
 static DkRState s_rs;
+/* The 4:3 band (ws_band_apply) narrowed s_rs.sc; this is the scissor
+ * apply_state chose, so a draw whose state differs only by the band
+ * resets the scissor alone instead of every state. */
+static int      s_rs_banded;
+static uint32_t s_rs_sc_full[4];
 static int      s_front_flip = -1;
 
 /* A rectangle in the surface's real pixels as a scissor on its image. */
@@ -4779,10 +4786,22 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
         want.zmax = zmax_of(r);
         want.pscale = (float)s->scx;
     }
+    if (s_rs_valid && s_rs_banded) {
+        DkRState cmp = s_rs;
+        memcpy(cmp.sc, s_rs_sc_full, sizeof cmp.sc);
+        if (!memcmp(&want, &cmp, sizeof want)) {
+            DkScissor sc = { want.sc[0], want.sc[1], want.sc[2], want.sc[3] };
+            dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
+            memcpy(s_rs.sc, want.sc, sizeof want.sc);
+            s_rs_banded = 0;
+            return;
+        }
+    }
     if (s_rs_valid && !memcmp(&want, &s_rs, sizeof want))
         return;
     s_rs = want;
     s_rs_valid = 1;
+    s_rs_banded = 0;
     if (s_front_flip < 0)
         s_front_flip = getenv("RECOMP_DK_FRONT_FLIP") != NULL;
 
@@ -6161,6 +6180,69 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
     vd->wide[0] = k; vd->wide[1] = a; vd->wide[2] = 0.0f; vd->wide[3] = 0.0f;
 }
 
+/* The 4:3 band (dk_ws_43.h): a squeezed flat draw on the full screen,
+ * clipped to the whole width, is cut to the middle k of the width, where
+ * its 4:3 picture sits. Runs after ws_squeeze_set has settled k; narrows
+ * the scissor apply_state just set and writes the narrowed one into its
+ * cache, so the next draw that wants the full width sets it again.
+ * RECOMP_WS_CLIP43=0 leaves every scissor as it was. */
+static int ws_clip43_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = dk_ws_on_from_env(getenv("RECOMP_WS_CLIP43"));
+    return on;
+}
+static void ws_band_apply(const Nv2aRawBatch *b, const uint32_t *r, const DkSurf *s,
+                          const UboVsDraw *vd)
+{
+    uint32_t clip = r[0x200 / 4], cx0 = clip & 0xFFFFu, cw = clip >> 16;
+    int screen = b->surface.width == 640 && b->surface.height == 480
+              && s->w == 640 && s->h == 480;
+    int flat = b->xform == 0 || (b->xform == 2 && s_prog_inputs == 0x1F9B);
+    int clip_full = cw == 0 || (cx0 == 0 && cx0 + cw >= 640);
+    float k = vd->wide[0];
+    uint32_t x0, x1, sx, sw;
+    static int said, ws43_log = -1;
+
+    if (!nv2a_wide_scene() || nv2a_ws_split() || !ws_clip43_on())
+        return;
+    if (!dk_ws_band_wanted(1, screen, flat, k, clip_full, b->ws_tag, 0))
+        return;
+    if (b->ws_hud) {        /* the port's edge-moved HUD: never cut */
+        s_ws_band_hud++;
+        return;
+    }
+    dk_ws_band_x(k, s->w, &x0, &x1);
+    x0 = phys_edge(x0, s->scx);
+    x1 = phys_edge(x1, s->scx);
+    sx = s_rs.sc[0]; sw = s_rs.sc[2];
+    if (!dk_ws_band_cut(&sx, &sw, x0, x1) || (sx == s_rs.sc[0] && sw == s_rs.sc[2]))
+        return;
+    if (!s_rs_banded)
+        memcpy(s_rs_sc_full, s_rs.sc, sizeof s_rs_sc_full);
+    s_rs_banded = 1;
+    s_rs.sc[0] = sx; s_rs.sc[2] = sw;
+    {
+        DkScissor sc = { s_rs.sc[0], s_rs.sc[1], s_rs.sc[2], s_rs.sc[3] };
+        dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
+    }
+    s_ws_band_cut++;
+    if (!said) {
+        said = 1;
+        fprintf(stderr, "[WS] 4:3 band: squeezed full-width 2D cut to x %u..%u of %u"
+                " (RECOMP_WS_CLIP43=0 leaves it uncut)\n", sx, sx + sw, s->pw);
+    }
+    if (ws43_log < 0)
+        ws43_log = getenv("JSRF_WS43_LOG") != NULL;
+    if (ws43_log
+     && (s_ws_band_log_frame == 0xFFFFFFFFu || s_frames - s_ws_band_log_frame >= 600)) {
+        s_ws_band_log_frame = s_frames;
+        fprintf(stderr, "[WS43] f%u band cut %u, after the HUD marker left uncut %u,"
+                " targets left 4:3 with no boost %u\n",
+                s_frames, s_ws_band_cut, s_ws_band_hud, s_ws_fx_idle);
+    }
+}
+
 static void dk_draw_raw_body(const Nv2aRawBatch *b)
 {
     const uint32_t *r = b->regs;
@@ -6422,6 +6504,7 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
      * candidate box/UV layout and before the VSD push. Identity
      * outside a live wide scene. */
     ws_squeeze_set(b, r, &vd, has_depth, texed);
+    ws_band_apply(b, r, s, &vd);
     if (memcmp(&vd, &s_sh_vsd, sizeof vd)) {
         s_sh_vsd = vd;
         dkCmdBufPushConstants(s_cmd, s_ubo + UBO_VSD, UBO_VSD_SZ, 0, sizeof vd, &vd);

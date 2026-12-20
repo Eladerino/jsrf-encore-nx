@@ -1,6 +1,6 @@
 /* Run with: python tests/ws_43/run.py
  *
- * True wide's boost targets (src/nv2a_dk/dk_ws_43.h):
+ * True wide on the screens built for 4:3 (src/nv2a_dk/dk_ws_43.h):
  *
  *   1. The boost's targets: a 128x128 or 512x512 target is squeezed only
  *      while the haze paste was seen in the last two frames. The graffiti
@@ -8,6 +8,10 @@
  *      squeezed; a boost's targets are from its second frame to two frames
  *      after its last haze; RECOMP_WS_FX_BOOST=0 is the size-only rule. The
  *      512 blur copy is kept full width only while its target is squeezed.
+ *   2. The 4:3 band: which draws are cut (flat, squeezed, full-width clip,
+ *      untagged, no HUD marker), where the band lies for a range of k, and
+ *      that a piece parked past a 4:3 edge lands outside it while the 4:3
+ *      picture stays inside.
  */
 #include <math.h>
 #include <stdio.h>
@@ -104,9 +108,66 @@ static void test_boost(void)
     check(!dk_ws_on_from_env("0") && !dk_ws_on_from_env("0x"), "switches off at 0");
 }
 
+/* ---- 2. the 4:3 band ------------------------------------------------------- */
+
+static float squeezed_px(float x, float k)
+{
+    return 320.0f + (x - 320.0f) * k;
+}
+
+static void test_band(void)
+{
+    const float ks[] = { 0.75f, 0.5625f, 0.5f, 0.8f, 0.9f, 0.6667f, 0.7135f };
+    unsigned i;
+    uint32_t x0, x1, sx, sw;
+
+    check(dk_ws_band_wanted(1, 1, 1, 0.75f, 1, 0, 0), "a squeezed full-width 2D draw is cut");
+    check(!dk_ws_band_wanted(0, 1, 1, 0.75f, 1, 0, 0), "RECOMP_WS_CLIP43=0 cuts none");
+    check(!dk_ws_band_wanted(1, 0, 1, 0.75f, 1, 0, 0), "off the screen");
+    check(!dk_ws_band_wanted(1, 1, 0, 0.75f, 1, 0, 0), "a 3D draw is never cut");
+    check(!dk_ws_band_wanted(1, 1, 1, 1.0f, 1, 0, 0), "a kept full-width draw is never cut");
+    check(!dk_ws_band_wanted(1, 1, 1, 0.75f, 0, 0, 0), "a sub-box clip is squeezed, not cut");
+    check(!dk_ws_band_wanted(1, 1, 1, 0.75f, 1, 1, 0), "the boost icon is never cut");
+    check(!dk_ws_band_wanted(1, 1, 1, 0.75f, 1, 0, 1), "nothing after the HUD marker is cut");
+    check(!dk_ws_band_wanted(1, 1, 1, 0.1f, 1, 0, 0), "a nonsense k is left alone");
+
+    dk_ws_band_x(0.75f, 640, &x0, &x1);
+    check(x0 == 80 && x1 == 560, "16:9 band is 80..560");
+    dk_ws_band_x(1.0f, 640, &x0, &x1);
+    check(x0 == 0 && x1 == 640, "k 1 band is the whole width");
+    for (i = 0; i < sizeof ks / sizeof ks[0]; i++) {
+        float k = ks[i], lo = squeezed_px(0.0f, k), hi = squeezed_px(640.0f, k);
+        float x;
+        dk_ws_band_x(k, 640, &x0, &x1);
+        check((float)x0 <= lo && lo - (float)x0 < 1.0f, "band left edge rounded outward by under 1 px");
+        check((float)x1 >= hi && (float)x1 - hi < 1.0f, "band right edge rounded outward by under 1 px");
+        /* The 4:3 picture stays in; what is parked past its edges does not. */
+        for (x = 0.0f; x <= 640.0f; x += 8.0f) {
+            float p = squeezed_px(x, k);
+            check(p >= (float)x0 && p <= (float)x1, "a 4:3 pixel fell outside the band");
+        }
+        for (x = 2.0f; x <= 200.0f; x += 6.0f) {
+            check(squeezed_px(-x, k) < (float)x0, "a piece parked left of 0 shows");
+            check(squeezed_px(640.0f + x, k) > (float)x1, "a piece parked right of 640 shows");
+        }
+    }
+
+    sx = 0; sw = 640;
+    check(dk_ws_band_cut(&sx, &sw, 80, 560) && sx == 80 && sw == 480, "full width cut to the band");
+    sx = 100; sw = 600;
+    check(dk_ws_band_cut(&sx, &sw, 80, 560) && sx == 100 && sw == 460, "a scissor already inside on the left");
+    sx = 600; sw = 40;
+    check(!dk_ws_band_cut(&sx, &sw, 80, 560) && sx == 600 && sw == 40,
+          "a scissor outside the band is left alone, not cut to nothing");
+    /* At an internal resolution the band is cut in the image's pixels. */
+    sx = 0; sw = 1920;
+    check(dk_ws_band_cut(&sx, &sw, 240, 1680) && sx == 240 && sw == 1440, "the band at 3x");
+}
+
 int main(void)
 {
     test_boost();
+    test_band();
     if (s_failures) {
         printf("ws_43: %d failures\n", s_failures);
         return 1;
