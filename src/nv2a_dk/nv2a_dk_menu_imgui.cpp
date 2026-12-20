@@ -2455,6 +2455,85 @@ static void now_playing_update(int fb_w, int fb_h, int draw)
     dl->PopClipRect();
 }
 
+/* ── The area name banner ───────────────────────────────────────────
+ * The kernel side (port/recomp_manual.c) publishes an area's name once
+ * per entry into play; this shows it in the NOW PLAYING panel's dress,
+ * one line, centred at the top of the frame where the HUD keeps clear
+ * (the health cluster is top right and the game's own message banner
+ * sits mid-screen). It fades in, stands, and fades out over three
+ * seconds, which is long enough to read the longest name without
+ * sitting on the screen through the first trick. Same fail-closed rule
+ * as the track banner: no skin, no banner. */
+static struct {
+    unsigned seen;
+    double t0;
+    char name[64];
+    int active;
+} s_areaui;
+
+static int area_pending(void)
+{
+    char nbuf[64];
+    unsigned seq = dk_menu_area_poll(nbuf, sizeof nbuf);
+    return s_areaui.active || (seq && seq != s_areaui.seen);
+}
+
+static void area_banner_update(int fb_w, int fb_h, int draw)
+{
+    char nbuf[64];
+    unsigned seq = dk_menu_area_poll(nbuf, sizeof nbuf);
+    double now = ImGui::GetTime();
+    const double fade = 0.35, life = 3.0;
+    if (seq && seq != s_areaui.seen) {
+        s_areaui.seen = seq;
+        np_upper(s_areaui.name, sizeof s_areaui.name, nbuf);
+        s_areaui.t0 = now;
+        s_areaui.active = 1;
+    }
+    if (!s_areaui.active) return;
+    if (!dk_menu_skin_ok()) { s_areaui.active = 0; return; }
+    double age = now - s_areaui.t0;
+    if (age >= life) { s_areaui.active = 0; return; }
+    if (!draw) return;
+
+    float W = (float)fb_w, H = (float)fb_h;
+    float s = H / 720.0f;
+    float ink = 20.0f * s, pad = 16.0f * s, bh = 38.0f * s;
+    int cov = dk_menu_game_text_covered(s_areaui.name);
+    float tw = cov
+        ? dk_menu_game_text_width(s_areaui.name, ink)
+        : ImGui::GetFont()->CalcTextSizeA(ink * 1.35f, 1e9f, 0.0f,
+                                          s_areaui.name).x;
+    float a = 1.0f;
+    if (age < fade) a = (float)(age / fade);
+    else if (age > life - fade) a = (float)((life - age) / fade);
+    float x0 = 0.5f * W - 0.5f * tw - pad, x1 = 0.5f * W + 0.5f * tw + pad;
+    /* A redrawn HUD (Deck) can reach into the middle of the top band;
+     * the longest names would run into it, so slide left to clear it,
+     * as the track banner does, but never off the frame. */
+    if (s_hud_top_x > 0.0f && x1 > s_hud_top_x - 8.0f * s) {
+        float shift = x1 - (s_hud_top_x - 8.0f * s);
+        if (shift > x0 - 8.0f * s) shift = x0 - 8.0f * s;
+        if (shift > 0.0f) { x0 -= shift; x1 -= shift; }
+    }
+    /* Below the frame's top by the track banner's own drop plus its
+     * height, so the two never overlap even on a narrow screen. */
+    float y0 = 0.09f * H;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    dk_menu_draw_panel_wash(dl, ImVec2(x0, y0), ImVec2(x1, y0 + bh),
+                            0.92f * a, 4.0f * s);
+    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 3.0f * s),
+                      (kNpCyan & ~IM_COL32_A_MASK)
+                      | ((ImU32)(255.0f * a) << IM_COL32_A_SHIFT));
+    ImVec2 tp(x0 + pad, y0 + 9.0f * s);
+    ImU32 white = IM_COL32(255, 255, 255, (int)(255.0f * a));
+    if (cov)
+        dk_menu_draw_game_text(dl, tp, s_areaui.name, ink, white);
+    else
+        dl->AddText(ImGui::GetFont(), ink * 1.35f, tp, white,
+                    s_areaui.name);
+}
+
 /* FLAG -- INIT TIMING (needs a hardware A/B): everything init()
  * does -- the ImGui context, the pl shared-font load, the backend's
  * shader compiles and descriptor memory -- used to happen lazily at
@@ -2661,6 +2740,7 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
     /* The banner's clock runs while the menu is open, but the menu's
      * own panel owns the top of the screen: advance, do not draw. */
     now_playing_update(fb_w, fb_h, 0);
+    area_banner_update(fb_w, fb_h, 0);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
 }
@@ -2674,7 +2754,8 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
         char abuf[96], tbuf[192];
         unsigned seq = dk_menu_nowplaying_poll(abuf, sizeof abuf,
                                                tbuf, sizeof tbuf);
-        if (!s_npui.active && (!seq || seq == s_npui.seen) && !hud_pending()) return;
+        if (!s_npui.active && (!seq || seq == s_npui.seen) && !hud_pending()
+         && !area_pending()) return;
     }
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(fb_w), float(fb_h));
@@ -2694,6 +2775,7 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     ImGui::NewFrame();
     hud_style_draw(fb_w, fb_h, io.DeltaTime);
     now_playing_update(fb_w, fb_h, 1);
+    area_banner_update(fb_w, fb_h, 1);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
 }

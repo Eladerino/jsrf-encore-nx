@@ -51,7 +51,9 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   default, and the extra scenery it draws costs performance.
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
-  sharpening filters, all off by default.
+  sharpening filters, all off by default. Show Area Names puts each
+  area's name at the top of the screen for a few seconds as you start
+  skating in it (on by default; off is the game as it shipped).
 - **Camera.** The right-stick camera eases back when you let go, with an
   option to hold its view, an option to keep the follow camera out of walls,
   and the Xbox's graffiti camera cuts on by default.
