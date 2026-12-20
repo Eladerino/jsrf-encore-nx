@@ -29,6 +29,9 @@ int main(void)
         if (tape_window("Birthday Cake", 500.0f, size, t, out, sizeof out) != 0) fail("short moved");
         if (strcmp(out, "BIRTHDAY CAKE")) fail("short text");
     }
+    /* accents fold to their letters; other non-ASCII bytes drop */
+    tape_window("Beyonc\xC3\xA9 \xE2\x80\x93 \xC3\x9C" "ber", 500.0f, size, 0, out, sizeof out);
+    if (strcmp(out, "BEYONCE  UBER")) { fprintf(stderr, "got [%s]\n", out); fail("fold"); }
     /* long: holds on the start, then moves forward one letter at a time */
     s0 = tape_window(longname, maxw, size, 0.2f, out, sizeof out);
     if (s0 != 0 || strncmp(out, "HIDEKI", 6)) fail("long hold");

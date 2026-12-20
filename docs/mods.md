@@ -44,7 +44,12 @@ Studio builds:
   (a TGA preview). Size 0 and 1 are 128x128, 2 is 384x256, 3 is 512x256
   and 4 is 1024x256.
 - **Songs.** `Media/Z_ADX/BGM/<stock name>.adx`, a CRI ADX file under the
-  name of the stock song it replaces.
+  name of the stock song it replaces. A plain text file beside it,
+  `<stock name>.txt`, names the song for the NOW PLAYING banner and the Deck
+  tape: the title on the first line, the artist on the second (optional),
+  UTF-8. Without one, the pack's folder name is shown, never the stock
+  song's name. A `.txt` beside a track in `custom_tracks` names it the same
+  way; without one its file name is shown.
 
 A pack can only replace a file the game already opens. A new file under a
 new name is not found, because the game asks for its files by name and

@@ -551,6 +551,14 @@ void xbox_mods_init(const char *game_dir, const char *save_dir);
 void xbox_mods_reset(void);
 int  xbox_mods_count(void);
 int  xbox_mods_lookup(const char *host_path, char *out, size_t out_n);
+/* The name a song pack gives a song that stands in for a stock one, for the
+ * NOW PLAYING banner and the Deck tape (stem: the stock leaf, no .adx).
+ * Returns 1 when a pack replaces that song, with its name file's title and
+ * artist, or the pack's name when it has none; 0 when the stock song plays. */
+int  xbox_mods_song_name(const char *stem, char *artist, size_t an, char *title, size_t tn);
+/* Reads "<song>.txt" beside a song's .adx: title on the first line, artist
+ * on the second (optional). Returns 1 when it gave a title. */
+int  xbox_song_name_file(const char *adx_path, char *artist, size_t an, char *title, size_t tn);
 
 /* The length in bytes of the partition device a handle has open, from the
  * emulated disk's geometry; 0 when the handle is not a partition device. */

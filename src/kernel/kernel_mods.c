@@ -279,6 +279,26 @@ int xbox_mods_lookup(const char *host_path, char *out, size_t out_n)
     return 1;
 }
 
+int xbox_mods_song_name(const char *stem, char *artist, size_t an, char *title, size_t tn)
+{
+    char key[MODS_PATH_MAX];
+    ModEntry probe, *hit;
+    if (!s_mods_n || !stem || !stem[0]) return 0;
+    snprintf(key, sizeof key, "media/z_adx/bgm/%s.adx", stem);
+    lower_copy(key, key, sizeof key);
+    probe.key = key;
+    hit = (ModEntry *)bsearch(&probe, s_mods, (size_t)s_mods_n, sizeof *s_mods, cmp_entry);
+    if (!hit) return 0;
+    /* A replaced song must never show the stock song's name: the player
+     * would read the wrong song on screen. With no name file, the pack's
+     * own name is the best label there is. */
+    if (!xbox_song_name_file(hit->host, artist, an, title, tn)) {
+        if (artist && an) artist[0] = 0;
+        if (title && tn) snprintf(title, tn, "%s", hit->pack);
+    }
+    return 1;
+}
+
 #else  /* _WIN32 */
 
 void xbox_mods_init(const char *game_dir, const char *save_dir) { (void)game_dir; (void)save_dir; }
@@ -286,5 +306,48 @@ void xbox_mods_reset(void) {}
 int  xbox_mods_count(void) { return 0; }
 int  xbox_mods_lookup(const char *host_path, char *out, size_t out_n)
 { (void)host_path; (void)out; (void)out_n; return 0; }
+int  xbox_mods_song_name(const char *stem, char *artist, size_t an, char *title, size_t tn)
+{ (void)stem; (void)artist; (void)an; (void)title; (void)tn; return 0; }
 
 #endif
+
+/* A song's name file is plain text beside it, so a pack maker (or Encore
+ * Studio) can name a song without any format of ours inside the ADX. It is
+ * read when the song starts, not at launch: a song start is rare, and the
+ * launch scan stays one directory walk. Line ends of either kind and a
+ * UTF-8 byte order mark are taken off. */
+static void take_line(const char **p, char *out, size_t n)
+{
+    size_t k = 0;
+    while (**p && **p != '\n' && **p != '\r') {
+        if (out && k + 1 < n) out[k++] = **p;
+        (*p)++;
+    }
+    while (k && (out[k - 1] == ' ' || out[k - 1] == '\t')) k--;
+    if (out && n) out[k] = 0;
+    if (**p == '\r') (*p)++;
+    if (**p == '\n') (*p)++;
+}
+
+int xbox_song_name_file(const char *adx_path, char *artist, size_t an, char *title, size_t tn)
+{
+    char path[1024], buf[512];
+    const char *dot, *p = buf;
+    size_t n;
+    FILE *f;
+    if (!adx_path || !title || !tn) return 0;
+    dot = strrchr(adx_path, '.');
+    if (!dot || strchr(dot, '/') || strchr(dot, '\\')) dot = adx_path + strlen(adx_path);
+    if ((size_t)snprintf(path, sizeof path, "%.*s.txt", (int)(dot - adx_path), adx_path) >= sizeof path)
+        return 0;
+    if (!(f = fopen(path, "rb"))) return 0;
+    n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    if (n >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB
+        && (unsigned char)buf[2] == 0xBF)
+        p += 3;
+    take_line(&p, title, tn);
+    if (artist && an) take_line(&p, artist, an);
+    return title[0] != 0;
+}

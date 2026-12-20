@@ -212,6 +212,12 @@ static const signed char *glyph(char c, float *adv)
     static const signed char comma[] = { 1,5, 0,7, -1, -2 };
     static const signed char colon[] = { 1,2, 1,2, -1, 1,5, 1,5, -1, -2 };
     static const signed char bang[]  = { 1,0, 1,4, -1, 1,6, 1,6, -1, -2 };
+    /* for song names on the Deck tape: "Rockin' the Mic (Remix)", "Grace & Glory" */
+    static const signed char apos[]  = { 1,0, 1,2, -1, -2 };
+    static const signed char lpar[]  = { 2,0, 1,1, 1,5, 2,6, -1, -2 };
+    static const signed char rpar[]  = { 0,0, 1,1, 1,5, 0,6, -1, -2 };
+    static const signed char amp[]   = { 4,6, 0,2, 1,0, 2,1, 0,4, 0,6, 2,6, 4,3, -1, -2 };
+    static const signed char qmark[] = { 0,1, 1,0, 3,0, 4,1, 4,2, 2,3, 2,4, -1, 2,6, 2,6, -1, -2 };
     *adv = 6.0f;
     if (c == '1') *adv = 3.8f;     /* a narrow one keeps numbers from gapping */
     if (c >= '0' && c <= '9') return g_digits[c - '0'];
@@ -225,6 +231,11 @@ static const signed char *glyph(char c, float *adv)
     case ',': *adv = 3.2f; return comma;
     case ':': *adv = 3.2f; return colon;
     case '!': *adv = 3.2f; return bang;
+    case '\'': *adv = 3.2f; return apos;
+    case '(': *adv = 4.0f; return lpar;
+    case ')': *adv = 4.0f; return rpar;
+    case '&': return amp;
+    case '?': return qmark;
     default:  *adv = 4.0f; return NULL;     /* space and anything unknown */
     }
 }
@@ -1364,8 +1375,19 @@ static size_t tape_window(const char *name, float maxw, float size, float clock,
 {
     char up[sizeof ((HkState *)0)->tape], loop[2 * sizeof up + sizeof k_tape_gap];
     size_t i, n = 0, len, start = 0, k;
-    for (i = 0; name[i] && n + 1 < sizeof up; i++)
-        up[n++] = name[i] >= 'a' && name[i] <= 'z' ? (char)(name[i] - 32) : name[i];
+    for (i = 0; name[i] && n + 1 < sizeof up; i++) {
+        const unsigned char c = (unsigned char)name[i];
+        if (c == 0xC3 && (unsigned char)name[i + 1] >= 0x80) {
+            /* Latin-1 letters from a song's name file (UTF-8): the kit
+             * draws plain capitals only, so an accent folds to its letter */
+            static const char k_fold[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPSAAAAAAACEEEEIIIIDNOOOOO/OUUUUYPY";
+            up[n++] = k_fold[((unsigned char)name[++i] - 0x80) & 63];
+        } else if (c >= 0x80) {
+            continue;     /* any other non-ASCII byte: dropped */
+        } else {
+            up[n++] = c >= 'a' && c <= 'z' ? (char)(c - 32) : (char)c;
+        }
+    }
     up[n] = 0;
     if (text_width(up, size) <= maxw) {
         snprintf(out, cap, "%s", up);
