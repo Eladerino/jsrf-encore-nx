@@ -98,6 +98,8 @@ In v0.6.0, with bounded hardware testing in development builds:
   sprayed speed band. Deck is the default, and it
   is what resetting the settings returns to. Classic, the game's own
   display, is the other option. Those are the two HUD styles offered.
+  With SHOW TRACK NAMES on, the tape's label shows the song playing
+  (TAPE LABEL, Graphics page); it reads SIDE B until a song is named.
   Both have been captured on real hardware. Score, combo, trick, timer,
   race and soul pieces stay the game's own. Damage and low health, split
   screen and dialogue are NOT TESTED hands on in this pre-release. [ReJet](https://github.com/Rossybergg/ReJet) by Rossybergg

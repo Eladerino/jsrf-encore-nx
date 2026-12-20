@@ -2531,6 +2531,16 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */
+    if (style == 3 && dk_menu_tape_track()) {
+        /* The last song the banner named stays on the tape until the
+         * next one: the kernel names a song when it starts, not while
+         * it plays, so there is no "stopped" to clear it on. */
+        char artist[96], title[192];
+        if (dk_menu_nowplaying_poll(artist, sizeof artist, title, sizeof title)) {
+            if (artist[0]) snprintf(s.tape, sizeof s.tape, "%s - %s", artist, title);
+            else snprintf(s.tape, sizeof s.tape, "%s", title);
+        }
+    }
     if (style == 3) {
         /* the Deck's motion (reels, heal spray, hit jolt, lamp flash,
          * BOOST! pop, low health pulse) carries over between frames */
