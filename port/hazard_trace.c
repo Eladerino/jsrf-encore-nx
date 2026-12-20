@@ -77,6 +77,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "xbox_memory_layout.h"
 
@@ -157,6 +158,75 @@ static struct {
 } hz_st;
 static unsigned long hz_collisions;   /* atomic: counted without the flag */
 
+/* The overlap budget: how much of the draw a different cut could still hide.
+ * Mode 2 as built overlaps the draw with MAIN up to MAIN's first KickOff, and
+ * the open hazards say that window is not clean. A cut that waits for the
+ * draw at MAIN's first conflicting access instead (whatever word it is)
+ * would keep only the overlap before that access, so per pass this keeps,
+ * in microseconds: the draw, MAIN's time to its first open hazard, to its
+ * first KickOff, and MAIN's whole length. What such a cut could hide in a
+ * pass is the smaller of the draw and the time to the first conflict. It is
+ * kept for the last HZ_EVERY passes only, so unlike the hazard table it can
+ * never fill up and skew. The access that came first is kept too, by word
+ * and MAIN call site: those sites are what a cut would have to move first.
+ * All of it is MAIN-thread state except under hz_lock. */
+#define HZ_FIRST_SITES 64
+static uint64_t hz_t_draw, hz_t_leave;
+static uint32_t hz_us_draw, hz_us_first, hz_us_kick;
+static int hz_seen_first, hz_seen_kick;
+static unsigned hz_bud_n;
+static uint32_t hz_bud[4][HZ_EVERY];      /* draw, first, kick, main */
+typedef struct { uint32_t a, kind, n; int32_t pc; } HzFirst;
+static HzFirst hz_first[HZ_FIRST_SITES];
+static unsigned long hz_first_dropped;
+
+static uint64_t hz_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static uint32_t hz_since_leave(void)
+{
+    uint64_t d = hz_now_us() - hz_t_leave;
+    return d > UINT32_MAX ? UINT32_MAX : (uint32_t)d;
+}
+
+/* The pass whose MAIN just ended, as the next draw starts. */
+static void hz_budget_close(void)
+{
+    uint32_t main_us;
+    if (!hz_t_leave) return;
+    main_us = hz_since_leave();
+    if (hz_bud_n < HZ_EVERY) {
+        hz_bud[0][hz_bud_n] = hz_us_draw;
+        hz_bud[1][hz_bud_n] = hz_seen_first ? hz_us_first : main_us;
+        hz_bud[2][hz_bud_n] = hz_seen_kick ? hz_us_kick : main_us;
+        hz_bud[3][hz_bud_n] = main_us;
+        hz_bud_n++;
+    }
+    hz_t_leave = 0;
+}
+
+static void hz_first_note(uint32_t w, uint32_t kind, int32_t pc)
+{
+    unsigned i;
+    hz_seen_first = 1;
+    hz_us_first = hz_since_leave();
+    for (i = 0; i < HZ_FIRST_SITES; i++) {
+        if (!hz_first[i].n) {
+            hz_first[i].a = w; hz_first[i].kind = kind; hz_first[i].pc = pc;
+        } else if (hz_first[i].a != w || hz_first[i].kind != kind
+                   || hz_first[i].pc != pc) {
+            continue;
+        }
+        hz_first[i].n++;
+        return;
+    }
+    hz_first_dropped++;
+}
+
 static const char *const k_kind[3] = {
     "main-writes-exec-read", "main-reads-exec-write", "both-write"
 };
@@ -214,9 +284,11 @@ static void hz_hazard(uint32_t w, uint32_t kind, int32_t main_pc, int32_t exec_p
         }
         if (z->n != UINT32_MAX) z->n++;
         if (!hz_fenced && z->n_open != UINT32_MAX) z->n_open++;
+        if (!hz_fenced && !hz_seen_first && hz_t_leave) hz_first_note(w, kind, main_pc);
         return;
     }
     hz_st.haz_dropped++;
+    if (!hz_fenced && !hz_seen_first && hz_t_leave) hz_first_note(w, kind, main_pc);
 }
 
 /* how: 0 read, 1 write, 2 read then write. */
@@ -375,12 +447,14 @@ int hazard_trace_draw_enter(uint32_t esp)
     if (!hz_on()) return -1;
     if (prev == HZ_EXEC) return prev;    /* inside a draw already: same pass */
     hz_lock();
+    hz_budget_close();
     if (hz_passes && hz_passes % HZ_EVERY == 0) hz_dump();
     if (hz_st.words_frame > hz_st.words_max) hz_st.words_max = hz_st.words_frame;
     hz_st.words_frame = 0;
     hz_passes++;
     hz_frame++;
     hz_engine_ranges(esp);
+    hz_t_draw = hz_now_us();
     hz_unlock();
     g_recomp_hz_phase = HZ_EXEC;
     return prev;
@@ -390,6 +464,11 @@ void hazard_trace_draw_leave(int token)
 {
     if (token < 0 || token == HZ_EXEC) return;
     hz_fenced = 0;
+    hz_lock();
+    hz_t_leave = hz_now_us();
+    hz_us_draw = hz_t_draw ? (uint32_t)(hz_t_leave - hz_t_draw) : 0;
+    hz_seen_first = hz_seen_kick = 0;
+    hz_unlock();
     g_recomp_hz_phase = HZ_MAIN;
 }
 
@@ -411,7 +490,9 @@ void hazard_trace_draw_thread(int on, uint32_t stack_lo, uint32_t stack_hi)
  * in mode 2 that lock has waited for the draw, so MAIN is past it. */
 void hazard_trace_kick(void)
 {
-    if (g_recomp_hz_phase == HZ_MAIN) hz_fenced = 1;
+    if (g_recomp_hz_phase != HZ_MAIN) return;
+    hz_fenced = 1;
+    if (!hz_seen_kick && hz_t_leave) { hz_seen_kick = 1; hz_us_kick = hz_since_leave(); }
 }
 
 /* ---- the report ------------------------------------------------------- */
@@ -465,6 +546,79 @@ static int hz_page_by_count(const void *x, const void *y)
 }
 
 /* With the flag held. Counts are the run's so far. */
+static int hz_u32_cmp(const void *x, const void *y)
+{
+    uint32_t a = *(const uint32_t *)x, b = *(const uint32_t *)y;
+    return a < b ? -1 : a > b;
+}
+
+static int hz_first_by_count(const void *x, const void *y)
+{
+    uint32_t a = ((const HzFirst *)x)->n, b = ((const HzFirst *)y)->n;
+    return a > b ? -1 : a < b;
+}
+
+/* The overlap budget for the last window of passes: per column the median
+ * and the 90th percentile in milliseconds, then what each cut could hide
+ * per pass on average. Into hazards.txt as comment lines, so the hazard
+ * and page lines stay the only uncommented ones (log 0), or as one log
+ * line, which also clears the window (log 1). */
+static void hz_budget_report(FILE *f, int log)
+{
+    static uint32_t col[HZ_EVERY];
+    static const char *const what[4] = {
+        "draw", "MAIN to its first open hazard", "MAIN to its first KickOff", "MAIN"
+    };
+    double med[4] = { 0 }, p90[4] = { 0 }, hide_first = 0, hide_kick = 0, draw = 0;
+    unsigned n = hz_bud_n, i, c, sites = 0, total = 0;
+    char a1[32];
+    if (!n) return;
+    for (c = 0; c < 4; c++) {
+        memcpy(col, hz_bud[c], n * sizeof col[0]);
+        qsort(col, n, sizeof col[0], hz_u32_cmp);
+        med[c] = col[n / 2] / 1000.0;
+        p90[c] = col[(n * 9) / 10 < n ? (n * 9) / 10 : n - 1] / 1000.0;
+    }
+    for (i = 0; i < n; i++) {
+        uint32_t d = hz_bud[0][i];
+        draw += d;
+        hide_first += d < hz_bud[1][i] ? d : hz_bud[1][i];
+        hide_kick += d < hz_bud[2][i] ? d : hz_bud[2][i];
+    }
+    draw /= n * 1000.0; hide_first /= n * 1000.0; hide_kick /= n * 1000.0;
+    for (i = 0; i < HZ_FIRST_SITES && hz_first[i].n; i++) { sites++; total += hz_first[i].n; }
+    qsort(hz_first, sites, sizeof hz_first[0], hz_first_by_count);
+    if (!log) {
+        if (!f) return;
+        fprintf(f, "# overlap budget, last %u passes (median / 90th percentile, ms):\n", n);
+        for (c = 0; c < 4; c++)
+            fprintf(f, "#   %-32s %7.3f / %7.3f\n", what[c], med[c], p90[c]);
+        fprintf(f, "# per pass on average: draw %.3f ms; a cut that waits at MAIN's first "
+                   "open hazard could hide %.3f ms of it; one that waits at the first "
+                   "KickOff (mode 2 as built, unsafe) %.3f ms\n", draw, hide_first, hide_kick);
+        fprintf(f, "# first open hazard of a pass, by word and MAIN site (%u of %u passes "
+                   "listed, %lu more had one but the table was full): kind word passes "
+                   "main\n", total, n, hz_first_dropped);
+        for (i = 0; i < sites; i++) {
+            hz_pc(a1, sizeof a1, hz_first[i].pc);
+            fprintf(f, "# first %s %08x %u %s\n", k_kind[hz_first[i].kind],
+                    hz_first[i].a, hz_first[i].n, a1);
+        }
+        return;
+    }
+    fprintf(stderr, "[HAZARD] overlap budget, last %u passes: draw %.2f ms (90th %.2f), "
+                    "MAIN to its first open hazard %.2f ms (90th %.2f), to its first "
+                    "KickOff %.2f ms, MAIN %.2f ms; hideable per pass: %.2f ms waiting at "
+                    "the first hazard, %.2f ms at the first KickOff; %u of %u passes "
+                    "had an open hazard, most often first: %s %08x (%u)\n",
+            n, med[0], p90[0], med[1], p90[1], med[2], med[3], hide_first, hide_kick,
+            total, n, sites ? k_kind[hz_first[0].kind] : "none",
+            sites ? hz_first[0].a : 0u, sites ? hz_first[0].n : 0u);
+    hz_bud_n = 0;
+    memset(hz_first, 0, sizeof hz_first);
+    hz_first_dropped = 0;
+}
+
 static void hz_dump(void)
 {
     HzHaz *s;
@@ -561,6 +715,7 @@ static void hz_dump(void)
                     pg[i].words, pg[i].entries[0], pg[i].entries[1], pg[i].entries[2],
                     hz_region(pg[i].page));
         if (npages > HZ_TOP_PAGES) fprintf(f, "# ... %lu more pages\n", npages - HZ_TOP_PAGES);
+        hz_budget_report(f, 0);
         fclose(f);
         remove(hz_path);
         rename(tmp, hz_path);
@@ -579,6 +734,7 @@ static void hz_dump(void)
             words, npages, hits, open, hz_st.words_dropped, hz_st.haz_dropped, coll,
             coll ? " (two threads recorded at once: the counts are incomplete)" : "",
             hz_st.device, hz_st.callback, f ? "; hazards.txt written" : "");
+    hz_budget_report(NULL, 1);
     fflush(stderr);
     hz_st.words_max = 0;
     free(s);
