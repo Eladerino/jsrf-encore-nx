@@ -323,6 +323,9 @@ int main(int argc, char **argv)
         const char *base = scene[4] == '-' ? scene + 5 : "play";
         backdrop(!strcmp(base, "race"));
         state_for(&s, base);
+        /* HUD_MOCKUP_TAPE: a song name on the tape in place of the rider */
+        if (getenv("HUD_MOCKUP_TAPE"))
+            snprintf(s.tape, sizeof s.tape, "%s", getenv("HUD_MOCKUP_TAPE"));
         hk_draw_deck(&b, &s, (float)W, (float)H);
     } else {
         backdrop(!strcmp(scene, "race"));

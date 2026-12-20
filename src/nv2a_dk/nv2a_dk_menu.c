@@ -152,6 +152,7 @@ static int s_warn_cache = -1;
 static int s_np_cache = -1;
 static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
+static int s_loc_cache = -1;
 static int s_area_cache = -1;
 
 static void cfg_set(const char *key, int val)
@@ -164,6 +165,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "now_playing")) s_np_cache = -1;
     if (!strcmp(key, "vsync")) s_vsync_cache = -1;
     if (!strcmp(key, "tape_label")) s_tape_cache = -1;
+    if (!strcmp(key, "hud_location")) s_loc_cache = -1;
     if (!strcmp(key, "area_names")) s_area_cache = -1;
 }
 
@@ -810,6 +812,11 @@ static int  tape_get(intptr_t a)
 { (void)a; if (s_tape_cache < 0) s_tape_cache = cfg_get("tape_label", 1) ? 1 : 0; return s_tape_cache; }
 static void tape_set(intptr_t a, int i) { (void)a; cfg_set("tape_label", i ? 1 : 0); }
 int dk_menu_tape_track(void) { return tape_get(0); }
+/* The Deck's location strip, bottom left: the area you are skating in.
+ * The settings file's hud_location key, read every frame, so cached. */
+static int  loc_get(intptr_t a) { (void)a; if (s_loc_cache < 0) s_loc_cache = cfg_get("hud_location", 1) != 0; return s_loc_cache; }
+static void loc_set(intptr_t a, int on) { (void)a; cfg_set("hud_location", !!on); }
+int dk_menu_hud_location(void) { return loc_get(0); }
 /* The area name banner (port/recomp_manual.c publishes the name as
  * play starts in a new area); the settings file's area_names key is
  * the store, cached like the NOW PLAYING row's, and the setter pushes
@@ -832,6 +839,7 @@ static const DkRow k_graphics_rows[] = {
     SECTION("HUD"),
     CHOICE("HUD STYLE (EXPERIMENTAL)", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and your rider's name on the label (SIDE B until the port can read it). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; split screen and anything the port cannot read safely stay CLASSIC. The rest of the HUD stays the game's for now. Still being tested on the console. Applies at once; kept in options.txt.", hudstyle_get, hudstyle_set, k_hud_choices),
     CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, the same names the NOW PLAYING banner uses, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. RIDER is your rider's name, or SIDE B. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
+    CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW AREA NAMES", "Name the area for a few seconds, at the top of the screen, as play starts in it: Shibuya Terminal, 99th Street and the rest, the garage and the parks too. Off is the game as it shipped, with no name shown. Applies at once; kept in the settings file.", area_get, area_set),
 };
 
@@ -2089,6 +2097,7 @@ static void reset_apply(void)
     postsharp_set(0, 0);
     hudstyle_set(0, 1);      /* DECK, the HUD default; CLASSIC the only other choice */
     tape_set(0, 1);          /* TAPE LABEL: TRACK */
+    loc_set(0, 1);           /* SHOW LOCATION on */
     area_set(0, 1);          /* area names on */
     /* Controller */
     rcam_set_mode(1);       /* CAMERA */

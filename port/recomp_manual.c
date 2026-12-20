@@ -1444,6 +1444,12 @@ const char *xbox_stage_name(int n)
     const char *nm = area_display_name(n);
     return nm ? nm : "not named yet";
 }
+/* The Deck HUD's location strip: the stage being played, or -1 outside
+ * play (title, loading, menus). Written by the flow step on the game
+ * thread, read by the overlay, one int, so no lock. */
+static volatile int s_hud_area_stage = -1;
+static void hud_area_leave(void) { __atomic_store_n(&s_hud_area_stage, -1, __ATOMIC_RELEASE); }
+
 static void stage_note(const char *path)
 {
     static const char key[] = "\\Media\\Stage\\Stg";
@@ -1455,6 +1461,7 @@ static void stage_note(const char *path)
         return;
     n = (p[0] - '0') * 10 + (p[1] - '0');
     __atomic_add_fetch(&s_stage_loads, 1u, __ATOMIC_RELEASE);
+    hud_area_leave();     /* a new stage is loading: no place until play starts in it */
     if (n == s_stage) return;
     fprintf(stderr, "[AREA] t=%.1f Stg%02d (%s), game frame %u, flip %u\n",
             pad_now(), n, xbox_stage_name(n), s_game_frames, (unsigned)nv2a_gl_flips());
@@ -2096,8 +2103,9 @@ static void area_banner_step(uint32_t flow, double state_at, double now)
     uint32_t mission = *(uint32_t *)(m + flow + 0x58u);
     uint32_t seq;
     const char *name;
-    if (mission == 0x5Au) { s_armed = 1; return; }
-    if (state != 15u && state != 31u) return;
+    if (mission == 0x5Au) { s_armed = 1; hud_area_leave(); return; }
+    if (state != 15u && state != 31u) { hud_area_leave(); return; }
+    __atomic_store_n(&s_hud_area_stage, s_stage, __ATOMIC_RELEASE);
     if (state_at != s_entry_at) {
         s_entry_at = state_at;
         s_entry_load = __atomic_load_n(&s_stage_loads, __ATOMIC_ACQUIRE);
@@ -2115,6 +2123,21 @@ static void area_banner_step(uint32_t flow, double state_at, double now)
     if (!seq) seq = 1u;
     __atomic_store_n(&s_area_pub, (seq << 8) | ((uint32_t)s_stage & 0xFFu), __ATOMIC_RELEASE);
     fprintf(stderr, "[AREA] t=%.1f banner: %s\n", now, name);
+}
+
+/* The Deck HUD's location: 1 and the area's name in capitals while play
+ * runs in a named area. Its own setting, apart from the entry banner's:
+ * the banner says where you arrived, the strip says where you are. */
+int xbox_hud_area(char *out, size_t n)
+{
+    const int st = __atomic_load_n(&s_hud_area_stage, __ATOMIC_ACQUIRE);
+    const char *nm = st >= 0 ? area_display_name(st) : NULL;
+    size_t i;
+    if (!nm || !out || !n) return 0;
+    for (i = 0; nm[i] && i + 1 < n; i++)
+        out[i] = nm[i] >= 'a' && nm[i] <= 'z' ? (char)(nm[i] - 32) : nm[i];
+    out[i] = 0;
+    return 1;
 }
 
 /* The front-end's poll, shaped like xbox_now_playing_poll: 1 and the
