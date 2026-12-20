@@ -639,6 +639,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "dkserver",     "JSRF_DKSERVER",       0 },
     { "fast_gpu",     "RECOMP_NV2A_FLUSH_ACK", 0 },
     { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
+    { "rumble",       "RECOMP_RUMBLE",       0 },
 #if defined(JSRF_DEKO3D)
     { "show_fps",     "RECOMP_DK_FPS",       0 },
     { "show_fps_ms",  "RECOMP_DK_FPS_MS",    0 },

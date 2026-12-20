@@ -529,6 +529,12 @@ write_default_options() {
         "# B goes back, X and Y likewise) instead of by Xbox position." \
         "nintendo_layout=0" \
         "" \
+        "# Rumble: 1 = the controller vibrates when the game asks (when" \
+        "# your skater is hit, and when its own Vibration option is" \
+        "# turned on), 0 = never. Also the RUMBLE row in the menu" \
+        "# (Controller > Pad)." \
+        "rumble=1" \
+        "" \
         "# 1 = the frame rate in the top-left corner." \
         "show_fps=0" \
         "" \
