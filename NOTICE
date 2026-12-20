@@ -142,6 +142,12 @@ Reference material (no code taken)
   Those are functional facts rather than expression, and no code was copied
   for them.
 
+  ReJet's HUD notes (Rossybergg) were the source for facts the Deck HUD
+  reads: the numbers of the game's stat getter, popup field offsets and
+  the tag summary's output. They describe the PAL disc; this port uses
+  its own matched addresses for the US disc, and no ReJet code was
+  copied for them.
+
 
 Dear ImGui — in-game menu library
 ----------------------------------

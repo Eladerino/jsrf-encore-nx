@@ -14,6 +14,13 @@
  * held or spinning in; a boost is ready by the item stat when it is known
  * (a pickup held is no boost), by ten cans when it is not.
  * item_draw: the deck's BOOST! and Remade's BOOST READY plate follow it.
+ * tags_rules: a count is an area's only if it could be one, and a popup's
+ * count is the area's tags only with the area's own total and no step
+ * back (the police in a fight count with a total of their own).
+ * tags_draw: the count sits under the deck at the right edge, its tape
+ * fills as tags are done, every tag done turns it cyan, one more tag
+ * kicks it (a new area's count does not), and Deck leaves the area strip
+ * where it is.
  */
 #include <math.h>
 #include <stdio.h>
@@ -211,6 +218,94 @@ static void item_draw(void)
            ready, pickup, nothing, cans_only);
 }
 
+static void tags_rules(void)
+{
+    if (!hud_tags_plausible(16, 5) || !hud_tags_plausible(35, 35) || !hud_tags_plausible(35, 0))
+        fail("tags_rules: an area's count refused");
+    if (hud_tags_plausible(0, 0) || hud_tags_plausible(16, 17) || hud_tags_plausible(-1, 0)
+        || hud_tags_plausible(300, 2) || hud_tags_plausible(16, -1))
+        fail("tags_rules: a count no area has taken");
+    /* the area: 35 tags, 20 done */
+    if (!hud_tags_is_area(21, 35, 1, 35, 20)) fail("tags_rules: the next tag not the area's");
+    if (!hud_tags_is_area(20, 35, 1, 35, 20)) fail("tags_rules: the same count not the area's");
+    if (hud_tags_is_area(6, 21, 1, 35, 20)) fail("tags_rules: the police taken for tags");
+    if (hud_tags_is_area(19, 35, 1, 35, 20)) fail("tags_rules: a count that went back taken");
+    if (hud_tags_is_area(21, 35, 0, 35, 20)) fail("tags_rules: taken with no area count");
+    printf("tags_rules: plausibility and the area's total hold\n");
+}
+
+static void tags_state(HkState *s, int done, int total)
+{
+    memset(s, 0, sizeof *s);
+    s->group = ',';
+    s->show_tags = 1;
+    s->tags_done = done;
+    s->tags_total = total;
+}
+
+static int count_colour(const HkBuf *b, uint32_t col)
+{
+    int n = 0, i;
+    for (i = 0; i < b->n; i++)
+        if (b->v[i].col == col) n++;
+    return n;
+}
+
+static void tags_draw(void)
+{
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    Box box;
+    int none, some, all_cyan, part_cyan;
+    const uint32_t cyan_top = 124u | 238u << 8 | 255u << 16 | 255u << 24;
+    tags_state(&s, 5, 16);
+    if (!draw(&b, &s)) fail("tags_draw: drew nothing");
+    box = box_of(&b);
+    /* under the deck at the right edge: the deck ends 82 down, 22 in */
+    if (!(box.x1 > 640.0f - 22.0f - 1.0f && box.x1 < 640.0f - 22.0f + 6.0f))
+        fail("tags_draw: not at the right edge");
+    if (!(box.y0 > 82.0f && box.y0 < 92.0f)) fail("tags_draw: not under the deck");
+    part_cyan = count_colour(&b, cyan_top);
+    tags_state(&s, 0, 16);
+    draw(&b, &s);
+    none = b.n;
+    tags_state(&s, 9, 16);
+    draw(&b, &s);
+    some = b.n;
+    if (!(some > none)) fail("tags_draw: the tape did not fill");
+    tags_state(&s, 16, 16);
+    draw(&b, &s);
+    all_cyan = count_colour(&b, cyan_top);
+    if (!(all_cyan > part_cyan)) fail("tags_draw: every tag done did not turn the count cyan");
+    /* the kick: one more tag kicks; a new area's count arriving does not */
+    memset(&an, 0, sizeof an);
+    tags_state(&s, 5, 16);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    s.tags_done = 6;
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (!(an.tag_age < 0.01f)) fail("tags_draw: a tag done did not kick");
+    hk_deck_step(&an, &s, 1.0f);
+    s.tags_done = 30; s.tags_total = 35;
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (an.tag_age < 0.05f) fail("tags_draw: a new count kicked like a tag");
+    /* Deck keeps the area strip at the bottom: the tags are not under it */
+    tags_state(&s, 5, 16);
+    s.show_area = 1;
+    strcpy(s.area, "DOGENZAKA HILL");
+    draw(&b, &s);
+    {
+        float y0 = 1e9f;
+        int i;
+        for (i = 0; i < b.n; i++)
+            if (b.v[i].x < 320.0f && b.v[i].y < y0) y0 = b.v[i].y;
+        if (!(y0 > 480.0f - 37.0f && y0 < 480.0f - 35.0f)) fail("tags_draw: Deck lifted the area strip");
+    }
+    printf("tags_draw: plate %.0f..%.0f x %.0f..%.0f, tape %d -> %d verts, cyan %d -> %d\n",
+           box.x0, box.x1, box.y0, box.y1, none, some, part_cyan, all_cyan);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -218,6 +313,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "soul_draw")) soul_draw();
     else if (!strcmp(argv[1], "item_rules")) item_rules();
     else if (!strcmp(argv[1], "item_draw")) item_draw();
+    else if (!strcmp(argv[1], "tags_rules")) tags_rules();
+    else if (!strcmp(argv[1], "tags_draw")) tags_draw();
     else return 2;
     return 0;
 }

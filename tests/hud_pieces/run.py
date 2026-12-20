@@ -12,6 +12,11 @@ held or spinning in; a boost is ready by the item stat when it is
 known (a pickup held is not a boost), by ten cans when it is not.
 item_draw: the deck's BOOST! and Remade's BOOST READY plate follow
 that rule.
+tags_rules: a count is an area's only if it could be one, and the
+tags popup's count is the area's tags only with the area's own total
+and no step back. tags_draw: the count sits under the deck at the
+right, its tape fills, every tag done turns it cyan, one more tag
+kicks it, and Deck leaves the area strip where it is.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -29,6 +34,8 @@ cases = {
     "soul_draw": ["soul_draw:", "faded alpha"],
     "item_rules": ["item_rules: slot and boost-ready rules hold"],
     "item_draw": ["item_draw: deck"],
+    "tags_rules": ["tags_rules: plausibility and the area's total hold"],
+    "tags_draw": ["tags_draw: plate"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_pieces-") as directory:

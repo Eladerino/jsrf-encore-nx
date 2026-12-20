@@ -50,6 +50,8 @@ typedef struct {
     int   was_ready, lamps_lit;
     float soul_age;         /* since the soul piece last popped in */
     int   was_soul, soul_no;
+    float tag_age;          /* since a tag was last done */
+    int   tag_done;
 } HkDeckAnim;
 
 typedef struct {
@@ -103,8 +105,9 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h);
  * reels, the rider's name on the label, a tape counter and three boost
  * lamps, BOOST! tagged over the label once a boost is ready), and speed as
  * a band of sprayed paint bottom right. A graffiti soul found is a large
- * GET No. N in the middle on a cassette label like the deck's. Score,
- * timer, area and tags are Remade's pieces. */
+ * GET No. N in the middle on a cassette label like the deck's, and the
+ * area's tags sit under the deck on a small plate of its own. Score,
+ * timer and area are Remade's pieces. */
 #define HK_FX_RAMP     1u   /* speed band shifts cyan, green, yellow with speed */
 #define HK_FX_HOTTIP   2u   /* boosting: pink to a flickering white-hot tip */
 #define HK_FX_STREAKS  4u   /* boosting: flecks of paint spatter up and back off the tip */

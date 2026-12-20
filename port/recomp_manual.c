@@ -7493,23 +7493,27 @@ static recomp_func_t s_stat_fn;     /* resolved by xbox_hud_known, or 0 */
  * from them. The addresses are this disc's, matched from the PAL disc by
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
-enum { PX_SOUL, PX_TITLE, PX_PIECES };
+enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
+    [PX_TAGS] = 0x1040B0u,      /* "5/16": a tag done (or the police sprayed) */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
  * state and its fade. */
 enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_ITEM_HELD, PO_ITEM_ICON,
-       PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_N };
+       PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_TAGS_DONE, PO_TAGS_TOTAL,
+       PO_TAGS_FADE, PO_N };
 static const uint32_t k_hud_poff[PO_N] = {
     [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
     [PO_ITEM_HELD] = 0x74u, [PO_ITEM_ICON] = 0x7Cu, [PO_ITEM_SPIN] = 0x80u,
     [PO_ITEM_STATE] = 0x8Cu, [PO_ITEM_FADE] = 0x94u,
+    [PO_TAGS_DONE] = 0x48u, [PO_TAGS_TOTAL] = 0x4Cu, [PO_TAGS_FADE] = 0x134u,
 };
 #define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
 static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
+static uint32_t s_px_need[PX_PIECES];   /* bytes of a popup's node its reads reach */
 static int s_px_any = -1;           /* -1 unread, else 0/1 */
 static uint32_t s_sc_va[SC_PIECES], s_sc_idoff[SC_PIECES];
 static uint32_t s_sc_mask[SC_PIECES], s_hud_soff[SO_N];
@@ -7637,6 +7641,13 @@ int xbox_hud_known(void)
          * core catch already proved that much of the node is there. */
         for (j = PO_ITEM_HELD; j <= PO_ITEM_FADE; j++)
             if (s_hud_poff[j] > s_hud_idoff[HUD_BOOST]) pok = 0;
+        /* Each popup's node is checked once for the furthest field it
+         * reads, whatever order the table lists them in. */
+        memset(s_px_need, 0, sizeof s_px_need);
+        for (j = PO_SOUL_NO; j <= PO_SOUL_FADE; j++)
+            if (s_hud_poff[j] + 4u > s_px_need[PX_SOUL]) s_px_need[PX_SOUL] = s_hud_poff[j] + 4u;
+        for (j = PO_TAGS_DONE; j <= PO_TAGS_FADE; j++)
+            if (s_hud_poff[j] + 4u > s_px_need[PX_TAGS]) s_px_need[PX_TAGS] = s_hud_poff[j] + 4u;
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
                 pok ? "configured" : "invalid, popups stay the game's");
@@ -7725,9 +7736,38 @@ static struct {
     double soul_seen;
     uint32_t soul_no, soul_state, soul_fade;
     int soul_ok;
+    int tags_known;
+    int32_t tags_done, tags_total;
 } s_px;
 static uint32_t s_px_seq;
-static unsigned long s_cnt_soul_skip, s_cnt_title_skip;
+static unsigned long s_cnt_soul_skip, s_cnt_title_skip, s_cnt_tags_skip;
+
+/* The area's tag count as the game's own summary last gave it, for the
+ * stage it was given in (game thread only; s_px publishes it). */
+static struct { int stage, known; int32_t total, done; } s_tags = { -2, 0, 0, 0 };
+
+static void hud_tags_publish(void)
+{
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+    s_px.tags_known = s_tags.known;
+    s_px.tags_total = s_tags.total;
+    s_px.tags_done = s_tags.done;
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* A new stage ends the last area's count: the next one comes with the
+ * next area's own summary, so a stale count never carries over. */
+static void hud_tags_stage_check(double now)
+{
+    int st = xbox_current_stage();
+    if (st == s_tags.stage) return;
+    s_tags.stage = st;
+    s_tags.known = 0;
+    s_tags.total = s_tags.done = 0;
+    hud_tags_publish();
+    if (hud_logging())
+        fprintf(stderr, "[HUDTAGS] t=%.2f stage %d: the area's count starts again\n", now, st);
+}
 
 /* Which candidate for a finished combo's total the game credited (HUD
  * log only): when the combo ends both candidates and the score are
@@ -7919,6 +7959,7 @@ static void hud_caught(int piece)
         hud_stats_read(ses, chr, now);
         s_core.ses = ses;
         s_core.at = now;
+        hud_tags_stage_check(now);
     } else if (piece == HUD_BOOST && s_stat_fn) {
         /* the slot's own frame: its item fresh, for its own decision */
         s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
@@ -7985,6 +8026,7 @@ static void hud_hook_trio(void);
 static void hud_hook_count(void);
 static void hud_hook_soul(void);
 static void hud_hook_title(void);
+static void hud_hook_tags(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -8002,6 +8044,7 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
         if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
         if (va == s_px_va[PX_TITLE]) return hud_hook_title;
+        if (va == s_px_va[PX_TAGS])  return hud_hook_tags;
     }
     return (recomp_func_t)0;
 }
@@ -8369,7 +8412,7 @@ static void hud_soul_caught(void)
     if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_SOUL); return; }
     arg = MEM32(g_esp + 4u);
     if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
-        || !hud_ptr_ok(node, s_hud_poff[PO_SOUL_FADE] + 4u)) {
+        || !hud_ptr_ok(node, s_px_need[PX_SOUL])) {
         hud_px_through(PX_SOUL); return;
     }
     no = MEM32(node + s_hud_poff[PO_SOUL_NO]);
@@ -8473,4 +8516,148 @@ void xbox_hud_read_item(int *known, int *item)
     *known = sn.valid && sn.item_ok && now >= sn.multi_until
           && now - sn.seen[HUD_HEALTH] < 0.25;
     *item = *known ? sn.item : -1;
+}
+
+/* ---- The popups: the area's tags -----------------------------------------
+ * The tags popup ("5/16") counts other things sprayed too (the police in
+ * a fight, with a total of their own), so its numbers are taken as the
+ * area's only when its total is the area's. That total comes from the
+ * game's own tag summary (US 0x4D460), wrapped below: when a tag is done
+ * the game fills the summary's buffer (tags in the stage, then tags
+ * done) and spawns the popup from it. The counter reads what the game
+ * computed in its own call and never makes the call itself: the object
+ * it runs on is not named on this disc yet, and a call on a guessed
+ * object could take the game down. So a stage's count shows from its
+ * first tag; the log below says whether the object stays the same from
+ * stage to stage, which is what a call of our own at a stage's start
+ * would need. */
+
+/* The summary's buffer, once the game's own call has filled it. Under
+ * the HUD log, a [HUDTAGS] line whenever what it gave changes, with the
+ * object it ran on, whether that is the object of the stage before, and
+ * how far the call moved the stack (8: one argument popped by the
+ * callee). */
+static void hud_tags_summary(uint32_t self, uint32_t buf, uint32_t popped)
+{
+    static uint32_t l_self, stage_self, prev_self;
+    static int32_t l_total = -9, l_done = -9;
+    static int self_stage = -2;
+    static unsigned long calls;
+    double now = jsrf_now();
+    int32_t total, done;
+    int ok;
+    calls++;
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) <= 0 || !buf || !hud_ptr_ok(buf, 8u))
+        return;
+    hud_tags_stage_check(now);
+    if (self_stage != s_tags.stage) {
+        prev_self = stage_self;
+        stage_self = self;
+        self_stage = s_tags.stage;
+    }
+    total = (int32_t)MEM32(buf);
+    done = (int32_t)MEM32(buf + 4u);
+    ok = hud_tags_plausible(total, done);
+    if (ok) {
+        s_tags.known = 1;
+        s_tags.total = total;
+        s_tags.done = done;
+        hud_tags_publish();
+    }
+    if (hud_logging() && (self != l_self || total != l_total || done != l_done)) {
+        l_self = self; l_total = total; l_done = done;
+        fprintf(stderr, "[HUDTAGS] t=%.2f summary on %08X (%s) buf %08X: %d in the stage, %d "
+                "done%s, stage %d, stack +%u, call %lu\n", now, self,
+                !prev_self ? "first stage seen" : self == prev_self ? "same object as the stage before"
+                                                : "not the stage before's object",
+                buf, total, done, ok ? "" : " (not a tag count, ignored)", s_tags.stage,
+                popped, calls);
+    }
+}
+
+/* The tag summary, wrapped (port/CMakeLists.txt renames the generated
+ * body for the declaration below). Its one stack argument is the buffer
+ * it fills; the generated body always runs, untouched. Weak, so a build
+ * whose generated code has no function at this address still links
+ * (nothing would call this wrapper then). */
+extern void sub_0004D460_gen(void);
+#pragma weak sub_0004D460_gen
+void sub_0004D460(void)
+{
+    uint32_t self = g_ecx, buf = 0, sp = g_esp;
+    if (!sub_0004D460_gen) { g_esp += 4; return; }
+    if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
+    if (hud_ptr_ok(g_esp, 8u)) buf = MEM32(g_esp + 4u);
+    sub_0004D460_gen();
+    hud_tags_summary(self, buf, g_esp - sp);
+}
+
+static void hud_tags_caught(void)
+{
+    static int32_t l_done = -9, l_total = -9;
+    static int l_tag = -1;
+    uint32_t node = g_ecx, arg;
+    double now = jsrf_now();
+    int32_t done, total;
+    int tag;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_TAGS); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
+        || !hud_ptr_ok(node, s_px_need[PX_TAGS])) {
+        hud_px_through(PX_TAGS); return;
+    }
+    done = (int32_t)MEM32(node + s_hud_poff[PO_TAGS_DONE]);
+    total = (int32_t)MEM32(node + s_hud_poff[PO_TAGS_TOTAL]);
+    hud_tags_stage_check(now);
+    tag = hud_tags_is_area(done, total, s_tags.known, s_tags.total, s_tags.done)
+       && hud_core_session(now, NULL) != 0;
+    if (tag && done != s_tags.done) {
+        s_tags.done = done;
+        hud_tags_publish();
+    }
+    if (hud_logging() && (done != l_done || total != l_total || tag != l_tag)) {
+        l_done = done; l_total = total; l_tag = tag;
+        fprintf(stderr, "[HUDTAGS] t=%.2f popup %08X: %d/%d fade raw %08X | area %d/%d (%s) "
+                "-> %s, left out %lu\n", now, node, done, total,
+                MEM32(node + s_hud_poff[PO_TAGS_FADE]), s_tags.done, s_tags.total,
+                s_tags.known ? "known" : "unknown", tag ? "the area's tags" : "not the area's",
+                s_cnt_tags_skip);
+    }
+    /* In Deck the counter under the cans shows the same numbers, so the
+     * game's popup goes only when it counts the area's tags; any other
+     * count (the police) stays the game's own. */
+    if (xbox_hud_style() != 0 && tag) {
+        s_cnt_tags_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_TAGS);
+}
+static void hud_hook_tags(void) { hud_tags_caught(); }
+
+/* The overlay's view of the area's tags: the count while the core is
+ * live (in play, one player), once this stage's summary gave one. */
+void xbox_hud_read_tags(int *show, int *done, int *total)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    typeof(s_px) px;
+    memset(&sn, 0, sizeof sn);
+    memset(&px, 0, sizeof px);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        px = s_px;
+        if (__atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show = px.tags_known && sn.valid && now >= sn.multi_until
+         && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
+    *done = px.tags_done;
+    *total = px.tags_total;
 }

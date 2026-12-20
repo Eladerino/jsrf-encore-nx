@@ -602,10 +602,12 @@ static void race_block(HkBuf *b, const HkState *s, float u)
 }
 
 /* Area and tags, bottom left: the area's name on a strip, and under it the
- * tag tile with done over total. All done turns the count cyan. */
-static void area_block(HkBuf *b, const HkState *s, float h, float u)
+ * tag tile with done over total. All done turns the count cyan. tags_below:
+ * the tags block sits under the strip (Remade's; Deck has its tags at the
+ * top right). */
+static void area_block(HkBuf *b, const HkState *s, float h, float u, int tags_below)
 {
-    const float lh = 9 * u, y = h - (s->show_tags ? 62 : 36) * u;
+    const float lh = 9 * u, y = h - (tags_below ? 62 : 36) * u;
     float lw = text_width(s->area, lh);
     strip(b, EDGE * u - 6 * u, y, lw + 39 * u, lh + 8 * u, u);
     label(b, s->area, EDGE * u + 17 * u, y + 4 * u, lh, C_WHITE);
@@ -1035,7 +1037,7 @@ int hk_draw(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_timer)  timer_block(b, s, w, u);
     if (s->show_health) health_bar(b, s, w, u);
     if (s->show_cans)   paint_row(b, s, w, u);
-    if (s->show_area && s->area[0]) area_block(b, s, h, u);
+    if (s->show_area && s->area[0]) area_block(b, s, h, u, s->show_tags);
     if (s->show_tags)   tags_block(b, s, h, u);
     if (s->show_speed)  speed_meter(b, s, w, h, u);
     if (s->show_soul)   soul_block(b, s, w, h, u);
@@ -1325,6 +1327,8 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->soul_age = DK_LONG_AGO;
         a->was_soul = s->show_soul;
         a->soul_no = s->soul_no;
+        a->tag_age = DK_LONG_AGO;
+        a->tag_done = s->tags_done;
         return;
     }
     a->clock += dt;
@@ -1335,6 +1339,11 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->soul_age = 0;
     a->was_soul = s->show_soul;
     a->soul_no = s->soul_no;
+    /* a tag done kicks the count; a new area's count (or none) does not */
+    a->tag_age += dt;
+    if (s->show_tags && s->tags_done == a->tag_done + 1)
+        a->tag_age = 0;
+    a->tag_done = s->tags_done;
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -1623,6 +1632,53 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
+/* The area's tags, under the deck at the right: the cyan tile with a
+ * paint drip, done over total, and a strip of tape filling as the tags
+ * are done, on a small plate of the deck's own. A tag done kicks its
+ * count; with every tag done the count turns cyan. */
+static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
+{
+    char done[12], tot[12];
+    const HkDeckAnim *an = s->anim;
+    const float R = w - EDGE * u, y0 = (9 + 73 + 7) * u, ph = 25 * u, ts = 18 * u;
+    const float ds = 14 * u, os = 8 * u, bw = 46 * u, bh = 5 * u, mid = y0 + ph / 2;
+    const int all = s->tags_total > 0 && s->tags_done >= s->tags_total;
+    float dw, tw, L, x, ty, f;
+    int n0;
+    snprintf(done, sizeof done, "%d", s->tags_done < 0 ? 0 : s->tags_done);
+    snprintf(tot, sizeof tot, "/%d", s->tags_total < 0 ? 0 : s->tags_total);
+    dw = text_width(done, ds);
+    tw = text_width(tot, os);
+    L = R - (6 * u + ts + 8 * u + dw + 3 * u + tw + 10 * u + bw + 9 * u);
+    round_rect(b, L + 1.4f * u, y0 + 1.4f * u, R + 4.6f * u, y0 + ph + 4.6f * u, 7.6f * u, C_SHADOW);
+    round_rect(b, L - 1.6f * u, y0 - 1.6f * u, R + 1.6f * u, y0 + ph + 1.6f * u, 7.6f * u, C_INK);
+    round_rect(b, L, y0, R, y0 + ph, 6 * u, C_PLATE);
+    x = L + 6 * u;
+    tile(b, x, mid - ts / 2, ts, u, C_CYAN_T, C_CYAN_B);
+    drip_shape(b, x, mid - ts / 2, ts, 0.06f * ts, C_INK);
+    drip_shape(b, x, mid - ts / 2, ts, 0, C_WHITE);
+    x += ts + 8 * u;
+    ty = mid - ds / 2;
+    n0 = b->n;
+    text(b, done, x, ty, ds, all ? C_CYAN_T : C_WHITE);
+    if (an && an->tag_age < DK_POP_S) {
+        /* a kick, not an entrance: from a little under full size */
+        f = an->tag_age / DK_POP_S;
+        scale_since(b, n0, x + dw / 2, mid, 0.6f + 0.4f * ease_back(f));
+    }
+    x += dw + 3 * u;
+    text(b, tot, x, ty + ds - os, os, all ? C_CYAN_T : C_SOFT);
+    /* the tape: a dark track, filled cyan for the share done */
+    x = R - 9 * u - bw;
+    round_rect(b, x - 1.1f * u, mid - bh / 2 - 1.1f * u, x + bw + 1.1f * u, mid + bh / 2 + 1.1f * u,
+               2.6f * u, C_INK);
+    rect(b, x, mid - bh / 2, x + bw, mid + bh / 2, C_PRIMER, C_PRIMER);
+    f = s->tags_total > 0 ? (float)s->tags_done / (float)s->tags_total : 0;
+    if (f > 1) f = 1;
+    if (f > 0)
+        rect(b, x, mid - bh / 2, x + bw * f, mid + bh / 2, C_CYAN_T, C_CYAN_B);
+}
+
 /* A graffiti soul found: GET No. N, large in the middle of the screen, as
  * a cassette label on the deck's own plate (its screws, the black tab with
  * three cyan slashes, ink lettering on the yellow label), tilted a little
@@ -1692,8 +1748,8 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
             move_since(b, n1, amp * d * sinf(an->hit_age * 70.0f), amp * 0.35f * d * sinf(an->hit_age * 53.0f + 1.3f));
         }
     }
-    if (s->show_area && s->area[0]) area_block(b, s, h, u);
-    if (s->show_tags)   tags_block(b, s, h, u);
+    if (s->show_area && s->area[0]) area_block(b, s, h, u, 0);
+    if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);
     return b->n - n0;

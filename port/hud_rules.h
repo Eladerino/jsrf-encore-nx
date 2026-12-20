@@ -91,4 +91,25 @@ static inline int hud_boost_ready(int item_known, int32_t item, int32_t cans, in
     return item_known ? item == 0 : cans >= cost;
 }
 
+/* ---- the area's tags -------------------------------------------------------- */
+
+/* Numbers that could be an area's tags: some spots, no more done than
+ * there are. Anything else did not come from a tag count. */
+static inline int hud_tags_plausible(int32_t total, int32_t done)
+{
+    return total >= 1 && total <= 200 && done >= 0 && done <= total;
+}
+
+/* The tags popup counts other things sprayed too (the police in a fight,
+ * with a total of their own), so its numbers are the area's tags only
+ * when its total is the area's, as the game's own summary gave it in
+ * this stage, and its count has not gone back (a tag once done stays
+ * done; the summary itself may set any count). */
+static inline int hud_tags_is_area(int32_t done, int32_t total, int area_known,
+                                   int32_t area_total, int32_t area_done)
+{
+    return area_known && hud_tags_plausible(total, done) && total == area_total
+        && done >= area_done;
+}
+
 #endif
