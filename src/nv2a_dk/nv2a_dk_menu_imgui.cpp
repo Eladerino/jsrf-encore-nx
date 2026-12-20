@@ -2671,7 +2671,9 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
          * it plays, so there is no "stopped" to clear it on. */
         char artist[96], title[192];
         if (dk_menu_nowplaying_poll(artist, sizeof artist, title, sizeof title)) {
-            if (artist[0]) snprintf(s.tape, sizeof s.tape, "%s - %s", artist, title);
+            /* title first: the label is narrow, and the song is what
+             * the player looks for; the artist runs past after it */
+            if (artist[0]) snprintf(s.tape, sizeof s.tape, "%s - %s", title, artist);
             else snprintf(s.tape, sizeof s.tape, "%s", title);
         }
     }
