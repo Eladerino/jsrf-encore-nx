@@ -8344,11 +8344,14 @@ static void hud_trio_caught(void)
      * plus this trick's base x multiplier; the raw accumulated
      * field alone would drop the last trick. */
     calc = accum + base * mult;
-    /* With the getter, the finished total shown is its running total,
-     * the game's own count of the combo; the two disagree only if the
-     * reasoning above holds, and the HUD log grades them against what
-     * the score actually gains. Without it, the fields' total as before. */
-    total = s_stat_fn ? accum : calc;
+    /* The finished total is calc, getter or not. Both decompilations of
+     * this disc (jsrf-decomp and Jet2Decomp, byte-matched) show the trick
+     * scorers (0x9BFE0, 0x9C130, 0x9C240) hand the window the points,
+     * the multiplier and the combo score as it stood before this trick
+     * (the setter's CASE=2), and add the trick to the score and the combo
+     * only afterwards. So stat 15 alone always lacks the last trick. The
+     * HUD log still grades both against what the score gains. */
+    total = calc;
     if (hud_logging()) hud_grade_combo(visible, fade, accum, calc, now);
     __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
     s_trio.base = base;
