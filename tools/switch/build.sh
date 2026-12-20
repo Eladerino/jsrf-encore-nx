@@ -422,6 +422,12 @@ write_default_options() {
         "# once made, stands over this line." \
         "aniso=4" \
         "" \
+        "# Draw distance, the Graphics page's DRAW DISTANCE row:" \
+        "# 0 = ORIGINAL, the game's own; 1 = NEARBY, items show from" \
+        "# twice as far; 2 = FAR, from three times as far. Not yet" \
+        "# tested on the console." \
+        "draw_distance=0" \
+        "" \
         "# Post-processing, the Graphics page's CRT FILTER and" \
         "# VIGNETTE rows: 0 = off, 1 to 4 = LOW, MED, HIGH, MAX." \
         "RECOMP_DK_POST_CRT=0" \
@@ -540,7 +546,8 @@ write_default_options() {
         "" \
         "# Any other engine variable can go here too as NAME=value" \
         "# (RECOMP_... or JSRF_...). Two more developer ones:" \
-        "#   JSRF_FENCE_LOG=1          log the game's GPU waits, once a second" > "$1"
+        "#   JSRF_FENCE_LOG=1          log the game's GPU waits, once a second" \
+        "#   JSRF_DRAWDIST_LOG=1       log the zone picker's calls and writes, every 300 frames" > "$1"
 }
 
 # ---------------------------------------------------------------- package manifest

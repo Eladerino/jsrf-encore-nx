@@ -253,3 +253,9 @@ Design credit -- ReJet, by Rossybergg
   and shapes. Deck is drawn from scratch in this project's own code,
   with its own lettering. No ReJet code, art, fonts or sprites are
   included here. The design credit is Rossybergg's regardless.
+
+  Research credit: the draw distance option (port/draw_distance.c and
+  its hook in port/recomp_manual.c) uses addresses from ReJet's
+  research: the zone picker and its object, and the item fade
+  constants with their values. The code is this project's own; no
+  ReJet code is included.

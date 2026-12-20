@@ -7346,6 +7346,179 @@ void sub_0014C410(void)
 }
 
 
+/* ---- Draw distance (port/draw_distance.c) ---------------------------------
+ * The game draws only the scenery listed for the zone the camera is in, and
+ * sub_0006A970 (thiscall, this the scenery object at 0x20C6C0) is the pick
+ * that chooses it, so a group of buildings appears at once as the camera
+ * crosses into the next zone. DRAW DISTANCE is meant to add the 3 (NEARBY)
+ * or 6 (FAR) nearest zones' groups after the game's own pick; the records
+ * that would take are not read here yet (draw_distance.h says why), so for
+ * now the wrapper does two things:
+ *   - NEARBY and FAR widen the item fade, the three floats at 0x1CA6B8
+ *     (0.02, 450, 500), to twice and three times the game's reach, and put
+ *     them back at ORIGINAL. The write happens here rather than from the
+ *     menu because this runs on the game thread inside guest code, where
+ *     the game's own stores happen, so nothing else is mid-read of them
+ *     from the menu's side.
+ *   - JSRF_DRAWDIST_LOG=1 watches the pick: which bytes of its object it
+ *     changes and who calls it, every 300 frames, so the flight confirms
+ *     where the pick's output lives before anything is added to it.
+ * At ORIGINAL with the log off and the game's floats in place, it is a plain
+ * call through: the game exactly.
+ *
+ * The picker and its object, and the fade constants with their values, are
+ * ReJet's research (Rossybergg); the code is this project's own.
+ *
+ * JSRF_DRAW_DISTANCE (draw_distance= in options.txt, the Graphics page's
+ * DRAW DISTANCE row live) picks 0 ORIGINAL, 1 NEARBY or 2 FAR. */
+#include "draw_distance.h"
+
+#define DRAWDIST_SELF  0x0020C6C0u     /* the scenery object: sub_0006A970's this */
+#define DRAWDIST_RANGE 0x001CA6B8u     /* the item fade: scale, start, end */
+
+/* Read from the environment once, then set live by the menu. An int read
+ * whole each pick, so the menu thread needs no lock to change it. */
+static int s_drawdist_level = -1;
+int xbox_draw_distance(void)
+{
+    int v = __atomic_load_n(&s_drawdist_level, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("JSRF_DRAW_DISTANCE");
+        int was = -1;
+        v = drawdist_level_parse(e);
+        if (__atomic_compare_exchange_n(&s_drawdist_level, &was, v, 0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            fprintf(stderr, "[DRAWDIST] draw distance %s (JSRF_DRAW_DISTANCE %s%s)\n",
+                    drawdist_level_name(v), e ? "=" : "unset", e ? e : "");
+        else
+            v = was;                    /* the menu set it first */
+    }
+    return v;
+}
+void xbox_set_draw_distance(int level)
+{
+    level = level > 0 && level < DRAWDIST_LEVELS ? level : 0;
+    __atomic_store_n(&s_drawdist_level, level, __ATOMIC_RELEASE);
+    fprintf(stderr, "[DRAWDIST] draw distance %s (from the menu)\n", drawdist_level_name(level));
+}
+
+static int drawdist_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("JSRF_DRAWDIST_LOG");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
+/* Only sub_0006A970 touches this, on the game thread. */
+static struct {
+    int range_have;                     /* level the floats hold; -1 not ours to touch */
+    int range_for;                      /* the level range_have was last worked out for */
+    int stage;
+    uint32_t frame0;
+    struct drawdist_watch watch;
+    struct drawdist_callers callers;
+    unsigned other_self;
+} s_dd = { .range_have = 0, .range_for = 0, .stage = -2 };
+
+static void drawdist_range_apply(int level)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    int have, r;
+    if (level == s_dd.range_for) return;
+    s_dd.range_for = level;
+    if (!xbox_guest_span(DRAWDIST_RANGE, 12u)) { s_dd.range_have = -1; return; }
+    r = drawdist_range_step(m + DRAWDIST_RANGE, level, &have);
+    s_dd.range_have = have;
+    if (r == DRAWDIST_RANGE_FOREIGN) {
+        uint32_t b[3];
+        memcpy(b, m + DRAWDIST_RANGE, sizeof b);
+        fprintf(stderr, "[DRAWDIST] t=%.1f the item fade at %08X reads %08X %08X %08X, not the "
+                "game's 0.02, 450 and 500: left alone, items keep that range\n", pad_now(),
+                DRAWDIST_RANGE, b[0], b[1], b[2]);
+    } else if (r == DRAWDIST_RANGE_WROTE) {
+        struct drawdist_range g;
+        drawdist_range_for(level, &g);
+        fprintf(stderr, "[DRAWDIST] t=%.1f item fade %s: from %.0f to %.0f\n", pad_now(),
+                drawdist_level_name(level), g.start, g.end);
+    }
+}
+
+/* The flight's line: one window of picks, and the object's first bytes once
+ * per stage so the pick's output can be read off a log. */
+static void drawdist_window(int level)
+{
+    unsigned off[DRAWDIST_WATCH_TOP], cnt[DRAWDIST_WATCH_TOP], i;
+    uint32_t now = nv2a_gl_flips();
+    int n;
+    if (now - s_dd.frame0 < 300u) return;
+    fprintf(stderr, "[DRAWDIST] t=%.1f stage %d %s (zones to add %d, not yet in): %u picks over "
+            "%u frames, %u changed the object; bytes changed most (+offset x picks):",
+            pad_now(), xbox_current_stage(), drawdist_level_name(level),
+            drawdist_zones_for(level), s_dd.watch.picks, (unsigned)(now - s_dd.frame0),
+            s_dd.watch.changed_picks);
+    n = drawdist_watch_top(&s_dd.watch, DRAWDIST_WATCH_TOP, off, cnt);
+    for (i = 0; i < (unsigned)n; i++) fprintf(stderr, " +%02X x%u", off[i], cnt[i]);
+    if (!n) fprintf(stderr, " none");
+    fprintf(stderr, "; callers:");
+    for (i = 0; i < s_dd.callers.kept; i++)
+        fprintf(stderr, " %08X x%u", s_dd.callers.ra[i], s_dd.callers.n[i]);
+    if (s_dd.callers.other) fprintf(stderr, " and %u more", s_dd.callers.other);
+    if (s_dd.other_self) fprintf(stderr, "; picks for another object: %u", s_dd.other_self);
+    fprintf(stderr, "; item fade %s\n",
+            s_dd.range_have < 0 ? "not the game's, left alone" : drawdist_level_name(s_dd.range_have));
+    s_dd.frame0 = now;
+    s_dd.other_self = 0;
+    drawdist_watch_reset(&s_dd.watch);
+    drawdist_callers_reset(&s_dd.callers);
+}
+
+extern void sub_0006A970_gen(void);
+void sub_0006A970(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint8_t before[DRAWDIST_WATCH_BYTES];
+    uint32_t self, ra;
+    unsigned n = 0;
+    int level = xbox_draw_distance();
+
+    if (level == s_dd.range_for && !drawdist_log_on()) { sub_0006A970_gen(); return; }
+    drawdist_range_apply(level);
+    if (!drawdist_log_on()) { sub_0006A970_gen(); return; }
+
+    self = g_ecx;                       /* read first: the pick is free to change both */
+    ra = MEM32(g_esp);
+    drawdist_callers_add(&s_dd.callers, ra);
+    if (self == DRAWDIST_SELF) {
+        n = DRAWDIST_WATCH_BYTES;
+        while (n && !xbox_guest_span(self, n)) n -= 16u;
+        if (n) memcpy(before, m + self, n);
+    } else {
+        s_dd.other_self++;
+    }
+    sub_0006A970_gen();
+    if (n) {
+        drawdist_watch_pick(&s_dd.watch, before, m + self, n);
+        if (xbox_current_stage() != s_dd.stage) {
+            unsigned i;
+            s_dd.stage = xbox_current_stage();
+            fprintf(stderr, "[DRAWDIST] t=%.1f stage %d, the scenery object after a pick:",
+                    pad_now(), s_dd.stage);
+            for (i = 0; i < 64u && i < n; i += 4) {
+                uint32_t w;
+                memcpy(&w, m + self + i, 4);
+                fprintf(stderr, "%s%08X", i % 16u ? " " : (i ? " | " : " "), w);
+            }
+            fputc('\n', stderr);
+        }
+    }
+    if (!s_dd.frame0) s_dd.frame0 = nv2a_gl_flips();
+    drawdist_window(level);
+}
+
+
 /* ---- The HUD styles: NTSC interface -----------------------------------
  * PR #19's kit and menu, with the interface shape the hudlog2 flight
  * proved instead of node-local fields: four producers (health, gauge,

@@ -775,6 +775,23 @@ static int  aniso_get(intptr_t a)
 }
 static void aniso_set(intptr_t a, int i)
 { (void)a; s_aniso_choice = i; setenv("RECOMP_DK_ANISO", k_aniso_values[i], 1); options_set("RECOMP_DK_ANISO", k_aniso_values[i]); }
+/* Draw distance: live, because the port's zone picker wrapper
+ * (port/recomp_manual.c) reads the setting on every pick and makes any
+ * change itself on the game thread, so this only stores a number. Kept as
+ * draw_distance= in options.txt, which the launcher turns into
+ * JSRF_DRAW_DISTANCE; absent is ORIGINAL. Weak, as the HUD style's are
+ * below, so a build without the port's half links and the row stays at
+ * ORIGINAL. */
+__attribute__((weak)) int  xbox_draw_distance(void);
+__attribute__((weak)) int  xbox_draw_distance(void) { return 0; }
+__attribute__((weak)) void xbox_set_draw_distance(int level);
+__attribute__((weak)) void xbox_set_draw_distance(int level) { (void)level; }
+static const char *k_ddist_choices[] = { "ORIGINAL", "NEARBY", "FAR" };
+static int  ddist_get(intptr_t a) { (void)a; return xbox_draw_distance(); }
+static void ddist_set(intptr_t a, int i)
+{ char b[4]; (void)a; xbox_set_draw_distance(i);
+  snprintf(b, sizeof b, "%d", i); setenv("JSRF_DRAW_DISTANCE", b, 1);
+  options_set_int("draw_distance", i); }
 /* HUD style: the overlay draws Deck in place of the game's
  * health bar, cans and speed meter (port/recomp_manual.c catches them).
  * Weak, so a build without the port's half links and keeps the game's. */
@@ -800,6 +817,7 @@ static const DkRow k_graphics_rows[] = {
     CHECK_NS("HUD AT SCREEN EDGES (RESTART)", "In TRUE WIDE, move the health bar, gauge and spray count out to the screen's edges instead of leaving them where the 4:3 picture had them. Off leaves the whole cluster in the middle. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshud_get, wshud_set),
     CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
     CHECK_NS("WIDE CULLING (RESTART)", "In TRUE WIDE, keep scenery at the sides of the screen drawn instead of letting the game cull it for the 4:3 picture, so less pops in at the edges. Off by default: the extra scenery can slow heavy areas noticeably. The setting is read at start, so it applies from the next start. Kept in options.txt.", wscull_get, wscull_set),
+    CHOICE("DRAW DISTANCE", "How far around you things are drawn. ORIGINAL is the game's own. NEARBY shows spray cans and other items from twice as far, FAR from three times as far, so fewer pop in as you skate up. Drawing the next zones' buildings early is not in yet. Not yet tested on the console. Applies at once; kept in options.txt.", ddist_get, ddist_set, k_ddist_choices),
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level. The renderer's samplers are built with it, so it applies from the next start. Kept in options.txt. Your options.txt aniso choice is honoured until you change this.", aniso_get, aniso_set, k_aniso_choices),
     SECTION("POST-PROCESSING"),
     CHOICE("CRT FILTER", "The texture of a CRT television over the picture: fine dark lines between the picture's rows and the colour grille a tube's mask makes, stronger towards MAX. Applies at once; kept in options.txt.", postcrt_get, postcrt_set, k_post_choices),
@@ -2057,6 +2075,7 @@ static void reset_apply(void)
     wshud_set(0, 1);        /* HUD at the screen edges: on unless RECOMP_WS_HUD=0 */
     wshold_set(0, 1);       /* hold 4:3 screens: on unless RECOMP_WS_HOLD43=0 */
     wscull_set(0, 0);       /* wide culling: opt-in, off unless RECOMP_WS_CULLING=1 */
+    ddist_set(0, 0);        /* ORIGINAL: the shipped draw_distance=0 */
     aniso_set(0, 2);        /* 4X: the shipped aniso=4 */
     postcrt_set(0, 0);       /* post-processing off: the shipped defaults */
     postvig_set(0, 0);

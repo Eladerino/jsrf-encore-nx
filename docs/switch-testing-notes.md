@@ -87,6 +87,74 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## Draw distance (DRAW DISTANCE)
+
+The Graphics page's DRAW DISTANCE row (`draw_distance=` in
+options.txt, 0 by default) wraps the game's zone picker
+(sub_0006A970, `this` the scenery object at 0x20C6C0), so it needs a
+regen-aware build: the wrapped body is renamed `_gen` at configure
+time. What it does today:
+
+- NEARBY and FAR rewrite the item fade constants at 0x1CA6B8 (the
+  game's 0.02, 450, 500) to fade in from 900 to 1000 or from 1350 to
+  1500, twice and three times the game's reach, and ORIGINAL puts the
+  game's bits back. They are written only when they read as one of
+  those three sets, so a wrong address leaves them alone.
+- Adding the 3 or 6 nearest zones' scenery after the game's pick is
+  not in yet. The zone records' layout has to be read from this port's
+  own generated sub_0006A970 first (build check 3), and the log below
+  confirms where the pick writes.
+- ORIGINAL with the log off is a plain call through.
+
+The row applies at once: the menu only stores the number, and the
+wrapper makes the change on the game thread at its next pick. The
+picker and fade addresses are ReJet's research; the code is Encore's
+own. Not yet built or run on a console.
+
+Build checks, on the build machine:
+
+1. Configuring prints `Generated code: <file> compiled with
+   sub_0006A970 renamed _gen`. A link error naming
+   `sub_0006A970_gen` means the generated code has no function at
+   that address.
+2. `awk '/^void sub_/{f=$2} /0x1CA6B8|0x1CA6BC|0x1CA6C0/{print FILENAME": "f}' port/recomp/gen/*.c | sort -u`
+   lists every function that reads the fade constants. NEARBY and FAR
+   change what all of them read, so send the list: if anything other
+   than item drawing reads them, the write has to be narrowed.
+3. Send the generated body of sub_0006A970 (and the functions it
+   calls) from `port/recomp/gen/`. That is this port's own code, and
+   the zone record layout for the scenery half is read from it.
+
+The flight:
+
+1. Stock clocks: sys-clk off, handheld, `clock_floor=1` (the
+   default). In options.txt: `log=1` and `JSRF_DRAWDIST_LOG=1`. In
+   the menu: Display > SHOW FRAME RATE and SHOW FRAME TIME (MS) on.
+2. Dogenzaka Hill in free skate. For each of ORIGINAL, NEARBY and FAR
+   (set from the menu): skate the same route for about a minute, then
+   at one fixed spot make five quick 180-degree turns.
+3. Note for each setting the lowest and usual frame rate in the
+   turns, the longest frame time, how far away spray cans first show,
+   and any building pop-in (expected unchanged for now).
+4. Send `Logs/last-run.log`.
+
+What passes, in the log:
+
+- `[DRAWDIST] t=... item fade NEARBY: from 900 to 1000` (and FAR,
+  ORIGINAL) as each setting is picked, and no `the item fade at
+  001CA6B8 reads ...` line.
+- Once per stage: `[DRAWDIST] ... stage N, the scenery object after a
+  pick: ...` (the object's first 64 bytes).
+- Every 300 frames: `[DRAWDIST] t=... stage N LEVEL (zones to add Z,
+  not yet in): P picks over F frames, C changed the object; bytes
+  changed most (+offset x picks): ...; callers: ...; item fade LEVEL`.
+  Offsets that change on nearly every pick are bookkeeping; the ones
+  that change only now and then, as the camera moves between zones,
+  are the pick's output. Send the lines from the route.
+- Spray cans visibly show from further away at NEARBY and FAR, with
+  no flicker at the new edge, and the frame rate stays with
+  ORIGINAL's (items alone should cost little).
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's
@@ -161,4 +229,6 @@ that domain's floor.
   the water: single huge draws span near and far, so a
   three-sample distance test cannot spare them. Removed.
   The only route back is testing every vertex, which is not
-  planned.
+  planned. The DRAW DISTANCE row above is a different thing:
+  it works on the game's own zone pick and item fade, and
+  never tests a draw's distance.

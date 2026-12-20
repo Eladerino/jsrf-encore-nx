@@ -48,7 +48,10 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   restarts unless a row says it lasts one session.
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
   option, or the original 4:3. Wide culling is a separate option, off by
-  default, and the extra scenery it draws costs performance.
+  default, and the extra scenery it draws costs performance. Draw
+  distance (ORIGINAL by default, NEARBY, FAR) shows items such as spray
+  cans from two or three times as far; drawing nearby zones' buildings
+  early is still to come. Not yet tested on the console.
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
   sharpening filters, all off by default.
@@ -761,7 +764,9 @@ empty tables in their place.
   work, and his presentation work inspired the direction Encore is
   taking. Deck is drawn from scratch in this project's own code, with
   its own lettering and no ReJet code, art, fonts or sprites used, but
-  the inspiration is direct and the credit is his.
+  the inspiration is direct and the credit is his. The draw distance
+  option uses ReJet's research for its addresses: the game's zone picker
+  and the item fade constants. Its code is this project's own.
 - Smilebit and SEGA, who made the game.
 
 Licences and full attributions for third-party code are in [NOTICE](NOTICE).
