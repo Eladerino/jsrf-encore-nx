@@ -541,6 +541,17 @@ const wchar_t *xbox_LastHostPath(void);
 
 BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size);
 
+/* The read-only mods folder (kernel_mods.c): the game folder's sibling
+ * "mods", one folder per pack, each laid out like the game folder. Read once
+ * at path init. xbox_mods_lookup maps a host path in the game folder to a
+ * pack's copy of that file and answers 1, or answers 0 and leaves out alone.
+ * Only reads are ever redirected; the game folder is never changed. POSIX
+ * hosts only; on Windows every lookup answers 0. */
+void xbox_mods_init(const char *game_dir, const char *save_dir);
+void xbox_mods_reset(void);
+int  xbox_mods_count(void);
+int  xbox_mods_lookup(const char *host_path, char *out, size_t out_n);
+
 /* The length in bytes of the partition device a handle has open, from the
  * emulated disk's geometry; 0 when the handle is not a partition device. */
 ULONGLONG xbox_partition_length(HANDLE h);

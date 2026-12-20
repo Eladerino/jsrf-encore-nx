@@ -740,6 +740,8 @@ void xbox_path_init(const char* game_dir, const char* save_dir)
     }
     xbox_log(XBOX_LOG_INFO, XBOX_LOG_PATH, "Path init: game=%s, save=%s",
              s_game_dir, s_save_dir);
+    /* The read-only mods folder beside the game folder (kernel_mods.c). */
+    xbox_mods_init(s_game_dir, s_save_dir);
 }
 
 BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size)

@@ -1299,7 +1299,27 @@ NTSTATUS __stdcall xbox_NtCreateFile(
         }
 #endif
     } else {
-        fd = open(host_path, posix_open_flags(DesiredAccess, CreateDisposition), 0644);
+        int flags = posix_open_flags(DesiredAccess, CreateDisposition);
+        /* The mods folder (kernel_mods.c): a plain open of an existing file in
+         * the game folder reads a pack's copy when one has it. Only an open
+         * that creates or truncates nothing is redirected, and the pack's file
+         * is always opened read-only, so neither it nor the game folder can
+         * change. The game folder stands for the disc, which no title can
+         * write either. A custom track keeps its own host path. */
+        char mod_path[MAX_PATH];
+        int use_mod = CreateDisposition == XBOX_FILE_OPEN
+#if defined(__SWITCH__)
+            && !use_custom
+#endif
+            && xbox_mods_lookup(host_path, mod_path, sizeof mod_path);
+        if (use_mod) {
+            if ((flags & O_ACCMODE) != O_RDONLY)
+                fprintf(stderr, "[MODS] %s asked to write; the pack's copy opens read-only\n", xbox_path);
+            fprintf(stderr, "[MODS] open %s -> %s\n", xbox_path, mod_path);
+            snprintf(host_path, MAX_PATH, "%s", mod_path);
+            flags = O_RDONLY | (flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_EXCL | O_APPEND));
+        }
+        fd = open(host_path, flags, 0644);
     }
 
     if (fd < 0) {
@@ -1701,6 +1721,11 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
     const char* xbox_path = get_xbox_path(ObjectAttributes);
     if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_PATH_NOT_FOUND);
+    {   /* A pack's file answers for its size and times too (kernel_mods.c). */
+        char mod_path[MAX_PATH];
+        if (xbox_mods_lookup(host_path, mod_path, sizeof mod_path))
+            snprintf(host_path, MAX_PATH, "%s", mod_path);
+    }
     if (stat(host_path, &st) != 0)
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_NAME_NOT_FOUND);
 
