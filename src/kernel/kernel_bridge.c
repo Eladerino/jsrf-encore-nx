@@ -7249,10 +7249,15 @@ static unsigned long g_slice_handoffs;
 static unsigned long g_slice_handoff_timeouts;
 static unsigned long g_slice_held_raised;
 /* Log-only: slice ends, and queued hand-overs, while the holder was at
- * time-critical guest priority. The 4 ms slice has no time-critical
- * exemption, so a thread inside CRI's priority lock can be switched;
- * count it before deciding whether an exemption is wanted. */
+ * time-critical guest priority. Such a holder now sits the slice out up to
+ * RECOMP_SLICE_TC_MS (see xbox_guest_lock_yield_now), so a hand-over counted
+ * here is one at that cap, or every one with the cap set to 0. */
 static unsigned long g_slice_tc_ends, g_slice_tc_handoffs;
+/* Slice ends a time-critical holder sat out under RECOMP_SLICE_TC_MS, and
+ * the times it ran past that cap and was made to offer the lock anyway.
+ * The first is the exemption working; the second is where CRI's lock can
+ * still be broken, so it is logged as it happens, not only in [LOCK]. */
+static unsigned long g_slice_tc_kept, g_slice_tc_caps;
 /* Every take of the lock, by any thread: a hand-over waits for it to move. */
 static unsigned long g_lock_acquires;
 
@@ -7486,6 +7491,9 @@ void xbox_guest_lock_stats(void)
     fprintf(stderr, "        counters cumulative: kernel 126 calls %lu, 127 calls %lu, "
                     "time-critical slice ends %lu, time-critical hand-overs %lu\n",
             g_qpc_calls, g_qpf_calls, g_slice_tc_ends, g_slice_tc_handoffs);
+    fprintf(stderr, "        counters cumulative: time-critical slice ends kept %lu, "
+                    "time-critical cap reached %lu (RECOMP_SLICE_TC_MS)\n",
+            g_slice_tc_kept, g_slice_tc_caps);
     g_slice_handoffs = 0;
     g_slice_handoff_timeouts = 0;
     g_slice_held_raised = 0;
@@ -7824,6 +7832,59 @@ void xbox_guest_lock_yield_now(void)
                     >= THREAD_PRIORITY_TIME_CRITICAL;
     if (tc_holder)
         __atomic_add_fetch(&g_slice_tc_ends, 1, __ATOMIC_RELAXED);
+    /*
+     * A time-critical holder keeps the lock past the slice, up to a cap.
+     *
+     * The same rule tc_keeps_lock applies to a resume or suspend, here at a
+     * timer tick: on the console nothing of lower or equal priority preempts
+     * a time-critical thread, and CRI ADX's lock (0x0013B0A0, left by
+     * 0x0013B0E0) is built on that. It has no mutex: it raises the caller to
+     * time-critical and keeps a nesting count and the caller's old priority
+     * in globals. A second thread that runs while the holder is inside mixes
+     * the two up, and the holder is left at time-critical with nothing to
+     * leave, looping in "leave while my priority is time-critical"
+     * (0x001437B0) for ever with the guest lock held, and the picture stops.
+     * ReJet (by Rossybergg) documents the same freeze on the PAL disc, with
+     * the music playing on, in two player reports, one after 33 minutes of
+     * play. A slice end handed this lock to any queued thread,
+     * the one case the resume/suspend rule left open (g_slice_tc_handoffs
+     * counted it).
+     *
+     * Capped because the guest lock is also how the timer thread gets in to
+     * deliver the vertical blank and the APU interrupt, which on the console
+     * preempt any thread: a time-critical thread that runs long gets the
+     * interrupts late, by at most the cap, rather than never. Same figure
+     * and reasoning as RECOMP_SLICE_RAISED_MS above. A time-critical thread
+     * that blocks in the kernel still lets the lock go there, as it gives up
+     * the CPU on the console too.
+     *
+     * RECOMP_SLICE_TC_MS (default 50); 0 hands over at the slice as before.
+     * Measured from the slice start, like the raised-IRQL rule, so a cap
+     * reached once is not reset by the holder's own retakes.
+     */
+    if (tc_holder) {
+        static long long tc_cap = -1;
+        long long ran = (long long)GetTickCount64() - g_slice_since;
+        if (tc_cap < 0) { const char *e = getenv("RECOMP_SLICE_TC_MS");
+                          tc_cap = e ? atoll(e) : 50; if (tc_cap < 0) tc_cap = 0;
+                          if (tc_cap) fprintf(stderr, "  [LOCK] time-critical holders keep the "
+                                              "guest lock past the slice, up to %lld ms "
+                                              "(RECOMP_SLICE_TC_MS=0: as before)\n", tc_cap); }
+        if (ran < tc_cap) {
+            g_slice_tc_kept++;
+            return;
+        }
+        if (tc_cap) {
+            unsigned long n = ++g_slice_tc_caps;
+            /* Each line is a moment the freeze could start; the first few
+             * say where, the powers of two that it keeps happening. */
+            if (n <= 3 || !(n & (n - 1)))
+                fprintf(stderr, "  [LOCK] a time-critical holder ran %lld ms without "
+                                "blocking and offered the guest lock at the cap, "
+                                "%d thread(s) queued (%lu time(s))\n", ran,
+                        (int)__atomic_load_n(&g_xbox_guest_cpu_preempt, __ATOMIC_RELAXED), n);
+        }
+    }
     unsigned long taken = __atomic_load_n(&g_lock_acquires, __ATOMIC_RELAXED);
     xbox_guest_lock_release();
     /*
