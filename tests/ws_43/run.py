@@ -1,5 +1,6 @@
 """Compile true wide's rules for the screens built for 4:3
-(src/nv2a_dk/dk_ws_43.h) into one test (test_main.c). Requires GCC on PATH,
+(src/nv2a_dk/dk_ws_43.h) and the SetCamera caller walk of the 4:3 screen
+census (port/ws_callers.h) into one test (test_main.c). Requires GCC on PATH,
 including MinGW on Windows. CC, when set, is the compiler instead of gcc.
 """
 import os
@@ -14,7 +15,7 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 
 with tempfile.TemporaryDirectory(prefix="ws_43-") as directory:
     exe = str(pathlib.Path(directory) / "ws_43.exe")
-    subprocess.run(cc + ["-O2", "-std=gnu11", "-Wall", "-Wextra", "-Isrc/nv2a_dk",
+    subprocess.run(cc + ["-O2", "-std=gnu11", "-Wall", "-Wextra", "-Isrc/nv2a_dk", "-Iport",
                          "tests/ws_43/test_main.c", "-o", exe, "-lm"],
                    cwd=root, check=True)
     try:

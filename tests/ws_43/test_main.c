@@ -1,6 +1,7 @@
 /* Run with: python tests/ws_43/run.py
  *
- * True wide on the screens built for 4:3 (src/nv2a_dk/dk_ws_43.h):
+ * True wide on the screens built for 4:3 (src/nv2a_dk/dk_ws_43.h) and the
+ * caller walk behind the 4:3 screen census (port/ws_callers.h):
  *
  *   1. The boost's targets: a 128x128 or 512x512 target is squeezed only
  *      while the haze paste was seen in the last two frames. The graffiti
@@ -12,12 +13,17 @@
  *      untagged, no HUD marker), where the band lies for a range of k, and
  *      that a piece parked past a 4:3 edge lands outside it while the 4:3
  *      picture stays inside.
+ *   3. The caller walk: every call form ending at a return address is
+ *      found at its own length, and no other; a stale return word from a
+ *      call that went elsewhere is passed over; the chain hash tells
+ *      chains apart.
  */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "dk_ws_43.h"
+#include "ws_callers.h"
 
 static int s_failures;
 
@@ -164,10 +170,141 @@ static void test_band(void)
     check(dk_ws_band_cut(&sx, &sw, 240, 1680) && sx == 240 && sw == 1440, "the band at 3x");
 }
 
+/* ---- 3. the caller walk ---------------------------------------------------- */
+
+#define CODE_LO 0x00010000u
+#define CODE_HI 0x00030000u
+#define STACK   0x00040000u
+
+static uint8_t s_mem[0x50000];
+
+static int mem_read(void *ctx, uint32_t va, void *out, uint32_t n)
+{
+    (void)ctx;
+    if (va < CODE_LO || va + n > sizeof s_mem)
+        return 0;
+    memcpy(out, s_mem + va, n);
+    return 1;
+}
+
+/* Places bytes so that they end exactly at ret; returns ret. */
+static uint32_t put_call(uint32_t ret, const uint8_t *bytes, uint32_t n)
+{
+    memcpy(s_mem + ret - n, bytes, n);
+    return ret;
+}
+
+static uint32_t put_e8(uint32_t ret, uint32_t target)
+{
+    uint32_t rel = target - ret;
+    uint8_t b[5] = { 0xE8, (uint8_t)rel, (uint8_t)(rel >> 8), (uint8_t)(rel >> 16), (uint8_t)(rel >> 24) };
+    return put_call(ret, b, 5);
+}
+
+static int kind_at(uint32_t ret, uint32_t *target)
+{
+    uint8_t b[7];
+    memcpy(b, s_mem + ret - 7, 7);
+    return wsc_call_before(b, ret, target);
+}
+
+static void test_forms(void)
+{
+    static const struct { uint8_t b[7]; uint32_t n; const char *what; } forms[] = {
+        { { 0xFF, 0xD0 }, 2, "call eax" },
+        { { 0xFF, 0x11 }, 2, "call [ecx]" },
+        { { 0xFF, 0x50, 0x7C }, 3, "call [eax+0x7C]" },
+        { { 0xFF, 0x14, 0x24 }, 3, "call [esp]" },
+        { { 0xFF, 0x54, 0x24, 0x08 }, 4, "call [esp+8]" },
+        { { 0xFF, 0x15, 0x10, 0x20, 0x01, 0x00 }, 6, "call [d32]" },
+        { { 0xFF, 0x90, 0x00, 0x01, 0x00, 0x00 }, 6, "call [eax+d32]" },
+        { { 0xFF, 0x14, 0x85, 0x00, 0x30, 0x02, 0x00 }, 7, "call [eax*4+d32]" },
+        { { 0xFF, 0x94, 0x24, 0x00, 0x01, 0x00, 0x00 }, 7, "call [esp+d32]" },
+    };
+    unsigned i;
+    uint32_t t = 0;
+
+    for (i = 0; i < sizeof forms / sizeof forms[0]; i++) {
+        uint32_t ret = 0x00012000u + i * 0x40u;
+        char what[96];
+        memset(s_mem + ret - 16, 0x90, 16);
+        put_call(ret, forms[i].b, forms[i].n);
+        snprintf(what, sizeof what, "%s not found", forms[i].what);
+        check(kind_at(ret, &t) == WSC_CALL_INDIRECT, what);
+        /* One byte further on, the same bytes end before the address. */
+        memset(s_mem + ret - 16, 0x90, 16);
+        put_call(ret - 1, forms[i].b, forms[i].n);
+        s_mem[ret - 1] = 0x90;
+        snprintf(what, sizeof what, "%s found one byte short of its end", forms[i].what);
+        check(kind_at(ret, &t) == WSC_CALL_NONE, what);
+    }
+    /* Not calls: FF /4 (jmp), FF /6 (push), and plain code. */
+    memset(s_mem + 0x00013000u - 16, 0x90, 16);
+    put_call(0x00013000u, (const uint8_t[]){ 0xFF, 0xE0 }, 2);
+    check(kind_at(0x00013000u, &t) == WSC_CALL_NONE, "jmp eax taken for a call");
+    put_call(0x00013040u, (const uint8_t[]){ 0xFF, 0x35, 0, 0, 0, 0 }, 6);
+    check(kind_at(0x00013040u, &t) == WSC_CALL_NONE, "push [d32] taken for a call");
+    memset(s_mem + 0x00013080u - 16, 0x90, 16);
+    check(kind_at(0x00013080u, &t) == WSC_CALL_NONE, "nops taken for a call");
+    put_e8(0x00013100u, 0x00011F00u);
+    check(kind_at(0x00013100u, &t) == WSC_CALL_DIRECT && t == 0x00011F00u, "E8 target read");
+}
+
+static void test_chain(void)
+{
+    uint32_t chain[6], words[16];
+    uint32_t r0, r1, r2, stale, h1, h2;
+    int n, i;
+
+    memset(s_mem, 0x90, sizeof s_mem);
+    /* SetCamera reached through a vtable from inside function A
+     * (0x14000..), which B (0x18000..) called directly, which C called
+     * through a pointer. */
+    r0 = put_call(0x00014123u, (const uint8_t[]){ 0xFF, 0x50, 0x7C }, 3);
+    r1 = put_e8(0x00018456u, 0x00014000u);
+    r2 = put_call(0x0001C789u, (const uint8_t[]){ 0xFF, 0x15, 0, 0x20, 0x01, 0 }, 6);
+    /* A finished call's return word: E8 to 0x00020000, which holds none of
+     * the frames above. */
+    stale = put_e8(0x00016000u, 0x00020000u);
+    words[0] = r0;
+    words[1] = 0x00000005u;         /* an argument */
+    words[2] = stale;
+    words[3] = 0x00015000u;         /* in the code range, not after a call */
+    words[4] = r1;
+    words[5] = 0x80001234u;         /* a heap pointer */
+    words[6] = r2;
+    for (i = 0; i < 7; i++)
+        memcpy(s_mem + STACK + (uint32_t)i * 4u, &words[i], 4);
+    memset(s_mem + STACK + 28, 0, 64);
+
+    n = wsc_chain(mem_read, NULL, STACK, CODE_LO, CODE_HI, 23, chain, 6);
+    check(n == 3, "chain length");
+    check(n >= 1 && chain[0] == r0, "the vtable call into SetCamera");
+    check(n >= 2 && chain[1] == r1, "the direct call into the function holding it");
+    check(n >= 3 && chain[2] == r2, "the indirect call above that");
+
+    /* max bounds the walk. */
+    n = wsc_chain(mem_read, NULL, STACK, CODE_LO, CODE_HI, 23, chain, 2);
+    check(n == 2 && chain[1] == r1, "the walk stops at max");
+
+    /* An unmapped stack ends the walk at once. */
+    n = wsc_chain(mem_read, NULL, 0x00001000u, CODE_LO, CODE_HI, 23, chain, 6);
+    check(n == 0, "an unmapped stack gave a chain");
+
+    /* The chain hash tells chains apart, and is stable. */
+    h1 = wsc_chain_hash((const uint32_t[]){ r0, r1, r2 }, 3);
+    h2 = wsc_chain_hash((const uint32_t[]){ r0, r1 }, 2);
+    check(h1 != h2, "a chain and its prefix hash alike");
+    check(h1 == wsc_chain_hash((const uint32_t[]){ r0, r1, r2 }, 3), "the hash is not stable");
+    check(wsc_chain_hash((const uint32_t[]){ r1, r0 }, 2) != h2, "order does not change the hash");
+}
+
 int main(void)
 {
     test_boost();
     test_band();
+    test_forms();
+    test_chain();
     if (s_failures) {
         printf("ws_43: %d failures\n", s_failures);
         return 1;
