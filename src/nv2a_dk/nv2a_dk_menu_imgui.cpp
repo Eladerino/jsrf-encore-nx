@@ -2499,6 +2499,8 @@ __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
 __attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total);
+__attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
+                                              int *place, int *lap, int *laps);
 }
 
 static int hud_pending(void)
@@ -2517,6 +2519,13 @@ static int hud_pending(void)
         float out;
         xbox_hud_read_soul(&sh, &no, &out);
         if (sh) return 1;
+    }
+    if (xbox_hud_read_race) {
+        /* a race's timer, place and lap can be live with the rest hidden */
+        int st, sr, pl, lp, lps;
+        float t;
+        xbox_hud_read_race(&st, &t, &sr, &pl, &lp, &lps);
+        if (st || sr) return 1;
     }
     if (xbox_hud_read_score) {
         /* A combo, or a finished combo's count, can be the only piece
@@ -2569,6 +2578,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     if (xbox_hud_read_tags)
         xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total);   /* under the deck */
+    if (xbox_hud_read_race)
+        xbox_hud_read_race(&s.show_timer, &s.timer_s, &s.show_race, &s.race_pos, &s.lap, &s.laps);
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */

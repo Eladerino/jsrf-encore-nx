@@ -143,8 +143,8 @@ Reference material (no code taken)
   for them.
 
   ReJet's HUD notes (Rossybergg) were the source for facts the Deck HUD
-  reads: the numbers of the game's stat getter, popup field offsets and
-  the tag summary's output. They describe the PAL disc; this port uses
+  reads: the numbers of the game's stat getter, popup and race field
+  offsets (timer, place, lap) and the tag summary's output. They describe the PAL disc; this port uses
   its own matched addresses for the US disc, and no ReJet code was
   copied for them.
 

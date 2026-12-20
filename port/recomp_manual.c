@@ -7493,23 +7493,40 @@ static recomp_func_t s_stat_fn;     /* resolved by xbox_hud_known, or 0 */
  * from them. The addresses are this disc's, matched from the PAL disc by
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
-enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_PIECES };
+enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
     [PX_TAGS] = 0x1040B0u,      /* "5/16": a tag done (or the police sprayed) */
+    [PX_TIMER] = 0x10EC10u,     /* the race (or mission) timer */
+    [PX_PLACE] = 0x102DB0u,     /* the race place */
+    [PX_LAP] = 0x103AE0u,       /* the race lap, "LAP 2/3" */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
  * state and its fade. */
 enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_ITEM_HELD, PO_ITEM_ICON,
        PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_TAGS_DONE, PO_TAGS_TOTAL,
-       PO_TAGS_FADE, PO_N };
+       PO_TAGS_FADE, PO_TIMER_FLAGS, PO_TIMER_SECS, PO_TIMER_MODE, PO_PLACE,
+       PO_LAP, PO_LAPS, PO_N };
 static const uint32_t k_hud_poff[PO_N] = {
     [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
     [PO_ITEM_HELD] = 0x74u, [PO_ITEM_ICON] = 0x7Cu, [PO_ITEM_SPIN] = 0x80u,
     [PO_ITEM_STATE] = 0x8Cu, [PO_ITEM_FADE] = 0x94u,
     [PO_TAGS_DONE] = 0x48u, [PO_TAGS_TOTAL] = 0x4Cu, [PO_TAGS_FADE] = 0x134u,
+    [PO_TIMER_FLAGS] = 0x48u, [PO_TIMER_SECS] = 0x84u, [PO_TIMER_MODE] = 0x160u,
+    [PO_PLACE] = 0x48u, [PO_LAP] = 0x48u, [PO_LAPS] = 0x50u,
+};
+/* Which popup's node each field is read from (PX_PIECES: the item slot's,
+ * read from the core's boost node), so each node is checked once for the
+ * furthest field it reads. */
+static const uint8_t k_hud_ppiece[PO_N] = {
+    [PO_SOUL_NO] = PX_SOUL, [PO_SOUL_STATE] = PX_SOUL, [PO_SOUL_FADE] = PX_SOUL,
+    [PO_ITEM_HELD] = PX_PIECES, [PO_ITEM_ICON] = PX_PIECES, [PO_ITEM_SPIN] = PX_PIECES,
+    [PO_ITEM_STATE] = PX_PIECES, [PO_ITEM_FADE] = PX_PIECES,
+    [PO_TAGS_DONE] = PX_TAGS, [PO_TAGS_TOTAL] = PX_TAGS, [PO_TAGS_FADE] = PX_TAGS,
+    [PO_TIMER_FLAGS] = PX_TIMER, [PO_TIMER_SECS] = PX_TIMER, [PO_TIMER_MODE] = PX_TIMER,
+    [PO_PLACE] = PX_PLACE, [PO_LAP] = PX_LAP, [PO_LAPS] = PX_LAP,
 };
 #define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
 static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
@@ -7644,10 +7661,11 @@ int xbox_hud_known(void)
         /* Each popup's node is checked once for the furthest field it
          * reads, whatever order the table lists them in. */
         memset(s_px_need, 0, sizeof s_px_need);
-        for (j = PO_SOUL_NO; j <= PO_SOUL_FADE; j++)
-            if (s_hud_poff[j] + 4u > s_px_need[PX_SOUL]) s_px_need[PX_SOUL] = s_hud_poff[j] + 4u;
-        for (j = PO_TAGS_DONE; j <= PO_TAGS_FADE; j++)
-            if (s_hud_poff[j] + 4u > s_px_need[PX_TAGS]) s_px_need[PX_TAGS] = s_hud_poff[j] + 4u;
+        for (j = 0; j < PO_N; j++) {
+            int pc = k_hud_ppiece[j];
+            if (pc < PX_PIECES && s_hud_poff[j] + 4u > s_px_need[pc])
+                s_px_need[pc] = s_hud_poff[j] + 4u;
+        }
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
                 pok ? "configured" : "invalid, popups stay the game's");
@@ -7738,6 +7756,10 @@ static struct {
     int soul_ok;
     int tags_known;
     int32_t tags_done, tags_total;
+    double timer_seen, place_seen, lap_seen;
+    int timer_ok, place_ok, lap_ok;
+    float timer_s;
+    int32_t place, lap, laps;
 } s_px;
 static uint32_t s_px_seq;
 static unsigned long s_cnt_soul_skip, s_cnt_title_skip, s_cnt_tags_skip;
@@ -8027,6 +8049,9 @@ static void hud_hook_count(void);
 static void hud_hook_soul(void);
 static void hud_hook_title(void);
 static void hud_hook_tags(void);
+static void hud_hook_timer(void);
+static void hud_hook_place(void);
+static void hud_hook_lap(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -8045,6 +8070,9 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
         if (va == s_px_va[PX_TITLE]) return hud_hook_title;
         if (va == s_px_va[PX_TAGS])  return hud_hook_tags;
+        if (va == s_px_va[PX_TIMER]) return hud_hook_timer;
+        if (va == s_px_va[PX_PLACE]) return hud_hook_place;
+        if (va == s_px_va[PX_LAP])   return hud_hook_lap;
     }
     return (recomp_func_t)0;
 }
@@ -8660,4 +8688,200 @@ void xbox_hud_read_tags(int *show, int *done, int *total)
          && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
     *done = px.tags_done;
     *total = px.tags_total;
+}
+
+/* ---- The race: timer, place and lap ---------------------------------------
+ * Caught at their draws like the popups. The timer needs no player of its
+ * own: its flags say whether it shows, and it is taken only in a race (its
+ * mode 3), where it is the race clock, and only while what it holds could
+ * be a time; in any other mode the game's own timer draws. The place and
+ * lap nodes are taken only where the stat getter's own count for the
+ * player the core resolved agrees with them (single player), so an offset
+ * that is wrong on this disc leaves the game's pieces drawing. Deck draws
+ * place and lap as one block, so either node is left out only while both
+ * are taken. */
+
+static unsigned long s_cnt_timer_skip, s_cnt_place_skip, s_cnt_lap_skip;
+
+/* The words around a node's read offsets, once per new node under the HUD
+ * log, so one logged race names the offsets on this disc. */
+static void hud_race_words(const char *what, uint32_t node, uint32_t from, int n, double now)
+{
+    int k;
+    if (!hud_ptr_ok(node, from + 4u * (uint32_t)n)) return;
+    fprintf(stderr, "[HUDRACE] t=%.2f %s node %08X, words +0x%X..:", now, what, node, from);
+    for (k = 0; k < n; k++)
+        fprintf(stderr, " %08X", MEM32(node + from + 4u * (uint32_t)k));
+    fprintf(stderr, "\n");
+}
+
+/* The popup snapshot's race fields, written on the game thread. */
+static void hud_race_publish(int piece, int ok, double now, float secs,
+                             int32_t a, int32_t b)
+{
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+    if (piece == PX_TIMER) {
+        s_px.timer_ok = ok; s_px.timer_s = secs; s_px.timer_seen = now;
+    } else if (piece == PX_PLACE) {
+        s_px.place_ok = ok; s_px.place = a; s_px.place_seen = now;
+    } else {
+        s_px.lap_ok = ok; s_px.lap = a; s_px.laps = b; s_px.lap_seen = now;
+    }
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* The draw pass and the node's reach, as every popup catch checks them;
+ * 0 when the game's draw has already been called through. */
+static int hud_race_entry(int piece, uint32_t node)
+{
+    if (!hud_ptr_ok(g_esp, 8u) || MEM32(g_esp + 4u) != s_hud_lk[LK_DRAW_PASS]
+        || !hud_ptr_ok(node, s_px_need[piece])) {
+        hud_px_through(piece);
+        return 0;
+    }
+    return 1;
+}
+
+static void hud_timer_caught(void)
+{
+    static uint32_t l_node, l_flags, l_mode;
+    static int l_ok = -1;
+    static double l_at;
+    uint32_t node = g_ecx, flags, mode;
+    double now = jsrf_now();
+    float secs;
+    int ok;
+    if (!hud_race_entry(PX_TIMER, node)) return;
+    flags = MEM32(node + s_hud_poff[PO_TIMER_FLAGS]);
+    secs = MEMF(node + s_hud_poff[PO_TIMER_SECS]);
+    mode = MEM32(node + s_hud_poff[PO_TIMER_MODE]);
+    ok = mode == HUD_RACE_MODE && hud_timer_ok(secs, flags) && now >= s_snap.multi_until;
+    hud_race_publish(PX_TIMER, ok, now, secs, 0, 0);
+    if (hud_logging()) {
+        if (node != l_node) {
+            hud_race_words("timer", node, 0x40u, 20, now);
+            hud_race_words("timer", node, 0x150u, 8, now);
+        }
+        if (node != l_node || flags != l_flags || mode != l_mode || ok != l_ok || now - l_at >= 1.0) {
+            l_node = node; l_flags = flags; l_mode = mode; l_ok = ok; l_at = now;
+            fprintf(stderr, "[HUDRACE] t=%.2f timer %08X flags %08X (hidden %d) secs %.3f mode %u "
+                    "-> %s, left out %lu\n", now, node, flags, (flags & HUD_TIMER_HIDDEN) != 0,
+                    secs, mode, ok ? "taken" : "the game's", s_cnt_timer_skip);
+        }
+    }
+    if (xbox_hud_style() != 0 && ok) {
+        s_cnt_timer_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_TIMER);
+}
+static void hud_hook_timer(void) { hud_timer_caught(); }
+
+/* The stat getter's count stat for the core's player, or *known 0. */
+static int32_t hud_race_stat(uint32_t id, double now, int *known)
+{
+    uint32_t ses = hud_core_session(now, NULL);
+    *known = ses && s_stat_fn;
+    return *known ? hud_stat_call(ses, id, NULL) : -1;
+}
+
+static void hud_place_caught(void)
+{
+    static uint32_t l_node;
+    static int32_t l_place = -9, l_stat = -9;
+    static int l_ok = -1, l_take = -1;
+    uint32_t node = g_ecx;
+    double now = jsrf_now();
+    int32_t place, stat;
+    int known, ok, take;
+    if (!hud_race_entry(PX_PLACE, node)) return;
+    place = (int32_t)MEM32(node + s_hud_poff[PO_PLACE]);
+    stat = hud_race_stat(ST_PLACE, now, &known);
+    ok = hud_place_ok(place, known, stat);
+    hud_race_publish(PX_PLACE, ok, now, 0, place, 0);
+    take = ok && s_px.lap_ok && now - s_px.lap_seen < 0.25;
+    if (hud_logging()) {
+        if (node != l_node) hud_race_words("place", node, 0x40u, 8, now);
+        if (node != l_node || place != l_place || stat != l_stat || ok != l_ok || take != l_take) {
+            l_node = node; l_place = place; l_stat = stat; l_ok = ok; l_take = take;
+            fprintf(stderr, "[HUDRACE] t=%.2f place %08X +0x%X %d | stat 8 %d (known %d, %s) "
+                    "-> %s, left out %lu\n", now, node, s_hud_poff[PO_PLACE], place, stat, known,
+                    place == stat ? "same" : place == stat + 1 ? "+1" : "no match",
+                    take ? "taken" : ok ? "agrees, lap not taken" : "the game's", s_cnt_place_skip);
+        }
+    }
+    if (xbox_hud_style() != 0 && take) {
+        s_cnt_place_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_PLACE);
+}
+static void hud_hook_place(void) { hud_place_caught(); }
+
+static void hud_lap_caught(void)
+{
+    static uint32_t l_node;
+    static int32_t l_lap = -9, l_laps = -9, l_stat = -9;
+    static int l_ok = -1, l_take = -1;
+    uint32_t node = g_ecx;
+    double now = jsrf_now();
+    int32_t lap, laps, stat;
+    int known, ok, take;
+    if (!hud_race_entry(PX_LAP, node)) return;
+    lap = (int32_t)MEM32(node + s_hud_poff[PO_LAP]);
+    laps = (int32_t)MEM32(node + s_hud_poff[PO_LAPS]);
+    stat = hud_race_stat(ST_LAP, now, &known);
+    ok = hud_lap_ok(lap, laps, known, stat);
+    hud_race_publish(PX_LAP, ok, now, 0, lap, laps);
+    take = ok && s_px.place_ok && now - s_px.place_seen < 0.25;
+    if (hud_logging()) {
+        if (node != l_node) hud_race_words("lap", node, 0x40u, 8, now);
+        if (node != l_node || lap != l_lap || laps != l_laps || stat != l_stat || ok != l_ok
+            || take != l_take) {
+            l_node = node; l_lap = lap; l_laps = laps; l_stat = stat; l_ok = ok; l_take = take;
+            fprintf(stderr, "[HUDRACE] t=%.2f lap %08X +0x%X %d +0x%X %d | stat 9 %d (known %d, %s) "
+                    "-> %s, left out %lu\n", now, node, s_hud_poff[PO_LAP], lap,
+                    s_hud_poff[PO_LAPS], laps, stat, known,
+                    lap == stat ? "same" : lap == stat + 1 ? "+1" : "no match",
+                    take ? "taken" : ok ? "agrees, place not taken" : "the game's", s_cnt_lap_skip);
+        }
+    }
+    if (xbox_hud_style() != 0 && take) {
+        s_cnt_lap_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_LAP);
+}
+static void hud_hook_lap(void) { hud_lap_caught(); }
+
+/* The overlay's view of the race: the timer while its node drew in the
+ * last 0.1 s and was taken, and the place and lap only while both were. */
+void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
+                        int *place, int *lap, int *laps)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    typeof(s_px) px;
+    memset(&sn, 0, sizeof sn);
+    memset(&px, 0, sizeof px);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        px = s_px;
+        if (__atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show_timer = px.timer_ok && now - px.timer_seen < 0.1 && now >= sn.multi_until;
+    *timer_s = px.timer_s;
+    *show_race = px.place_ok && px.lap_ok && now - px.place_seen < 0.1
+              && now - px.lap_seen < 0.1 && now >= sn.multi_until;
+    *place = px.place;
+    *lap = px.lap;
+    *laps = px.laps;
 }

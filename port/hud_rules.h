@@ -112,4 +112,38 @@ static inline int hud_tags_is_area(int32_t done, int32_t total, int area_known,
         && done >= area_done;
 }
 
+/* ---- the race: timer, place and lap ------------------------------------- */
+
+#define HUD_TIMER_HIDDEN 0x80000000u   /* the timer node's flags: set, it draws nothing */
+#define HUD_RACE_MODE 3                /* the timer node's mode in a race */
+
+/* A time the timer could be showing, in seconds, and the node not hidden.
+ * The kit draws up to 99:59:99, so anything past that is not a time it
+ * could show (nor, on this game's courses, one the game would). */
+static inline int hud_timer_ok(float secs, uint32_t flags)
+{
+    return !(flags & HUD_TIMER_HIDDEN) && secs == secs && secs >= 0.0f && secs < 6000.0f;
+}
+
+/* The place and lap nodes hold the number the game shows; the stat getter's
+ * own count (8 the place, 9 the lap) may start from 0 or from 1, which a
+ * logged race will settle, so it agrees either way. Without the getter's
+ * count a node's number is never taken: an offset wrong on this disc then
+ * leaves the game's own piece drawing. */
+static inline int hud_race_agrees(int32_t shown, int32_t stat)
+{
+    return shown == stat || shown == stat + 1;
+}
+
+static inline int hud_place_ok(int32_t place, int stat_known, int32_t stat)
+{
+    return place >= 1 && place <= 8 && stat_known && hud_race_agrees(place, stat);
+}
+
+static inline int hud_lap_ok(int32_t lap, int32_t laps, int stat_known, int32_t stat)
+{
+    return laps >= 1 && laps <= 9 && lap >= 1 && lap <= laps && stat_known
+        && hud_race_agrees(lap, stat);
+}
+
 #endif

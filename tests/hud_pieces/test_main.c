@@ -21,6 +21,11 @@
  * fills as tags are done, every tag done turns it cyan, one more tag
  * kicks it (a new area's count does not), and Deck leaves the area strip
  * where it is.
+ * race_rules: the timer is a time only while shown and in range, and the
+ * place and lap nodes are taken only where the stat getter's count
+ * agrees (from 0 or from 1).
+ * race_draw: Deck draws the timer at the top centre, and the place and lap
+ * block at the top left in the score's place.
  */
 #include <math.h>
 #include <stdio.h>
@@ -306,6 +311,58 @@ static void tags_draw(void)
            box.x0, box.x1, box.y0, box.y1, none, some, part_cyan, all_cyan);
 }
 
+static void race_rules(void)
+{
+    if (!hud_timer_ok(83.25f, 0) || !hud_timer_ok(0.0f, 0x1u))
+        fail("race_rules: a shown time refused");
+    if (hud_timer_ok(83.25f, HUD_TIMER_HIDDEN | 1u)) fail("race_rules: a hidden timer taken");
+    if (hud_timer_ok(-1.0f, 0) || hud_timer_ok(6000.0f, 0) || hud_timer_ok(NAN, 0))
+        fail("race_rules: a time the timer could not show taken");
+    if (!hud_place_ok(2, 1, 2) || !hud_place_ok(2, 1, 1))
+        fail("race_rules: a place agreeing from 1 or from 0 refused");
+    if (hud_place_ok(2, 1, 3) || hud_place_ok(2, 0, 2) || hud_place_ok(0, 1, 0)
+        || hud_place_ok(9, 1, 9))
+        fail("race_rules: a place that does not agree, or could not be one, taken");
+    if (!hud_lap_ok(2, 3, 1, 2) || !hud_lap_ok(2, 3, 1, 1) || !hud_lap_ok(3, 3, 1, 3))
+        fail("race_rules: a lap agreeing refused");
+    if (hud_lap_ok(4, 3, 1, 4) || hud_lap_ok(0, 3, 1, 0) || hud_lap_ok(1, 0, 1, 1)
+        || hud_lap_ok(2, 3, 0, 2) || hud_lap_ok(2, 3, 1, 5))
+        fail("race_rules: a lap that does not agree, or could not be one, taken");
+    printf("race_rules: timer, place and lap rules hold\n");
+}
+
+static void race_draw(void)
+{
+    HkState s;
+    HkBuf b;
+    Box tbox, rbox;
+    int race_only, both;
+    memset(&s, 0, sizeof s);
+    s.group = ',';
+    s.show_timer = 1;
+    s.timer_s = 83.25f;
+    if (!draw(&b, &s)) fail("race_draw: no timer drawn");
+    tbox = box_of(&b);
+    if (fabsf((tbox.x0 + tbox.x1) / 2 - 320.0f) > 12.0f || tbox.y1 > 60.0f)
+        fail("race_draw: timer not at the top centre");
+    memset(&s, 0, sizeof s);
+    s.group = ',';
+    s.show_race = 1;
+    s.race_pos = 2; s.lap = 2; s.laps = 3;
+    if (!draw(&b, &s)) fail("race_draw: no race block drawn");
+    rbox = box_of(&b);
+    race_only = b.n;
+    if (rbox.x0 > 40.0f || rbox.x1 > 320.0f || rbox.y1 > 120.0f)
+        fail("race_draw: race block not at the top left");
+    s.show_score = 1;
+    s.score = 12345;
+    draw(&b, &s);
+    both = b.n;
+    if (both != race_only) fail("race_draw: the score drew beside the race block");
+    printf("race_draw: timer %.0f..%.0f x %.0f..%.0f, race %.0f..%.0f x %.0f..%.0f, %d verts\n",
+           tbox.x0, tbox.x1, tbox.y0, tbox.y1, rbox.x0, rbox.x1, rbox.y0, rbox.y1, race_only);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -315,6 +372,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "item_draw")) item_draw();
     else if (!strcmp(argv[1], "tags_rules")) tags_rules();
     else if (!strcmp(argv[1], "tags_draw")) tags_draw();
+    else if (!strcmp(argv[1], "race_rules")) race_rules();
+    else if (!strcmp(argv[1], "race_draw")) race_draw();
     else return 2;
     return 0;
 }

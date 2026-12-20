@@ -107,7 +107,8 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h);
  * a band of sprayed paint bottom right. A graffiti soul found is a large
  * GET No. N in the middle on a cassette label like the deck's, and the
  * area's tags sit under the deck on a small plate of its own. Score,
- * timer and area are Remade's pieces. */
+ * the race timer, the place and lap block (in the score's place) and the
+ * area are Remade's pieces. */
 #define HK_FX_RAMP     1u   /* speed band shifts cyan, green, yellow with speed */
 #define HK_FX_HOTTIP   2u   /* boosting: pink to a flickering white-hot tip */
 #define HK_FX_STREAKS  4u   /* boosting: flecks of paint spatter up and back off the tip */

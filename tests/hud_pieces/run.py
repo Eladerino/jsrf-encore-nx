@@ -17,6 +17,10 @@ tags popup's count is the area's tags only with the area's own total
 and no step back. tags_draw: the count sits under the deck at the
 right, its tape fills, every tag done turns it cyan, one more tag
 kicks it, and Deck leaves the area strip where it is.
+race_rules: the timer is a time only while shown and in range, and
+the place and lap are taken only where the stat getter agrees.
+race_draw: Deck's timer sits at the top centre, and its place and lap
+block at the top left in the score's place.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -36,6 +40,8 @@ cases = {
     "item_draw": ["item_draw: deck"],
     "tags_rules": ["tags_rules: plausibility and the area's total hold"],
     "tags_draw": ["tags_draw: plate"],
+    "race_rules": ["race_rules: timer, place and lap rules hold"],
+    "race_draw": ["race_draw: timer"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_pieces-") as directory:
