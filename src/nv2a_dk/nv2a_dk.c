@@ -97,6 +97,7 @@
 #include "dk_font.h"
 #include "dk_tilefix.h"
 #include "dk_ws_keep.h"
+#include "dk_ws_43.h"
 #include "../kernel/nv2a_backend.h"
 #include "../kernel/nv2a_ae16_neon.h"   /* nv2a_u16_rebase (RECOMP_PB_U16IDX) */
 #if defined(XBOXRECOMP_DK_MENU)
@@ -497,6 +498,11 @@ static uint32_t s_ws_fx_draws[2], s_ws_fx_squeezed[2], s_ws_fx_kept[2];
 static struct { uint32_t target, xf, prim, cx0, cw, cy0, ch, sten, blend, tag, rt[4];
                 int flat, depth, texed, decision; } s_ws_fx_sig[96];
 static uint32_t s_ws_fx_nsig, s_ws_fx_sig_overflow;
+/* dk_ws_43.h: the frame the boost haze was last pasted, and the boost-sized
+ * targets left unsqueezed because no boost was live. */
+static uint32_t s_ws_haze_frame;
+static int      s_ws_haze_seen;
+static uint32_t s_ws_fx_idle;
 
 /* GPU time per render target: a timestamp each time the target changes
  * (bind_targets), in the timestamp block after the frame ones, so a frame
@@ -2958,13 +2964,24 @@ static int ws_stencil_flat(void)
     if (on < 0) on = dk_ws_stencil_flat_from_env(getenv("RECOMP_WS_STENCIL_FLAT"));
     return on;
 }
+/* Only while a boost is live (dk_ws_43.h): the graffiti editor's canvas
+ * uses the same two sizes. RECOMP_WS_FX_BOOST=0 is the size-only rule. */
+static int ws_fx_boost_only(void)
+{
+    static int on = -1;
+    if (on < 0) on = dk_ws_on_from_env(getenv("RECOMP_WS_FX_BOOST"));
+    return on;
+}
+static int ws_fx_live(void)
+{
+    return !ws_fx_boost_only() || dk_ws_boost_live(s_frames, s_ws_haze_frame, s_ws_haze_seen);
+}
 static uint32_t ws_fx_target(const Nv2aRawBatch *b)
 {
     const DkSurf *t = surf_find(b->color_va);
-    if (!t || !ws_fx_full())
+    if (!t)
         return 0;
-    return (t->w == 128 && t->h == 128) || (t->w == 512 && t->h == 512)
-         ? t->w : 0;
+    return dk_ws_fx_size(t->w, t->h, ws_fx_full(), ws_fx_live());
 }
 
 /* Wide: does this draw need its attr-0 box measured? Only the flat
@@ -5840,9 +5857,22 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
     screen = b->surface.width == 640 && b->surface.height == 480;
     if (!screen) {
         fx = ws_fx_target(b);
-        if (!fx)
+        if (!fx) {
+            const DkSurf *t = surf_find(b->color_va);
+            if (t && dk_ws_fx_size(t->w, t->h, ws_fx_full(), 1) && !s_ws_fx_idle++)
+                fprintf(stderr, "[WS] f%u %ux%u target drawn with no boost live: left 4:3"
+                        " (the graffiti editor's canvas uses these sizes; RECOMP_WS_FX_BOOST=0"
+                        " squeezes it anyway)\n", s_frames, t->w, t->h);
             return;
+        }
         tw = fx;
+    }
+    /* The haze paste is the boost's one sure sign (dk_ws_43.h); noted
+     * before the keep rules so a kept paste still counts. */
+    if (screen && dk_ws_haze_sig(1, s_stage_rt[1], s_stage_rt_w[1], s_stage_rt_h[1],
+                                 (r[0x1E70 / 4] >> 5) & 0x1F)) {
+        s_ws_haze_frame = s_frames;
+        s_ws_haze_seen = 1;
     }
     if (screen && !said_on) {
         said_on = 1;
@@ -5921,8 +5951,10 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
          && s_stage_rt_w[1] == 128 && s_stage_rt_h[1] == 128 && m1 == 6) {
             keep = 1; decision = 4; s_ws_keep_haze++;
         }
-        if (!keep && fx_full && !b->ws_tag && flat && s_stage_rt[0]
-         && s_stage_rt_w[0] == 512 && s_stage_rt_h[0] == 512 && m0 == 1) {
+        /* With no boost live the 512 target was left 4:3, so its paste
+         * squeezes like any 2D (dk_ws_43.h). */
+        if (!keep && dk_ws_blur_keep(fx_full, ws_fx_live(), b->ws_tag, flat, s_stage_rt[0] != 0,
+                                     s_stage_rt_w[0], s_stage_rt_h[0], m0)) {
             keep = 1; decision = 5; s_ws_keep_blur++;
         }
     }
