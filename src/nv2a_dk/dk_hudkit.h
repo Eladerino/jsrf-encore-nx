@@ -48,6 +48,10 @@ typedef struct {
     float boost_age;        /* since BOOST! was tagged */
     float lamp_age[4];      /* since each lamp filled */
     int   was_ready, lamps_lit;
+    float soul_age;         /* since the soul piece last popped in */
+    int   was_soul, soul_no;
+    float tag_age;          /* since a tag was last done */
+    int   tag_done;
 } HkDeckAnim;
 
 typedef struct {
@@ -56,13 +60,19 @@ typedef struct {
     float health_trail;     /* 0..1, health a moment ago: drawn white above `health` */
     int   show_cans;
     int   cans, cans_cap;   /* cap 0: not known, one arrow per 10 cans held */
+    int   item_known;       /* item is the game's item stat; 0: BOOST! counts cans instead */
+    int   item;             /* -1 nothing, 0 a boost ready, 1-8 a pickup (whose slot stays the game's) */
     int   show_speed;
     float speed;            /* 0..1 */
     int   boosting;
     int   show_score;
     uint32_t score;
     int   show_combo;
-    uint32_t combo_points, combo_mult, tricks;
+    uint32_t combo_base, combo_mult, combo_accum, combo_total;
+    float combo_fade;       /* the trio node's own fade: 1 while the combo runs, ramping down as it ends */
+    int   combo_finished;   /* the combo has ended: the strip shows combo_total and fades with combo_fade */
+    int   show_tricks;
+    uint32_t tricks;
     int   show_tags;
     int   tags_done, tags_total;
     int   show_area;
@@ -73,8 +83,10 @@ typedef struct {
     float timer_s;
     int   show_soul;
     int   soul_no;
+    float soul_out;         /* 0 while the soul popup holds, rising to 1 as it fades out */
     char  group;            /* thousands separator: ',' '.' or ' ' */
     char  rider[24];        /* the active rider's name for the Deck style's label; empty shows SIDE B */
+    char  tape[128];        /* the track playing, for the Deck's label in place of the rider; empty keeps the rider */
     const HkDeckAnim *anim; /* the Deck style's motion; NULL draws it still */
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;
@@ -93,8 +105,11 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h);
  * cassette deck top right (health sprayed along the tape between two
  * reels, the rider's name on the label, a tape counter and three boost
  * lamps, BOOST! tagged over the label once a boost is ready), and speed as
- * a band of sprayed paint bottom right. Score, timer, area, tags and soul
- * are Remade's pieces. */
+ * a band of sprayed paint bottom right. A graffiti soul found is a large
+ * GET No. N in the middle on a cassette label like the deck's, and the
+ * area's tags sit under the deck on a small plate of its own. Score,
+ * the race timer, the place and lap block (in the score's place) and the
+ * area are Remade's pieces. */
 #define HK_FX_RAMP     1u   /* speed band shifts cyan, green, yellow with speed */
 #define HK_FX_HOTTIP   2u   /* boosting: pink to a flickering white-hot tip */
 #define HK_FX_STREAKS  4u   /* boosting: flecks of paint spatter up and back off the tip */

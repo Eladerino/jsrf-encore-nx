@@ -30,6 +30,10 @@
 #define C_PINK_T   RGBA(255, 138, 206, 255)
 #define C_PINK_B   RGBA(238, 40, 146, 255)
 
+/* Scales the alpha of every vertex written since n0 by f (defined with
+ * the Deck's helpers below). */
+static void fade_since(HkBuf *b, int n0, float f);
+
 /* ---- primitives ---------------------------------------------------------- */
 
 static void tri(HkBuf *b, float x0, float y0, uint32_t c0, float x1, float y1, uint32_t c1,
@@ -212,6 +216,12 @@ static const signed char *glyph(char c, float *adv)
     static const signed char comma[] = { 1,5, 0,7, -1, -2 };
     static const signed char colon[] = { 1,2, 1,2, -1, 1,5, 1,5, -1, -2 };
     static const signed char bang[]  = { 1,0, 1,4, -1, 1,6, 1,6, -1, -2 };
+    /* for song names on the Deck tape: "Rockin' the Mic (Remix)", "Grace & Glory" */
+    static const signed char apos[]  = { 1,0, 1,2, -1, -2 };
+    static const signed char lpar[]  = { 2,0, 1,1, 1,5, 2,6, -1, -2 };
+    static const signed char rpar[]  = { 0,0, 1,1, 1,5, 0,6, -1, -2 };
+    static const signed char amp[]   = { 4,6, 0,2, 1,0, 2,1, 0,4, 0,6, 2,6, 4,3, -1, -2 };
+    static const signed char qmark[] = { 0,1, 1,0, 3,0, 4,1, 4,2, 2,3, 2,4, -1, 2,6, 2,6, -1, -2 };
     *adv = 6.0f;
     if (c == '1') *adv = 3.8f;     /* a narrow one keeps numbers from gapping */
     if (c >= '0' && c <= '9') return g_digits[c - '0'];
@@ -225,6 +235,11 @@ static const signed char *glyph(char c, float *adv)
     case ',': *adv = 3.2f; return comma;
     case ':': *adv = 3.2f; return colon;
     case '!': *adv = 3.2f; return bang;
+    case '\'': *adv = 3.2f; return apos;
+    case '(': *adv = 4.0f; return lpar;
+    case ')': *adv = 4.0f; return rpar;
+    case '&': return amp;
+    case '?': return qmark;
     default:  *adv = 4.0f; return NULL;     /* space and anything unknown */
     }
 }
@@ -400,6 +415,15 @@ static void chevron(HkBuf *b, float x, float y, float h, float u, uint32_t ct, u
  * resolution. x is measured from the frame's left or right edge. */
 #define EDGE 22.0f
 
+/* A boost ready: the game's own item stat says so (0) when the port read
+ * it, so a pickup held, which takes the boost's place on the button,
+ * reads as not ready; without the stat, ten cans, the price of a boost. */
+static int boost_ready(const HkState *s)
+{
+    const int cans = s->cans < 0 ? 0 : s->cans;
+    return s->item_known ? s->item == 0 : cans >= 10;
+}
+
 /* Health: one slanted bar of segments, keylined, top right. A hit leaves
  * the lost part white for a moment (health_trail) before it drains. */
 static void health_bar(HkBuf *b, const HkState *s, float w, float u)
@@ -456,7 +480,7 @@ static void paint_row(HkBuf *b, const HkState *s, float w, float u)
                 filled ? (s->boosting ? C_PINK_B : C_YEL_B)
                        : filling ? C_OCHRE : C_DIM);
     }
-    if (s->boosting || cans >= 10) {
+    if (s->boosting || boost_ready(s)) {
         /* Same plate geometry either way: sized for BOOST READY, with
          * the shorter BOOSTING centred in it. */
         const char *msg = s->boosting ? "BOOSTING" : "BOOST READY";
@@ -507,8 +531,10 @@ static void speed_meter(HkBuf *b, const HkState *s, float w, float h, float u)
 }
 
 /* Score: big keylined digits with a small yellow PTS tag, and under them,
- * while a combo runs, a black strip with its points and multiplier and the
- * trick count. */
+ * while a combo runs, a black strip with the trick's base points, its
+ * multiplier and the accumulated points. When the combo ends the strip
+ * swaps to the single finished total and fades with the trio node's own
+ * fade (combo_fade); under it, the finished combo's trick count. */
 static void score_block(HkBuf *b, const HkState *s, float u)
 {
     char num[24], line[48];
@@ -523,18 +549,41 @@ static void score_block(HkBuf *b, const HkState *s, float u)
         label(b, "PTS", x + tw + 9 * u, y + sz - lh - 3 * u, lh, C_INK);
     }
     if (s->show_combo) {
-        char pts[24];
         const float sy = y + sz + 9 * u, lh = 10 * u;
-        float pw, mw;
-        grouped(pts, sizeof pts, s->combo_points, s->group);
-        snprintf(line, sizeof line, "x%u", s->combo_mult);
-        pw = text_width(pts, lh);
-        mw = text_width(line, lh);
-        strip(b, x - 4 * u, sy, pw + mw + 43 * u, lh + 8 * u, u);
-        label(b, pts, x + 19 * u, sy + 4 * u, lh, C_WHITE);
-        label(b, line, x + 19 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
+        const int n0 = b->n;
+        if (s->combo_finished) {
+            /* The finished total only: the accumulated field plus the
+             * last trick's base x multiplier, which the guest credits
+             * after its own display read, so the raw accumulated field
+             * alone would drop the last trick. */
+            char tot[24];
+            float pw;
+            grouped(tot, sizeof tot, s->combo_total, s->group);
+            pw = text_width(tot, lh);
+            strip(b, x - 4 * u, sy, pw + 26 * u, lh + 8 * u, u);
+            label(b, tot, x + 19 * u, sy + 4 * u, lh, C_WHITE);
+        } else {
+            char pts[24], acc[24];
+            float pw, mw, aw;
+            grouped(pts, sizeof pts, s->combo_base, s->group);
+            snprintf(line, sizeof line, "x%u", s->combo_mult);
+            grouped(acc, sizeof acc, s->combo_accum, s->group);
+            pw = text_width(pts, lh);
+            mw = text_width(line, lh);
+            aw = text_width(acc, lh);
+            strip(b, x - 4 * u, sy, pw + mw + aw + 50 * u, lh + 8 * u, u);
+            label(b, pts, x + 19 * u, sy + 4 * u, lh, C_WHITE);
+            label(b, line, x + 19 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
+            label(b, acc, x + 19 * u + pw + mw + 14 * u, sy + 4 * u, lh, C_WHITE);
+        }
+        fade_since(b, n0, s->combo_fade);
+        if (s->show_tricks) {
+            snprintf(line, sizeof line, "%u TRICKS", s->tricks);
+            text(b, line, x + 2 * u, sy + lh + 14 * u, 8 * u, C_WHITE);
+        }
+    } else if (s->show_tricks) {
         snprintf(line, sizeof line, "%u TRICKS", s->tricks);
-        text(b, line, x + 2 * u, sy + lh + 14 * u, 8 * u, C_WHITE);
+        text(b, line, x + 2 * u, y + sz + 23 * u, 8 * u, C_WHITE);
     }
 }
 
@@ -564,10 +613,12 @@ static void race_block(HkBuf *b, const HkState *s, float u)
 }
 
 /* Area and tags, bottom left: the area's name on a strip, and under it the
- * tag tile with done over total. All done turns the count cyan. */
-static void area_block(HkBuf *b, const HkState *s, float h, float u)
+ * tag tile with done over total. All done turns the count cyan. tags_below:
+ * the tags block sits under the strip (Remade's; Deck has its tags at the
+ * top right). */
+static void area_block(HkBuf *b, const HkState *s, float h, float u, int tags_below)
 {
-    const float lh = 9 * u, y = h - (s->show_tags ? 62 : 36) * u;
+    const float lh = 9 * u, y = h - (tags_below ? 62 : 36) * u;
     float lw = text_width(s->area, lh);
     strip(b, EDGE * u - 6 * u, y, lw + 39 * u, lh + 8 * u, u);
     label(b, s->area, EDGE * u + 17 * u, y + 4 * u, lh, C_WHITE);
@@ -864,7 +915,7 @@ static void refined_cans(HkBuf *b, const HkState *s, float w, float u)
     heavy(b, num, x, y + ch - dh - 1 * u, dh, C_WHITE);
     x -= ch * 0.42f + 8 * u;
     refined_can(b, x, y, ch, u, cans > 0);
-    if (cans >= 10) {
+    if (boost_ready(s)) {
         const float ts = 28 * u;
         x -= ts + 10 * u;
         round_tile(b, x, y + 4 * u, ts, u, C_YEL_T, C_YEL_B);
@@ -899,12 +950,16 @@ static void refined_score(HkBuf *b, const HkState *s, float u)
     heavy(b, "PTS", x + tw + 6 * u, y + sz - 9 * u, 9 * u, C_WHITE);
     if (s->show_combo) {
         const float cy = y + sz + 12 * u;
-        snprintf(num, sizeof num, "%u", s->combo_points);
-        snprintf(m, sizeof m, "x%u", s->combo_mult);
+        snprintf(num, sizeof num, "%u", s->combo_finished ? s->combo_total : s->combo_base);
         tw = heavy(b, num, x, cy, 17 * u, C_YEL_T);
-        heavy(b, m, x + tw + 6 * u, cy + 4 * u, 13 * u, C_WHITE);
-        snprintf(m, sizeof m, "%u TRICKS", s->tricks);
-        heavy(b, m, x, cy + 26 * u, 10 * u, C_WHITE);
+        if (!s->combo_finished) {
+            snprintf(m, sizeof m, "x%u", s->combo_mult);
+            heavy(b, m, x + tw + 6 * u, cy + 4 * u, 13 * u, C_WHITE);
+        }
+        if (s->show_tricks) {
+            snprintf(m, sizeof m, "%u TRICKS", s->tricks);
+            heavy(b, m, x, cy + 26 * u, 10 * u, C_WHITE);
+        }
     }
 }
 
@@ -993,7 +1048,7 @@ int hk_draw(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_timer)  timer_block(b, s, w, u);
     if (s->show_health) health_bar(b, s, w, u);
     if (s->show_cans)   paint_row(b, s, w, u);
-    if (s->show_area && s->area[0]) area_block(b, s, h, u);
+    if (s->show_area && s->area[0]) area_block(b, s, h, u, s->show_tags);
     if (s->show_tags)   tags_block(b, s, h, u);
     if (s->show_speed)  speed_meter(b, s, w, h, u);
     if (s->show_soul)   soul_block(b, s, w, h, u);
@@ -1102,7 +1157,6 @@ static void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float b
 
 /* A tape reel: a white flange with three slots, a dark well and a cyan hub
  * with three spokes, turned ang radians (clockwise on screen). */
-static void fade_since(HkBuf *b, int n0, float f);
 static void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur)
 {
     /* blur: spinning too fast to see, so the slots and spokes smear into
@@ -1265,7 +1319,7 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
     const float hp = s->health < 0 ? 0 : s->health > 1 ? 1 : s->health;
     const float sp = s->speed < 0 ? 0 : s->speed > 1 ? 1 : s->speed;
     const int cans = s->cans < 0 ? 0 : s->cans;
-    const int ready = s->show_cans && cans >= 10;
+    const int ready = s->show_cans && boost_ready(s);
     int boosts = s->cans_cap > 0 ? (s->cans_cap + 9) / 10 : 3, lit, k;
     if (dt < 0) dt = 0;
     if (dt > 0.1f) dt = 0.1f;                 /* a pause or a hitch doesn't skip the motion */
@@ -1281,9 +1335,26 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         for (k = 0; k < 4; k++) a->lamp_age[k] = DK_LONG_AGO;
         a->was_ready = ready;
         a->lamps_lit = lit;
+        a->soul_age = DK_LONG_AGO;
+        a->was_soul = s->show_soul;
+        a->soul_no = s->soul_no;
+        a->tag_age = DK_LONG_AGO;
+        a->tag_done = s->tags_done;
         return;
     }
     a->clock += dt;
+    /* a soul pops in when it first shows, and again for a second soul
+     * found while the first is still up */
+    a->soul_age += dt;
+    if (s->show_soul && (!a->was_soul || s->soul_no != a->soul_no))
+        a->soul_age = 0;
+    a->was_soul = s->show_soul;
+    a->soul_no = s->soul_no;
+    /* a tag done kicks the count; a new area's count (or none) does not */
+    a->tag_age += dt;
+    if (s->show_tags && s->tags_done == a->tag_done + 1)
+        a->tag_age = 0;
+    a->tag_done = s->tags_done;
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -1350,11 +1421,70 @@ static void rider_name(HkBuf *b, const char *name, float x, float ymid, float ma
     label(b, t, x, ymid - size / 2, size, C_INK);
 }
 
+/* The track playing on the label, like a hand-written tape insert. A name
+ * that fits is drawn as it is. A longer one runs past as a ticker: the kit
+ * has no clip rectangle, so the ticker moves a whole letter at a time and
+ * cuts the window to the label's width, rather than sliding pixels under a
+ * mask. Each pass holds on the start of the name for TAPE_HOLD seconds so
+ * it can be read before it moves, then the name and a gap wrap around once.
+ * Returns the letter the window starts at, for the host test. */
+#define TAPE_HOLD 1.5f
+#define TAPE_RATE 6.0f   /* letters a second */
+static const char k_tape_gap[] = "   *   ";
+static size_t tape_window(const char *name, float maxw, float size, float clock, char *out, size_t cap)
+{
+    char up[sizeof ((HkState *)0)->tape], loop[2 * sizeof up + sizeof k_tape_gap];
+    size_t i, n = 0, len, start = 0, k;
+    for (i = 0; name[i] && n + 1 < sizeof up; i++) {
+        const unsigned char c = (unsigned char)name[i];
+        if (c == 0xC3 && (unsigned char)name[i + 1] >= 0x80) {
+            /* Latin-1 letters from a song's name file (UTF-8): the kit
+             * draws plain capitals only, so an accent folds to its letter */
+            static const char k_fold[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPSAAAAAAACEEEEIIIIDNOOOOO/OUUUUYPY";
+            up[n++] = k_fold[((unsigned char)name[++i] - 0x80) & 63];
+        } else if (c >= 0x80) {
+            continue;     /* any other non-ASCII byte: dropped */
+        } else {
+            up[n++] = c >= 'a' && c <= 'z' ? (char)(c - 32) : (char)c;
+        }
+    }
+    up[n] = 0;
+    if (text_width(up, size) <= maxw) {
+        snprintf(out, cap, "%s", up);
+        return 0;
+    }
+    snprintf(loop, sizeof loop, "%s%s%s", up, k_tape_gap, up);
+    len = n + strlen(k_tape_gap);
+    {
+        const float period = TAPE_HOLD + (float)len / TAPE_RATE;
+        const float t = clock - period * floorf(clock / period);
+        if (t >= TAPE_HOLD) start = (size_t)((t - TAPE_HOLD) * TAPE_RATE);
+        if (start >= len) start = 0;
+    }
+    out[0] = 0;
+    for (k = 0; loop[start + k] && k + 1 < cap; k++) {
+        out[k] = loop[start + k];
+        out[k + 1] = 0;
+        if (text_width(out, size) > maxw) {
+            out[k] = 0;
+            break;
+        }
+    }
+    return start;
+}
+
+static void tape_name(HkBuf *b, const char *name, float x, float ymid, float maxw, float size, float clock)
+{
+    char win[sizeof ((HkState *)0)->tape];
+    tape_window(name, maxw, size, clock, win, sizeof win);
+    label(b, win, x, ymid - size / 2, size, C_INK);
+}
+
 /* The cassette deck, top right: health, cans, boosts and the rider. */
 static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
 {
     const float R = w - EDGE * u, T = 9 * u, PW = 220 * u, PH = 73 * u, L = R - PW;
-    const int cans = s->cans < 0 ? 0 : s->cans, ready = s->show_cans && cans >= 10;
+    const int cans = s->cans < 0 ? 0 : s->cans, ready = s->show_cans && boost_ready(s);
     const HkDeckAnim *an = s->anim;
     const int blur = s->boosting && (s->deck_fx & HK_FX_GLOW);
     float x, i;
@@ -1388,8 +1518,12 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
             para(p, L + 19 * u + k * 5.4f * u, T + 11 * u, 2.6f * u, 10 * u, 2.4f * u);
             quad(b, p, C_CYAN_T, C_CYAN_B);
         }
-        rider_name(b, s->rider, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
-                   12 * u, u);
+        if (s->tape[0])
+            tape_name(b, s->tape, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
+                      10 * u, an ? an->clock : 0);
+        else
+            rider_name(b, s->rider, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
+                       12 * u, u);
     }
     /* the tape window, its reels and the health sprayed along the tape */
     {
@@ -1572,6 +1706,103 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
+/* The area's tags, under the deck at the right: the cyan tile with a
+ * paint drip, done over total, and a strip of tape filling as the tags
+ * are done, on a small plate of the deck's own. A tag done kicks its
+ * count; with every tag done the count turns cyan. */
+static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
+{
+    char done[12], tot[12];
+    const HkDeckAnim *an = s->anim;
+    const float R = w - EDGE * u, y0 = (9 + 73 + 7) * u, ph = 25 * u, ts = 18 * u;
+    const float ds = 14 * u, os = 8 * u, bw = 46 * u, bh = 5 * u, mid = y0 + ph / 2;
+    const int all = s->tags_total > 0 && s->tags_done >= s->tags_total;
+    float dw, tw, L, x, ty, f;
+    int n0;
+    snprintf(done, sizeof done, "%d", s->tags_done < 0 ? 0 : s->tags_done);
+    snprintf(tot, sizeof tot, "/%d", s->tags_total < 0 ? 0 : s->tags_total);
+    dw = text_width(done, ds);
+    tw = text_width(tot, os);
+    L = R - (6 * u + ts + 8 * u + dw + 3 * u + tw + 10 * u + bw + 9 * u);
+    round_rect(b, L + 1.4f * u, y0 + 1.4f * u, R + 4.6f * u, y0 + ph + 4.6f * u, 7.6f * u, C_SHADOW);
+    round_rect(b, L - 1.6f * u, y0 - 1.6f * u, R + 1.6f * u, y0 + ph + 1.6f * u, 7.6f * u, C_INK);
+    round_rect(b, L, y0, R, y0 + ph, 6 * u, C_PLATE);
+    x = L + 6 * u;
+    tile(b, x, mid - ts / 2, ts, u, C_CYAN_T, C_CYAN_B);
+    drip_shape(b, x, mid - ts / 2, ts, 0.06f * ts, C_INK);
+    drip_shape(b, x, mid - ts / 2, ts, 0, C_WHITE);
+    x += ts + 8 * u;
+    ty = mid - ds / 2;
+    n0 = b->n;
+    text(b, done, x, ty, ds, all ? C_CYAN_T : C_WHITE);
+    if (an && an->tag_age < DK_POP_S) {
+        /* a kick, not an entrance: from a little under full size */
+        f = an->tag_age / DK_POP_S;
+        scale_since(b, n0, x + dw / 2, mid, 0.6f + 0.4f * ease_back(f));
+    }
+    x += dw + 3 * u;
+    text(b, tot, x, ty + ds - os, os, all ? C_CYAN_T : C_SOFT);
+    /* the tape: a dark track, filled cyan for the share done */
+    x = R - 9 * u - bw;
+    round_rect(b, x - 1.1f * u, mid - bh / 2 - 1.1f * u, x + bw + 1.1f * u, mid + bh / 2 + 1.1f * u,
+               2.6f * u, C_INK);
+    rect(b, x, mid - bh / 2, x + bw, mid + bh / 2, C_PRIMER, C_PRIMER);
+    f = s->tags_total > 0 ? (float)s->tags_done / (float)s->tags_total : 0;
+    if (f > 1) f = 1;
+    if (f > 0)
+        rect(b, x, mid - bh / 2, x + bw * f, mid + bh / 2, C_CYAN_T, C_CYAN_B);
+}
+
+/* A graffiti soul found: GET No. N, large in the middle of the screen, as
+ * a cassette label on the deck's own plate (its screws, the black tab with
+ * three cyan slashes, ink lettering on the yellow label), tilted a little
+ * like BOOST!. It pops in when a soul shows and fades out with the game's
+ * own popup (soul_out). Centred on the frame, so a widescreen frame keeps
+ * it in the middle. */
+static void deck_soul(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    char num[12];
+    const HkDeckAnim *an = s->anim;
+    const float gs = 14 * u, ns = 30 * u, tab = 30 * u, cx = w / 2, cy = h * 0.36f;
+    const int n0 = b->n;
+    float gw, nw, lw, L, R, T, B, x, p[8];
+    int k;
+    snprintf(num, sizeof num, "%d", s->soul_no < 0 ? 0 : s->soul_no);
+    gw = text_width("GET No.", gs);
+    nw = text_width(num, ns);
+    /* the label's run: margin, tab, gap, GET No., gap, the number, margin */
+    lw = 10 * u + tab + 10 * u + gw + 9 * u + nw + 14 * u;
+    L = cx - lw / 2 - 9 * u; R = cx + lw / 2 + 9 * u;
+    T = cy - ns / 2 - 14 * u; B = cy + ns / 2 + 14 * u;
+    round_rect(b, L + 1.4f * u, T + 1.4f * u, R + 4.6f * u, B + 4.6f * u, 9.6f * u, C_SHADOW);
+    round_rect(b, L - 1.6f * u, T - 1.6f * u, R + 1.6f * u, B + 1.6f * u, 9.6f * u, C_INK);
+    round_rect(b, L, T, R, B, 8 * u, C_PLATE);
+    disc(b, L + 4.8f * u, T + 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    disc(b, R - 4.8f * u, T + 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    disc(b, L + 4.8f * u, B - 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    disc(b, R - 4.8f * u, B - 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+    rect(b, L + 9 * u, T + 8 * u, R - 9 * u, B - 8 * u, C_YEL_T, C_YEL_B);
+    x = L + 9 * u + 10 * u;
+    para(p, x, cy - 12 * u, tab, 24 * u, 4 * u);
+    quad(b, p, C_INK, C_INK);
+    for (k = 0; k < 3; k++) {
+        para(p, x + 7 * u + k * 6.4f * u, cy - 8.5f * u, 3 * u, 17 * u, 3 * u);
+        quad(b, p, C_CYAN_T, C_CYAN_B);
+    }
+    x += tab + 10 * u;
+    /* GET No. sits on the number's baseline */
+    label(b, "GET No.", x, cy + ns / 2 - gs, gs, C_INK);
+    label(b, num, x + gw + 9 * u, cy - ns / 2, ns, C_INK);
+    rotate_since(b, n0, cx, cy, -0.04f);
+    if (an && an->soul_age < DK_POP_S) {
+        const float f = an->soul_age / DK_POP_S;
+        scale_since(b, n0, cx, cy, 0.3f + 0.7f * ease_back(f));
+        fade_since(b, n0, f < 0.25f ? f / 0.25f : 1);
+    }
+    if (s->soul_out > 0)
+        fade_since(b, n0, 1 - (s->soul_out > 1 ? 1 : s->soul_out));
+}
+
 int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
 {
     const float u = h / 480.0f;
@@ -1591,10 +1822,10 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
             move_since(b, n1, amp * d * sinf(an->hit_age * 70.0f), amp * 0.35f * d * sinf(an->hit_age * 53.0f + 1.3f));
         }
     }
-    if (s->show_area && s->area[0]) area_block(b, s, h, u);
-    if (s->show_tags)   tags_block(b, s, h, u);
+    if (s->show_area && s->area[0]) area_block(b, s, h, u, 0);
+    if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
-    if (s->show_soul)   soul_block(b, s, w, h, u);
+    if (s->show_soul)   deck_soul(b, s, w, h, u);
     return b->n - n0;
 }
 

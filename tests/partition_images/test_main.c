@@ -28,6 +28,10 @@ const char *xbox_LookupSymbolicLink(const char *link)
     (void)link;
     return NULL;
 }
+void recomp_now_playing_publish(const char *artist, const char *title)
+{
+    (void)artist; (void)title;
+}
 
 static long long image_size(int p)
 {

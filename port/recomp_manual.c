@@ -1397,22 +1397,59 @@ static unsigned s_game_frames;   /* sound-manager updates: one per game frame */
  * disc's on D:), and a new NN prints one [AREA] line with the wall clock, the
  * game's frame count and the flip count. The renderer's once-a-second frame
  * rate line and the Switch profiler's ten-second reports carry the same tag.
- * Names for the stages seen so far, from Brandon's run 9 route (99th Street,
- * the garage, Shibuya, Chuo Street, back to 99th); the rest go by number. */
+ * Names come from area_display_name below, the table the area banner uses;
+ * a stage it has no name for goes by number. */
 uint32_t nv2a_gl_flips(void);
 static int s_stage = -1;
+/* Every open of a stage file, the same number again included, so the area
+ * banner can tell a reload of the same stage from staying in it. */
+static volatile unsigned s_stage_loads;
 int xbox_current_stage(void) { return s_stage; }
-const char *xbox_stage_name(int n)
+/* The 18 stages that are places, by the number in their StgNN_.bin. The
+ * numbering is ReJet's finding on the PAL disc (each one confirmed there
+ * with its area jump): 00 the garage, 10-13 Shibuya-cho, 20-24 Kogane-cho,
+ * 30-34 Benten-cho, in the same order as jsrf_maps.h's free-skate list, and
+ * 50-52 the three parks. Brandon's run 9 route saw 00, 10, 11, 12 and 30 on
+ * this (US) disc under these names; the others are unconfirmed here. The
+ * spellings are jsrf_maps.h's, so the banner says what the map jump and
+ * district rows say. 34 also holds Pharaoh Park, which the stage number
+ * cannot tell apart, so it is named for the district. 08 is a cutscene's
+ * set and has no name. */
+static const char *area_display_name(int n)
 {
     switch (n) {
-    case 0:  return "garage";
-    case 10: return "Shibuya";
+    case 0:  return "Garage";
+    case 10: return "Shibuya Terminal";
     case 11: return "Chuo Street";
-    case 12: return "Dogenzaka";
+    case 12: return "Dogenzaka Hill";
+    case 13: return "Hikage Street";
+    case 20: return "Rokkaku-dai Heights";
+    case 21: return "Tokyo Underground Sewage Facility";
+    case 22: return "Kibogaoka Hill";
+    case 23: return "Bottom Point of the Sewage Facility";
+    case 24: return "Fortified Residential Zone";
     case 30: return "99th Street";
-    default: return "not named yet";
+    case 31: return "Sky Dinosaurian Square";
+    case 32: return "Rokkaku Expo Stadium";
+    case 33: return "Highway Zero";
+    case 34: return "Skyscraper District";
+    case 50: return "Showa Park";
+    case 51: return "Raden Park";
+    case 52: return "Tsuzura Park";
+    default: return NULL;
     }
 }
+const char *xbox_stage_name(int n)
+{
+    const char *nm = area_display_name(n);
+    return nm ? nm : "not named yet";
+}
+/* The Deck HUD's location strip: the stage being played, or -1 outside
+ * play (title, loading, menus). Written by the flow step on the game
+ * thread, read by the overlay, one int, so no lock. */
+static volatile int s_hud_area_stage = -1;
+static void hud_area_leave(void) { __atomic_store_n(&s_hud_area_stage, -1, __ATOMIC_RELEASE); }
+
 static void stage_note(const char *path)
 {
     static const char key[] = "\\Media\\Stage\\Stg";
@@ -1423,6 +1460,8 @@ static void stage_note(const char *path)
     if (p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9' || strcmp(p + 2, "_.bin") != 0)
         return;
     n = (p[0] - '0') * 10 + (p[1] - '0');
+    __atomic_add_fetch(&s_stage_loads, 1u, __ATOMIC_RELEASE);
+    hud_area_leave();     /* a new stage is loading: no place until play starts in it */
     if (n == s_stage) return;
     fprintf(stderr, "[AREA] t=%.1f Stg%02d (%s), game frame %u, flip %u\n",
             pad_now(), n, xbox_stage_name(n), s_game_frames, (unsigned)nv2a_gl_flips());
@@ -2040,6 +2079,115 @@ int xbox_now_playing_poll(char *artist, size_t an,
     if (!s || !np_enabled()) return 0;
     if (artist && an) snprintf(artist, an, "%s", s_np_artist);
     if (title && tn) snprintf(title, tn, "%s", s_np_title);
+    return 1;
+}
+
+/* ---- area names: the entry banner's state --------------------------
+ * The stage the game loaded (stage_note) named for the player, once per
+ * stage load: the flow step below publishes it when the flow reaches
+ * an in-play state, so the name shows as you arrive rather than over
+ * the loading screen. Stage 10 also loads behind the title, which is
+ * why the title mission never announces, and why leaving it re-arms
+ * the banner for whatever plays next. Stage numbers with no name
+ * (08, a cutscene's set) publish nothing.
+ * The toggle is the settings file's area_names key, seeded lazily
+ * the way np_enabled is; default on. */
+
+/* What was published, as one word: the publish count above the stage
+ * number's byte. The reader looks the name up itself, so no string is
+ * ever written while the front-end copies it, and the count and the
+ * stage can never be read from two different publishes. */
+static volatile uint32_t s_area_pub;
+static volatile int s_area_enabled = -1;   /* -1: not seeded yet */
+
+static int area_enabled(void)
+{
+    int v = __atomic_load_n(&s_area_enabled, __ATOMIC_ACQUIRE);
+    const char *sf;
+    FILE *f;
+    char line[256];
+    if (v >= 0) return v;
+    v = 1;
+    sf = getenv("JSRF_SETTINGS_FILE");
+    if (sf && *sf && (f = fopen(sf, "r")) != NULL) {
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "area_names=", 11)) {
+                v = atoi(line + 11) != 0;
+                break;
+            }
+        fclose(f);
+    }
+    __atomic_store_n(&s_area_enabled, v, __ATOMIC_RELEASE);
+    return v;
+}
+
+void xbox_area_names_enable(int on)
+{
+    __atomic_store_n(&s_area_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
+}
+
+/* Called from the flow step every frame the flow object is live. */
+static void area_banner_step(uint32_t flow, double state_at, double now)
+{
+    /* Keyed on the stage load, not the stage number, so reloading the
+     * same stage announces again. The load count is taken when play
+     * begins, so a stage file opened while already playing does not. */
+    static int s_armed;
+    static unsigned s_done, s_entry_load;
+    static double s_entry_at = -1.0;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t state = *(uint32_t *)(m + flow + 0x5Cu);
+    uint32_t mission = *(uint32_t *)(m + flow + 0x58u);
+    uint32_t seq;
+    const char *name;
+    if (mission == 0x5Au) { s_armed = 1; hud_area_leave(); return; }
+    if (state != 15u && state != 31u) { hud_area_leave(); return; }
+    __atomic_store_n(&s_hud_area_stage, s_stage, __ATOMIC_RELEASE);
+    if (state_at != s_entry_at) {
+        s_entry_at = state_at;
+        s_entry_load = __atomic_load_n(&s_stage_loads, __ATOMIC_ACQUIRE);
+    }
+    /* Half a second into play: past the fade from the loading screen. */
+    if (now - state_at < 0.5) return;
+    if (!s_armed && s_entry_load == s_done) return;
+    s_armed = 0;
+    s_done = s_entry_load;
+    name = area_display_name(s_stage);
+    if (!name || !area_enabled()) return;
+    /* This thread is the only writer, so the read-modify-write is safe.
+     * 24 bits of count; 0 means nothing published, so the wrap skips it. */
+    seq = ((__atomic_load_n(&s_area_pub, __ATOMIC_RELAXED) >> 8) + 1u) & 0xFFFFFFu;
+    if (!seq) seq = 1u;
+    __atomic_store_n(&s_area_pub, (seq << 8) | ((uint32_t)s_stage & 0xFFu), __ATOMIC_RELEASE);
+    fprintf(stderr, "[AREA] t=%.1f banner: %s\n", now, name);
+}
+
+/* The Deck HUD's location: 1 and the area's name in capitals while play
+ * runs in a named area. Its own setting, apart from the entry banner's:
+ * the banner says where you arrived, the strip says where you are. */
+int xbox_hud_area(char *out, size_t n)
+{
+    const int st = __atomic_load_n(&s_hud_area_stage, __ATOMIC_ACQUIRE);
+    const char *nm = st >= 0 ? area_display_name(st) : NULL;
+    size_t i;
+    if (!nm || !out || !n) return 0;
+    for (i = 0; nm[i] && i + 1 < n; i++)
+        out[i] = nm[i] >= 'a' && nm[i] <= 'z' ? (char)(nm[i] - 32) : nm[i];
+    out[i] = 0;
+    return 1;
+}
+
+/* The front-end's poll, shaped like xbox_now_playing_poll: 1 and the
+ * name while banners are on and one has been published, with the
+ * publish count in *seq_out so a new entry can be told apart. */
+int xbox_area_banner_poll(char *name, size_t n, unsigned *seq_out)
+{
+    uint32_t pub = __atomic_load_n(&s_area_pub, __ATOMIC_ACQUIRE);
+    unsigned s = pub >> 8;
+    const char *nm = s ? area_display_name((int)(pub & 0xFFu)) : NULL;
+    if (seq_out) *seq_out = s;
+    if (!nm || !area_enabled()) return 0;
+    if (name && n) snprintf(name, n, "%s", nm);
     return 1;
 }
 
@@ -2954,6 +3102,8 @@ void sub_00051FC0(void)
         /* An area's soundtrack assignment, on entry, under the same
          * gate -- after the picks, whose precedence it checks. */
         music_district_step(flow, map_state_at, now);
+        /* The area name banner, from the same in-play gate. */
+        area_banner_step(flow, map_state_at, now);
         /* JSRF_GMVAR_SET="t:idx=val[,idx=val...]" (test only): write game
          * manager variables (+0x7868 + 4*idx) once, at t seconds. */
         { static int gs = -1; static double gt; static char spec[256];
@@ -7440,13 +7590,51 @@ void sub_0014C410(void)
  * or more than one player identity in the freshness window calls
  * through too (split = Classic, after at most the frame that first
  * shows the second identity). The snapshot crosses to the renderer
- * through a sequence lock. */
+ * through a sequence lock.
+ *
+ * The scoring pieces ride the same seam. The score itself is read
+ * from the character field the trick scoring functions credit (the
+ * guest score node is silent in free skate, so there is nothing to
+ * skip; its mission behaviour is unflown, and the plate's visibility
+ * follows the core's freshness instead). The combo trio's node draw
+ * and the trick-name/count node's draw are caught the same way: the
+ * session's base, multiplier and accumulated fields read at the trio
+ * draw, the node's own +0x114 fade published with them (never
+ * +0x11C, which is only an ease-in), and the finished total computed
+ * as accumulated + base x multiplier, because the guest credits the
+ * current trick after its own display read. The trick count is
+ * consumed in a wrapper on the four-case setter at its count case
+ * (CASE=1), from the session field the hub writes just before the
+ * setter runs; it is never sampled from the count node, which the
+ * pause map reuses for the soul total. The guest trio draw is
+ * skipped only in Deck while visible; the guest count draw only in
+ * Deck while the consumed count is what the host is showing.
+ *
+ * The numbers shown come from the game's own stat getter wherever it
+ * can be called: the function the game's popups read their values
+ * through, called here on the player's session the way they call it.
+ * A field offset found by hand can be wrong on this disc (the score
+ * plate read +0xFA8 and stayed silent); the getter answers with what
+ * the game itself would show, so the score, the combo's points,
+ * multiplier and running total, the trick count and the held item are
+ * the getter's. The hand-found fields stay as a cross-check: with
+ * RECOMP_DK_HUD_LOG=1 all seventeen stats are logged beside them
+ * whenever one changes, and each finished combo's two candidate totals
+ * (the running total, and accumulated + base x multiplier) are graded
+ * against what the score actually gained.
+ *
+ * Deck also draws its own of some of the game's popups, caught at their
+ * draw the same way: the graffiti soul's "GET No. N" (with the 3D title
+ * the game shows beside it). A popup's own fields are read only where the
+ * game's own count agrees with them (port/hud_rules.h decides), so an
+ * offset that is wrong on this disc leaves the game's popup drawing. */
+#include "hud_rules.h"
 enum { HUD_HEALTH, HUD_GAUGE, HUD_SPRAY, HUD_BOOST, HUD_PIECES };
 enum { LK_FLOOR, LK_END, LK_MGR, LK_MGR_NEED, LK_TABLE, LK_ID_MAX,
        LK_SES_NEED, LK_SES_CID, LK_SES_BITS, LK_HOLD_NEED, LK_HOLD_CHR,
        LK_CHR_NEED, LK_DRAW_PASS, LK_BOOST_COST, LK_N };
 enum { FL_HP, FL_HPMAX, FL_CANS, FL_CAP, FL_READY, FL_TIMER, FL_GAUGE,
-       FL_GAUGEMAX, FL_N };
+       FL_GAUGEMAX, FL_SCORE, FL_N };
 /* The built-in interface for the one program this port accepts (the
  * standalone NTSC disc, see xbe_check.c), in the same spirit as the
  * widescreen producer table and the cheat and camera fields above:
@@ -7457,7 +7645,7 @@ enum { FL_HP, FL_HPMAX, FL_CANS, FL_CAP, FL_READY, FL_TIMER, FL_GAUGE,
  * session character-id, session bits, holder need, holder
  * character, character need, draw pass, boost cost in cans. The
  * fields: health, health max, cans, cap, ready raw, boost timer,
- * gauge, gauge max. There is no options.txt override: the old
+ * gauge, gauge max, score. There is no options.txt override: the old
  * local interface keys are ignored, so a stale or malformed local
  * config cannot break the HUD, and Remade works out of the box.
  * xbox_hud_known still proves the whole shape before any of it is
@@ -7493,7 +7681,87 @@ static const uint32_t k_hud_fields[FL_N] = {
     [FL_TIMER] = 0xE60u,
     [FL_GAUGE] = 0xCD4u,
     [FL_GAUGEMAX] = 0xCD8u,
+    [FL_SCORE] = 0xFA8u,
 };
+/* The scoring pieces: the trio node's draw and the trick-name/count
+ * node's draw (producer address, node id offset, visibility mask, in
+ * the core table's shape), and the session/node offsets they and the
+ * setter wrapper read: the session's count, base, multiplier and
+ * accumulated fields, the session slots the setter stores the two
+ * nodes in, and the nodes' fade/alpha fields. Validated separately
+ * in xbox_hud_known, so a bad edit here disables only the scoring
+ * pieces, never the proven core. */
+enum { SC_TRIO, SC_COUNT, SC_PIECES };
+static const uint32_t k_hud_sprod[SC_PIECES][3] = {
+    [SC_TRIO]  = { 0xFFFD0u, 0x120u, 0x100u },
+    [SC_COUNT] = { 0x101F20u, 0x138u, 0x20000000u },
+};
+enum { SO_COUNT, SO_BASE, SO_MULT, SO_ACCUM, SO_TRIO_SLOT, SO_COUNT_SLOT,
+       SO_TRIO_FADE, SO_COUNT_ALPHA, SO_N };
+static const uint32_t k_hud_soff[SO_N] = {
+    [SO_COUNT] = 0x16C4u, [SO_BASE] = 0x16CCu, [SO_MULT] = 0x16D0u,
+    [SO_ACCUM] = 0x16D4u, [SO_TRIO_SLOT] = 0x9Cu, [SO_COUNT_SLOT] = 0x98u,
+    [SO_TRIO_FADE] = 0x114u, [SO_COUNT_ALPHA] = 0x134u,
+};
+/* The game's stat getter: a thiscall on the player's session with the
+ * stat's number as its one stack argument, the value back in eax (2
+ * and 3 come back as floats on the x87 stack). The numbers are the ones
+ * ReJet's HUD notes (Rossybergg) name on the PAL disc: they are
+ * arguments to the same code here, so they carry over; the address is
+ * this disc's own. 7 and 0x10 are not named yet. */
+#define HUD_STAT_FN 0x001084E0u
+enum { ST_HPMAX, ST_HP, ST_F2, ST_F3, ST_CAP, ST_CANS, ST_SCORE, ST_7,
+       ST_PLACE, ST_LAP, ST_TRICKS, ST_SOUL, ST_ITEM, ST_CPOINTS, ST_CMULT,
+       ST_CTOTAL, ST_16, ST_N };
+static recomp_func_t s_stat_fn;     /* resolved by xbox_hud_known, or 0 */
+/* The popups and titles Deck draws its own of: producer addresses only,
+ * since none is read through a player id of its own (in single player
+ * each takes the session the core resolved), and the node offsets read
+ * from them. The addresses are this disc's, matched from the PAL disc by
+ * ReJet's disc map; the offsets are the PAL disc's and still to be named
+ * here by a logged session. Validated separately in xbox_hud_known. */
+enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_PIECES };
+static const uint32_t k_hud_pprod[PX_PIECES] = {
+    [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
+    [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
+    [PX_TAGS] = 0x1040B0u,      /* "5/16": a tag done (or the police sprayed) */
+    [PX_TIMER] = 0x10EC10u,     /* the race (or mission) timer */
+    [PX_PLACE] = 0x102DB0u,     /* the race place */
+    [PX_LAP] = 0x103AE0u,       /* the race lap, "LAP 2/3" */
+};
+/* The item slot's fields too (the core's boost-icon piece, the same
+ * node): the item it holds, the icon shown, the icon its spin is on, its
+ * state and its fade. */
+enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_ITEM_HELD, PO_ITEM_ICON,
+       PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_TAGS_DONE, PO_TAGS_TOTAL,
+       PO_TAGS_FADE, PO_TIMER_FLAGS, PO_TIMER_SECS, PO_TIMER_MODE, PO_PLACE,
+       PO_LAP, PO_LAPS, PO_N };
+static const uint32_t k_hud_poff[PO_N] = {
+    [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
+    [PO_ITEM_HELD] = 0x74u, [PO_ITEM_ICON] = 0x7Cu, [PO_ITEM_SPIN] = 0x80u,
+    [PO_ITEM_STATE] = 0x8Cu, [PO_ITEM_FADE] = 0x94u,
+    [PO_TAGS_DONE] = 0x48u, [PO_TAGS_TOTAL] = 0x4Cu, [PO_TAGS_FADE] = 0x134u,
+    [PO_TIMER_FLAGS] = 0x48u, [PO_TIMER_SECS] = 0x84u, [PO_TIMER_MODE] = 0x160u,
+    [PO_PLACE] = 0x48u, [PO_LAP] = 0x48u, [PO_LAPS] = 0x50u,
+};
+/* Which popup's node each field is read from (PX_PIECES: the item slot's,
+ * read from the core's boost node), so each node is checked once for the
+ * furthest field it reads. */
+static const uint8_t k_hud_ppiece[PO_N] = {
+    [PO_SOUL_NO] = PX_SOUL, [PO_SOUL_STATE] = PX_SOUL, [PO_SOUL_FADE] = PX_SOUL,
+    [PO_ITEM_HELD] = PX_PIECES, [PO_ITEM_ICON] = PX_PIECES, [PO_ITEM_SPIN] = PX_PIECES,
+    [PO_ITEM_STATE] = PX_PIECES, [PO_ITEM_FADE] = PX_PIECES,
+    [PO_TAGS_DONE] = PX_TAGS, [PO_TAGS_TOTAL] = PX_TAGS, [PO_TAGS_FADE] = PX_TAGS,
+    [PO_TIMER_FLAGS] = PX_TIMER, [PO_TIMER_SECS] = PX_TIMER, [PO_TIMER_MODE] = PX_TIMER,
+    [PO_PLACE] = PX_PLACE, [PO_LAP] = PX_LAP, [PO_LAPS] = PX_LAP,
+};
+#define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
+static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
+static uint32_t s_px_need[PX_PIECES];   /* bytes of a popup's node its reads reach */
+static int s_px_any = -1;           /* -1 unread, else 0/1 */
+static uint32_t s_sc_va[SC_PIECES], s_sc_idoff[SC_PIECES];
+static uint32_t s_sc_mask[SC_PIECES], s_hud_soff[SO_N];
+static int s_sc_any = -1;           /* -1 unread, else 0/1 */
 static uint32_t s_hud_va[HUD_PIECES], s_hud_idoff[HUD_PIECES];
 static uint32_t s_hud_mask[HUD_PIECES], s_hud_lk[LK_N], s_hud_fl[FL_N];
 static int s_hud_any = -1;          /* -1 unread, -2 reading, else pieces */
@@ -7504,8 +7772,25 @@ static struct {
     int32_t hp, hpmax, cans, cap;
     float gauge, gaugemax;
     int boosting, ready;
+    int32_t score;
+    int item_ok;                    /* item is the getter's, read this frame */
+    int32_t item;
 } s_snap;
 static uint32_t s_snap_seq;
+/* The scoring snapshot, published by the trio/count catches and the
+ * setter wrapper on the game thread and read by the renderer through
+ * its own sequence lock: the trio's session values and fade, and the
+ * trick count with the times it was consumed and the count node was
+ * last seen drawing. */
+static struct {
+    double seen, multi_until, tricks_seen, count_seen;
+    int visible, valid, tricks_valid, case_valid;
+    int32_t base, mult, accum, total;
+    float fade;
+    uint32_t tricks, tricks_case;   /* shown; consumed at the setter's count case */
+} s_trio;
+static uint32_t s_trio_seq;
+static unsigned long s_cnt_trio_skip, s_cnt_count_skip;
 static unsigned long s_cnt_skip[HUD_PIECES], s_cnt_through, s_cnt_other;
 static const char *s_hud_reason = "none";
 
@@ -7564,6 +7849,60 @@ int xbox_hud_known(void)
         for (i = 0; ok && i < HUD_PIECES; i++)
             ok = s_hud_idoff[i] <= 0xFFFFFFFBu;
     }
+    /* The scoring interface is validated on its own: the session
+     * offsets must lie inside the session need and the node offsets
+     * must be sane; a failure disables only the scoring pieces. */
+    {
+        int sok = 1, j;
+        memcpy(s_hud_soff, k_hud_soff, sizeof s_hud_soff);
+        for (j = 0; j < SC_PIECES; j++) {
+            s_sc_va[j] = k_hud_sprod[j][0]; s_sc_idoff[j] = k_hud_sprod[j][1];
+            s_sc_mask[j] = k_hud_sprod[j][2];
+            if (!s_sc_va[j] || !s_sc_idoff[j] || !s_sc_mask[j]) sok = 0;
+            if (s_sc_idoff[j] > 0xFFFFFFFBu) sok = 0;
+        }
+        for (j = 0; sok && j < SO_N; j++) {
+            if (j == SO_TRIO_FADE || j == SO_COUNT_ALPHA) {
+                if (!s_hud_soff[j] || s_hud_soff[j] > 0xFFFFFFFBu) sok = 0;
+            } else if (!hud_field_ok(s_hud_soff[j], s_hud_lk[LK_SES_NEED]))
+                sok = 0;
+        }
+        __atomic_store_n(&s_sc_any, sok ? 1 : 0, __ATOMIC_RELEASE);
+        fprintf(stderr, "[HUD] scoring interface %s\n",
+                sok ? "configured" : "invalid, scoring pieces off");
+    }
+    /* The popups' table on its own too: a bad entry turns off only the
+     * popups Deck draws its own of. */
+    {
+        int pok = 1, j;
+        memcpy(s_px_va, k_hud_pprod, sizeof s_px_va);
+        memcpy(s_hud_poff, k_hud_poff, sizeof s_hud_poff);
+        for (j = 0; j < PX_PIECES; j++)
+            if (!s_px_va[j]) pok = 0;
+        for (j = 0; j < PO_N; j++)
+            if (!s_hud_poff[j] || s_hud_poff[j] > 0xFFCu) pok = 0;
+        /* The slot's fields lie below its player id, whose read in the
+         * core catch already proved that much of the node is there. */
+        for (j = PO_ITEM_HELD; j <= PO_ITEM_FADE; j++)
+            if (s_hud_poff[j] > s_hud_idoff[HUD_BOOST]) pok = 0;
+        /* Each popup's node is checked once for the furthest field it
+         * reads, whatever order the table lists them in. */
+        memset(s_px_need, 0, sizeof s_px_need);
+        for (j = 0; j < PO_N; j++) {
+            int pc = k_hud_ppiece[j];
+            if (pc < PX_PIECES && s_hud_poff[j] + 4u > s_px_need[pc])
+                s_px_need[pc] = s_hud_poff[j] + 4u;
+        }
+        __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
+        fprintf(stderr, "[HUD] popup interface %s\n",
+                pok ? "configured" : "invalid, popups stay the game's");
+    }
+    /* Only a function this build translated can be called; without it
+     * every piece reads its hand-found fields, as before the getter. */
+    s_stat_fn = recomp_lookup(HUD_STAT_FN);
+    fprintf(stderr, "[HUD] stat getter %08X %s\n", HUD_STAT_FN,
+            s_stat_fn ? "found: the numbers shown are the game's own"
+                      : "not in this build: hand-found fields only");
     v = ok ? HUD_PIECES : 0;
     fprintf(stderr, "[HUD] built-in lookup %s pieces %d\n",
             ok ? "configured" : "invalid, Classic", v);
@@ -7591,15 +7930,247 @@ static void hud_seq_begin(void)
 static void hud_seq_end(void)
 { __atomic_add_fetch(&s_snap_seq, 1u, __ATOMIC_RELEASE); }
 
+static int hud_logging(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_DK_HUD_LOG"); on = e && *e == '1'; }
+    return on;
+}
+
+/* One call of the stat getter on session ses. It runs inside a catch,
+ * ahead of the draw it stands in for (or of the walker's next step when
+ * the draw is left out), so every register it could touch, the stack
+ * pointer and the x87 top are put back afterwards: what runs next starts
+ * from exactly the state the game handed over. The argument goes below
+ * the stack pointer the catch was entered with, where the game's own
+ * call would put it; the return slot is only popped, never returned
+ * through. A float stat is the one value the call leaves on the x87
+ * stack, and *fl gets it. */
+static int32_t hud_stat_call(uint32_t ses, uint32_t id, float *fl)
+{
+    uint32_t sv[8];
+    int top = g_fp_top;
+    int32_t r;
+    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
+    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
+    g_esp -= 4; MEMW32(g_esp, id);
+    g_esp -= 4; MEMW32(g_esp, HUD_STAT_FN);
+    g_ecx = ses;
+    s_stat_fn();
+    r = (int32_t)g_eax;
+    if (fl)
+        *fl = ((g_fp_top - top) & 7) == 7 ? (float)g_fp_stack[g_fp_top & 7] : 0.0f;
+    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
+    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
+    g_fp_top = top;
+    return r;
+}
+
+/* The latest stats, read in the health catch (the core's anchor piece,
+ * which runs once a frame while the HUD is walked). The game thread's
+ * own; the overlay sees only what s_snap publishes. */
+static struct { int32_t v[ST_N]; float f2, f3; int ok; } s_stat;
+
+/* The session the health catch resolved, and when: what a popup with no
+ * player id of its own is read against (game thread only). */
+static struct { uint32_t ses; double at; } s_core;
+
+/* The popups' snapshot, published by their catches on the game thread
+ * and read by the renderer through its own sequence lock. */
+static struct {
+    double soul_seen;
+    uint32_t soul_no, soul_state, soul_fade;
+    int soul_ok;
+    int tags_known;
+    int32_t tags_done, tags_total;
+    double timer_seen, place_seen, lap_seen;
+    int timer_ok, place_ok, lap_ok;
+    float timer_s;
+    int32_t place, lap, laps;
+} s_px;
+static uint32_t s_px_seq;
+static unsigned long s_cnt_soul_skip, s_cnt_title_skip, s_cnt_tags_skip;
+
+/* The area's tag count as the game's own summary last gave it, for the
+ * stage it was given in (game thread only; s_px publishes it). */
+static struct { int stage, known; int32_t total, done; } s_tags = { -2, 0, 0, 0 };
+
+static void hud_tags_publish(void)
+{
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+    s_px.tags_known = s_tags.known;
+    s_px.tags_total = s_tags.total;
+    s_px.tags_done = s_tags.done;
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* A new stage ends the last area's count: the next one comes with the
+ * next area's own summary, so a stale count never carries over. */
+static void hud_tags_stage_check(double now)
+{
+    int st = xbox_current_stage();
+    if (st == s_tags.stage) return;
+    s_tags.stage = st;
+    s_tags.known = 0;
+    s_tags.total = s_tags.done = 0;
+    hud_tags_publish();
+    if (hud_logging())
+        fprintf(stderr, "[HUDTAGS] t=%.2f stage %d: the area's count starts again\n", now, st);
+}
+
+/* Which candidate for a finished combo's total the game credited (HUD
+ * log only): when the combo ends both candidates and the score are
+ * noted, and the score's next change says which one it gained. */
+static struct {
+    int running, pending;
+    int32_t score0, score_end, run, calc;
+    double at;
+} s_grade;
+
+static void hud_grade_score(int32_t score, double now)
+{
+    int32_t d;
+    if (!s_grade.pending) return;
+    if (score == s_grade.score_end) {
+        if (now - s_grade.at > 4.0) {
+            s_grade.pending = 0;
+            fprintf(stderr, "[HUDCOMBO] t=%.2f no score change within 4 s of the combo's end\n", now);
+        }
+        return;
+    }
+    s_grade.pending = 0;
+    d = score - s_grade.score_end;
+    fprintf(stderr, "[HUDCOMBO] t=%.2f score %+d after the combo: running total %d %s, "
+            "accumulated + points x multiplier %d %s\n", now, d,
+            s_grade.run, d == s_grade.run ? "MATCH" : "no",
+            s_grade.calc, d == s_grade.calc ? "MATCH" : "no");
+}
+
+/* Called from the trio catch with what it read. A combo starts when the
+ * trio shows and ends when its fade first drops below 1. */
+static void hud_grade_combo(int visible, float fade, int32_t run, int32_t calc, double now)
+{
+    if (visible && !s_grade.running && fade >= 1.0f) {
+        s_grade.running = 1;
+        s_grade.score0 = s_stat.v[ST_SCORE];
+    } else if (s_grade.running && (!visible || fade < 1.0f)) {
+        s_grade.running = 0;
+        s_grade.pending = 1;
+        s_grade.at = now;
+        s_grade.run = run;
+        s_grade.calc = calc;
+        s_grade.score_end = s_stat.v[ST_SCORE];
+        fprintf(stderr, "[HUDCOMBO] t=%.2f combo end: running total %d, accumulated + "
+                "points x multiplier %d, score %d (%+d since it began)\n", now, run, calc,
+                s_grade.score_end, s_grade.score_end - s_grade.score0);
+    }
+}
+
+/* All seventeen stats beside the hand-found fields, one line whenever an
+ * integer stat changes (2 and 3 are floats that may move every frame, so
+ * they ride along without triggering a line). At most ten lines a
+ * second; the rest are counted, not dropped silently. */
+static void hud_stats_log(uint32_t ses, uint32_t chr, double now)
+{
+    static int32_t last[ST_N];
+    static int primed, lines;
+    static double window;
+    static unsigned long quiet;
+    const int32_t *v = s_stat.v;
+    int32_t sf[5] = { 0, 0, 0, 0, 0 };
+    int id, changed = !primed;
+    for (id = 0; id < ST_N; id++)
+        if (id != ST_F2 && id != ST_F3 && v[id] != last[id]) changed = 1;
+    if (!changed) return;
+    memcpy(last, v, sizeof last);
+    primed = 1;
+    if (now - window >= 1.0) {
+        if (quiet)
+            fprintf(stderr, "[HUDSTAT] t=%.2f %lu more changes in the last second not logged\n",
+                    now, quiet);
+        window = now; lines = 0; quiet = 0;
+    }
+    if (++lines > 10) { quiet++; return; }
+    /* The session's count..accumulated run (+0x16C4..+0x16D4), only
+     * where the scoring offsets passed their check against the need
+     * the session was read with. */
+    if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0
+        && hud_field_ok(s_hud_soff[SO_COUNT] + 16u, s_hud_lk[LK_SES_NEED]))
+        for (id = 0; id < 5; id++)
+            sf[id] = (int32_t)MEM32(ses + s_hud_soff[SO_COUNT] + 4u * (uint32_t)id);
+    fprintf(stderr, "[HUDSTAT] t=%.2f ses %08X hpmax %d hp %d f2 %.3f f3 %.3f cap %d cans %d "
+            "score %d s7 %d place %d lap %d tricks %d soul %d item %d points %d mult %d "
+            "total %d s16 %d | chr+%X %d chr+%X %d ses+%X.. %d %d %d %d %d\n",
+            now, ses, v[ST_HPMAX], v[ST_HP], s_stat.f2, s_stat.f3, v[ST_CAP],
+            v[ST_CANS], v[ST_SCORE], v[ST_7], v[ST_PLACE], v[ST_LAP], v[ST_TRICKS], v[ST_SOUL],
+            v[ST_ITEM], v[ST_CPOINTS], v[ST_CMULT], v[ST_CTOTAL], v[ST_16],
+            s_hud_fl[FL_SCORE], (int32_t)MEM32(chr + s_hud_fl[FL_SCORE]),
+            s_hud_fl[FL_READY], (int32_t)MEM32(chr + s_hud_fl[FL_READY]),
+            s_hud_soff[SO_COUNT], sf[0], sf[1], sf[2], sf[3], sf[4]);
+}
+
+/* Whether the boost icon's node, which is the game's item slot, shows
+ * nothing Deck draws in its place (hud_item_slot_idle). Its fields are
+ * read only once the popup offsets passed their check; without them the
+ * item stat alone decides. Under the HUD log, a [HUDITEM] line whenever
+ * the slot's fields, the item or the decision change. */
+static int hud_slot_idle(uint32_t node, uint32_t chr, double now, int would_skip)
+{
+    static uint32_t l_held, l_icon, l_spin, l_state;
+    static int32_t l_item = -9;
+    static int l_idle = -1, l_skip = -1;
+    int32_t item = s_stat.v[ST_ITEM], icon = -1;
+    int known = s_stat.ok && hud_item_plausible(item), idle;
+    uint32_t held = 0, spin = 0, state = 0, fade = 0;
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
+        held = MEM32(node + s_hud_poff[PO_ITEM_HELD]);
+        icon = (int32_t)MEM32(node + s_hud_poff[PO_ITEM_ICON]);
+        spin = MEM32(node + s_hud_poff[PO_ITEM_SPIN]);
+        state = MEM32(node + s_hud_poff[PO_ITEM_STATE]);
+        fade = MEM32(node + s_hud_poff[PO_ITEM_FADE]);
+    }
+    idle = hud_item_slot_idle(state, icon, known, item);
+    if (hud_logging() && (held != l_held || (uint32_t)icon != l_icon || spin != l_spin
+                          || state != l_state || item != l_item || idle != l_idle
+                          || would_skip != l_skip)) {
+        l_held = held; l_icon = (uint32_t)icon; l_spin = spin; l_state = state;
+        l_item = item; l_idle = idle; l_skip = would_skip;
+        fprintf(stderr, "[HUDITEM] t=%.2f node %08X held %d icon %d spin %d state %u fade raw "
+                "%08X | stat 0xC %d (known %d) cans %d chr+%X %d | idle %d, left out %d\n",
+                now, node, (int32_t)held, icon, (int32_t)spin, state, fade, item, known,
+                (int32_t)MEM32(chr + s_hud_fl[FL_CANS]), s_hud_fl[FL_READY],
+                (int32_t)MEM32(chr + s_hud_fl[FL_READY]), idle, would_skip && idle);
+    }
+    return idle;
+}
+
+/* The health catch's read: the score and the held item, or under the
+ * HUD log all seventeen. ses and chr have passed the core's lookup. */
+static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
+{
+    int id;
+    if (!s_stat_fn) { s_stat.ok = 0; return; }
+    if (hud_logging()) {
+        for (id = 0; id < ST_N; id++)
+            s_stat.v[id] = hud_stat_call(ses, (uint32_t)id, id == ST_F2 ? &s_stat.f2
+                                                         : id == ST_F3 ? &s_stat.f3 : NULL);
+        hud_stats_log(ses, chr, now);
+        hud_grade_score(s_stat.v[ST_SCORE], now);
+    } else {
+        s_stat.v[ST_SCORE] = hud_stat_call(ses, ST_SCORE, NULL);
+        s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
+    }
+    s_stat.ok = 1;
+}
+
 static void hud_caught(int piece)
 {
-    static int logging = -1, id_valid;
+    static int id_valid;
     static uint32_t latched;
     static double id_seen, multi_until, last_log;
     uint32_t node = g_ecx, arg, id, mgr = 0, ses = 0, chr = 0, bits = 0;
     double now = jsrf_now();
-    int visible, skip;
-    if (logging < 0) { const char *e = getenv("RECOMP_DK_HUD_LOG"); logging = e && *e == '1'; }
+    int visible, skip, logging = hud_logging();
     if (!hud_ptr_ok(g_esp, 8u)) { s_hud_reason = "stack"; hud_through(piece); return; }
     arg = MEM32(g_esp + 4u);
     if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
@@ -7631,6 +8202,18 @@ static void hud_caught(int piece)
     } else ses = 0;
     if (!chr) { s_hud_reason = "lookup"; hud_through(piece); return; }
     visible = (bits & s_hud_mask[piece]) != 0;
+    /* Before the snapshot opens, not inside it: the getter is guest code,
+     * and the overlay's reader would spin on an open sequence meanwhile. */
+    if (piece == HUD_HEALTH) {
+        hud_stats_read(ses, chr, now);
+        s_core.ses = ses;
+        s_core.at = now;
+        hud_tags_stage_check(now);
+    } else if (piece == HUD_BOOST && s_stat_fn) {
+        /* the slot's own frame: its item fresh, for its own decision */
+        s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
+        s_stat.ok = 1;
+    }
     hud_seq_begin();
     s_snap.hp = (int32_t)MEM32(chr + s_hud_fl[FL_HP]);
     s_snap.hpmax = (int32_t)MEM32(chr + s_hud_fl[FL_HPMAX]);
@@ -7639,8 +8222,13 @@ static void hud_caught(int piece)
     s_snap.gauge = MEMF(chr + s_hud_fl[FL_GAUGE]);
     s_snap.gaugemax = MEMF(chr + s_hud_fl[FL_GAUGEMAX]);
     s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0;
-    s_snap.ready = (int32_t)MEM32(chr + s_hud_fl[FL_READY]) != -1
-                || s_snap.cans >= (int32_t)s_hud_lk[LK_BOOST_COST];
+    /* Ready by the item stat, not by +0xFB4 != -1: that reads as ready
+     * for any pickup held, if it is the item (the HUD log has both). */
+    s_snap.item_ok = s_stat.ok && hud_item_plausible(s_stat.v[ST_ITEM]);
+    s_snap.item = s_stat.v[ST_ITEM];
+    s_snap.ready = hud_boost_ready(s_snap.item_ok, s_snap.item, s_snap.cans,
+                                   (int32_t)s_hud_lk[LK_BOOST_COST]);
+    s_snap.score = s_stat.ok ? s_stat.v[ST_SCORE] : (int32_t)MEM32(chr + s_hud_fl[FL_SCORE]);
     s_snap.seen[piece] = now; s_snap.visible[piece] = visible;
     s_snap.valid = 1;
     hud_seq_end();
@@ -7649,19 +8237,30 @@ static void hud_caught(int piece)
         fprintf(stderr, "[HUD] t=%.2f style %d hp %d/%d cans %d/%d "
                 "gauge %.3f/%.3f boosting %d ready %d visible %d%d%d%d "
                 "skipped %lu/%lu/%lu/%lu through %lu otherpass %lu "
-                "fallback %s\n", now, xbox_hud_style(), s_snap.hp,
+                "fallback %s score %d trio %d x%d %d total %d fade %.2f "
+                "tvis %d tricks %u (case %u) cskip %lu/%lu getter %d item %d\n",
+                now, xbox_hud_style(), s_snap.hp,
                 s_snap.hpmax, s_snap.cans, s_snap.cap, s_snap.gauge,
                 s_snap.gaugemax, s_snap.boosting, s_snap.ready,
                 s_snap.visible[0], s_snap.visible[1], s_snap.visible[2],
                 s_snap.visible[3], s_cnt_skip[0], s_cnt_skip[1],
                 s_cnt_skip[2], s_cnt_skip[3], s_cnt_through, s_cnt_other,
-                s_hud_reason);
+                s_hud_reason, s_snap.score, s_trio.base, s_trio.mult,
+                s_trio.accum, s_trio.total, s_trio.fade, s_trio.visible,
+                s_trio.tricks, s_trio.tricks_case, s_cnt_trio_skip, s_cnt_count_skip,
+                s_stat.ok, s_snap.item);
     }
     skip = xbox_hud_style() != 0 && visible;
     /* The boost icon has no piece of its own in the kit: it goes only
      * while the redrawn meter it belongs to is fresh and visible. */
     if (skip && piece == HUD_BOOST
         && !(s_snap.visible[HUD_GAUGE] && now - s_snap.seen[HUD_GAUGE] < 0.1))
+        skip = 0;
+    /* The same node is the game's item slot: Deck draws no pickups, so
+     * while one is held or spinning in, the slot is the game's own (the
+     * bit alone had Deck leave out every pickup, in practice races and
+     * Flag among them). */
+    if (piece == HUD_BOOST && !hud_slot_idle(node, chr, now, skip))
         skip = 0;
     if (!visible) s_hud_reason = "hidden";
     else if (skip) s_hud_reason = "none";
@@ -7672,6 +8271,14 @@ static void hud_hook_health(void) { hud_caught(HUD_HEALTH); }
 static void hud_hook_gauge(void)  { hud_caught(HUD_GAUGE); }
 static void hud_hook_spray(void)  { hud_caught(HUD_SPRAY); }
 static void hud_hook_boost(void)  { hud_caught(HUD_BOOST); }
+static void hud_hook_trio(void);
+static void hud_hook_count(void);
+static void hud_hook_soul(void);
+static void hud_hook_title(void);
+static void hud_hook_tags(void);
+static void hud_hook_timer(void);
+static void hud_hook_place(void);
+static void hud_hook_lap(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -7682,6 +8289,18 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     if (va == s_hud_va[HUD_GAUGE])  return hud_hook_gauge;
     if (va == s_hud_va[HUD_SPRAY])  return hud_hook_spray;
     if (va == s_hud_va[HUD_BOOST])  return hud_hook_boost;
+    if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0) {
+        if (va == s_sc_va[SC_TRIO])  return hud_hook_trio;
+        if (va == s_sc_va[SC_COUNT]) return hud_hook_count;
+    }
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
+        if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
+        if (va == s_px_va[PX_TITLE]) return hud_hook_title;
+        if (va == s_px_va[PX_TAGS])  return hud_hook_tags;
+        if (va == s_px_va[PX_TIMER]) return hud_hook_timer;
+        if (va == s_px_va[PX_PLACE]) return hud_hook_place;
+        if (va == s_px_va[PX_LAP])   return hud_hook_lap;
+    }
     return (recomp_func_t)0;
 }
 
@@ -7718,4 +8337,781 @@ void xbox_hud_read(int *show, float *health, int *cans, int *cap,
     if (!(*speed > 0)) *speed = 0;
     if (*speed > 1) *speed = 1;
     *boosting = show[2] && sn.boosting;
+}
+
+/* ---- The scoring catches and the setter wrapper ------------------------
+ * The trio and count catches share the core's lookup shape: the
+ * node's player id through the manager to the session, every read
+ * bounds-checked, a failed shape called through. Only the proven
+ * draw pass (argument 0, the core's LK_DRAW_PASS) is ever caught;
+ * other passes call through, preserving their node writes. */
+
+static void hud_sc_through(int piece)
+{
+    recomp_func_t f = recomp_lookup(s_sc_va[piece]);
+    s_cnt_through++;
+    if (f) f(); else g_esp += 8;
+}
+
+/* The manager/session lookup for a scoring node: the session the
+ * node's player id resolves to, with its visibility bits, or 0. */
+static uint32_t hud_sc_session(uint32_t node, uint32_t idoff, uint32_t *bits)
+{
+    uint32_t mgr = 0, ses = 0, id;
+    if (!hud_ptr_ok(node, idoff + 4u)) return 0;
+    id = MEM32(node + idoff);
+    if (hud_ptr_ok(s_hud_lk[LK_MGR], 4u)) mgr = MEM32(s_hud_lk[LK_MGR]);
+    if (!hud_ptr_ok(mgr, s_hud_lk[LK_MGR_NEED])) mgr = 0;
+    if (mgr && (int32_t)id >= 0 && id < s_hud_lk[LK_ID_MAX])
+        ses = MEM32(mgr + id * 4u + s_hud_lk[LK_TABLE]);
+    if (!hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) return 0;
+    *bits = MEM32(ses + s_hud_lk[LK_SES_BITS]);
+    return ses;
+}
+
+static void hud_trio_caught(void)
+{
+    static int id_valid;
+    static uint32_t latched;
+    static double id_seen, multi_until;
+    uint32_t node = g_ecx, arg, ses, bits = 0, id;
+    double now = jsrf_now();
+    float fade;
+    int visible;
+    int32_t base, mult, accum, calc, total;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_TRIO); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
+        hud_sc_through(SC_TRIO); return;
+    }
+    ses = hud_sc_session(node, s_sc_idoff[SC_TRIO], &bits);
+    if (!ses) { hud_sc_through(SC_TRIO); return; }
+    /* The trio node is the one the setter stores in the session's
+     * trio slot; any other node this draw serves calls through. */
+    if (MEM32(ses + s_hud_soff[SO_TRIO_SLOT]) != node) {
+        hud_sc_through(SC_TRIO); return;
+    }
+    id = MEM32(node + s_sc_idoff[SC_TRIO]);
+    if (id_valid && id != latched && (now - id_seen < 0.25 || now < multi_until))
+        multi_until = now + 0.5;
+    if (now < multi_until) {
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+        s_trio.multi_until = multi_until;
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+        hud_sc_through(SC_TRIO); return;
+    }
+    latched = id; id_valid = 1; id_seen = now;
+    if (!hud_ptr_ok(node, s_hud_soff[SO_TRIO_FADE] + 4u)) {
+        hud_sc_through(SC_TRIO); return;
+    }
+    fade = MEMF(node + s_hud_soff[SO_TRIO_FADE]);
+    visible = (bits & s_sc_mask[SC_TRIO]) != 0 && fade > 0.0f;
+    base = (int32_t)MEM32(ses + s_hud_soff[SO_BASE]);
+    mult = (int32_t)MEM32(ses + s_hud_soff[SO_MULT]);
+    accum = (int32_t)MEM32(ses + s_hud_soff[SO_ACCUM]);
+    if (s_stat_fn) {
+        /* The getter's own points, multiplier and running total, read
+         * before the sequence opens (it is guest code). */
+        base = hud_stat_call(ses, ST_CPOINTS, NULL);
+        mult = hud_stat_call(ses, ST_CMULT, NULL);
+        accum = hud_stat_call(ses, ST_CTOTAL, NULL);
+    }
+    /* The guest credits the current trick after its own display
+     * read, so the finished combo's total is the accumulated field
+     * plus this trick's base x multiplier; the raw accumulated
+     * field alone would drop the last trick. */
+    calc = accum + base * mult;
+    /* The finished total is calc, getter or not. Both decompilations of
+     * this disc (jsrf-decomp and Jet2Decomp, byte-matched) show the trick
+     * scorers (0x9BFE0, 0x9C130, 0x9C240) hand the window the points,
+     * the multiplier and the combo score as it stood before this trick
+     * (the setter's CASE=2), and add the trick to the score and the combo
+     * only afterwards. So stat 15 alone always lacks the last trick. The
+     * HUD log still grades both against what the score gains. */
+    total = calc;
+    if (hud_logging()) hud_grade_combo(visible, fade, accum, calc, now);
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+    s_trio.base = base;
+    s_trio.mult = mult;
+    s_trio.accum = accum;
+    s_trio.total = total;
+    s_trio.fade = fade;
+    s_trio.visible = visible;
+    s_trio.seen = now;
+    s_trio.valid = 1;
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+    if (xbox_hud_style() != 0 && visible) {
+        s_cnt_trio_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_sc_through(SC_TRIO);
+}
+static void hud_hook_trio(void) { hud_trio_caught(); }
+
+static void hud_count_caught(void)
+{
+    uint32_t node = g_ecx, arg, ses, bits = 0;
+    double now = jsrf_now();
+    float alpha;
+    int visible, skip;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_COUNT); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
+        hud_sc_through(SC_COUNT); return;
+    }
+    ses = hud_sc_session(node, s_sc_idoff[SC_COUNT], &bits);
+    if (!ses) { hud_sc_through(SC_COUNT); return; }
+    /* The count node is the one the setter stores in the session's
+     * count slot; any other node this draw serves calls through. */
+    if (MEM32(ses + s_hud_soff[SO_COUNT_SLOT]) != node) {
+        hud_sc_through(SC_COUNT); return;
+    }
+    if (!hud_ptr_ok(node, s_hud_soff[SO_COUNT_ALPHA] + 4u)) {
+        hud_sc_through(SC_COUNT); return;
+    }
+    alpha = MEMF(node + s_hud_soff[SO_COUNT_ALPHA]);
+    visible = (bits & s_sc_mask[SC_COUNT]) != 0 && alpha > 0.0f;
+    if (visible) {
+        /* The count the node itself was given: the getter's tricks in
+         * the last combo, from the session, not the node (whose number
+         * the pause map reuses); without the getter, the count the
+         * setter consumed. */
+        int32_t t = s_stat_fn ? hud_stat_call(ses, ST_TRICKS, NULL) : 0;
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+        s_trio.count_seen = now;
+        if (s_stat_fn) {
+            s_trio.tricks = t < 0 ? 0u : (uint32_t)t;
+            s_trio.tricks_valid = 1;
+        } else if (s_trio.case_valid) {
+            s_trio.tricks = s_trio.tricks_case;
+            s_trio.tricks_valid = 1;
+        }
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+    }
+    /* The guest count is left out only while the host is showing the
+     * consumed count in its place: Deck, the node itself visible, a
+     * count consumed at the setter's count case, no second player in
+     * the window, and the core live (in pause the core is stale and
+     * the guest count, which the pause map reuses for the soul
+     * total, draws as the game's own). */
+    skip = xbox_hud_style() != 0 && visible
+        && s_trio.tricks_valid
+        && now >= s_snap.multi_until && now >= s_trio.multi_until
+        && s_snap.valid && s_snap.visible[HUD_HEALTH]
+        && now - s_snap.seen[HUD_HEALTH] < 0.1;
+    if (skip) { s_cnt_count_skip++; g_esp += 8; return; }   /* ret 4 */
+    hud_sc_through(SC_COUNT);
+}
+static void hud_hook_count(void) { hud_count_caught(); }
+
+/* The four-case setter, wrapped: the generated body always runs
+ * (the build renames it sub_001077D0_gen for the declaration below).
+ * The hub writes the session's count field from the character's
+ * trick counter just before it calls the setter with its count case
+ * (CASE=1), so the finished combo's trick count is consumed here, at
+ * the setter's entry -- never sampled from the count node, which the
+ * pause map reuses to display the soul total. */
+extern void sub_001077D0_gen(void);
+void sub_001077D0(void)
+{
+    if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
+    /* Under the HUD log, each case's next stack word whenever it
+     * changes for that case, so one session can name the cases not yet
+     * named (the count is 1): per case, so a setter that cycles through
+     * its cases every frame logs only what moves. */
+    if (hud_logging() && hud_ptr_ok(g_esp, 12u)) {
+        static uint32_t last_arg[4];
+        static unsigned char seen[4];
+        static int other;
+        uint32_t c = MEM32(g_esp + 4u), a = MEM32(g_esp + 8u);
+        if (c < 4u ? (!seen[c] || last_arg[c] != a) : other < 16) {
+            if (c < 4u) { seen[c] = 1; last_arg[c] = a; } else other++;
+            fprintf(stderr, "[HUD] t=%.2f setter case %u next word %08X ses %08X\n",
+                    jsrf_now(), c, a, g_ecx);
+        }
+    }
+    if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0
+        && hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == 1u) {
+        uint32_t ses = g_ecx;
+        if (hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) {
+            __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+            s_trio.tricks_case = MEM32(ses + s_hud_soff[SO_COUNT]);
+            s_trio.tricks_seen = jsrf_now();
+            s_trio.case_valid = 1;
+            /* The getter's count is the one shown when there is one
+             * (the count catch); this stays its cross-check. */
+            if (!s_stat_fn) {
+                s_trio.tricks = s_trio.tricks_case;
+                s_trio.tricks_valid = 1;
+            }
+            __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+        }
+    }
+    sub_001077D0_gen();
+}
+
+/* The overlay's view of the scoring pieces: the score while the
+ * core's anchor piece is fresh and visible (the guest score node is
+ * silent in free skate; in missions it may draw its own, which is
+ * unflown -- the plate follows the core's discipline meanwhile), the
+ * combo while the trio node is fresh and visible, and the trick
+ * count while the guest count node is itself drawing and the core
+ * is live. A second player identity in either window hides all of
+ * it, as with the core. */
+void xbox_hud_read_score(int *show_score, uint32_t *score,
+                         int *show_combo, uint32_t *base, uint32_t *mult,
+                         uint32_t *accum, uint32_t *total, float *fade,
+                         int *finished, int *show_tricks, uint32_t *tricks)
+{
+    double now = jsrf_now();
+    int tries, core_live;
+    typeof(s_snap) sn;
+    typeof(s_trio) tr;
+    memset(&sn, 0, sizeof sn);
+    memset(&tr, 0, sizeof tr);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_trio_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        tr = s_trio;
+        if (__atomic_load_n(&s_trio_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show_score = 0; *score = 0;
+    *show_combo = 0; *base = 0; *mult = 0; *accum = 0; *total = 0;
+    *fade = 0; *finished = 0;
+    *show_tricks = 0; *tricks = 0;
+    core_live = sn.valid && now >= sn.multi_until
+        && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
+    if (core_live) {
+        *show_score = 1;
+        *score = sn.score < 0 ? 0u : (uint32_t)sn.score;
+    }
+    if (tr.valid && now >= tr.multi_until && now >= sn.multi_until) {
+        if (tr.visible && now - tr.seen < 0.1) {
+            *show_combo = 1;
+            *base = tr.base < 0 ? 0u : (uint32_t)tr.base;
+            *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
+            *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
+            *total = tr.total < 0 ? 0u : (uint32_t)tr.total;
+            *fade = tr.fade;
+            *finished = tr.fade < 1.0f;
+        }
+        if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1) {
+            *show_tricks = 1;
+            *tricks = tr.tricks;
+        }
+    }
+}
+
+/* ---- The popups: the graffiti soul -------------------------------------
+ * Caught at their draw like the rest, with no player id of their own:
+ * each is taken only in single player, against the session the core
+ * resolved within the last half second, so the popup in hand can only
+ * be that player's. */
+
+static void hud_px_through(int piece)
+{
+    recomp_func_t f = recomp_lookup(s_px_va[piece]);
+    s_cnt_through++;
+    if (f) f(); else g_esp += 8;
+}
+
+static uint32_t hud_core_session(double now, uint32_t *bits)
+{
+    uint32_t ses = s_core.ses;
+    if (!ses || now - s_core.at > 0.5 || now < s_snap.multi_until) return 0;
+    if (!hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) return 0;
+    if (bits) *bits = MEM32(ses + s_hud_lk[LK_SES_BITS]);
+    return ses;
+}
+
+/* The soul popup's raw fields under the HUD log: a line whenever what
+ * decides the takeover changes (and once a second while it lives, with
+ * the fade as it stands), and the words around the read offsets once per
+ * new node, so one session names the offsets on this disc. */
+static void hud_soul_log(uint32_t node, uint32_t no, uint32_t state, uint32_t fade,
+                         int32_t found, uint32_t bits, int ok, double now)
+{
+    static uint32_t l_node, l_no, l_state, l_bit;
+    static int32_t l_found = -9;
+    static int l_ok = -1;
+    static double l_at;
+    uint32_t bit = (bits & HUD_SOUL_BIT) != 0;
+    if (node != l_node && hud_ptr_ok(node, 0x140u)) {
+        int k;
+        fprintf(stderr, "[HUDSOUL] t=%.2f new node %08X, words +0x100..+0x13C:", now, node);
+        for (k = 0; k < 16; k++)
+            fprintf(stderr, " %08X", MEM32(node + 0x100u + 4u * (uint32_t)k));
+        fprintf(stderr, "\n");
+    }
+    if (node == l_node && no == l_no && state == l_state && found == l_found && ok == l_ok
+        && bit == l_bit && now - l_at < 1.0)
+        return;
+    l_node = node; l_no = no; l_state = state; l_found = found; l_ok = ok; l_bit = bit;
+    l_at = now;
+    fprintf(stderr, "[HUDSOUL] t=%.2f node %08X no %u state %u fade raw %08X (alpha %.2f) "
+            "stat 0xB %d (+1 = %d) flag %u confirmed %d style %d skipped %lu title skipped %lu\n",
+            now, node, no, state, fade, hud_soul_alpha(fade), found, found + 1, bit, ok,
+            xbox_hud_style(), s_cnt_soul_skip, s_cnt_title_skip);
+}
+
+static void hud_soul_caught(void)
+{
+    static uint32_t held_node, held_no, shown_node;
+    uint32_t node = g_ecx, arg, no, state, fade, ses, bits = 0;
+    double now = jsrf_now();
+    int32_t found = -1;
+    int ok;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_SOUL); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
+        || !hud_ptr_ok(node, s_px_need[PX_SOUL])) {
+        hud_px_through(PX_SOUL); return;
+    }
+    no = MEM32(node + s_hud_poff[PO_SOUL_NO]);
+    state = MEM32(node + s_hud_poff[PO_SOUL_STATE]);
+    fade = MEM32(node + s_hud_poff[PO_SOUL_FADE]);
+    ses = hud_core_session(now, &bits);
+    if (ses && s_stat_fn) found = hud_stat_call(ses, ST_SOUL, NULL);
+    ok = hud_soul_confirmed(no, state, found);
+    /* Once confirmed, a popup stays ours for the rest of its life even if
+     * the core goes unseen meanwhile, so ours and the game's never take
+     * turns mid-popup. A second player ends it. */
+    if (ok) {
+        held_node = node; held_no = no;
+    } else if (node == held_node && no == held_no && state <= HUD_SOUL_DONE
+               && now >= s_snap.multi_until) {
+        ok = 1;
+    }
+    if (state >= HUD_SOUL_DONE) held_node = 0;
+    /* Two pickups close together leave two popups drawing: the newest
+     * confirmed one is what ours shows, and an older one (whose number
+     * the count has moved past) never overwrites it while it shows. */
+    if (ok || node == shown_node
+        || !hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
+        shown_node = node;
+        __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+        s_px.soul_seen = now;
+        s_px.soul_no = no;
+        s_px.soul_state = state;
+        s_px.soul_fade = fade;
+        s_px.soul_ok = ok;
+        __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+    }
+    if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
+    if (xbox_hud_style() != 0 && ok && state < HUD_SOUL_DONE) {
+        s_cnt_soul_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_SOUL);
+}
+static void hud_hook_soul(void) { hud_soul_caught(); }
+
+/* The 3D title the game shows with a soul popup. Its class may draw
+ * other titles, so it is left out only beside ours: Deck, and ours
+ * showing by the same rule the overlay uses. */
+static void hud_title_caught(void)
+{
+    double now = jsrf_now();
+    if (hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == s_hud_lk[LK_DRAW_PASS]
+        && xbox_hud_style() != 0 && now >= s_snap.multi_until
+        && hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
+        s_cnt_title_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_TITLE);
+}
+static void hud_hook_title(void) { hud_title_caught(); }
+
+/* The overlay's view of the soul popup: ours shows by hud_soul_shown,
+ * one player only, and fades out with the game's own fade. */
+void xbox_hud_read_soul(int *show, int *number, float *out)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    typeof(s_px) px;
+    memset(&sn, 0, sizeof sn);
+    memset(&px, 0, sizeof px);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        px = s_px;
+        if (__atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show = sn.valid && now >= sn.multi_until
+         && hud_soul_shown(px.soul_ok, px.soul_state, now - px.soul_seen);
+    *number = (int)px.soul_no;
+    *out = *show ? hud_soul_out(px.soul_state, px.soul_fade) : 0.0f;
+}
+
+/* The overlay's view of the item: the stat as the core last read it,
+ * while the core is fresh, one player only, and only a value the stat
+ * can hold. known 0 leaves the kit to count cans for BOOST!. */
+void xbox_hud_read_item(int *known, int *item)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    memset(&sn, 0, sizeof sn);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *known = sn.valid && sn.item_ok && now >= sn.multi_until
+          && now - sn.seen[HUD_HEALTH] < 0.25;
+    *item = *known ? sn.item : -1;
+}
+
+/* ---- The popups: the area's tags -----------------------------------------
+ * The tags popup ("5/16") counts other things sprayed too (the police in
+ * a fight, with a total of their own), so its numbers are taken as the
+ * area's only when its total is the area's. That total comes from the
+ * game's own tag summary (US 0x4D460), wrapped below: when a tag is done
+ * the game fills the summary's buffer (tags in the stage, then tags
+ * done) and spawns the popup from it. The counter reads what the game
+ * computed in its own call and never makes the call itself: the object
+ * it runs on is not named on this disc yet, and a call on a guessed
+ * object could take the game down. So a stage's count shows from its
+ * first tag; the log below says whether the object stays the same from
+ * stage to stage, which is what a call of our own at a stage's start
+ * would need. */
+
+/* The summary's buffer, once the game's own call has filled it. Under
+ * the HUD log, a [HUDTAGS] line whenever what it gave changes, with the
+ * object it ran on, whether that is the object of the stage before, and
+ * how far the call moved the stack (8: one argument popped by the
+ * callee). */
+static void hud_tags_summary(uint32_t self, uint32_t buf, uint32_t popped)
+{
+    static uint32_t l_self, stage_self, prev_self;
+    static int32_t l_total = -9, l_done = -9;
+    static int self_stage = -2;
+    static unsigned long calls;
+    double now = jsrf_now();
+    int32_t total, done;
+    int ok;
+    calls++;
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) <= 0 || !buf || !hud_ptr_ok(buf, 8u))
+        return;
+    hud_tags_stage_check(now);
+    if (self_stage != s_tags.stage) {
+        prev_self = stage_self;
+        stage_self = self;
+        self_stage = s_tags.stage;
+    }
+    total = (int32_t)MEM32(buf);
+    done = (int32_t)MEM32(buf + 4u);
+    ok = hud_tags_plausible(total, done);
+    if (ok) {
+        s_tags.known = 1;
+        s_tags.total = total;
+        s_tags.done = done;
+        hud_tags_publish();
+    }
+    if (hud_logging() && (self != l_self || total != l_total || done != l_done)) {
+        l_self = self; l_total = total; l_done = done;
+        fprintf(stderr, "[HUDTAGS] t=%.2f summary on %08X (%s) buf %08X: %d in the stage, %d "
+                "done%s, stage %d, stack +%u, call %lu\n", now, self,
+                !prev_self ? "first stage seen" : self == prev_self ? "same object as the stage before"
+                                                : "not the stage before's object",
+                buf, total, done, ok ? "" : " (not a tag count, ignored)", s_tags.stage,
+                popped, calls);
+    }
+}
+
+/* The tag summary, wrapped (port/CMakeLists.txt renames the generated
+ * body for the declaration below). Its one stack argument is the buffer
+ * it fills; the generated body always runs, untouched. Weak, so a build
+ * whose generated code has no function at this address still links
+ * (nothing would call this wrapper then). */
+extern void sub_0004D460_gen(void);
+#pragma weak sub_0004D460_gen
+void sub_0004D460(void)
+{
+    uint32_t self = g_ecx, buf = 0, sp = g_esp;
+    if (!sub_0004D460_gen) { g_esp += 4; return; }
+    if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
+    if (hud_ptr_ok(g_esp, 8u)) buf = MEM32(g_esp + 4u);
+    sub_0004D460_gen();
+    hud_tags_summary(self, buf, g_esp - sp);
+}
+
+static void hud_tags_caught(void)
+{
+    static int32_t l_done = -9, l_total = -9;
+    static int l_tag = -1;
+    uint32_t node = g_ecx, arg;
+    double now = jsrf_now();
+    int32_t done, total;
+    int tag;
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_TAGS); return; }
+    arg = MEM32(g_esp + 4u);
+    if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
+        || !hud_ptr_ok(node, s_px_need[PX_TAGS])) {
+        hud_px_through(PX_TAGS); return;
+    }
+    done = (int32_t)MEM32(node + s_hud_poff[PO_TAGS_DONE]);
+    total = (int32_t)MEM32(node + s_hud_poff[PO_TAGS_TOTAL]);
+    hud_tags_stage_check(now);
+    tag = hud_tags_is_area(done, total, s_tags.known, s_tags.total, s_tags.done)
+       && hud_core_session(now, NULL) != 0;
+    if (tag && done != s_tags.done) {
+        s_tags.done = done;
+        hud_tags_publish();
+    }
+    if (hud_logging() && (done != l_done || total != l_total || tag != l_tag)) {
+        l_done = done; l_total = total; l_tag = tag;
+        fprintf(stderr, "[HUDTAGS] t=%.2f popup %08X: %d/%d fade raw %08X | area %d/%d (%s) "
+                "-> %s, left out %lu\n", now, node, done, total,
+                MEM32(node + s_hud_poff[PO_TAGS_FADE]), s_tags.done, s_tags.total,
+                s_tags.known ? "known" : "unknown", tag ? "the area's tags" : "not the area's",
+                s_cnt_tags_skip);
+    }
+    /* In Deck the counter under the cans shows the same numbers, so the
+     * game's popup goes only when it counts the area's tags; any other
+     * count (the police) stays the game's own. */
+    if (xbox_hud_style() != 0 && tag) {
+        s_cnt_tags_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_TAGS);
+}
+static void hud_hook_tags(void) { hud_tags_caught(); }
+
+/* The overlay's view of the area's tags: the count while the core is
+ * live (in play, one player), once this stage's summary gave one. */
+void xbox_hud_read_tags(int *show, int *done, int *total)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    typeof(s_px) px;
+    memset(&sn, 0, sizeof sn);
+    memset(&px, 0, sizeof px);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        px = s_px;
+        if (__atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show = px.tags_known && sn.valid && now >= sn.multi_until
+         && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
+    *done = px.tags_done;
+    *total = px.tags_total;
+}
+
+/* ---- The race: timer, place and lap ---------------------------------------
+ * Caught at their draws like the popups. The timer needs no player of its
+ * own: its flags say whether it shows, and it is taken only in a race (its
+ * mode 3), where it is the race clock, and only while what it holds could
+ * be a time; in any other mode the game's own timer draws. The place and
+ * lap nodes are taken only where the stat getter's own count for the
+ * player the core resolved agrees with them (single player), so an offset
+ * that is wrong on this disc leaves the game's pieces drawing. Deck draws
+ * place and lap as one block, so either node is left out only while both
+ * are taken. */
+
+static unsigned long s_cnt_timer_skip, s_cnt_place_skip, s_cnt_lap_skip;
+
+/* The words around a node's read offsets, once per new node under the HUD
+ * log, so one logged race names the offsets on this disc. */
+static void hud_race_words(const char *what, uint32_t node, uint32_t from, int n, double now)
+{
+    int k;
+    if (!hud_ptr_ok(node, from + 4u * (uint32_t)n)) return;
+    fprintf(stderr, "[HUDRACE] t=%.2f %s node %08X, words +0x%X..:", now, what, node, from);
+    for (k = 0; k < n; k++)
+        fprintf(stderr, " %08X", MEM32(node + from + 4u * (uint32_t)k));
+    fprintf(stderr, "\n");
+}
+
+/* The popup snapshot's race fields, written on the game thread. */
+static void hud_race_publish(int piece, int ok, double now, float secs,
+                             int32_t a, int32_t b)
+{
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+    if (piece == PX_TIMER) {
+        s_px.timer_ok = ok; s_px.timer_s = secs; s_px.timer_seen = now;
+    } else if (piece == PX_PLACE) {
+        s_px.place_ok = ok; s_px.place = a; s_px.place_seen = now;
+    } else {
+        s_px.lap_ok = ok; s_px.lap = a; s_px.laps = b; s_px.lap_seen = now;
+    }
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* The draw pass and the node's reach, as every popup catch checks them;
+ * 0 when the game's draw has already been called through. */
+static int hud_race_entry(int piece, uint32_t node)
+{
+    if (!hud_ptr_ok(g_esp, 8u) || MEM32(g_esp + 4u) != s_hud_lk[LK_DRAW_PASS]
+        || !hud_ptr_ok(node, s_px_need[piece])) {
+        hud_px_through(piece);
+        return 0;
+    }
+    return 1;
+}
+
+static void hud_timer_caught(void)
+{
+    static uint32_t l_node, l_flags, l_mode;
+    static int l_ok = -1;
+    static double l_at;
+    uint32_t node = g_ecx, flags, mode;
+    double now = jsrf_now();
+    float secs;
+    int ok;
+    if (!hud_race_entry(PX_TIMER, node)) return;
+    flags = MEM32(node + s_hud_poff[PO_TIMER_FLAGS]);
+    secs = MEMF(node + s_hud_poff[PO_TIMER_SECS]);
+    mode = MEM32(node + s_hud_poff[PO_TIMER_MODE]);
+    ok = mode == HUD_RACE_MODE && hud_timer_ok(secs, flags) && now >= s_snap.multi_until;
+    hud_race_publish(PX_TIMER, ok, now, secs, 0, 0);
+    if (hud_logging()) {
+        if (node != l_node) {
+            hud_race_words("timer", node, 0x40u, 20, now);
+            hud_race_words("timer", node, 0x150u, 8, now);
+        }
+        if (node != l_node || flags != l_flags || mode != l_mode || ok != l_ok || now - l_at >= 1.0) {
+            l_node = node; l_flags = flags; l_mode = mode; l_ok = ok; l_at = now;
+            fprintf(stderr, "[HUDRACE] t=%.2f timer %08X flags %08X (hidden %d) secs %.3f mode %u "
+                    "-> %s, left out %lu\n", now, node, flags, (flags & HUD_TIMER_HIDDEN) != 0,
+                    secs, mode, ok ? "taken" : "the game's", s_cnt_timer_skip);
+        }
+    }
+    if (xbox_hud_style() != 0 && ok) {
+        s_cnt_timer_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_TIMER);
+}
+static void hud_hook_timer(void) { hud_timer_caught(); }
+
+/* The stat getter's count stat for the core's player, or *known 0. */
+static int32_t hud_race_stat(uint32_t id, double now, int *known)
+{
+    uint32_t ses = hud_core_session(now, NULL);
+    *known = ses && s_stat_fn;
+    return *known ? hud_stat_call(ses, id, NULL) : -1;
+}
+
+static void hud_place_caught(void)
+{
+    static uint32_t l_node;
+    static int32_t l_place = -9, l_stat = -9;
+    static int l_ok = -1, l_take = -1;
+    uint32_t node = g_ecx;
+    double now = jsrf_now();
+    int32_t place, stat;
+    int known, ok, take;
+    if (!hud_race_entry(PX_PLACE, node)) return;
+    place = (int32_t)MEM32(node + s_hud_poff[PO_PLACE]);
+    stat = hud_race_stat(ST_PLACE, now, &known);
+    ok = hud_place_ok(place, known, stat);
+    hud_race_publish(PX_PLACE, ok, now, 0, place, 0);
+    take = ok && s_px.lap_ok && now - s_px.lap_seen < 0.25;
+    if (hud_logging()) {
+        if (node != l_node) hud_race_words("place", node, 0x40u, 8, now);
+        if (node != l_node || place != l_place || stat != l_stat || ok != l_ok || take != l_take) {
+            l_node = node; l_place = place; l_stat = stat; l_ok = ok; l_take = take;
+            fprintf(stderr, "[HUDRACE] t=%.2f place %08X +0x%X %d | stat 8 %d (known %d, %s) "
+                    "-> %s, left out %lu\n", now, node, s_hud_poff[PO_PLACE], place, stat, known,
+                    place == stat ? "same" : place == stat + 1 ? "+1" : "no match",
+                    take ? "taken" : ok ? "agrees, lap not taken" : "the game's", s_cnt_place_skip);
+        }
+    }
+    if (xbox_hud_style() != 0 && take) {
+        s_cnt_place_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_PLACE);
+}
+static void hud_hook_place(void) { hud_place_caught(); }
+
+static void hud_lap_caught(void)
+{
+    static uint32_t l_node;
+    static int32_t l_lap = -9, l_laps = -9, l_stat = -9;
+    static int l_ok = -1, l_take = -1;
+    uint32_t node = g_ecx;
+    double now = jsrf_now();
+    int32_t lap, laps, stat;
+    int known, ok, take;
+    if (!hud_race_entry(PX_LAP, node)) return;
+    lap = (int32_t)MEM32(node + s_hud_poff[PO_LAP]);
+    laps = (int32_t)MEM32(node + s_hud_poff[PO_LAPS]);
+    stat = hud_race_stat(ST_LAP, now, &known);
+    ok = hud_lap_ok(lap, laps, known, stat);
+    hud_race_publish(PX_LAP, ok, now, 0, lap, laps);
+    take = ok && s_px.place_ok && now - s_px.place_seen < 0.25;
+    if (hud_logging()) {
+        if (node != l_node) hud_race_words("lap", node, 0x40u, 8, now);
+        if (node != l_node || lap != l_lap || laps != l_laps || stat != l_stat || ok != l_ok
+            || take != l_take) {
+            l_node = node; l_lap = lap; l_laps = laps; l_stat = stat; l_ok = ok; l_take = take;
+            fprintf(stderr, "[HUDRACE] t=%.2f lap %08X +0x%X %d +0x%X %d | stat 9 %d (known %d, %s) "
+                    "-> %s, left out %lu\n", now, node, s_hud_poff[PO_LAP], lap,
+                    s_hud_poff[PO_LAPS], laps, stat, known,
+                    lap == stat ? "same" : lap == stat + 1 ? "+1" : "no match",
+                    take ? "taken" : ok ? "agrees, place not taken" : "the game's", s_cnt_lap_skip);
+        }
+    }
+    if (xbox_hud_style() != 0 && take) {
+        s_cnt_lap_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_LAP);
+}
+static void hud_hook_lap(void) { hud_lap_caught(); }
+
+/* The overlay's view of the race: the timer while its node drew in the
+ * last 0.1 s and was taken, and the place and lap only while both were. */
+void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
+                        int *place, int *lap, int *laps)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    typeof(s_px) px;
+    memset(&sn, 0, sizeof sn);
+    memset(&px, 0, sizeof px);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        px = s_px;
+        if (__atomic_load_n(&s_px_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show_timer = px.timer_ok && now - px.timer_seen < 0.1 && now >= sn.multi_until;
+    *timer_s = px.timer_s;
+    *show_race = px.place_ok && px.lap_ok && now - px.place_seen < 0.1
+              && now - px.lap_seen < 0.1 && now >= sn.multi_until;
+    *place = px.place;
+    *lap = px.lap;
+    *laps = px.laps;
 }

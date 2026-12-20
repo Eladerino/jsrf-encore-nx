@@ -541,6 +541,25 @@ const wchar_t *xbox_LastHostPath(void);
 
 BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size);
 
+/* The read-only mods folder (kernel_mods.c): the game folder's sibling
+ * "mods", one folder per pack, each laid out like the game folder. Read once
+ * at path init. xbox_mods_lookup maps a host path in the game folder to a
+ * pack's copy of that file and answers 1, or answers 0 and leaves out alone.
+ * Only reads are ever redirected; the game folder is never changed. POSIX
+ * hosts only; on Windows every lookup answers 0. */
+void xbox_mods_init(const char *game_dir, const char *save_dir);
+void xbox_mods_reset(void);
+int  xbox_mods_count(void);
+int  xbox_mods_lookup(const char *host_path, char *out, size_t out_n);
+/* The name a song pack gives a song that stands in for a stock one, for the
+ * NOW PLAYING banner and the Deck tape (stem: the stock leaf, no .adx).
+ * Returns 1 when a pack replaces that song, with its name file's title and
+ * artist, or the pack's name when it has none; 0 when the stock song plays. */
+int  xbox_mods_song_name(const char *stem, char *artist, size_t an, char *title, size_t tn);
+/* Reads "<song>.txt" beside a song's .adx: title on the first line, artist
+ * on the second (optional). Returns 1 when it gave a title. */
+int  xbox_song_name_file(const char *adx_path, char *artist, size_t an, char *title, size_t tn);
+
 /* The length in bytes of the partition device a handle has open, from the
  * emulated disk's geometry; 0 when the handle is not a partition device. */
 ULONGLONG xbox_partition_length(HANDLE h);
