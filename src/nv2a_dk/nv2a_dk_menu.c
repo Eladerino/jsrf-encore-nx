@@ -231,7 +231,14 @@ static void options_set(const char *key, const char *val)
         wide_choice_init();
         file_set(path, "JSRF_WIDE_STRETCH", "", 1);
         file_set(path, "widescreen", s_wide_choice != 0 ? "1" : "0", 0);
-        file_set(path, "stretch", s_wide_choice != 2 ? "1" : "0", 0);
+        /* Stretch belongs to 4:3 and STRETCH alone; both TRUE WIDE
+         * choices (2, and Android's 21:9 at 3) store 0, as wide_set
+         * itself derives it. This line once read != 2, so a stored
+         * 21:9 choice was rewritten here as stretch=1 on every
+         * options.txt write -- wide_set's own stretch write
+         * included -- and the next start latched JSRF_WIDE_STRETCH
+         * from it and opened stretched. */
+        file_set(path, "stretch", (s_wide_choice == 0 || s_wide_choice == 1) ? "1" : "0", 0);
     }
 }
 
