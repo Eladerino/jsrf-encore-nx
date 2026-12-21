@@ -3430,50 +3430,114 @@ static void bgm_watch(uint32_t o)
     last9c = id9c; lastb8 = idb8;
 }
 
+/* ---- W2: publish what the guest itself makes current ---------------
+ *
+ * The [BGM] observer above keeps the port's own consumers honest;
+ * this is the player-facing half. Brandon's report (Dec 20,
+ * Android): the track already playing when the game starts never
+ * got a now-playing publish, because all three publish triggers
+ * hang on Encore's own music features (the carrier take, the DJ
+ * takeover, the fabricated PlayBGM consumers) and the game's native
+ * starts -- the title confirm, stage entry -- are none of those.
+ * The decomp oracle (DECOMP-ORACLE-FIRST-SONG-2026-12-20.md)
+ * settled the seam: every start path that records a current track
+ * writes object 5's +0x9C, so a per-frame watch on that field
+ * catches them all, including the cross-fade commit
+ * (func_001166E0(0) copying +0xB8 -> +0x9C), the game's own
+ * audible-current point. The state machine is port/npw_watch.h;
+ * the terms are row 422's: publish only through
+ * xbox_now_playing_notify_id (the k_np_ids gate and the publish
+ * sink's own gating and 20 s dedup apply, as for every other
+ * trigger), a 2-frame debounce, -1 never published, the baseline
+ * at locate never manufactured into a publish. The queued id at
+ * +0xB8 is deliberately not watched: a queue can stall forever or
+ * be replaced, and publishing it would announce tracks that never
+ * become current. Residue, named in the record: a stale commit
+ * can copy a queued id over a newer direct start -- the watch
+ * reports the game's current there, it does not correct it.
+ *
+ * The [NPW] lines W1 graded with stay available under
+ * RECOMP_NPW_LOG=1 (the watch itself is product code and runs
+ * regardless): the W1 locate / re-arm / transition lines, plus a
+ * line for each publish the watch issues. */
+#include "npw_watch.h"
 
-/* ---- W1: the first-song watch, logging only (JSRF_HUD_CENSUS) ---------
- * Build order W1 of the first-song record (sheet row 422): watch
- * object 5's +0x9C from beside bgm_watch, on the sound manager's
- * per-frame update, and log the raw transitions. [NPW] lines: the
- * locate (object 5's pointer and the +0x9C baseline it holds then --
- * the constructor leaves -1 there, the distinct "no track" sentinel,
- * so id 0 may only ever appear after a real write), a re-arm line
- * when the pointer changes, and one line per +0x9C change with its
- * frame stamp. No publishing happens here (that is W2, through
- * xbox_now_playing_notify_id, with the 2-frame debounce); this step
- * only proves the watch sees every transition. Its own runtime
- * gate: RECOMP_NPW_LOG=1. */
-#ifdef JSRF_HUD_CENSUS
-static int npw_logging(void)
+static int npw_log_on(void)
 {
     static int on = -1;
     if (on < 0) { const char *e = getenv("RECOMP_NPW_LOG"); on = e && *e == '1'; }
     return on;
 }
 
+static void npw_publish_cb(uint32_t id, void *ctx)
+{
+    (void)ctx;
+    xbox_now_playing_notify_id(id);
+}
+
+static NpwWatch s_npw;
+
 static void npw_watch(uint32_t o)
 {
-    static uint32_t seen, last;
-    static int have;
-    uint32_t id9c;
-    if (!npw_logging()) return;
-    if (!xbox_guest_span(o, 0x120u)) return;
-    id9c = *(uint32_t *)((uint8_t *)g_xbox_mem_offset + o + 0x9Cu);
-    if (!have || o != seen) {
-        fprintf(stderr, "[NPW] %s sndmgr %08X baseline id9c %d frame %u\n",
-                have ? "re-arm" : "locate", o, (int32_t)id9c, s_game_frames);
-        seen = o; last = id9c; have = 1;
-        return;
+    static uint32_t log_obj, log_raw;
+    static int log_have;
+    uint32_t raw;
+    int32_t id9c;
+    int published;
+    if (!xbox_guest_span(o, 0x120u)) return;   /* locate failed: inert */
+    raw = *(uint32_t *)((uint8_t *)g_xbox_mem_offset + o + 0x9Cu);
+    id9c = (int32_t)raw;
+    if (npw_log_on()) {
+        if (!log_have || o != log_obj) {
+            fprintf(stderr, "[NPW] %s sndmgr %08X baseline id9c %d frame %u\n",
+                    log_have ? "re-arm" : "locate", o, id9c, s_game_frames);
+            log_have = 1; log_obj = o; log_raw = raw;
+        } else if (raw != log_raw) {
+            fprintf(stderr, "[NPW] frame %u id9c %d -> %d\n",
+                    s_game_frames, (int32_t)log_raw, id9c);
+            log_raw = raw;
+        }
     }
-    if (id9c != last) {
-        fprintf(stderr, "[NPW] frame %u id9c %d -> %d\n",
-                s_game_frames, (int32_t)last, (int32_t)id9c);
-        last = id9c;
-    }
+    published = npw_watch_frame(&s_npw, o, id9c, npw_publish_cb, NULL);
+    if (published && npw_log_on())
+        fprintf(stderr, "[NPW] publish id %d frame %u\n", id9c, s_game_frames);
 }
-#else
-static void npw_watch(uint32_t o) { (void)o; }
-#endif /* JSRF_HUD_CENSUS */
+
+/* ---- sub_00117060: the BGM family's other start ---------------------
+ *
+ * Ids 10-19 never reach +0x9C: func_00117350 routes them here, and
+ * this function starts the file by name on the channel-1 handle
+ * without recording a current track anywhere (the W1 live run's
+ * bgm (15, 0) blind spot). So the watch above cannot see this
+ * family and the publish rides a wrap on the start itself: the
+ * argument values are read at entry ([esp] is the return address,
+ * [esp+4] the id the router passed), the generated body runs, and
+ * the leg in npw_watch.h publishes through the same notify_id
+ * gate -- but only when the call's shape is exactly the one the
+ * matched router produces (return 0x00117387, id in 10-19). Any
+ * other shape disables the leg with one log line rather than
+ * publishing a garbage id: this function's decomp unit is the
+ * nonmatching one (fuzzy 95.6), the one source for the family
+ * that is not byte-matched, so the seam defends itself. The
+ * game's own table resolves only ids 10 (clear) and 11 (g_over)
+ * to a file; 12-19 start nothing and the gate publishes nothing
+ * for them. */
+static NpwLeg s_npw_leg;
+extern void sub_00117060_gen(void);
+void sub_00117060(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t retaddr = *(uint32_t *)(m + g_esp);
+    uint32_t track = *(uint32_t *)(m + g_esp + 4u);
+    int r;
+    sub_00117060_gen();
+    r = npw_leg_after(&s_npw_leg, retaddr, track, npw_publish_cb, NULL);
+    if (r < 0)
+        fprintf(stderr, "[NPW] leg: unexpected call shape (return %08X, id %u); the 10-19 leg is inert from here\n",
+                retaddr, track);
+    else if (r > 0 && npw_log_on())
+        fprintf(stderr, "[NPW] publish id %u frame %u (leg)\n", track, s_game_frames);
+}
 
 /* ---- sub_00116E30: the sound manager's per-frame update; counts frames.
  *

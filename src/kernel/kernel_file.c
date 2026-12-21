@@ -155,10 +155,18 @@ static const NpName k_np_names[] = {
     { "dj_demo1", "Jet Set Radio Future", "DJ Demo" },
 };
 /* The BGM table's ids (the Music page's track list) onto the same
- * stems: district assignments fire by id, everything else by leaf. */
+ * stems: district assignments fire by id, everything else by leaf.
+ * Ids 0x0A and 0x0B are not Music page rows: they are the two ids in
+ * func_00117350's 10-19 family that the game's own table
+ * (data_001D3878) resolves to a file -- clear.adx and g_over.adx,
+ * started by func_00117060, which never records a current track.
+ * W2's leg publishes that family's starts through notify_id, so
+ * they resolve here; ids 12-19 have no table entry, start no file,
+ * and stay unpublished. */
 typedef struct { uint32_t id; const char *stem; } NpId;
 static const NpId k_np_ids[] = {
-    { 0x00, "title" },   { 0x1A, "set_04" },  { 0x1E, "g_park" },
+    { 0x00, "title" },   { 0x0A, "clear" },   { 0x0B, "g_over" },
+    { 0x1A, "set_04" },  { 0x1E, "g_park" },
     { 0x1F, "aisle10" }, { 0x20, "answer" },  { 0x21, "baby_t" },
     { 0x22, "birthday" },{ 0x23, "bokfresh" },{ 0x24, "bounce" },
     { 0x25, "buttrfly" },{ 0x26, "concept" }, { 0x27, "dealer" },
