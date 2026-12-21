@@ -1741,25 +1741,25 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
 }
 
 /* The area's tags, under the deck at the right: the cyan tile with a
- * paint drip, what is LEFT to spray large, the done over total it came
- * from small beside it, and a strip of tape filling as the tags are
- * done, on a small plate of the deck's own. A tag done kicks the left
- * count (tags_pulse, stamped by the game thread at the completion);
- * with none left the count turns cyan. */
+ * paint drip, the done over total as the tile's number, and a strip
+ * of tape filling as the tags are done, on a small plate of the
+ * deck's own. A tag done kicks the count (tags_pulse, stamped by the
+ * game thread at the completion); with all done the count turns
+ * cyan. Brandon's call (Dec 21): the fraction is the tile's face --
+ * the LEFT headline that stood beside it is not drawn. LEFT still
+ * gates whether the tile shows (hud_left); it is not drawn on it. */
 static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
 {
-    char left[12], pair[24];
+    char pair[24];
     const float R = w - EDGE * u, y0 = (9 + 73 + 7) * u, ph = 25 * u, ts = 18 * u;
-    const float ds = 14 * u, os = 8 * u, bw = 46 * u, bh = 5 * u, mid = y0 + ph / 2;
+    const float ds = 14 * u, bw = 46 * u, bh = 5 * u, mid = y0 + ph / 2;
     const int all = s->tags_total > 0 && s->tags_done >= s->tags_total;
-    float lw, pw, L, x, ty, f;
+    float fw, L, x, ty, f;
     int n0;
-    snprintf(left, sizeof left, "%d", s->tags_left < 0 ? 0 : s->tags_left);
     snprintf(pair, sizeof pair, "%d/%d", s->tags_done < 0 ? 0 : s->tags_done,
              s->tags_total < 0 ? 0 : s->tags_total);
-    lw = text_width(left, ds);
-    pw = text_width(pair, os);
-    L = R - (6 * u + ts + 8 * u + lw + 3 * u + pw + 10 * u + bw + 9 * u);
+    fw = text_width(pair, ds);
+    L = R - (6 * u + ts + 8 * u + fw + 10 * u + bw + 9 * u);
     round_rect(b, L + 1.4f * u, y0 + 1.4f * u, R + 4.6f * u, y0 + ph + 4.6f * u, 7.6f * u, C_SHADOW);
     round_rect(b, L - 1.6f * u, y0 - 1.6f * u, R + 1.6f * u, y0 + ph + 1.6f * u, 7.6f * u, C_INK);
     round_rect(b, L, y0, R, y0 + ph, 6 * u, C_PLATE);
@@ -1770,14 +1770,12 @@ static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
     x += ts + 8 * u;
     ty = mid - ds / 2;
     n0 = b->n;
-    text(b, left, x, ty, ds, all ? C_CYAN_T : C_WHITE);
+    text(b, pair, x, ty, ds, all ? C_CYAN_T : C_WHITE);
     if (s->tags_pulse >= 0 && s->tags_pulse < DK_POP_S) {
         /* a kick, not an entrance: from a little under full size */
         f = s->tags_pulse / DK_POP_S;
-        scale_since(b, n0, x + lw / 2, mid, 0.6f + 0.4f * ease_back(f));
+        scale_since(b, n0, x + fw / 2, mid, 0.6f + 0.4f * ease_back(f));
     }
-    x += lw + 3 * u;
-    text(b, pair, x, ty + ds - os, os, all ? C_CYAN_T : C_SOFT);
     /* the tape: a dark track, filled cyan for the share done */
     x = R - 9 * u - bw;
     round_rect(b, x - 1.1f * u, mid - bh / 2 - 1.1f * u, x + bw + 1.1f * u, mid + bh / 2 + 1.1f * u,
