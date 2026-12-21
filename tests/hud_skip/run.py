@@ -1,5 +1,5 @@
-"""Compile the B3 trio skip decision (port/hud_skip.h) and drive it
-without the game.
+"""Compile the B3 trio and B5 count skip decisions (port/hud_skip.h)
+and drive them without the game.
 
 identity: only the trio-slot node of the core's local-player
 session resolves; anything else fails closed. life: a node's
@@ -7,7 +7,13 @@ life counts its calls from 1 and restarts on a new node or a
 long silence. first: call 1 of a life goes through, skipping
 starts at call 2. matrix: the skip needs Deck, identity and
 call >= 2 together. novis: visibility is not an input to the
-decision.
+decision. cpixel: the count draw's pixel branch is passes
+0/3/5/8 only. cidentity: the count identity matrix, on the
+count slot. cmatrix: the count skip needs Deck, identity and
+a proven count together. cfirst: the count has NO first-call
+exemption (call 1 skips) while the trio's call 1 goes through
+-- the deliberate contrast, locked in. cnovis: visibility is
+not an input to the count decision either.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -26,6 +32,11 @@ cases = {
     "first": ["first: call 1 through, skip from call 2"],
     "matrix": ["matrix: deck and identity and call >= 2 only"],
     "novis": ["novis: visibility is not an input"],
+    "cpixel": ["cpixel: passes 0/3/5/8 only"],
+    "cidentity": ["cidentity: local only, fail closed"],
+    "cmatrix": ["cmatrix: deck and identity and proven only"],
+    "cfirst": ["cfirst: count call 1 skips, trio call 1 through"],
+    "cnovis": ["cnovis: visibility is not an input"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_skip-") as directory:

@@ -8794,14 +8794,14 @@ static void hud_hook_trio(void) { hud_trio_caught(); }
 
 static void hud_count_caught(void)
 {
-    uint32_t node = g_ecx, arg, ses, bits = 0;
+    uint32_t node = g_ecx, arg, ses, bits = 0, core_ses;
     double now = jsrf_now();
     float alpha;
-    int visible, skip;
+    int visible = 0, identity_ok = 0;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_COUNT); return; }
     arg = MEM32(g_esp + 4u);
     hud_census_arm(SC_COUNT, node, arg);
-    if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
+    if (!hud_count_pixel_pass(arg)) {   /* depth/no-op: never skipped */
         hud_sc_through(SC_COUNT); return;
     }
     ses = hud_sc_session(node, s_sc_idoff[SC_COUNT], &bits);
@@ -8812,11 +8812,31 @@ static void hud_count_caught(void)
     if (MEM32(ses + s_hud_soff[SO_COUNT_SLOT]) != node) {
         hud_sc_through(SC_COUNT); return;
     }
-    if (!hud_ptr_ok(node, s_hud_soff[SO_COUNT_ALPHA] + 4u)) {
-        hud_sc_through(SC_COUNT); return;
+    /* B5 (row 421 change 4; the B2b store read and the runR census
+     * are the two agreeing proofs): the skip gate is identity, on
+     * the trio's B3 terms -- the node's session is the one the HUD
+     * core resolved as the local player (s_core, fresh within half
+     * a second, the core's own freshness) and the node is that
+     * session's count-slot node; any zero or mismatch fails closed.
+     * In pause the core is stale, the identity fails, and the guest
+     * count -- which the pause map reuses for the soul total --
+     * draws as the game's own. The old timing windows (multi_until)
+     * and the health snapshot's freshness gate nothing here any
+     * more; identity replaced them, as it did for the trio. */
+    core_ses = (s_core.ses && now - s_core.at <= 0.5) ? s_core.ses : 0;
+    identity_ok = hud_count_identity(ses, core_ses,
+                    MEM32(ses + s_hud_soff[SO_COUNT_SLOT]), node);
+    /* The harvest rides the draw pass, as it always has: on the
+     * pixel passes the walker was never observed to send (3/5/8)
+     * the skip decision below still applies, but nothing is read
+     * or published that was not read on the draw pass before. */
+    if (arg == s_hud_lk[LK_DRAW_PASS]) {
+        if (!hud_ptr_ok(node, s_hud_soff[SO_COUNT_ALPHA] + 4u)) {
+            hud_sc_through(SC_COUNT); return;
+        }
+        alpha = MEMF(node + s_hud_soff[SO_COUNT_ALPHA]);
+        visible = (bits & s_sc_mask[SC_COUNT]) != 0 && alpha > 0.0f;
     }
-    alpha = MEMF(node + s_hud_soff[SO_COUNT_ALPHA]);
-    visible = (bits & s_sc_mask[SC_COUNT]) != 0 && alpha > 0.0f;
     if (visible) {
         /* The count the node itself was given: the getter's tricks in
          * the last combo, from the session, not the node (whose number
@@ -8834,18 +8854,24 @@ static void hud_count_caught(void)
         }
         __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
     }
-    /* The guest count is left out only while the host is showing the
-     * consumed count in its place: Deck, the node itself visible, a
-     * count consumed at the setter's count case, no second player in
-     * the window, and the core live (in pause the core is stale and
-     * the guest count, which the pause map reuses for the soul
-     * total, draws as the game's own). */
-    skip = xbox_hud_style() != 0 && visible
-        && s_trio.tricks_valid
-        && now >= s_snap.multi_until && now >= s_trio.multi_until
-        && s_snap.valid && s_snap.visible[HUD_HEALTH]
-        && now - s_snap.seen[HUD_HEALTH] < 0.1;
-    if (skip) { s_cnt_count_skip++; hud_census_emit(SC_COUNT, "skip"); g_esp += 8; return; }   /* ret 4 */
+    /* The guest count is left out only while the host is showing a
+     * proven count in its place (section 2d): Deck, identity
+     * proven, and a count consumed at the setter's count case or
+     * read through the getter (s_trio.tricks_valid). Where no
+     * count has been proven, the guest count still draws and the
+     * host shows none -- the stated, honest exception. Visibility
+     * is not an input (row 421 change 2): only the host draw gates
+     * on visible, through the snapshot the reader reads. And there
+     * is no first-call condition: the B2b store read found no
+     * first-call store in this draw body, so call 1 of a life
+     * skips like any other call -- the deliberate contrast with
+     * the trio, whose call-1-through answers the census's +0x29
+     * byte write, a write this node does not have. */
+    if (hud_count_skip(xbox_hud_style(), identity_ok, s_trio.tricks_valid)) {
+        s_cnt_count_skip++;
+        hud_census_emit(SC_COUNT, "skip");
+        g_esp += 8; return;   /* ret 4 */
+    }
     hud_sc_through(SC_COUNT);
 }
 static void hud_hook_count(void) { hud_count_caught(); }
