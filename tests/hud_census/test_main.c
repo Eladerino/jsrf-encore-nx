@@ -62,6 +62,37 @@ int main(int argc, char **argv)
         if (n != 3 || offs[0] != 0xA0 || offs[1] != 0xC4 || offs[2] != 0x104)
             fail("scratch: offsets");
         printf("scratch: 3 diffs in +0xA0..+0x104\n");
+    } else if (!strcmp(name, "glyph")) {
+        /* T1: the Deck kit's set -- capitals, digits and its
+         * punctuation; small letters fold up; anything else,
+         * accented or symbolic, is outside the set. */
+        if (!hud_census_glyph_ok('A') || !hud_census_glyph_ok('Z')
+            || !hud_census_glyph_ok('0') || !hud_census_glyph_ok('9')
+            || !hud_census_glyph_ok('a') || !hud_census_glyph_ok('z')
+            || !hud_census_glyph_ok('%') || !hud_census_glyph_ok('.')
+            || !hud_census_glyph_ok('-') || !hud_census_glyph_ok('/')
+            || !hud_census_glyph_ok(':') || !hud_census_glyph_ok('(')
+            || !hud_census_glyph_ok(')') || !hud_census_glyph_ok(' ')
+            || !hud_census_glyph_ok(',') || !hud_census_glyph_ok('\''))
+            fail("glyph: inside set");
+        if (hud_census_glyph_ok('!') || hud_census_glyph_ok('?')
+            || hud_census_glyph_ok('_') || hud_census_glyph_ok(0x80)
+            || hud_census_glyph_ok(0xE9))
+            fail("glyph: outside set");
+        printf("glyph: kit set folds and rejects as expected\n");
+    } else if (!strcmp(name, "nameindex")) {
+        /* T1: the draw's own table routing -- kind 3 and negative
+         * kinds index their tables by id alone, each with its own
+         * base; other kinds share the main table at kind*0x17+id. */
+        if (hud_census_name_base(3) != 0x21D5A4u) fail("nameindex: kind 3 base");
+        if (hud_census_name_base(-1) != 0x21CFCCu) fail("nameindex: negative base");
+        if (hud_census_name_base(0) != 0x21D554u) fail("nameindex: kind 0 base");
+        if (hud_census_name_base(5) != 0x21D554u) fail("nameindex: kind 5 base");
+        if (hud_census_name_index(3, 7) != 7u) fail("nameindex: kind 3 index");
+        if (hud_census_name_index(-2, 9) != 9u) fail("nameindex: negative index");
+        if (hud_census_name_index(0, 4) != 4u) fail("nameindex: kind 0 index");
+        if (hud_census_name_index(2, 4) != 2u * 0x17u + 4u) fail("nameindex: kind 2 index");
+        printf("nameindex: table routing matches the draw\n");
     } else {
         fprintf(stderr, "unknown case %s\n", name);
         return 2;
