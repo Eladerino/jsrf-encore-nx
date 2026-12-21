@@ -37,11 +37,24 @@
 #include "nv2a_dk_ui.h"
 #include "nv2a_dk_menu_state.h"
 #include "../jsrf_maps.h"
+#include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
 extern void recomp_cheat_infinite_cans_toggle(void);
 extern void recomp_cheat_refill_cans(void);
+extern int  recomp_cheat_no_damage_state(void);          /* Cheats batch 1 */
+extern void recomp_cheat_no_damage_toggle(void);
+extern int  recomp_cheat_stage_unlock_state(void);
+extern void recomp_cheat_stage_unlock_toggle(void);
+extern int  recomp_cheat_save_blocked(void);
+extern void recomp_cheat_restart_request(void);
+extern void recomp_cheat_full_health(void);
+extern void recomp_cheat_full_cans(void);
+extern int  recomp_cheat_player_pose(float xyz[3], int32_t *yaw, uint32_t *stage);
+extern void recomp_cheat_position_restore(float x, float y, float z, int32_t yaw);
+extern int  xbox_current_stage(void);
+extern const char *xbox_stage_name(int n);
 extern int  recomp_cheat_teleport_ready(void);
 extern int  recomp_cheat_teleport_position(float xyz[3]);
 extern void recomp_cheat_teleport_request(float x, float y, float z);
@@ -431,7 +444,8 @@ void nv2a_dk_menu_set_nintendo_layout(int on) { layout_set(on); }
 enum { ACT_NONE = DK_ACT_NONE, ACT_CHEAT_WARNING = DK_ACT_CHEAT_WARNING,
        ACT_MAP_JUMP = DK_ACT_MAP_JUMP, ACT_REDIRECT = DK_ACT_REDIRECT,
        ACT_REBUILD_PACK = DK_ACT_REBUILD_PACK, ACT_WARNINGS_OFF = DK_ACT_WARNINGS_OFF,
-       ACT_RESET_ALL = DK_ACT_RESET_ALL };
+       ACT_RESET_ALL = DK_ACT_RESET_ALL, ACT_RESTART_TITLE = DK_ACT_RESTART_TITLE,
+       ACT_NOTICE = DK_ACT_NOTICE };
 static volatile int s_modal_action;
 static volatile uint32_t s_modal_param;
 static char s_modal_title[48];
@@ -1150,6 +1164,123 @@ static void warn_set(intptr_t a, int on)
   else modal_open(ACT_WARNINGS_OFF, 0, "WARNINGS OFF",
       "The cheat warning will not be shown again. The confirmations on map jumps remain.\n\nYou are on your own with progress-affecting cheats."); }
 
+/* ── Cheats batch 1 ────────────────────────────────────────────────
+ * The refill buttons, no damage, restart to title, the session stage
+ * unlock, and the position slots. The decisions are port/cheats.h's
+ * pure pieces; the state and the gates are the engine's. */
+static void full_health_run(intptr_t a) { (void)a; recomp_cheat_full_health(); }
+static void full_cans_run(intptr_t a)   { (void)a; recomp_cheat_full_cans(); }
+static int  nodmg_get(intptr_t a) { (void)a; return recomp_cheat_no_damage_state(); }
+static void nodmg_set(intptr_t a, int on)
+{ (void)a; if (!!on != recomp_cheat_no_damage_state()) recomp_cheat_no_damage_toggle(); }
+static void restart_run(intptr_t a)
+{ (void)a; modal_open(ACT_RESTART_TITLE, 0, "RESTART TO TITLE",
+    "Go back to the title screen now?\n\nThis is the game's own title path, the same one the garage menu's exit takes. Anything not saved is lost."); }
+static int  unlock_get(intptr_t a) { (void)a; return recomp_cheat_stage_unlock_state(); }
+static void unlock_set(intptr_t a, int on)
+{ (void)a; if (!!on != recomp_cheat_stage_unlock_state()) recomp_cheat_stage_unlock_toggle(); }
+
+/* Position slots: four of cheats.h's records, kept in the settings
+ * file as integer keys (the stage key, the position and yaw as bit
+ * patterns, and the stage number the display name comes from). The
+ * stage key is the restore authority; the name is only a label. */
+#define SLOT_N 4
+static cheats_slot s_slots[SLOT_N];
+static int s_slots_loaded;
+static void slot_name_fill(cheats_slot *s, int num)
+{
+    const char *nm = num >= 0 ? xbox_stage_name(num) : NULL;
+    if (nm && strcmp(nm, "not named yet"))
+        snprintf(s->name, sizeof s->name, "%s", nm);
+    else
+        snprintf(s->name, sizeof s->name, "STAGE %08X", (unsigned)s->stage);
+}
+static void slots_load(void)
+{
+    int i, k;
+    char key[40];
+    if (s_slots_loaded) return;
+    s_slots_loaded = 1;
+    for (i = 0; i < SLOT_N; i++) {
+        cheats_slot *s = &s_slots[i];
+        int num;
+        snprintf(key, sizeof key, "posslot%d_used", i);
+        s->used = cfg_get(key, 0) != 0;
+        if (!s->used) continue;
+        snprintf(key, sizeof key, "posslot%d_stage", i);
+        s->stage = (uint32_t)cfg_get(key, 0);
+        snprintf(key, sizeof key, "posslot%d_num", i);
+        num = cfg_get(key, -1);
+        for (k = 0; k < 3; k++) {
+            uint32_t bits;
+            snprintf(key, sizeof key, "posslot%d_p%d", i, k);
+            bits = (uint32_t)cfg_get(key, 0);
+            memcpy(&s->pos[k], &bits, sizeof bits);
+        }
+        snprintf(key, sizeof key, "posslot%d_yaw", i);
+        s->yaw = cfg_get(key, 0);
+        slot_name_fill(s, num);
+    }
+}
+static void slot_save_run(intptr_t a)
+{
+    int i = (int)a, k;
+    float xyz[3];
+    int32_t yaw;
+    uint32_t stage, bits;
+    char key[40];
+    slots_load();
+    if (i < 0 || i >= SLOT_N) return;
+    if (!recomp_cheat_player_pose(xyz, &yaw, &stage)) return;
+    s_slots[i].used = 1;
+    s_slots[i].stage = stage;
+    s_slots[i].yaw = yaw;
+    for (k = 0; k < 3; k++) s_slots[i].pos[k] = xyz[k];
+    slot_name_fill(&s_slots[i], xbox_current_stage());
+    snprintf(key, sizeof key, "posslot%d_stage", i); cfg_set(key, (int)stage);
+    snprintf(key, sizeof key, "posslot%d_num", i);   cfg_set(key, xbox_current_stage());
+    for (k = 0; k < 3; k++) {
+        memcpy(&bits, &xyz[k], sizeof bits);
+        snprintf(key, sizeof key, "posslot%d_p%d", i, k); cfg_set(key, (int)bits);
+    }
+    snprintf(key, sizeof key, "posslot%d_yaw", i);   cfg_set(key, (int)yaw);
+    snprintf(key, sizeof key, "posslot%d_used", i);  cfg_set(key, 1);
+}
+static int slot_filled(intptr_t a)
+{ slots_load(); return a >= 0 && a < SLOT_N && s_slots[(int)a].used; }
+static void slot_go_run(intptr_t a)
+{
+    int i = (int)a;
+    float xyz[3];
+    int32_t yaw;
+    uint32_t stage;
+    char body[220];
+    slots_load();
+    if (i < 0 || i >= SLOT_N || !s_slots[i].used) return;
+    if (!recomp_cheat_player_pose(xyz, &yaw, &stage)) return;
+    if (!cheats_slot_restore_ok(&s_slots[i], stage)) {
+        snprintf(body, sizeof body,
+                 "This spot was saved in %s.\n\nPosition slots only work in the stage they were saved in. Go there first, then use the slot.",
+                 s_slots[i].name);
+        modal_open(ACT_NOTICE, 0, "DIFFERENT STAGE", body);
+        return;
+    }
+    recomp_cheat_position_restore(s_slots[i].pos[0], s_slots[i].pos[1],
+                                  s_slots[i].pos[2], s_slots[i].yaw);
+}
+static const char *slot_value(intptr_t a, char *buf, size_t n)
+{
+    int i = (int)a;
+    slots_load();
+    if (i < 0 || i >= SLOT_N || !s_slots[i].used) {
+        snprintf(buf, n, "EMPTY");
+        return buf;
+    }
+    snprintf(buf, n, "%s\n(%.0f, %.0f, %.0f)", s_slots[i].name,
+             (double)s_slots[i].pos[0], (double)s_slots[i].pos[1], (double)s_slots[i].pos[2]);
+    return buf;
+}
+
 /* The map selector, by district (data: jsrf_maps.h, upstream 0.6.6). */
 static const char *s_map_names[3][8];
 static uint32_t s_map_missions[3][8];
@@ -1257,6 +1388,26 @@ static const DkRow k_cheat_rows[] = {
     CHOICEA("SHIBUYA-CHO", "Jump to a free-skate area in Shibuya-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[0], 0, map_avail),
     CHOICEA("KOGANE-CHO", "Jump to a free-skate area in Kogane-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[1], 1, map_avail),
     CHOICEA("BENTEN-CHO", "Jump to a free-skate area in Benten-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[2], 2, map_avail),
+    SECTION("SESSION CHEATS"),
+    BUTTON("FULL HEALTH", "Refill health to its cap, through the game's own stat setter.", full_health_run, tp_ready),
+    BUTTON("FULL SPRAY CANS", "Refill spray cans to their cap. (REFILL SPRAY CANS above tops up to 10.)", full_cans_run, tp_ready),
+    CHECK("NO DAMAGE", "Hits still land -- reactions, hit marks and timers run as stock -- but take no health. This session only.", nodmg_get, nodmg_set),
+    BUTTON("RESTART TO TITLE", "Back to the title screen on the game's own title path. Asks first.", restart_run, NULL),
+    SECTION("STAGE SELECT"),
+    CHECK("UNLOCK ALL STAGES", "This session only: the stage select offers every stage. WARNING: progress in a stage entered this way is real, so saving is blocked from the first use until you load a save -- it can never reach your card.", unlock_get, unlock_set),
+    SECTION("POSITION SLOTS"),
+    { "SLOT 1", R_INFO, "The spot slot 1 holds.", 0, NULL, NULL, NULL, NULL, 0, slot_value, NULL, NULL, NULL, 0 },
+    { "SAVE TO SLOT 1", R_BUTTON, "Save where you are standing into slot 1.", 0, tp_ready, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_save_run, 0 },
+    { "GO TO SLOT 1", R_BUTTON, "Return to slot 1's spot, with its facing. Only in the stage it was saved in.", 0, slot_filled, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_go_run, 0 },
+    { "SLOT 2", R_INFO, "The spot slot 2 holds.", 1, NULL, NULL, NULL, NULL, 0, slot_value, NULL, NULL, NULL, 0 },
+    { "SAVE TO SLOT 2", R_BUTTON, "Save where you are standing into slot 2.", 1, tp_ready, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_save_run, 0 },
+    { "GO TO SLOT 2", R_BUTTON, "Return to slot 2's spot, with its facing. Only in the stage it was saved in.", 1, slot_filled, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_go_run, 0 },
+    { "SLOT 3", R_INFO, "The spot slot 3 holds.", 2, NULL, NULL, NULL, NULL, 0, slot_value, NULL, NULL, NULL, 0 },
+    { "SAVE TO SLOT 3", R_BUTTON, "Save where you are standing into slot 3.", 2, tp_ready, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_save_run, 0 },
+    { "GO TO SLOT 3", R_BUTTON, "Return to slot 3's spot, with its facing. Only in the stage it was saved in.", 2, slot_filled, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_go_run, 0 },
+    { "SLOT 4", R_INFO, "The spot slot 4 holds.", 3, NULL, NULL, NULL, NULL, 0, slot_value, NULL, NULL, NULL, 0 },
+    { "SAVE TO SLOT 4", R_BUTTON, "Save where you are standing into slot 4.", 3, tp_ready, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_save_run, 0 },
+    { "GO TO SLOT 4", R_BUTTON, "Return to slot 4's spot, with its facing. Only in the stage it was saved in.", 3, slot_filled, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_go_run, 0 },
 };
 
 /* Music */
@@ -2632,6 +2783,11 @@ static void modal_confirm(void)
         /* Shut the menu too: the jump runs at the next frame of play,
          * and the menu has nothing left to show for it. */
         recomp_map_jump_request(param);
+        xbox_MenuSetOpen(0);
+        break;
+    case ACT_RESTART_TITLE:
+        /* Likewise: the request lands at the next flow step. */
+        recomp_cheat_restart_request();
         xbox_MenuSetOpen(0);
         break;
     case ACT_REDIRECT:

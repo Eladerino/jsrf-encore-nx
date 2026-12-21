@@ -44,7 +44,8 @@ typedef struct { const char *name; const DkRow *rows; int nrows; } DkPage;
 
 /* Modal actions. */
 enum { DK_ACT_NONE, DK_ACT_CHEAT_WARNING, DK_ACT_MAP_JUMP, DK_ACT_REDIRECT,
-       DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL };
+       DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL,
+       DK_ACT_RESTART_TITLE, DK_ACT_NOTICE };
 
 /* Row flavour flags (dk_menu_row_flags). */
 enum {
