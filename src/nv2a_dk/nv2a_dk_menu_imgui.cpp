@@ -2574,6 +2574,8 @@ __attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
                                                int *show_combo, uint32_t *base, uint32_t *mult,
                                                uint32_t *accum, uint32_t *total, float *fade,
                                                int *finished, int *show_tricks, uint32_t *tricks);
+__attribute__((weak)) void xbox_hud_read_name(int *show, char *buf, size_t cap,
+                                              float *fade, float *slide);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
@@ -2615,7 +2617,16 @@ static int hud_pending(void)
         float fade;
         xbox_hud_read_score(&sh_score, &score, &sh_combo, &base, &mult,
                             &accum, &total, &fade, &fin, &sh_tricks, &tricks);
-        return sh_score || sh_combo || sh_tricks;
+        if (sh_score || sh_combo || sh_tricks)
+            return 1;
+    }
+    if (xbox_hud_read_name) {
+        /* The trick's name can outlive the strip it rides under. */
+        int sh;
+        char nm[64];
+        float f, sl;
+        xbox_hud_read_name(&sh, nm, sizeof nm, &f, &sl);
+        if (sh) return 1;
     }
     return 0;
 }
@@ -2652,6 +2663,9 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
                             &s.show_tricks, &s.tricks);
         s.combo_finished = fin;
     }
+    if (xbox_hud_read_name)
+        xbox_hud_read_name(&s.show_name, s.name, sizeof s.name,
+                           &s.name_fade, &s.name_slide);
     if (xbox_hud_read_soul)
         xbox_hud_read_soul(&s.show_soul, &s.soul_no, &s.soul_out);
     if (xbox_hud_read_item)

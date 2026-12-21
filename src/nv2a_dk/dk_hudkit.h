@@ -73,6 +73,10 @@ typedef struct {
     int   combo_finished;   /* the combo has ended: the strip shows combo_total and fades with combo_fade */
     int   show_tricks;
     uint32_t tricks;
+    int   show_name;
+    char  name[64];         /* the current trick's name, resolved live from the game's own tables */
+    float name_fade;        /* the name node's own alpha: 1 while it holds, falling as it leaves */
+    float name_slide;       /* the name node's own slide: 0 as it starts in, 1 settled */
     int   show_tags;
     int   tags_done, tags_total;
     int   tags_left;        /* total - done: the Deck counter's headline */

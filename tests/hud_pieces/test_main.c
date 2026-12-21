@@ -26,6 +26,9 @@
  * agrees (from 0 or from 1).
  * race_draw: Deck draws the timer at the top centre, and the place and lap
  * block at the top left in the score's place.
+ * name_draw: the trick's name sits under the combo strip in the kit's
+ * lettering, slides in on the name node's own slide and fades on its
+ * own alpha, the count moving below it while it shows.
  */
 #include <math.h>
 #include <stdio.h>
@@ -503,6 +506,80 @@ static void race_draw(void)
            tbox.x0, tbox.x1, tbox.y0, tbox.y1, rbox.x0, rbox.x1, rbox.y0, rbox.y1, race_only);
 }
 
+static void name_state(HkState *s, int with_name)
+{
+    memset(s, 0, sizeof *s);
+    s->group = ',';
+    s->show_score = 1;
+    s->score = 1200;
+    s->show_combo = 1;
+    s->combo_base = 100; s->combo_mult = 2; s->combo_accum = 300;
+    s->combo_total = 500; s->combo_fade = 1.0f;
+    if (with_name) {
+        s->show_name = 1;
+        strcpy(s->name, "MADE UP TRICK");
+        s->name_fade = 1.0f;
+        s->name_slide = 1.0f;
+    }
+}
+
+static void name_draw(void)
+{
+    HkState s;
+    HkBuf b, b2;
+    Box plain, named;
+    int n0, i;
+    float minx_full, minx_slid;
+    unsigned amax_full, amax_half;
+
+    name_state(&s, 0);
+    if (!draw(&b, &s)) fail("name_draw: drew nothing");
+    n0 = b.n;
+    plain = box_of(&b);
+    name_state(&s, 1);
+    draw(&b, &s);
+    if (!(b.n > n0)) fail("name_draw: the name drew nothing");
+    named = box_of(&b);
+    /* under the strip: the block reaches lower with the name in it */
+    if (!(named.y1 > plain.y1)) fail("name_draw: not under the strip");
+    /* the name's verts are the block's tail */
+    minx_full = 1e9f; amax_full = 0;
+    for (i = n0; i < b.n; i++) {
+        if (b.v[i].x < minx_full) minx_full = b.v[i].x;
+        if ((b.v[i].col >> 24) > amax_full) amax_full = b.v[i].col >> 24;
+    }
+    /* slide 0: the same drawing, pushed left by its own slide */
+    s.name_slide = 0.0f;
+    draw(&b2, &s);
+    if (b2.n != b.n) fail("name_draw: the slide changed the drawing's shape");
+    minx_slid = 1e9f;
+    for (i = n0; i < b2.n; i++)
+        if (b2.v[i].x < minx_slid) minx_slid = b2.v[i].x;
+    if (!(minx_full - minx_slid > 10.0f))
+        fail("name_draw: the slide did not move the name");
+    /* the node's fade halves the name's alpha */
+    s.name_slide = 1.0f;
+    s.name_fade = 0.5f;
+    draw(&b2, &s);
+    amax_half = 0;
+    for (i = n0; i < b2.n; i++)
+        if ((b2.v[i].col >> 24) > amax_half) amax_half = b2.v[i].col >> 24;
+    if (!(amax_half < amax_full && amax_half > amax_full / 4))
+        fail("name_draw: the fade did not halve the name's alpha");
+    /* with the count on too, the count moves below the name */
+    name_state(&s, 1);
+    s.show_tricks = 1; s.tricks = 7;
+    draw(&b, &s);
+    named = box_of(&b);
+    name_state(&s, 0);
+    s.show_tricks = 1; s.tricks = 7;
+    draw(&b2, &s);
+    plain = box_of(&b2);
+    if (!(named.y1 > plain.y1))
+        fail("name_draw: the count did not move below the name");
+    printf("name_draw: under the strip, sliding in, fading with the node\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -516,6 +593,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "left_popup")) left_popup();
     else if (!strcmp(argv[1], "race_rules")) race_rules();
     else if (!strcmp(argv[1], "race_draw")) race_draw();
+    else if (!strcmp(argv[1], "name_draw")) name_draw();
     else return 2;
     return 0;
 }

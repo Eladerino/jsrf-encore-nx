@@ -530,6 +530,22 @@ static void speed_meter(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
+/* The current trick's name, in the kit's lettering: the guest label's
+ * own two motions re-keyed to this block -- it slides in from the left
+ * on the name node's slide field and fades on its alpha -- never a
+ * timer of ours. Returns the height it took. */
+static float trick_name(HkBuf *b, const HkState *s, float x, float y, float u)
+{
+    const float ns = 10 * u;
+    const int n0 = b->n;
+    float sl = s->name_slide;
+    if (sl < 0) sl = 0;
+    if (sl > 1) sl = 1;
+    text(b, s->name, x - (1.0f - sl) * text_width(s->name, ns), y, ns, C_WHITE);
+    fade_since(b, n0, s->name_fade);
+    return ns;
+}
+
 /* Score: big keylined digits with a small yellow PTS tag, and under them,
  * while a combo runs, a black strip with the trick's base points, its
  * multiplier and the accumulated points. When the combo ends the strip
@@ -577,13 +593,32 @@ static void score_block(HkBuf *b, const HkState *s, float u)
             label(b, acc, x + 19 * u + pw + mw + 14 * u, sy + 4 * u, lh, C_WHITE);
         }
         fade_since(b, n0, s->combo_fade);
-        if (s->show_tricks) {
+        if (s->show_name) {
+            /* The trick's name under the strip, with the count below
+             * it: the name the guest label would have shown for this
+             * trick, in the kit's lettering, on the node's own timing. */
+            trick_name(b, s, x + 2 * u, sy + lh + 14 * u, u);
+            if (s->show_tricks) {
+                snprintf(line, sizeof line, "%u TRICKS", s->tricks);
+                text(b, line, x + 2 * u, sy + lh + 14 * u + 17 * u, 8 * u, C_WHITE);
+            }
+        } else if (s->show_tricks) {
             snprintf(line, sizeof line, "%u TRICKS", s->tricks);
             text(b, line, x + 2 * u, sy + lh + 14 * u, 8 * u, C_WHITE);
         }
-    } else if (s->show_tricks) {
-        snprintf(line, sizeof line, "%u TRICKS", s->tricks);
-        text(b, line, x + 2 * u, y + sz + 23 * u, 8 * u, C_WHITE);
+    } else if (s->show_name || s->show_tricks) {
+        /* The name can outlive the strip: it keeps its place under
+         * where the strip was, the count below it. */
+        const float ny = y + sz + 23 * u;
+        float ly = ny;
+        if (s->show_name) {
+            trick_name(b, s, x + 2 * u, ny, u);
+            ly = ny + 17 * u;
+        }
+        if (s->show_tricks) {
+            snprintf(line, sizeof line, "%u TRICKS", s->tricks);
+            text(b, line, x + 2 * u, ly, 8 * u, C_WHITE);
+        }
     }
 }
 
