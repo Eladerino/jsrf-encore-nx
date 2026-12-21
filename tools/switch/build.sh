@@ -472,6 +472,12 @@ write_default_options() {
         "" \
         "mute=0" \
         "" \
+        "# 3D sound (experimental): 1 = the console's HRTF filter on" \
+        "# positioned sounds, so they come from the left or the right" \
+        "# (headphones best). Its cost on a Switch is not measured yet." \
+        "# 0 = both ears get the same mix, as before." \
+        "RECOMP_APU_HRTF=0" \
+        "" \
         "# ---- performance and testing (leave as shipped for normal play)" \
         "" \
         "# GLES only: keep compiled shaders between runs. Deko3D maintains its own pack." \
@@ -592,7 +598,8 @@ write_default_options() {
         "" \
         "# Any other engine variable can go here too as NAME=value" \
         "# (RECOMP_... or JSRF_...). Two more developer ones:" \
-        "#   JSRF_FENCE_LOG=1          log the game's GPU waits, once a second" > "$1"
+        "#   JSRF_FENCE_LOG=1          log the game's GPU waits, once a second" \
+        "#   RECOMP_APU_3DLOG=1        log each 3D sound's filter and volumes" > "$1"
 }
 
 # ---------------------------------------------------------------- package manifest

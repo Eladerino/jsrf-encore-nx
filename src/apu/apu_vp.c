@@ -130,6 +130,111 @@ static float attenuate(uint16_t vol)
     return (vol == 0xFFF) ? 0.0f : powf(10.0f, vol / (64.0f * -20.0f));
 }
 
+/* ---- 3D voices: a census, and HRTF as an opt-in ----------------------
+ *
+ * The game's own DirectSound runs here, recompiled, on the emulated APU,
+ * so whatever the Xbox library does for a 3D sound should already happen:
+ * it works out the distance attenuation in software (ReJet, by Rossybergg,
+ * read it from the library) and, by the hardware's design, programs it as
+ * the voice's volumes, with an HRTF filter (the voice's HRTF target
+ * handle, loaded with SET_HRIR) for where the sound is around the
+ * listener. That filter is what makes a sound come from the left or the
+ * right; with HRTF off here (g_config's default) both ears get the same
+ * mix and only the volumes are left. None of this has been watched on
+ * this port. ReJet, which replaces DirectSound instead, found every 3D
+ * sound at full volume everywhere until it modelled the distance law (the
+ * electric hum after Chuo Street's tank cutscene). RECOMP_APU_3DLOG=1
+ * prints, for each of the 64 3D voices, its HRTF handle and VOL0-3 once a
+ * second when they change, so one walk away from a 3D sound shows whether
+ * its volumes fall here.
+ *
+ * RECOMP_APU_HRTF=1 turns the HRTF filter on. Off by default: it is a
+ * 31-tap filter per ear per 3D voice at 48 kHz, with its coefficients
+ * smoothed every sample, and what that costs on a Switch is not measured. */
+
+/* One 3D voice as the census last printed it. */
+typedef struct {
+    int64_t  said_ms;     /* when it was printed; 0 = never */
+    uint16_t handle;      /* HRTF target handle */
+    uint16_t vol[4];      /* VOL0-3, 1/64 dB of attenuation, 0xFFF silent */
+} S3dSeen;
+
+/* 1 if voice state (handle, vol) should be printed now: the first time,
+ * and then only when it differs from what was last printed and a second
+ * has passed since. A change inside the second waits for the next look,
+ * so a sound fading out is printed at most once a second, at its latest. */
+static int s3d_census_due(S3dSeen *seen, uint16_t handle,
+                          const uint16_t vol[4], int64_t now_ms)
+{
+    int same = seen->said_ms && seen->handle == handle
+               && !memcmp(seen->vol, vol, sizeof seen->vol);
+    if (same) return 0;
+    if (seen->said_ms && now_ms - seen->said_ms < 1000) return 0;
+    seen->said_ms = now_ms ? now_ms : 1;
+    seen->handle = handle;
+    memcpy(seen->vol, vol, sizeof seen->vol);
+    return 1;
+}
+
+/* Which channel of a voice's samples bin slot b mixes from. Upstream takes
+ * channel b % channels, which for a mono voice is always the left one. That
+ * is harmless while both channels hold the same samples, but the HRTF
+ * filter writes the left ear to channel 0 and the right ear to channel 1,
+ * and a 3D voice is mono, so with HRTF on its right ear was never mixed.
+ * A 3D voice's first four slots are the HRTF submixes (front left, front
+ * right, back left, back right), so after the filter they take channel
+ * b & 1. Anything else keeps upstream's pick. */
+static int s3d_mix_channel(int b, unsigned channels, int hrtf_ran)
+{
+    if (hrtf_ran && b < 4) return b & 1;
+    return (int)((unsigned)b % channels);
+}
+
+/* SET_HRIR / SET_HRIR_X writes and voice HRTF target sets, counted on the
+ * front end's side for the census line (the voice processor reads them). */
+static unsigned long g_s3d_hrir_writes, g_s3d_target_sets;
+
+static int s3d_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_APU_3DLOG"); on = e && atoi(e) > 0; }
+    return on;
+}
+
+static void s3d_census(uint16_t v, uint16_t handle, const uint16_t vol[4],
+                       const int bin[4], int64_t now_ms)
+{
+    static S3dSeen seen[MCPX_HW_MAX_3D_VOICES];
+    static int64_t counts_ms;
+    int said = 0;
+    if (v >= MCPX_HW_MAX_3D_VOICES) return;
+    if (s3d_census_due(&seen[v], handle, vol, now_ms)) {
+        said = 1;
+        char h[8];
+        if (handle == HRTF_NULL_HANDLE) snprintf(h, sizeof h, "none");
+        else snprintf(h, sizeof h, "%u", (unsigned)handle);
+        fprintf(stderr, "  [3D] voice %2u hrtf %-4s vol0-3", (unsigned)v, h);
+        for (int i = 0; i < 4; i++) {
+            if ((vol[i] & 0xFFF) == 0xFFF) fprintf(stderr, "    off");
+            else fprintf(stderr, " %5.1fdB", -(double)(vol[i] & 0xFFF) / 64.0);
+        }
+        fprintf(stderr, "  bins %d/%d/%d/%d\n", bin[0], bin[1], bin[2], bin[3]);
+    }
+    if (now_ms - counts_ms >= 1000) {
+        counts_ms = now_ms;
+        fprintf(stderr, "  [3D] SET_HRIR writes %lu, voice HRTF targets set %lu, "
+                        "HRTF %s\n",
+                __atomic_load_n(&g_s3d_hrir_writes, __ATOMIC_RELAXED),
+                __atomic_load_n(&g_s3d_target_sets, __ATOMIC_RELAXED),
+                g_config.audio.hrtf ? "on" : "off (RECOMP_APU_HRTF=1)");
+        said = 1;
+    }
+    /* Flushed only when something was printed: this runs for every 3D
+     * voice on every voice-processor frame, and the flight compares
+     * frame times with the census on. */
+    if (said) fflush(stderr);
+}
+
 /* ============================================================
  * Voice register accessors (read/write voice struct in RAM)
  * ============================================================ */
@@ -459,6 +564,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
     case NV1BA0_PIO_SET_VOICE_TAR_HRTF: {
         int handle = GET_MASK(argument, NV1BA0_PIO_SET_VOICE_TAR_HRTF_HANDLE);
         int current_voice = d->regs[NV_PAPU_FECV];
+        __atomic_add_fetch(&g_s3d_target_sets, 1, __ATOMIC_RELAXED);
         voice_set_mask(d, (uint16_t)current_voice,
                        NV_PAVS_VOICE_CFG_HRTF_TARGET,
                        NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE, handle);
@@ -601,6 +707,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         /* Handle range-based cases that can't use case ranges in MSVC */
         if (method >= NV1BA0_PIO_SET_HRIR && method < NV1BA0_PIO_SET_HRIR_X) {
             assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
+            __atomic_add_fetch(&g_s3d_hrir_writes, 1, __ATOMIC_RELAXED);
             slot = (method - NV1BA0_PIO_SET_HRIR) / 4;
             int8_t left0 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_LEFT0);
             int8_t right0 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_RIGHT0);
@@ -613,6 +720,7 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
             set_hrir_coeff_tar(d, 1, coeff_idx + 1, right1);
         } else if (method == NV1BA0_PIO_SET_HRIR_X) {
             assert(d->vp.hrtf.current_entry < HRTF_ENTRY_COUNT);
+            __atomic_add_fetch(&g_s3d_hrir_writes, 1, __ATOMIC_RELAXED);
             int8_t left30 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_LEFT30);
             int8_t right30 = (int8_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_RIGHT30);
             int16_t itd = (int16_t)GET_MASK(argument, NV1BA0_PIO_SET_HRIR_X_ITD);
@@ -1402,6 +1510,11 @@ static void voice_process(MCPXAPUState *d,
         dbg->vol[i] = vol[i];
     }
 
+    if (v < MCPX_HW_MAX_3D_VOICES && s3d_log_on())
+        s3d_census(v, (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
+                                               NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE),
+                   vol, bin, qemu_clock_get_ms(QEMU_CLOCK_REALTIME));
+
     if (voice_should_mute(v)) return;
 
     /* Low-pass filter */
@@ -1433,12 +1546,14 @@ static void voice_process(MCPXAPUState *d,
     }
 
     /* HRTF processing for 3D voices */
+    int hrtf_ran = 0;
     if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf) {
         uint16_t hrtf_handle =
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
         if (hrtf_handle != HRTF_NULL_HANDLE) {
             hrtf_filter_process(&d->vp.filters[v].hrtf, samples, samples);
+            hrtf_ran = 1;
         }
     }
 
@@ -1542,8 +1657,9 @@ static void voice_process(MCPXAPUState *d,
             hr = (float)(1 << d->vp.submix_headroom[bin[b]]);
         }
         g *= attenuate(vol[b]) / hr;
+        int ch = s3d_mix_channel(b, channels, hrtf_ran);
         for (int i = 0; i < NUM_SAMPLES_PER_FRAME; i++) {
-            mixbins[bin[b]][i] += g * samples[i][b % channels];
+            mixbins[bin[b]][i] += g * samples[i][ch];
         }
     }
 
@@ -1638,6 +1754,12 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
 {
     /* Single-threaded - no worker dispatch needed */
     (void)d;
+    /* g_config is a per-file stub (apu_shim.h); this file is the one that
+     * reads .hrtf, so the switch is set here. */
+    { const char *e = getenv("RECOMP_APU_HRTF");
+      g_config.audio.hrtf = e && atoi(e) > 0;
+      if (g_config.audio.hrtf)
+          fprintf(stderr, "  [APU] HRTF on for 3D voices (RECOMP_APU_HRTF=1)\n"); }
 }
 
 void mcpx_apu_vp_finalize(MCPXAPUState *d)
