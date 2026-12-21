@@ -3745,8 +3745,19 @@ static int fq_have_pres_ref;
  * thread of its own, and with 2 one pass behind the engine; see
  * port/draw_behind.c. 0 (the default) calls the generated body here, as
  * before the wrap. A new wrap: the generated code has to be made again
- * (not SKIP_RECOMP=1 on an older port/recomp/gen) for this to be called. */
+ * (not SKIP_RECOMP=1 on an older port/recomp/gen) for this to be called.
+ *
+ * Both weak, so an older generated set still links: it defines
+ * sub_00013930 itself (strong, which wins over this one) and no
+ * sub_00013930_gen (left null, and never called, because this wrapper is
+ * then never called). draw_behind is then inert and [DRAWB] counts no
+ * draws, as said above. Without this such a build failed to link on a
+ * duplicate sub_00013930 and a missing sub_00013930_gen. The weak
+ * attribute sits on separate declarations so that tools/recomp/
+ * manual_scan.py still reads the two lines it looks for. */
 extern void sub_00013930_gen(void);
+void sub_00013930_gen(void) __attribute__((weak));
+void sub_00013930(void) __attribute__((weak));
 extern void draw_behind_call(void (*gen)(void));
 void sub_00013930(void)
 {
