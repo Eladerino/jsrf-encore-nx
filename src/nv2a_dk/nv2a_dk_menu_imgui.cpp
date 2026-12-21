@@ -2303,47 +2303,13 @@ void build_menu(int fb_w, int fb_h)
 
 }  // namespace
 
-/* ── NOW PLAYING: the track-name banner ─────────────────────────────
- * When a chosen track starts (a custom file, the DJ mix's stream, a
- * district assignment), the kernel publishes its artist and title
- * (kernel_file.c); this is the banner that shows them: a small panel
- * stacked above the health/spray cluster at the top right -- the
- * health bar's own width, right-aligned with it, 4 px clear of its
- * top at 720p -- the skin's message-panel art washed as the panel
- * with a cyan cap on its top edge, the artist small in cyan over
- * the title in the game's font. This is Direction B of the restyle
- * concepts, picked (Nov 5) from the mocked directions: the
- * earlier centre bar was a proof of idea, and of the letterbox, the
- * above-the-health-bar panel and the spray-tag ribbon he chose
- * this one, with the panel exactly the health bar's width.
- *
- * A title that fits the panel's inner box stands still for 3.5 s.
- * A longer one scrolls through it from right to left, clipped to
- * the inner box -- and loops: three passes in all, with a 0.45 s
- * empty beat between passes (a refinement: a single pass
- * was easy to miss in the seconds an area entry takes). A custom
- * file has no artist: the panel shrinks to the title alone.
- * Scroll speed 230 px/s at 720p, scaled with the frame height, as
- * in the bar this replaces; the naming table's worst title (47
- * characters, ~635 px at the title's ink) takes ~4.3 s a pass,
- * ~13.7 s for the three passes and two beats.
- *
- * The banner is drawn from two frame paths: while the menu is open,
- * dk_imgui_menu_frame advances its clock but does not draw it (the
- * menu's own panel owns the top of the screen then); while the menu
- * is shut, dk_imgui_overlay_frame runs a frame for it alone. It
- * fails closed like the skin: without the skin's art and font there
- * is no banner, rather than one in the wrong dress -- the one
- * exception is a line the game font's page cannot spell (its
- * coverage is codes 0x21..0x74), which keeps the caller's normal
- * text path, the skin's own rule for such strings. */
-static struct {
-    unsigned seen;
-    double t0;
-    char artist[96];
-    char title[192];
-    int active;
-} s_npui;
+/* ── NOW PLAYING: the track-name banner was REMOVED (Dec 21, 2026,
+ * Brandon's word: lose the old blue now-playing popup, on all
+ * versions). The kernel still publishes each chosen track's artist
+ * and title (kernel_file.c), and dk_menu_nowplaying_poll still
+ * feeds the DECK HUD's tape label in hud_style_draw below; only
+ * this panel's presentation is gone. The area banner further down
+ * keeps the panel dress (wash, cyan cap) it shared with it. */
 
 /* The front-end's cyan (kCyan, #2FD4E8) as a literal: this section
  * sits past the anonymous namespace's close, where the file's
@@ -2362,108 +2328,19 @@ static void np_upper(char *dst, size_t n, const char *src)
 }
 
 /* Left edge of a redrawn HUD's top-right block this frame (0: none drawn).
- * hud_style_draw sets it before the banner lays out, so the banner can
- * stay clear of pieces that are not where the game's own bar was. */
+ * hud_style_draw sets it before the area banner lays out, so the banner
+ * can stay clear of pieces that are not where the game's own bar was. */
 static float s_hud_top_x;
-
-static void now_playing_update(int fb_w, int fb_h, int draw)
-{
-    char abuf[96], tbuf[192];
-    unsigned seq = dk_menu_nowplaying_poll(abuf, sizeof abuf,
-                                           tbuf, sizeof tbuf);
-    double now = ImGui::GetTime();
-    if (seq && seq != s_npui.seen) {
-        s_npui.seen = seq;
-        np_upper(s_npui.artist, sizeof s_npui.artist, abuf);
-        np_upper(s_npui.title, sizeof s_npui.title, tbuf);
-        s_npui.t0 = now;
-        s_npui.active = 1;
-    }
-    if (!s_npui.active) return;
-    if (!dk_menu_skin_ok()) { s_npui.active = 0; return; }  /* fail closed */
-
-    float W = (float)fb_w, H = (float)fb_h;
-    float s = H / 720.0f;
-    /* The panel, as fractions of the frame so it tracks the HUD at
-     * any frame size: the health bar's own x-extent (794..1170 of
-     * 1280), its top at 3/720, ending 4 px clear of the bar's top
-     * (63/720). Two lines tall with an artist, one without. */
-    float x1 = 0.9140625f * W, x0 = x1 - 0.29375f * W;
-    float y0 = 0.0041667f * H;
-    int two = s_npui.artist[0] != 0;
-    float bh = (two ? 56.0f : 34.0f) * s;
-    /* A redrawn HUD puts its health bar higher, in the band this panel
-     * uses, and the panel (on the foreground list) would cover it: end
-     * the panel just short of that block instead. */
-    if (s_hud_top_x > 0.0f && x1 > s_hud_top_x - 8.0f * s) {
-        x1 = s_hud_top_x - 8.0f * s;
-        x0 = x1 - 0.29375f * W;
-    }
-    float pad = 14.0f * s;
-    float ink_t = 18.0f * s, ink_a = 11.0f * s;
-    float speed = 230.0f * s;
-
-    int tcov = dk_menu_game_text_covered(s_npui.title);
-    float tw = tcov
-        ? dk_menu_game_text_width(s_npui.title, ink_t)
-        : ImGui::GetFont()->CalcTextSizeA(ink_t * 1.35f, 1e9f, 0.0f,
-                                          s_npui.title).x;
-    float win = (x1 - x0) - 2.0f * pad;   /* the title's inner box */
-    double age = now - s_npui.t0, life;
-    float tx = x0 + pad;
-    int show_title = 1;
-    if (tw <= win) {
-        life = 3.5;                       /* a fitting title stands */
-    } else {
-        /* Three passes: the traverse, an empty beat, twice more. */
-        double pass = (double)(tw + win) / (double)speed;
-        double cycle = pass + 0.45;
-        life = 3.0 * pass + 2.0 * 0.45;
-        double ct = age - (double)(int)(age / cycle) * cycle;
-        if (ct <= pass)
-            tx = x0 + pad + win - (float)(ct * (double)speed);
-        else
-            show_title = 0;               /* the beat between passes */
-    }
-    if (age >= life) { s_npui.active = 0; return; }
-    if (!draw) return;
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    dk_menu_draw_panel_wash(dl, ImVec2(x0, y0), ImVec2(x1, y0 + bh),
-                            0.92f, 4.0f * s);
-    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 3.0f * s),
-                      kNpCyan);
-    dl->PushClipRect(ImVec2(x0 + pad, y0), ImVec2(x1 - pad, y0 + bh),
-                     true);
-    if (two) {
-        ImVec2 ap(x0 + pad, y0 + 7.0f * s);
-        if (dk_menu_game_text_covered(s_npui.artist))
-            dk_menu_draw_game_text(dl, ap, s_npui.artist, ink_a,
-                                   kNpCyan);
-        else
-            dl->AddText(ImGui::GetFont(), ink_a * 1.35f, ap,
-                        kNpCyan, s_npui.artist);
-    }
-    if (show_title) {
-        ImVec2 tp(tx, y0 + (two ? 23.0f : 8.0f) * s);
-        if (tcov)
-            dk_menu_draw_game_text(dl, tp, s_npui.title, ink_t,
-                                   IM_COL32(255, 255, 255, 255));
-        else
-            dl->AddText(ImGui::GetFont(), ink_t * 1.35f, tp,
-                        IM_COL32(255, 255, 255, 255), s_npui.title);
-    }
-    dl->PopClipRect();
-}
 
 /* ── The area name banner ───────────────────────────────────────────
  * The kernel side (port/recomp_manual.c) publishes an area's name once
- * per entry into play; this shows it in the NOW PLAYING panel's dress,
+ * per entry into play; this shows it in the skin's message-panel dress,
  * one line, centred at the top of the frame where the HUD keeps clear
  * (the health cluster is top right and the game's own message banner
  * sits mid-screen). It fades in, stands, and fades out over three
  * seconds, which is long enough to read the longest name without
  * sitting on the screen through the first trick. Same fail-closed rule
- * as the track banner: no skin, no banner. */
+ * as the menu itself: no skin, no banner. */
 static struct {
     unsigned seen;
     double t0;
@@ -2510,14 +2387,14 @@ static void area_banner_update(int fb_w, int fb_h, int draw)
     float x0 = 0.5f * W - 0.5f * tw - pad, x1 = 0.5f * W + 0.5f * tw + pad;
     /* A redrawn HUD (Deck) can reach into the middle of the top band;
      * the longest names would run into it, so slide left to clear it,
-     * as the track banner does, but never off the frame. */
+     * as the HUD's top block requires, but never off the frame. */
     if (s_hud_top_x > 0.0f && x1 > s_hud_top_x - 8.0f * s) {
         float shift = x1 - (s_hud_top_x - 8.0f * s);
         if (shift > x0 - 8.0f * s) shift = x0 - 8.0f * s;
         if (shift > 0.0f) { x0 -= shift; x1 -= shift; }
     }
-    /* Below the frame's top by the track banner's own drop plus its
-     * height, so the two never overlap even on a narrow screen. */
+    /* Below the frame's top by a fixed drop, clear of the HUD's top
+     * band even on a narrow screen. */
     float y0 = 0.09f * H;
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     dk_menu_draw_panel_wash(dl, ImVec2(x0, y0), ImVec2(x1, y0 + bh),
@@ -2680,7 +2557,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */
     if (style == 3 && dk_menu_tape_track()) {
-        /* The last song the banner named stays on the tape until the
+        /* The last song the kernel named stays on the tape until the
          * next one: the kernel names a song when it starts, not while
          * it plays, so there is no "stopped" to clear it on. */
         char artist[96], title[192];
@@ -2756,9 +2633,6 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
     /* No redrawn HUD under the settings menu. */
     s_hud_top_x = 0.0f;
     build_menu(fb_w, fb_h);
-    /* The banner's clock runs while the menu is open, but the menu's
-     * own panel owns the top of the screen: advance, do not draw. */
-    now_playing_update(fb_w, fb_h, 0);
     area_banner_update(fb_w, fb_h, 0);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
@@ -2767,15 +2641,9 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
 void dk_imgui_overlay_frame(int fb_w, int fb_h)
 {
     if (g_broken || !g_init) return;
-    /* Self-gate before any frame begins: a live banner, or a publish
-     * not yet seen, is the only reason to run one. */
-    {
-        char abuf[96], tbuf[192];
-        unsigned seq = dk_menu_nowplaying_poll(abuf, sizeof abuf,
-                                               tbuf, sizeof tbuf);
-        if (!s_npui.active && (!seq || seq == s_npui.seen) && !hud_pending()
-         && !area_pending()) return;
-    }
+    /* Self-gate before any frame begins: a live HUD or area
+     * banner is the only reason to run one. */
+    if (!hud_pending() && !area_pending()) return;
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(fb_w), float(fb_h));
     {
@@ -2793,7 +2661,6 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     }
     ImGui::NewFrame();
     hud_style_draw(fb_w, fb_h, io.DeltaTime);
-    now_playing_update(fb_w, fb_h, 1);
     area_banner_update(fb_w, fb_h, 1);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);

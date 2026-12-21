@@ -804,7 +804,7 @@ static void hudstyle_set(intptr_t a, int i)
     options_set_int("RECOMP_DK_HUD", style);
 }
 /* The Deck's tape label: the rider (SIDE B until the port can read one)
- * or the track playing, from the same names the NOW PLAYING banner uses.
+ * or the track playing, from the same names the kernel publishes.
  * The settings file's tape_label key is the store; the overlay reads it
  * every frame, so it is cached like the other per-frame rows. */
 static const char *k_tape_choices[] = { "RIDER", "TRACK" };
@@ -838,7 +838,7 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("SHARPEN", "Adds edge definition back to the picture, sharpening detail against a softened copy of itself; the dose is stronger towards HIGH. Applies at once; kept in options.txt.", postsharp_get, postsharp_set, k_post_sharp_choices),
     SECTION("HUD"),
     CHOICE("HUD STYLE (EXPERIMENTAL)", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and your rider's name on the label (SIDE B until the port can read it). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; split screen and anything the port cannot read safely stay CLASSIC. The rest of the HUD stays the game's for now. Still being tested on the console. Applies at once; kept in options.txt.", hudstyle_get, hudstyle_set, k_hud_choices),
-    CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, the same names the NOW PLAYING banner uses, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. RIDER is your rider's name, or SIDE B. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
+    CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. RIDER is your rider's name, or SIDE B. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW AREA NAMES", "Name the area for a few seconds, at the top of the screen, as play starts in it: Shibuya Terminal, 99th Street and the rest, the garage and the parks too. Off is the game as it shipped, with no name shown. Applies at once; kept in the settings file.", area_get, area_set),
 };
@@ -1603,7 +1603,7 @@ static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_g
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
 static const char *np_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME APPEARS IN A SMALL PANEL ABOVE THE HEALTH BAR, THE ARTIST OVER THE TITLE, AND IS GONE IN A FEW SECONDS; A NAME TOO LONG FOR THE PANEL SCROLLS THROUGH IT, LOOPS TWICE, AND IS GONE. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS ITS FILE NAME, WITH UNDERSCORES AS SPACES, SO NAME THE FILE WHAT YOU WANT SHOWN. THE BAR NEEDS THE GAME-ASSETS SKIN'S ART AND FONT, LIKE THE MENU: WITHOUT THEM IT STAYS AWAY RATHER THAN SHOW IN THE WRONG DRESS."); return buf; }
+{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS ITS FILE NAME, WITH UNDERSCORES AS SPACES, SO NAME THE FILE WHAT YOU WANT SHOWN. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
 static const DkRow k_music_rows[] = {
     SECTION("MUSIC"),
     CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
@@ -1620,8 +1620,8 @@ static const DkRow k_music_rows[] = {
     INFO("CUSTOM STATUS", "What the custom folder holds, and what you have latched.", custom_status),
     INFO("ABOUT CUSTOM TRACKS", "What a custom track is, and the rules its file has to follow.", custom_about),
     SECTION("NOW PLAYING"),
-    CHECK("SHOW TRACK NAMES", "Show the name of each track you chose as it starts, in a small panel above the health bar.", np_get, np_set),
-    INFO("ABOUT NOW PLAYING", "When the banner appears, and where its names come from.", np_about),
+    CHECK("SHOW TRACK NAMES", "Publish the name of each track you chose as it starts, for the DECK HUD's tape label. Off: no names are published, and the tape reads SIDE B.", np_get, np_set),
+    INFO("ABOUT NOW PLAYING", "Where the tape label's names come from.", np_about),
     /* The two summary rows lead the section they summarise: under
      * the last district head they read as Benten-cho's own, and the
      * head above SHIBUYA-CHO was otherwise empty (a JUMP stop with
@@ -2241,9 +2241,9 @@ void nv2a_dk_menu_input(uint32_t buttons)
 void nv2a_dk_menu_draw(void)
 {
     if (!xbox_MenuIsOpen()) {
-        /* The menu is shut, but the NOW PLAYING banner may still
-         * have something to show: it lives in the front-end's
-         * overlay frame, which self-gates when there is nothing. */
+        /* The menu is shut, but the HUD and the area banner live
+         * in the front-end's overlay frame, which self-gates when
+         * there is nothing to show. */
         dk_imgui_overlay_frame(dk_ui_fb_w(), dk_ui_fb_h());
         return;
     }
