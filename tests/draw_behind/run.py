@@ -42,11 +42,13 @@ def cut(text, start, end):
 
 
 wrappers = ("""#include <stdint.h>
+#include <stdlib.h>
+#include <time.h>
 extern void xbox_nv2a_kick(void);
 extern void xbox_nv2a_hurry(int on);
 extern void sub_001912A0_gen(void);
 """
-            + cut(manual, "extern int g_draw_behind_mode;", "\n/* ---- sub_00194210")
+            + cut(manual, "/* RECOMP_KICK_TIME=1 (options.txt", "\n/* ---- sub_00194210")
             + cut(manual, "extern void sub_00013930_gen(void);", "\n/* ---- sub_00013A80"))
 
 inc = [f"-I{root / d}" for d in ("include", "src", "src/kernel", "src/platform")]
