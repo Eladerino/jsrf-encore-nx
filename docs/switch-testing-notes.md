@@ -87,6 +87,17 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## Where an engine thread's time goes (thread_cpu)
+
+The sampling profiler (`sample=1`) counts a thread that is asleep in the
+kernel at the call it sleeps in, so lock functions in a profile can mean
+instructions or time spent waiting for a lock to come back. `thread_cpu=1`
+logs, every 2 s, the share of wall time each engine thread actually ran on
+a core, read from the kernel's own per-thread count (`[SWCPU]` lines). An
+engine thread near 100% is CPU-bound; one well under is losing the rest to
+waiting. Log only, off by default. Pair it with `RECOMP_LOCK_WATCH=1`,
+whose `[LOCK]` lines say how long each thread queued for the guest lock.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's

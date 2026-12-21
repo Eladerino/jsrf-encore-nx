@@ -471,6 +471,10 @@ write_default_options() {
         "# (turn into names with tools/switch/prof.sh)." \
         "sample=0" \
         "" \
+        "# 1 = log, every 2 s, how much of the time each engine thread" \
+        "# actually ran on a core ([SWCPU] lines). Log only." \
+        "thread_cpu=0" \
+        "" \
         "# Write the run's log (Logs/last-run.log). Off for normal play:" \
         "# nothing is written to the card, and a crash leaves no log" \
         "# behind. Set 1 when something goes wrong and you want to send" \
