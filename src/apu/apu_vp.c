@@ -206,8 +206,10 @@ static void s3d_census(uint16_t v, uint16_t handle, const uint16_t vol[4],
 {
     static S3dSeen seen[MCPX_HW_MAX_3D_VOICES];
     static int64_t counts_ms;
+    int said = 0;
     if (v >= MCPX_HW_MAX_3D_VOICES) return;
     if (s3d_census_due(&seen[v], handle, vol, now_ms)) {
+        said = 1;
         char h[8];
         if (handle == HRTF_NULL_HANDLE) snprintf(h, sizeof h, "none");
         else snprintf(h, sizeof h, "%u", (unsigned)handle);
@@ -225,8 +227,12 @@ static void s3d_census(uint16_t v, uint16_t handle, const uint16_t vol[4],
                 __atomic_load_n(&g_s3d_hrir_writes, __ATOMIC_RELAXED),
                 __atomic_load_n(&g_s3d_target_sets, __ATOMIC_RELAXED),
                 g_config.audio.hrtf ? "on" : "off (RECOMP_APU_HRTF=1)");
+        said = 1;
     }
-    fflush(stderr);
+    /* Flushed only when something was printed: this runs for every 3D
+     * voice on every voice-processor frame, and the flight compares
+     * frame times with the census on. */
+    if (said) fflush(stderr);
 }
 
 /* ============================================================
