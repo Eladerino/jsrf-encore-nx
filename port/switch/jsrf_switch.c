@@ -38,6 +38,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <sys/iosupport.h>
 #include <switch.h>
 #if defined(JSRF_DEKO3D)
@@ -600,6 +601,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "clock_gpu",    "JSRF_CLOCK_GPU",      0 },
     { "clock_mem",    "JSRF_CLOCK_MEM",      0 },
     { "clock_floor",  "JSRF_CLOCK_FLOOR",    0 },
+    { "save_backups", "JSRF_SAVE_BACKUPS",   0 },
     { "dkserver",     "JSRF_DKSERVER",       0 },
     { "fast_gpu",     "RECOMP_NV2A_FLUSH_ACK", 0 },
     { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
@@ -1314,6 +1316,414 @@ static int clock_floor_decide(ClockFloor *f, const u32 hz[3], const u32 floor_hz
 }
 /* ---- end clock_floor_decide ---- */
 
+/* ---- save_backup ---- */
+/* Boot-time save backups (see SAVE-BACKUPS-DESIGN-2026-12-18.md).
+ *
+ * At every boot, before the engine starts, the save-bearing files are
+ * copied byte-exact into <base>/save-backups/boot-<UTC stamp>/:
+ * options.txt and settings from the title folder, game/UDATA (the
+ * game's saved games, which the path layer maps into the game
+ * folder), and save/TitleData + save/UserData (the T: and U: drives).
+ * Cache, SystemData and the partition images are scratch the path
+ * layer recreates, so they are not copied. The newest five backups
+ * are kept; a boot whose set is unchanged makes no new copy. Any
+ * failure is reported and otherwise ignored: this code must never
+ * stop a boot or touch anything outside save-backups/.
+ *
+ * Kept free of libnx calls (the clock_floor_decide pattern) so the
+ * host test in tests/save_backup can compile it verbatim. */
+
+#define SB_PATH_MAX  768
+#define SB_MAX_FILES 4096
+#define SB_DEPTH_MAX 16
+
+typedef struct {
+    char rel[SB_PATH_MAX];      /* path relative to the title folder */
+    unsigned long long size;
+    uint64_t hash;              /* FNV-1a 64 of the file's bytes */
+} SbFile;
+
+typedef struct {
+    SbFile files[SB_MAX_FILES];
+    int count;
+    int errors;                 /* sources that could not be read */
+    int truncated;              /* a walk cap was hit: set is partial */
+    unsigned long long bytes;
+    uint64_t digest;            /* FNV-1a 64 over the manifest lines */
+} SbSet;
+
+static uint64_t sb_fnv(const void *data, size_t len, uint64_t h)
+{
+    const unsigned char *p = (const unsigned char *)data;
+    size_t i;
+    for (i = 0; i < len; i++) { h ^= (uint64_t)p[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
+static int sb_hash_file(const char *path, uint64_t *hash_out,
+                        unsigned long long *size_out)
+{
+    FILE *f = fopen(path, "rb");
+    unsigned char buf[8192];
+    size_t n;
+    uint64_t h = 1469598103934665603ULL;
+    unsigned long long total = 0;
+    if (!f) return -1;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        h = sb_fnv(buf, n, h);
+        total += (unsigned long long)n;
+    }
+    if (ferror(f)) { fclose(f); return -1; }
+    fclose(f);
+    *hash_out = h;
+    *size_out = total;
+    return 0;
+}
+
+static char *sb_strdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+static void sb_mkdir_p(const char *path)
+{
+    char tmp[SB_PATH_MAX];
+    size_t len = strlen(path);
+    char *p;
+    if (len == 0 || len >= sizeof tmp) return;
+    memcpy(tmp, path, len + 1);
+    for (p = tmp + 1; *p; p++) {
+        if (*p == '/') { *p = '\0'; mkdir(tmp, 0755); *p = '/'; }
+    }
+    mkdir(tmp, 0755);
+}
+
+static void sb_mkdir_parent(const char *path)
+{
+    char tmp[SB_PATH_MAX];
+    size_t len = strlen(path);
+    char *slash;
+    if (len == 0 || len >= sizeof tmp) return;
+    memcpy(tmp, path, len + 1);
+    slash = strrchr(tmp, '/');
+    if (slash && slash != tmp) { *slash = '\0'; sb_mkdir_p(tmp); }
+}
+
+static int sb_cmp_names(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static int sb_cmp_files(const void *a, const void *b)
+{
+    return strcmp(((const SbFile *)a)->rel, ((const SbFile *)b)->rel);
+}
+
+static int sb_cmp_rows(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static void sb_add_entry(SbSet *set, const char *base, const char *rel)
+{
+    char path[SB_PATH_MAX];
+    SbFile *e;
+    snprintf(path, sizeof path, "%s/%s", base, rel);
+    if (set->count >= SB_MAX_FILES) { set->truncated = 1; return; }
+    e = &set->files[set->count];
+    if (sb_hash_file(path, &e->hash, &e->size) != 0) { set->errors++; return; }
+    snprintf(e->rel, sizeof e->rel, "%s", rel);
+    set->bytes += e->size;
+    set->count++;
+}
+
+static void sb_walk(SbSet *set, const char *base, const char *rel, int depth)
+{
+    char path[SB_PATH_MAX];
+    DIR *d;
+    struct dirent *de;
+    char **names = NULL;
+    size_t count = 0, cap = 0, i;
+    snprintf(path, sizeof path, "%s/%s", base, rel);
+    d = opendir(path);
+    if (!d) return;                     /* absent tree: nothing to copy */
+    while ((de = readdir(d)) != NULL) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        if (count == cap) {
+            char **nn = (char **)realloc(names, (cap = cap ? cap * 2 : 32) * sizeof *names);
+            if (!nn) { set->errors++; break; }
+            names = nn;
+        }
+        if (!(names[count] = sb_strdup(de->d_name))) { set->errors++; break; }
+        count++;
+    }
+    closedir(d);
+    if (count > 1) qsort(names, count, sizeof *names, sb_cmp_names);
+    for (i = 0; i < count; i++) {
+        char child[SB_PATH_MAX], full[SB_PATH_MAX];
+        struct stat st;
+        snprintf(child, sizeof child, "%s/%s", rel, names[i]);
+        snprintf(full, sizeof full, "%s/%s", base, child);
+        if (stat(full, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                if (depth < SB_DEPTH_MAX) sb_walk(set, base, child, depth + 1);
+                else set->truncated = 1;
+            } else if (S_ISREG(st.st_mode)) {
+                sb_add_entry(set, base, child);
+            }
+        }
+        free(names[i]);
+    }
+    free(names);
+}
+
+static void sb_collect(SbSet *set, const char *base)
+{
+    char path[SB_PATH_MAX];
+    struct stat st;
+    set->count = 0;
+    set->errors = 0;
+    set->truncated = 0;
+    set->bytes = 0;
+    snprintf(path, sizeof path, "%s/options.txt", base);
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
+        sb_add_entry(set, base, "options.txt");
+    snprintf(path, sizeof path, "%s/settings", base);
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode))
+        sb_add_entry(set, base, "settings");
+    sb_walk(set, base, "game/UDATA", 0);
+    sb_walk(set, base, "save/TitleData", 0);
+    sb_walk(set, base, "save/UserData", 0);
+    if (set->count > 1)
+        qsort(set->files, (size_t)set->count, sizeof(SbFile), sb_cmp_files);
+    {
+        uint64_t h = 1469598103934665603ULL;
+        int i;
+        for (i = 0; i < set->count; i++) {
+            char line[SB_PATH_MAX + 64];
+            int n = snprintf(line, sizeof line, "%s %llu %016llx\n",
+                             set->files[i].rel, set->files[i].size,
+                             (unsigned long long)set->files[i].hash);
+            if (n > 0) h = sb_fnv(line, (size_t)n, h);
+        }
+        set->digest = h;
+    }
+}
+
+static int sb_copy_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "rb");
+    FILE *out;
+    unsigned char buf[8192];
+    size_t n;
+    int bad = 0;
+    if (!in) return -1;
+    out = fopen(dst, "wb");
+    if (!out) { fclose(in); return -1; }
+    while ((n = fread(buf, 1, sizeof buf, in)) > 0) {
+        if (fwrite(buf, 1, n, out) != n) { bad = 1; break; }
+    }
+    if (ferror(in)) bad = 1;
+    fclose(in);
+    if (fclose(out) != 0) bad = 1;
+    return bad ? -1 : 0;
+}
+
+/* Removes a file or a folder tree. Only ever called on paths inside
+ * save-backups/ that this code constructed: the partial folder of a
+ * failed run, and rotated-out boot-* folders. */
+static void sb_remove_tree(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                char child[SB_PATH_MAX];
+                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+                snprintf(child, sizeof child, "%s/%s", path, de->d_name);
+                sb_remove_tree(child);
+            }
+            closedir(d);
+        }
+        rmdir(path);
+    } else {
+        remove(path);
+    }
+}
+
+/* Lists the boot-* folder names in root, oldest first (the UTC stamp
+ * sorts chronologically). Returns the count, capped at max. */
+static int sb_list_backups(const char *root, char (*names)[64], int max)
+{
+    DIR *d = opendir(root);
+    struct dirent *de;
+    int count = 0;
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char full[SB_PATH_MAX];
+        struct stat st;
+        if (strncmp(de->d_name, "boot-", 5)) continue;
+        snprintf(full, sizeof full, "%s/%s", root, de->d_name);
+        if (stat(full, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (count < max) {
+            snprintf(names[count], 64, "%s", de->d_name);
+            count++;
+        }
+    }
+    closedir(d);
+    if (count > 1) qsort(names, (size_t)count, 64, sb_cmp_rows);
+    return count;
+}
+
+static int sb_read_digest(const char *backup_dir, uint64_t *digest_out)
+{
+    char path[SB_PATH_MAX];
+    char line[128];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/manifest.txt", backup_dir);
+    f = fopen(path, "r");
+    if (!f) return -1;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "digest ", 7)) {
+            *digest_out = (uint64_t)strtoull(line + 7, NULL, 16);
+            fclose(f);
+            return 0;
+        }
+    }
+    fclose(f);
+    return -1;
+}
+
+static const char sb_howto[] =
+    "JSRF Encore keeps the newest few boot-time backups of your saves\n"
+    "in this folder, one per boot that changed anything, named by the\n"
+    "UTC time of the boot. A backup holds options.txt, settings, the\n"
+    "game saves under game/UDATA, and the T:/U: data under save/.\n"
+    "\n"
+    "To restore one: quit the game first. Copy the backup's\n"
+    "options.txt and settings back into the jsrf-encore folder, its\n"
+    "game/UDATA folder back into game/, and its save/TitleData and\n"
+    "save/UserData folders back into save/, replacing what is there.\n"
+    "Then launch the game as usual.\n";
+
+/* Backs up the save-bearing set under base. stamp is the caller's
+ * UTC stamp (YYYYMMDD-HHMMSS). keep is how many backups to retain.
+ * Returns 1 when a new backup was made, 0 when there was nothing to
+ * do (no save files yet, or the set is unchanged since the newest
+ * backup), -1 on failure. report always says what happened; the
+ * caller logs it and never branches on the result. */
+static int save_backup_run(const char *base, const char *stamp, int keep,
+                           char *report, size_t report_sz)
+{
+    static SbSet set;
+    char root[SB_PATH_MAX];
+    char name[64];
+    char dest[SB_PATH_MAX];
+    int i, nbackups;
+    char backups[64][64];
+
+    sb_collect(&set, base);
+    if (set.count == 0) {
+        snprintf(report, report_sz, "no save files yet, nothing to back up");
+        return 0;
+    }
+    snprintf(root, sizeof root, "%s/save-backups", base);
+    nbackups = sb_list_backups(root, backups, 64);
+    if (nbackups > 0) {
+        char newest[SB_PATH_MAX];
+        uint64_t prev = 0;
+        snprintf(newest, sizeof newest, "%s/%s", root, backups[nbackups - 1]);
+        if (sb_read_digest(newest, &prev) == 0 && prev == set.digest) {
+            snprintf(report, report_sz,
+                     "skipped (unchanged since %s)", backups[nbackups - 1]);
+            return 0;
+        }
+    }
+    sb_mkdir_p(root);
+    {
+        char howto[SB_PATH_MAX];
+        struct stat st;
+        snprintf(howto, sizeof howto, "%s/HOW-TO-RESTORE.txt", root);
+        if (stat(howto, &st) != 0) {
+            FILE *f = fopen(howto, "w");
+            if (f) { fputs(sb_howto, f); fclose(f); }
+        }
+    }
+    snprintf(name, sizeof name, "boot-%s", stamp);
+    for (i = 2; ; i++) {
+        struct stat st;
+        snprintf(dest, sizeof dest, "%s/%s", root, name);
+        if (stat(dest, &st) != 0) break;
+        snprintf(name, sizeof name, "boot-%s-%d", stamp, i);
+    }
+    sb_mkdir_p(dest);
+    for (i = 0; i < set.count; i++) {
+        char src[SB_PATH_MAX], dst[SB_PATH_MAX];
+        snprintf(src, sizeof src, "%s/%s", base, set.files[i].rel);
+        snprintf(dst, sizeof dst, "%s/%s", dest, set.files[i].rel);
+        sb_mkdir_parent(dst);
+        if (sb_copy_file(src, dst) != 0) {
+            sb_remove_tree(dest);
+            snprintf(report, report_sz, "FAILED (could not copy %s), continuing without one",
+                     set.files[i].rel);
+            return -1;
+        }
+    }
+    {
+        char mpath[SB_PATH_MAX];
+        FILE *f;
+        snprintf(mpath, sizeof mpath, "%s/manifest.txt", dest);
+        f = fopen(mpath, "w");
+        if (!f) {
+            sb_remove_tree(dest);
+            snprintf(report, report_sz, "FAILED (could not write the backup manifest), continuing without one");
+            return -1;
+        }
+        fprintf(f, "digest %016llx\n", (unsigned long long)set.digest);
+        for (i = 0; i < set.count; i++)
+            fprintf(f, "%s %llu %016llx\n", set.files[i].rel, set.files[i].size,
+                    (unsigned long long)set.files[i].hash);
+        if (fclose(f) != 0) {
+            sb_remove_tree(dest);
+            snprintf(report, report_sz, "FAILED (could not finish the backup manifest), continuing without one");
+            return -1;
+        }
+    }
+    for (i = 0; i < set.count; i++) {
+        char dst[SB_PATH_MAX];
+        uint64_t h;
+        unsigned long long sz;
+        snprintf(dst, sizeof dst, "%s/%s", dest, set.files[i].rel);
+        if (sb_hash_file(dst, &h, &sz) != 0 || h != set.files[i].hash
+                || sz != set.files[i].size) {
+            sb_remove_tree(dest);
+            snprintf(report, report_sz, "FAILED (the copy of %s did not verify), continuing without one",
+                     set.files[i].rel);
+            return -1;
+        }
+    }
+    if (set.errors == 0 && !set.truncated && keep > 0) {
+        nbackups = sb_list_backups(root, backups, 64);
+        while (nbackups > keep) {
+            char old[SB_PATH_MAX];
+            snprintf(old, sizeof old, "%s/%s", root, backups[0]);
+            sb_remove_tree(old);
+            nbackups = sb_list_backups(root, backups, 64);
+        }
+    }
+    snprintf(report, report_sz, "%d file(s), %llu B -> save-backups/%s%s",
+             set.count, set.bytes, name,
+             (set.errors || set.truncated) ? " (partial set: some sources unreadable)" : "");
+    return 1;
+}
+/* ---- end save_backup ---- */
+
 static ClockFloor s_floor;
 static int s_floor_on = -1;   /* -1: options not read yet */
 static u32 s_floor_hz[3] = { 1020000000u, 384000000u, 1331200000u };
@@ -1764,6 +2174,22 @@ int nv_switch_main(int argc, char **argv, int (*host)(void))
     drop_custom_tracks_readme(tracks);
 
     open_log(base);
+    /* Boot-time save backups: snapshot the save-bearing files before
+     * the engine starts (the save_backup block above). After open_log
+     * so the report lands in the run log, after the folder move (a
+     * constructor) and the options read (another), before the engine
+     * thread exists. One log line; the result never steers the boot.
+     * save_backups=0 in options.txt turns it off. */
+    { const char *e = getenv("JSRF_SAVE_BACKUPS");
+      if (!e || strcmp(e, "0")) {
+          char stamp[24], report[320];
+          time_t now = time(NULL);
+          struct tm tmv;
+          gmtime_r(&now, &tmv);
+          strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+          save_backup_run(base, stamp, 5, report, sizeof report);
+          fprintf(stderr, "[SWITCH] save backup: %s\n", report);
+      } }
 #if defined(JSRF_PGO_GENERATE)
     { extern void jsrf_pgo_start(const char *base); jsrf_pgo_start(base); }
 #endif
