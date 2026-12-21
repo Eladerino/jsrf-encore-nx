@@ -508,6 +508,11 @@ write_default_options() {
         "# 0 = the floor is off. This is not a performance claim." \
         "clock_floor=1" \
         "" \
+        "# 1 = the game's locks do less bookkeeping each time they are" \
+        "# taken (a CPU saving being tested; threads still take turns" \
+        "# exactly as before). 0 = as before." \
+        "cs_lean=0" \
+        "" \
         "# Log time spent busy-waiting (spinning)." \
         "JSRF_SPIN_LOG=0" \
         "" \
