@@ -546,40 +546,42 @@ static float trick_name(HkBuf *b, const HkState *s, float x, float y, float u)
     return ns;
 }
 
-/* Score: big keylined digits with a small yellow PTS tag, and under them,
- * while a combo runs, a black strip with the trick's base points, its
- * multiplier and the accumulated points. When the combo ends the strip
- * swaps to the single finished total and fades with the trio node's own
- * fade (combo_fade); under it, the finished combo's trick count. */
+/* Score: the streak's own total, big keylined digits with a small
+ * yellow PTS tag, on the trio window's lifetime only -- there is no
+ * standing plate, and between streaks none of this block is drawn.
+ * While the combo runs, a black strip under the total carries the
+ * trick's base points, its multiplier and the accumulated points.
+ * When the combo ends the strip goes: the headline alone is the
+ * finished total, fading with the trio node's own fade (combo_fade).
+ * Under the strip, the finished combo's trick count and the trick's
+ * name in the kit's lettering. */
 static void score_block(HkBuf *b, const HkState *s, float u)
 {
-    char num[24], line[48];
+    char line[48];
     const float x = EDGE * u, y = 14 * u, sz = 21 * u;
-    float tw;
-    grouped(num, sizeof num, s->score, s->group);
-    tw = text(b, num, x, y, sz, C_WHITE);
-    {
-        const float lh = 7 * u, pw = text_width("PTS", lh) + 6 * u;
-        plate(b, x + tw + 6 * u, y + sz - lh - 5 * u, pw, lh + 4 * u, 2 * u, 1.4f * u,
-              C_YEL_T, C_YEL_B);
-        label(b, "PTS", x + tw + 9 * u, y + sz - lh - 3 * u, lh, C_INK);
+    if (s->show_score) {
+        char num[24];
+        const int hn0 = b->n;
+        float tw;
+        grouped(num, sizeof num, s->score, s->group);
+        tw = text(b, num, x, y, sz, C_WHITE);
+        {
+            const float lh = 7 * u, pw = text_width("PTS", lh) + 6 * u;
+            plate(b, x + tw + 6 * u, y + sz - lh - 5 * u, pw, lh + 4 * u, 2 * u, 1.4f * u,
+                  C_YEL_T, C_YEL_B);
+            label(b, "PTS", x + tw + 9 * u, y + sz - lh - 3 * u, lh, C_INK);
+        }
+        if (s->combo_finished)
+            fade_since(b, hn0, s->combo_fade);
     }
     if (s->show_combo) {
         const float sy = y + sz + 9 * u, lh = 10 * u;
-        const int n0 = b->n;
-        if (s->combo_finished) {
-            /* The finished total only: the accumulated field plus the
-             * last trick's base x multiplier, which the guest credits
-             * after its own display read, so the raw accumulated field
-             * alone would drop the last trick. */
-            char tot[24];
-            float pw;
-            grouped(tot, sizeof tot, s->combo_total, s->group);
-            pw = text_width(tot, lh);
-            strip(b, x - 4 * u, sy, pw + 26 * u, lh + 8 * u, u);
-            label(b, tot, x + 19 * u, sy + 4 * u, lh, C_WHITE);
-        } else {
+        /* The name and count keep their place under where the strip
+         * sits, whether the strip is up or the combo has finished. */
+        const float ny = sy + lh + 14 * u;
+        if (!s->combo_finished) {
             char pts[24], acc[24];
+            const int n0 = b->n;
             float pw, mw, aw;
             grouped(pts, sizeof pts, s->combo_base, s->group);
             snprintf(line, sizeof line, "x%u", s->combo_mult);
@@ -591,20 +593,20 @@ static void score_block(HkBuf *b, const HkState *s, float u)
             label(b, pts, x + 19 * u, sy + 4 * u, lh, C_WHITE);
             label(b, line, x + 19 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
             label(b, acc, x + 19 * u + pw + mw + 14 * u, sy + 4 * u, lh, C_WHITE);
+            fade_since(b, n0, s->combo_fade);
         }
-        fade_since(b, n0, s->combo_fade);
         if (s->show_name) {
             /* The trick's name under the strip, with the count below
              * it: the name the guest label would have shown for this
              * trick, in the kit's lettering, on the node's own timing. */
-            trick_name(b, s, x + 2 * u, sy + lh + 14 * u, u);
+            trick_name(b, s, x + 2 * u, ny, u);
             if (s->show_tricks) {
                 snprintf(line, sizeof line, "%u TRICKS", s->tricks);
-                text(b, line, x + 2 * u, sy + lh + 14 * u + 17 * u, 8 * u, C_WHITE);
+                text(b, line, x + 2 * u, ny + 17 * u, 8 * u, C_WHITE);
             }
         } else if (s->show_tricks) {
             snprintf(line, sizeof line, "%u TRICKS", s->tricks);
-            text(b, line, x + 2 * u, sy + lh + 14 * u, 8 * u, C_WHITE);
+            text(b, line, x + 2 * u, ny, 8 * u, C_WHITE);
         }
     } else if (s->show_name || s->show_tricks) {
         /* The name can outlive the strip: it keeps its place under
@@ -973,8 +975,9 @@ static void refined_tags(HkBuf *b, const HkState *s, float w, float u)
     spray_glyph(b, x, y, ts);
 }
 
-/* Score at the top left, and a combo's points in gold times its
- * multiplier sliding in under it, then the trick count. */
+/* The streak's total at the top left on the trio window's lifetime
+ * (no standing plate), and while the combo runs its points in gold
+ * times its multiplier sliding in under it, then the trick count. */
 static void refined_score(HkBuf *b, const HkState *s, float u)
 {
     char num[24], m[16];
@@ -985,9 +988,9 @@ static void refined_score(HkBuf *b, const HkState *s, float u)
     heavy(b, "PTS", x + tw + 6 * u, y + sz - 9 * u, 9 * u, C_WHITE);
     if (s->show_combo) {
         const float cy = y + sz + 12 * u;
-        snprintf(num, sizeof num, "%u", s->combo_finished ? s->combo_total : s->combo_base);
-        tw = heavy(b, num, x, cy, 17 * u, C_YEL_T);
         if (!s->combo_finished) {
+            snprintf(num, sizeof num, "%u", s->combo_base);
+            tw = heavy(b, num, x, cy, 17 * u, C_YEL_T);
             snprintf(m, sizeof m, "x%u", s->combo_mult);
             heavy(b, m, x + tw + 6 * u, cy + 4 * u, 13 * u, C_WHITE);
         }
@@ -1079,7 +1082,7 @@ int hk_draw(HkBuf *b, const HkState *s, float w, float h)
     const float u = h / 480.0f;
     int n0 = b->n;
     if (s->show_race)        race_block(b, s, u);
-    else if (s->show_score)  score_block(b, s, u);
+    else if (s->show_score || s->show_name || s->show_tricks)  score_block(b, s, u);
     if (s->show_timer)  timer_block(b, s, w, u);
     if (s->show_health) health_bar(b, s, w, u);
     if (s->show_cans)   paint_row(b, s, w, u);
@@ -1845,7 +1848,7 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
     const float u = h / 480.0f;
     int n0 = b->n;
     if (s->show_race)        race_block(b, s, u);
-    else if (s->show_score)  score_block(b, s, u);
+    else if (s->show_score || s->show_name || s->show_tricks)  score_block(b, s, u);
     if (s->show_timer)  timer_block(b, s, w, u);
     if (s->show_health || s->show_cans) {
         const HkDeckAnim *an = s->anim;

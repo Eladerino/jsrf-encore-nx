@@ -2,10 +2,13 @@
 score block without the game.
 
 running: a live combo's strip (base, multiplier, accumulated) at full
-alpha. x16: the multiplier's second digit widens the strip instead of
-truncating. finished: the strip swaps to the single finished total and
-its alpha follows the trio fade. tricks: the trick count is its own
-flag and draws only when set.
+alpha under the streak-total headline. x16: the multiplier's second
+digit widens the strip instead of truncating. finished: the strip is
+gone and the headline alone is the finished total, its alpha
+following the trio fade. tricks: the trick count is its own flag and
+draws only when set. nopublish: with no score published (the core
+live alone, or the trio window gone) the block draws nothing -- no
+standing plate.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -21,8 +24,9 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 cases = {
     "running": ["running: strip to", "alpha 255"],
     "x16": ["x16: strip"],
-    "finished": ["finished: strip to"],
+    "finished": ["finished: headline only"],
     "tricks": ["tricks:"],
+    "nopublish": ["nopublish: nothing drawn"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_score_trick-") as directory:

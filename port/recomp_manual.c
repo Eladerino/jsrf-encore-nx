@@ -9273,14 +9273,14 @@ void sub_001077D0(void)
     sub_001077D0_gen();
 }
 
-/* The overlay's view of the scoring pieces: the score while the
- * core's anchor piece is fresh and visible (the guest score node is
- * silent in free skate; in missions it may draw its own, which is
- * unflown -- the plate follows the core's discipline meanwhile), the
- * combo while the trio node is fresh and visible, and the trick
- * count while the guest count node is itself drawing and the core
- * is live. A second player identity in either window hides all of
- * it, as with the core. */
+/* The overlay's view of the scoring pieces: the streak's running
+ * total as the score headline while the trio node is fresh and
+ * visible -- the finished total alone once its fade drops -- and
+ * nothing between streaks (the banked overall score is never
+ * displayed by the replacement), the combo rows on the same gate,
+ * and the trick count while the guest count node is itself drawing
+ * and the core is live. A second player identity in either window
+ * hides all of it, as with the core. */
 void xbox_hud_read_score(int *show_score, uint32_t *score,
                          int *show_combo, uint32_t *base, uint32_t *mult,
                          uint32_t *accum, uint32_t *total, float *fade,
@@ -9310,13 +9310,14 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
     *show_tricks = 0; *tricks = 0;
     core_live = sn.valid && now >= sn.multi_until
         && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
-    if (core_live) {
-        *show_score = 1;
-        *score = sn.score < 0 ? 0u : (uint32_t)sn.score;
-    }
     if (tr.valid && now >= tr.multi_until && now >= sn.multi_until) {
         if (tr.visible && now - tr.seen < 0.1) {
             *show_combo = 1;
+            /* The headline is the streak's own total, published only
+             * on the combo's gate: no standing plate, so between
+             * streaks show_score stays 0. */
+            *show_score = 1;
+            *score = tr.total < 0 ? 0u : (uint32_t)tr.total;
             *base = tr.base < 0 ? 0u : (uint32_t)tr.base;
             *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
             *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
