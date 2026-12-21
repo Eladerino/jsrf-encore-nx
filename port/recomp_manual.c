@@ -4257,20 +4257,25 @@ int recomp_boot_skip_present(void)
     return 1;
 }
 
-static void boot_hurry_note_pad(const XBOX_INPUT_STATE *ps)
+static void boot_hurry_note_pad(uint32_t port, const XBOX_INPUT_STATE *ps)
 {
-    static int was_down = 1;   /* a button held through boot is not a press */
+    /* A button held through boot is not a press. One per port: the game
+     * polls every connected pad, and with one shared flag a second pad
+     * that is not held cleared it between two polls of the first, so a
+     * button held through boot on the first read as a fresh press. */
+    static int was_down_port[4] = { 1, 1, 1, 1 };
+    int *was = &was_down_port[port & 3u];
     int down;
     if (__atomic_load_n(&s_boot_state, __ATOMIC_ACQUIRE) != 0) return;
     down = (ps->Gamepad.wButtons & XBOX_GAMEPAD_START)
         || ps->Gamepad.bAnalogButtons[0] > 30;
-    if (down && !was_down && quick_start_enabled()) {
+    if (down && !*was && quick_start_enabled()) {
         s_boot_hurry_at = pad_now();
         __atomic_store_n(&s_boot_state, 1, __ATOMIC_RELEASE);
         fprintf(stderr, "[BOOT] t=%.1f hurry: vblank x%d until the first scene\n",
                 s_boot_hurry_at, BOOT_HURRY_FACTOR);
     }
-    was_down = down;
+    *was = down;
 }
 
 void sub_001C3E14(void)
@@ -4281,7 +4286,7 @@ void sub_001C3E14(void)
     if ((h & 0xFFFF0000u) != XPP_HANDLE_BASE || !st) { g_eax = 0x57; g_esp += 12; return; }
     if (!pad_read(h & 3, &s)) { g_eax = 0x48F; g_esp += 12; return; }   /* ERROR_DEVICE_NOT_CONNECTED */
     if ((h & 3) == 0) rcam_note_pad(&s);
-    boot_hurry_note_pad(&s);
+    boot_hurry_note_pad(h & 3, &s);
     *(uint32_t *)(m + st) = s.dwPacketNumber;
     *(uint16_t *)(m + st + 4) = s.Gamepad.wButtons;
     memcpy(m + st + 6, s.Gamepad.bAnalogButtons, 8);
