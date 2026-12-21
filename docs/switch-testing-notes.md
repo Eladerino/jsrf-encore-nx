@@ -107,6 +107,15 @@ game-thread time spent inside them and the longest one (`[KICKT]` lines).
 Log only, off by default. Divide the ms/s figure by passes per second to
 get ms per pass.
 
+## Fewer wake-up calls per KickOff (kick_lean)
+
+On the Switch, signalling a condition variable is a kernel call whether or
+not a thread is waiting on it, and each KickOff signalled up to three.
+`kick_lean=1` (off by default) signals only when the thread is actually
+waiting; every thread still wakes exactly when it did. Host test:
+`python3 tests/kick_lean/run.py`. Fly it with `kick_time=1` to compare the
+time inside KickOff.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's
