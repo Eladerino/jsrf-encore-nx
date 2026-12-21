@@ -4,7 +4,7 @@
  * The menu itself is the Switch's: its core (nv2a_dk_menu.c: the
  * pages, rows, settings files and the music, map and cheat state
  * machines) and its Dear ImGui front-end (nv2a_dk_menu_imgui.cpp: the
- * Graffiti look, the Deck and Classic HUDs and the NOW PLAYING banner).
+ * Graffiti look and the Deck and Classic HUDs).
  * Both talk to their renderer through nv2a_dk_ui.h; on the Switch that
  * is nv2a_dk.c, here it is this file, over nv2a_gl's GL ES context.
  *
