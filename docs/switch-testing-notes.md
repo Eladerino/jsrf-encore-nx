@@ -98,6 +98,15 @@ engine thread near 100% is CPU-bound; one well under is losing the rest to
 waiting. Log only, off by default. Pair it with `RECOMP_LOCK_WATCH=1`,
 whose `[LOCK]` lines say how long each thread queued for the guest lock.
 
+## What KickOff costs the game thread (kick_time)
+
+Each time the game hands its push buffer to the GPU (D3D's KickOff), the
+game thread wakes the flush-ack and pushbuffer threads and spins until the
+flush bit clears. `kick_time=1` logs, every 2 s, how many KickOffs ran, the
+game-thread time spent inside them and the longest one (`[KICKT]` lines).
+Log only, off by default. Divide the ms/s figure by passes per second to
+get ms per pass.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's
