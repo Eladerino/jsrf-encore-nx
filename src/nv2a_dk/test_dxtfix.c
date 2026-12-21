@@ -109,6 +109,27 @@ int main(void)
             }
     printf("worst opaque colour error %d of 255\n", worst);
     if (worst > 24) { puts("FAIL: colour error"); fails++; }
+
+    /* Pure green and pure red with a clear corner: every colour in the
+     * block has the same r + g + b, the case a (1, 1, 1) start for the
+     * fit's axis cannot see. Both must survive, not fold into olive. */
+    {
+        unsigned char g3[8], o3[16];
+        unsigned idx = 0;
+        int e3 = 0;
+        for (i = 0; i < 16; i++)
+            idx |= (unsigned)(i < 6 ? 0 : i < 12 ? 1 : 3) << (2 * i);
+        block(g3, 0x07E0, 0xF800, idx);
+        if (!dk_bc1_to_bc3(g3, 4, 4, o3)) { puts("FAIL: no scratch"); return 1; }
+        for (i = 0; i < 12; i++) {
+            int s[4], d[4], k;
+            bc1_texel(g3, i, s);
+            bc3_texel(o3, i, d);
+            for (k = 0; k < 3; k++) { int t = abs(s[k] - d[k]); if (t > e3) e3 = t; }
+        }
+        printf("red against green: worst opaque colour error %d of 255\n", e3);
+        if (e3 > 24) { puts("FAIL: red and green folded together"); fails++; }
+    }
     puts(fails ? "FAIL" : "ALL OK");
     return fails != 0;
 }

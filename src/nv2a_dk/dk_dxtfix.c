@@ -88,6 +88,24 @@ static void encode_color(const uint8_t rgb[16][3], const uint8_t use[16], uint8_
         cov[0] += d[0] * d[0]; cov[1] += d[0] * d[1]; cov[2] += d[0] * d[2];
         cov[3] += d[1] * d[1]; cov[4] += d[1] * d[2]; cov[5] += d[2] * d[2];
     }
+    /* Start the power iteration from the covariance row of the channel
+     * that varies most. A fixed (1, 1, 1) start is orthogonal to every
+     * spread whose r + g + b stays the same (pure red against pure green,
+     * say): the first product is then zero, the loop stops at once and
+     * every texel collapses onto the mean colour. The row of the widest
+     * channel always has a part along the main axis unless a second axis
+     * is nearly as wide, and then that one serves. */
+    {
+        int c = cov[3] > cov[0] ? (cov[5] > cov[3] ? 2 : 1) : (cov[5] > cov[0] ? 2 : 0);
+        float sx = c == 0 ? cov[0] : c == 1 ? cov[1] : cov[2];
+        float sy = c == 0 ? cov[1] : c == 1 ? cov[3] : cov[4];
+        float sz = c == 0 ? cov[2] : c == 1 ? cov[4] : cov[5];
+        float m = sx * sx + sy * sy + sz * sz;
+        if (m >= 1e-12f) {
+            m = 1.0f / sqrtf(m);
+            axis[0] = sx * m; axis[1] = sy * m; axis[2] = sz * m;
+        }
+    }
     for (i = 0; i < 8; i++) {           /* power iteration: the main axis */
         float x = cov[0] * axis[0] + cov[1] * axis[1] + cov[2] * axis[2];
         float y = cov[1] * axis[0] + cov[3] * axis[1] + cov[4] * axis[2];
