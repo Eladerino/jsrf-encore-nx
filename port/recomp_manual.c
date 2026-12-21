@@ -8610,13 +8610,36 @@ static uint32_t hud_sc_session(uint32_t node, uint32_t idoff, uint32_t *bits)
     return ses;
 }
 
+/* Guest-memory word reader for the pure slot resolution in
+ * hud_skip.h: a word counts only inside the proven guest span. */
+static uint32_t hud_mem_rd32(void *ctx, uint32_t addr)
+{
+    (void)ctx;
+    return hud_ptr_ok(addr, 4u) ? MEM32(addr) : 0u;
+}
+
+/* The node a session slot names: the slot word is the node's
+ * object ID, not its pointer, so resolve it through the manager
+ * table with its bounds guard (hud_skip.h). 0 -- which matches no
+ * node -- on any failure, so both HUD catches fail closed. */
+static uint32_t hud_sc_slot_node(uint32_t ses, uint32_t slot_off)
+{
+    uint32_t mgr = 0;
+    if (!hud_ptr_ok(ses, slot_off + 4u)) return 0;
+    if (hud_ptr_ok(s_hud_lk[LK_MGR], 4u)) mgr = MEM32(s_hud_lk[LK_MGR]);
+    if (!hud_ptr_ok(mgr, s_hud_lk[LK_MGR_NEED])) return 0;
+    return hud_slot_resolve(hud_mem_rd32, NULL,
+                            mgr + s_hud_lk[LK_TABLE],
+                            MEM32(ses + slot_off), s_hud_lk[LK_ID_MAX]);
+}
+
 static void hud_trio_caught(void)
 {
     static int id_valid;
     static uint32_t latched;
     static double id_seen, multi_until;
     static struct hud_life life;
-    uint32_t node = g_ecx, arg, ses, bits = 0, id, core_ses;
+    uint32_t node = g_ecx, arg, ses, bits = 0, id, core_ses, slot_node;
     int identity_ok = 0;
     unsigned long life_call = 0;
     double now = jsrf_now();
@@ -8632,9 +8655,16 @@ static void hud_trio_caught(void)
     ses = hud_sc_session(node, s_sc_idoff[SC_TRIO], &bits);
     hud_census_ses(SC_TRIO, ses);
     if (!ses) { hud_sc_through(SC_TRIO); return; }
-    /* The trio node is the one the setter stores in the session's
-     * trio slot; any other node this draw serves calls through. */
-    if (MEM32(ses + s_hud_soff[SO_TRIO_SLOT]) != node) {
+    /* The trio node is the one the session's trio slot names; any
+     * other node this draw serves calls through. The slot word is
+     * the node's object ID, not its pointer (the Dec 21 graded
+     * run: 0x119D on every call -- compared against the node
+     * pointer it could never equal, every call exited here, and
+     * the identity gate below never engaged), so resolve it
+     * through the manager table and compare the resolved
+     * pointer. */
+    slot_node = hud_sc_slot_node(ses, s_hud_soff[SO_TRIO_SLOT]);
+    if (slot_node != node) {
         hud_sc_through(SC_TRIO); return;
     }
     id = MEM32(node + s_sc_idoff[SC_TRIO]);
@@ -8657,8 +8687,7 @@ static void hud_trio_caught(void)
      * to the snapshot below, where it keeps its old host-side meaning
      * for the renderer's own hide; it gates nothing here any more. */
     core_ses = (s_core.ses && now - s_core.at <= 0.5) ? s_core.ses : 0;
-    identity_ok = hud_trio_identity(ses, core_ses,
-                                    MEM32(ses + s_hud_soff[SO_TRIO_SLOT]), node);
+    identity_ok = hud_trio_identity(ses, core_ses, slot_node, node);
     if (identity_ok)
         life_call = hud_life_call(&life, node, now, 0.25);
     if (!hud_ptr_ok(node, s_hud_soff[SO_TRIO_FADE] + 4u)) {
@@ -8718,7 +8747,7 @@ static void hud_hook_trio(void) { hud_trio_caught(); }
 
 static void hud_count_caught(void)
 {
-    uint32_t node = g_ecx, arg, ses, bits = 0, core_ses;
+    uint32_t node = g_ecx, arg, ses, bits = 0, core_ses, slot_node;
     double now = jsrf_now();
     float alpha;
     int visible = 0, identity_ok = 0;
@@ -8731,9 +8760,14 @@ static void hud_count_caught(void)
     ses = hud_sc_session(node, s_sc_idoff[SC_COUNT], &bits);
     hud_census_ses(SC_COUNT, ses);
     if (!ses) { hud_sc_through(SC_COUNT); return; }
-    /* The count node is the one the setter stores in the session's
-     * count slot; any other node this draw serves calls through. */
-    if (MEM32(ses + s_hud_soff[SO_COUNT_SLOT]) != node) {
+    /* The count node is the one the session's count slot names;
+     * any other node this draw serves calls through. The slot
+     * word is the node's object ID, not its pointer (the Dec 21
+     * graded run: 0x116A on every call -- the same dead
+     * comparison as the trio's), so resolve it through the
+     * manager table and compare the resolved pointer. */
+    slot_node = hud_sc_slot_node(ses, s_hud_soff[SO_COUNT_SLOT]);
+    if (slot_node != node) {
         hud_sc_through(SC_COUNT); return;
     }
     /* B5 (row 421 change 4; the B2b store read and the runR census
@@ -8748,8 +8782,7 @@ static void hud_count_caught(void)
      * and the health snapshot's freshness gate nothing here any
      * more; identity replaced them, as it did for the trio. */
     core_ses = (s_core.ses && now - s_core.at <= 0.5) ? s_core.ses : 0;
-    identity_ok = hud_count_identity(ses, core_ses,
-                    MEM32(ses + s_hud_soff[SO_COUNT_SLOT]), node);
+    identity_ok = hud_count_identity(ses, core_ses, slot_node, node);
     /* The harvest rides the draw pass, as it always has: on the
      * pixel passes the walker was never observed to send (3/5/8)
      * the skip decision below still applies, but nothing is read

@@ -3,7 +3,9 @@
  * The B3 trio skip decision and the B5 count skip decision
  * (port/hud_skip.h) without the game:
  * identity resolves only for the trio-slot node of the core's
- * local-player session, a node life counts its calls from 1 with
+ * local-player session (the slot word is an object ID, resolved
+ * through the manager table by hud_slot_resolve), a node life
+ * counts its calls from 1 with
  * a new life on a new node or a long silence, and the skip fires
  * in Deck only, on identity, from the life's second call -- with
  * visibility nowhere in the decision, so a hidden frame and a
@@ -18,6 +20,21 @@ static void fail(const char *what)
 {
     fprintf(stderr, "FAIL %s\n", what);
     exit(1);
+}
+
+/* A fake manager table for the slotid case: 0x1DF4 entries (the
+ * game's LK_ID_MAX) behind an injected reader, with a read count
+ * so the bounds guard can be checked for not reading at all. */
+#define FAKE_TABLE_ADDR 0x400000u
+#define FAKE_ID_MAX 0x1DF4u
+static uint32_t fake_table[FAKE_ID_MAX];
+static unsigned fake_reads;
+
+static uint32_t fake_read(void *ctx, uint32_t addr)
+{
+    uint32_t base = *(const uint32_t *)ctx;
+    fake_reads++;
+    return fake_table[(addr - base) / 4u];
 }
 
 int main(int argc, char **argv)
@@ -148,6 +165,67 @@ int main(int argc, char **argv)
         if (!visible_frame || visible_frame != hidden_frame)
             fail("cnovis: decision depends on visibility");
         printf("cnovis: visibility is not an input\n");
+    } else if (!strcmp(name, "slotid")) {
+        /* The slot word is an object ID, not a pointer: the graded
+         * run's trio ID 0x119D and count ID 0x116A, resolved
+         * through the manager table onto the caught node. */
+        uint32_t base = FAKE_TABLE_ADDR;
+        uint32_t resolved;
+        memset(fake_table, 0, sizeof fake_table);
+        fake_table[0x119Du] = 0x5000u;   /* the trio node */
+        fake_table[0x116Au] = 0x6000u;   /* the count node */
+        fake_reads = 0;
+        /* an in-bounds ID resolves onto the node, and the identity
+         * path proceeds on the resolved pointer */
+        resolved = hud_slot_resolve(fake_read, &base, base,
+                                    0x119Du, FAKE_ID_MAX);
+        if (resolved != 0x5000u) fail("slotid: trio resolve");
+        if (!hud_trio_identity(0x2000u, 0x2000u, resolved, 0x5000u))
+            fail("slotid: trio identity on resolved");
+        resolved = hud_slot_resolve(fake_read, &base, base,
+                                    0x116Au, FAKE_ID_MAX);
+        if (resolved != 0x6000u) fail("slotid: count resolve");
+        if (!hud_count_identity(0x2000u, 0x2000u, resolved, 0x6000u))
+            fail("slotid: count identity on resolved");
+        /* the raw ID itself is not the pointer: feeding it to the
+         * identity check as the slot node fails, as it did in play
+         * before the fix */
+        if (hud_trio_identity(0x2000u, 0x2000u, 0x119Du, 0x5000u))
+            fail("slotid: raw id passed as pointer");
+        /* a different node in the entry fails closed */
+        resolved = hud_slot_resolve(fake_read, &base, base,
+                                    0x116Au, FAKE_ID_MAX);
+        if (hud_trio_identity(0x2000u, 0x2000u, resolved, 0x5000u))
+            fail("slotid: wrong node identity");
+        /* a null entry resolves to 0, which matches no node */
+        resolved = hud_slot_resolve(fake_read, &base, base,
+                                    0x0042u, FAKE_ID_MAX);
+        if (resolved != 0u) fail("slotid: null entry");
+        if (hud_trio_identity(0x2000u, 0x2000u, resolved, 0x5000u))
+            fail("slotid: null entry identity");
+        /* out-of-bounds IDs fail closed without a single read:
+         * the negative word and the id_max word */
+        fake_reads = 0;
+        if (hud_slot_resolve(fake_read, &base, base,
+                             0xFFFFFFFFu, FAKE_ID_MAX) != 0u)
+            fail("slotid: negative id");
+        if (hud_slot_resolve(fake_read, &base, base,
+                             FAKE_ID_MAX, FAKE_ID_MAX) != 0u)
+            fail("slotid: id_max id");
+        if (fake_reads != 0) fail("slotid: bounds guard read");
+        /* the last in-bounds ID still resolves */
+        fake_table[FAKE_ID_MAX - 1] = 0x7000u;
+        if (hud_slot_resolve(fake_read, &base, base,
+                             FAKE_ID_MAX - 1, FAKE_ID_MAX) != 0x7000u)
+            fail("slotid: last valid id");
+        /* no reader, or no table, fails closed */
+        if (hud_slot_resolve(NULL, &base, base, 0x119Du,
+                             FAKE_ID_MAX) != 0u)
+            fail("slotid: no reader");
+        if (hud_slot_resolve(fake_read, &base, 0u, 0x119Du,
+                             FAKE_ID_MAX) != 0u)
+            fail("slotid: no table");
+        printf("slotid: id resolves onto the node, fail closed\n");
     } else {
         fprintf(stderr, "unknown case %s\n", name);
         return 1;
