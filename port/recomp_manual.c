@@ -7676,6 +7676,7 @@ void sub_0014C410(void)
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
 #include "hud_skip.h"
+#include "hud_name.h"
 enum { HUD_HEALTH, HUD_GAUGE, HUD_SPRAY, HUD_BOOST, HUD_PIECES };
 enum { LK_FLOOR, LK_END, LK_MGR, LK_MGR_NEED, LK_TABLE, LK_ID_MAX,
        LK_SES_NEED, LK_SES_CID, LK_SES_BITS, LK_HOLD_NEED, LK_HOLD_CHR,
@@ -7750,6 +7751,31 @@ static const uint32_t k_hud_soff[SO_N] = {
     [SO_ACCUM] = 0x16D4u, [SO_TRIO_SLOT] = 0x9Cu, [SO_COUNT_SLOT] = 0x98u,
     [SO_TRIO_FADE] = 0x114u, [SO_COUNT_ALPHA] = 0x134u,
 };
+/* The trick name's label node (T3, design section 3.3a): its draw's
+ * producer address, the language object's address (the game's own
+ * language getter returns that object's first field verbatim, so
+ * the field is the index the draw resolves with), and the node's
+ * offsets: its parent, the string id and table kind its constructor
+ * copied from the owner, and the alpha and slide its lifetime rides
+ * on. The parent is the owner session itself -- the constructor's
+ * owner argument becomes the Node parent, and the generated draw
+ * loads it from node +0x24 before anything else -- so this node's
+ * identity is its parent equalling the session the core resolved,
+ * with no manager hop and no slot word. Its visibility mask is the
+ * session bit the draw itself tests first. Validated in
+ * xbox_hud_known on its own, like the scoring pieces. */
+#define HUD_NAME_VA   0x001045D0u
+#define HUD_NAME_LANG 0x001FC724u
+enum { NO_PARENT, NO_ID, NO_KIND, NO_FADE, NO_SLIDE, NO_N };
+static const uint32_t k_hud_noff[NO_N] = {
+    [NO_PARENT] = 0x24u, [NO_ID] = 0x44u, [NO_KIND] = 0x4Cu,
+    [NO_FADE] = 0x60u, [NO_SLIDE] = 0x64u,
+};
+#define HUD_NAME_MASK 0x10000000u
+#define HUD_NAME_NEED 0x68u     /* the slide word, and its end */
+#define HUD_NAME_CAP  64u       /* the snapshot's bounded copy, NUL in */
+static uint32_t s_hud_noff[NO_N];
+static int s_name_any = -1;     /* -1 unread, else 0/1 */
 /* The game's stat getter: a thiscall on the player's session with the
  * stat's number as its one stack argument, the value back in eax (2
  * and 3 come back as floats on the x87 stack). The numbers are the ones
@@ -7846,6 +7872,20 @@ static struct {
 } s_trio;
 static uint32_t s_trio_seq;
 static unsigned long s_cnt_trio_skip, s_cnt_count_skip;
+/* The trick name's snapshot, published by the name catch on the game
+ * thread and read by the renderer through its own sequence lock: the
+ * resolved name in its bounded host copy, with the node's own fade
+ * and slide, so the host's lettering rides the node's lifetime and
+ * timing, never a timer of its own. The text lives nowhere else. */
+static struct {
+    double seen;
+    int valid, visible;
+    float fade, slide;
+    uint32_t node;
+    char text[HUD_NAME_CAP];
+} s_name;
+static uint32_t s_name_seq;
+static unsigned long s_cnt_name_skip;
 static unsigned long s_cnt_skip[HUD_PIECES], s_cnt_through, s_cnt_other;
 static const char *s_hud_reason = "none";
 
@@ -7925,6 +7965,18 @@ int xbox_hud_known(void)
         __atomic_store_n(&s_sc_any, sok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] scoring interface %s\n",
                 sok ? "configured" : "invalid, scoring pieces off");
+    }
+    /* The trick name's interface on its own: every field it reads
+     * inside the node's checked need; a failure leaves the game's
+     * name drawing, and nothing else. */
+    {
+        int nok = 1, j;
+        memcpy(s_hud_noff, k_hud_noff, sizeof s_hud_noff);
+        for (j = 0; j < NO_N; j++)
+            if (!s_hud_noff[j] || s_hud_noff[j] + 4u > HUD_NAME_NEED) nok = 0;
+        __atomic_store_n(&s_name_any, nok ? 1 : 0, __ATOMIC_RELEASE);
+        fprintf(stderr, "[HUD] name interface %s\n",
+                nok ? "configured" : "invalid, the game's name stays");
     }
     /* The popups' table on its own too: a bad entry turns off only the
      * popups Deck draws its own of. */
@@ -8383,7 +8435,7 @@ static void hud_caught(int piece)
                 "gauge %.3f/%.3f boosting %d ready %d visible %d%d%d%d "
                 "skipped %lu/%lu/%lu/%lu through %lu otherpass %lu "
                 "fallback %s score %d trio %d x%d %d total %d fade %.2f "
-                "tvis %d tricks %u (case %u) cskip %lu/%lu getter %d item %d\n",
+                "tvis %d tricks %u (case %u) cskip %lu/%lu nskip %lu getter %d item %d\n",
                 now, xbox_hud_style(), s_snap.hp,
                 s_snap.hpmax, s_snap.cans, s_snap.cap, s_snap.gauge,
                 s_snap.gaugemax, s_snap.boosting, s_snap.ready,
@@ -8393,7 +8445,7 @@ static void hud_caught(int piece)
                 s_hud_reason, s_snap.score, s_trio.base, s_trio.mult,
                 s_trio.accum, s_trio.total, s_trio.fade, s_trio.visible,
                 s_trio.tricks, s_trio.tricks_case, s_cnt_trio_skip, s_cnt_count_skip,
-                s_stat.ok, s_snap.item);
+                s_cnt_name_skip, s_stat.ok, s_snap.item);
     }
     skip = xbox_hud_style() != 0 && visible;
     /* The boost icon has no piece of its own in the kit: it goes only
@@ -8419,9 +8471,7 @@ static void hud_hook_boost(void)  { hud_caught(HUD_BOOST); }
 static void hud_hook_trio(void);
 static void hud_hook_count(void);
 static void hud_hook_soul(void);
-#ifdef JSRF_HUD_CENSUS
-static void hud_hook_name(void);   /* T1: the trick name's draw (0x1045D0) */
-#endif
+static void hud_hook_name(void);   /* T3: the trick name's draw (0x1045D0) */
 static void hud_hook_title(void);
 static void hud_hook_tags(void);
 static void hud_hook_timer(void);
@@ -8430,12 +8480,6 @@ static void hud_hook_lap(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
-#ifdef JSRF_HUD_CENSUS
-    /* T1: the trick name's draw is censused in census builds only.
-     * Its catch always calls through, so this is inert apart from
-     * its log lines, and it does not wait on the HUD core. */
-    if (va == 0x001045D0u) return hud_hook_name;
-#endif
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) <= 0)
         return (recomp_func_t)0;
@@ -8446,6 +8490,13 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0) {
         if (va == s_sc_va[SC_TRIO])  return hud_hook_trio;
         if (va == s_sc_va[SC_COUNT]) return hud_hook_count;
+    }
+    /* T3: the trick name's catch, on its own validated interface.
+     * (T1 registered its census catch here ahead of the core; the
+     * production catch below carries the census line under the
+     * census flag, so the instrument's lines survive the move.) */
+    if (__atomic_load_n(&s_name_any, __ATOMIC_ACQUIRE) > 0) {
+        if (va == HUD_NAME_VA) return hud_hook_name;
     }
     if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
         if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
@@ -8645,7 +8696,10 @@ static void hud_census_soul(uint32_t node, uint32_t arg, int read,
 }
 /* ---- T1: the trick-name census (design section 3.3a, step T1) --------
  * Logging only at the label node's draw (0x1045D0), the trick name's
- * text: the catch always calls through -- there is no skip in T1.
+ * text. (As built for T1 the catch always called through; the
+ * production T3 catch below now carries this line under the census
+ * flag, ahead of its own disposition, so a census build still sees
+ * every call exactly as T1 did.)
  * Per call: the node's string id (+0x44) and table kind (+0x4C), the
  * slide (+0x64) and alpha (+0x60) fields its lifetime rides on, the
  * language the game's own getter returns, the length of the string
@@ -8742,17 +8796,6 @@ static void hud_census_name(uint32_t node, uint32_t arg)
             lang, len, verdict);
 }
 
-static void hud_name_caught(void)
-{
-    uint32_t node = g_ecx, arg = 0;
-    if (hud_ptr_ok(g_esp, 8u)) {
-        arg = MEM32(g_esp + 4u);
-        hud_census_name(node, arg);
-    }
-    { recomp_func_t f = recomp_lookup(0x001045D0u);
-      if (f) f(); else g_esp += 8; }
-}
-static void hud_hook_name(void) { hud_name_caught(); }
 #else
 #define hud_census_arm(piece, node, arg) ((void)0)
 #define hud_census_ses(piece, ses)       ((void)0)
@@ -8792,6 +8835,16 @@ static uint32_t hud_mem_rd32(void *ctx, uint32_t addr)
     return hud_ptr_ok(addr, 4u) ? MEM32(addr) : 0u;
 }
 
+/* The byte reader the name resolver (hud_name.h) scans with: a byte
+ * counts only inside the proven guest span. */
+static int hud_mem_rd8(void *ctx, uint32_t addr, uint8_t *out)
+{
+    (void)ctx;
+    if (!hud_ptr_ok(addr, 1u)) return 0;
+    *out = MEM8(addr);
+    return 1;
+}
+
 /* The node a session slot names: the slot word is the node's
  * object ID, not its pointer, so resolve it through the manager
  * table with its bounds guard (hud_skip.h). 0 -- which matches no
@@ -8806,6 +8859,109 @@ static uint32_t hud_sc_slot_node(uint32_t ses, uint32_t slot_off)
                             mgr + s_hud_lk[LK_TABLE],
                             MEM32(ses + slot_off), s_hud_lk[LK_ID_MAX]);
 }
+
+/* ---- T3: the trick name (design section 3.3a) -----------------------
+ * The label node's draw (0x1045D0), caught like the trio and count.
+ * The node holds only its string id and table kind, copied by its
+ * constructor from the owner; the string itself lives in the game's
+ * per-language tables and is resolved at draw time, exactly as the
+ * draw resolves it (hud_name.h), into the snapshot's bounded copy --
+ * it is stored nowhere else, and never printed. Identity is the
+ * node's parent: the constructor's owner argument becomes the Node
+ * parent (the word the generated draw loads first, node +0x24), and
+ * the parent is the owner session itself, so the node is the local
+ * player's when its parent is the session the HUD core resolved
+ * (s_core, fresh within half a second, the core's own freshness).
+ * Any doubt -- a parent that is not the core's session, a string
+ * that does not resolve whole in the kit's glyphs, the Japanese
+ * language -- calls through and the game draws its own name. The
+ * draw body stores nothing to the node (its decomp body and this
+ * build's generated body alike only read it and call the text
+ * system), so there is no first-call condition here, the trio's
+ * census byte having no counterpart: a proven call skips from the
+ * life's first call. Only the proven draw pass is caught, as with
+ * the trio; the draw's argument is not read by its body, and the
+ * census saw pass 0 only. */
+
+static void hud_name_through(void)
+{
+    recomp_func_t f = recomp_lookup(HUD_NAME_VA);
+    /* The guest is drawing a name this frame, so a snapshot a
+     * skipped call published ends here: ours must not sit beside
+     * the game's. A node that skips re-publishes on its next call;
+     * a fallback node's whole life is the guest's. */
+    if (s_name.valid) {
+        __atomic_add_fetch(&s_name_seq, 1u, __ATOMIC_ACQ_REL);
+        s_name.valid = 0;
+        __atomic_add_fetch(&s_name_seq, 1u, __ATOMIC_RELEASE);
+    }
+    if (f) f(); else g_esp += 8;
+}
+
+static void hud_name_caught(void)
+{
+    uint32_t node = g_ecx, arg, parent, bits = 0, id;
+    int32_t kind, lang;
+    float fade, slide;
+    double now = jsrf_now();
+    uint32_t core_ses;
+    int identity_ok, verdict, visible, skip;
+    unsigned len = 0, bad = 0;
+    char buf[HUD_NAME_CAP];
+    if (!hud_ptr_ok(g_esp, 8u)) { hud_name_through(); return; }
+    arg = MEM32(g_esp + 4u);
+#ifdef JSRF_HUD_CENSUS
+    hud_census_name(node, arg);
+#endif
+    if (arg != s_hud_lk[LK_DRAW_PASS]) { hud_name_through(); return; }
+    if (!hud_ptr_ok(node, HUD_NAME_NEED)) { hud_name_through(); return; }
+    parent = MEM32(node + s_hud_noff[NO_PARENT]);
+    if (!hud_ptr_ok(parent, s_hud_lk[LK_SES_NEED])) {
+        hud_name_through(); return;
+    }
+    bits = MEM32(parent + s_hud_lk[LK_SES_BITS]);
+    id = MEM32(node + s_hud_noff[NO_ID]);
+    kind = (int32_t)MEM32(node + s_hud_noff[NO_KIND]);
+    fade = MEMF(node + s_hud_noff[NO_FADE]);
+    slide = MEMF(node + s_hud_noff[NO_SLIDE]);
+    core_ses = (s_core.ses && now - s_core.at <= 0.5) ? s_core.ses : 0;
+    identity_ok = hud_name_identity(parent, core_ses);
+    /* The language is the field the game's own getter returns
+     * verbatim (its decomp unit is a bare `return value;` on the
+     * object at 0x1FC724), read directly: the same index the draw
+     * resolves with, without a guest call inside the catch. The
+     * census's call and this read return the same word. */
+    lang = hud_ptr_ok(HUD_NAME_LANG, 4u)
+         ? (int32_t)MEM32(HUD_NAME_LANG) : -1;
+    verdict = identity_ok
+        ? hud_name_resolve(hud_mem_rd32, hud_mem_rd8, NULL, kind, id,
+                           lang, buf, sizeof buf, &len, &bad)
+        : HUD_NAME_FAIL;
+    visible = hud_name_visible(bits, fade);
+    skip = hud_name_skip(xbox_hud_style(), identity_ok, verdict);
+    if (hud_logging())
+        fprintf(stderr, "[HUD] name node %08X id %u kind %d lang %d "
+                "verdict %d len %u bad %02X identity %d visible %d "
+                "fade %.3f slide %.3f -> %s\n",
+                node, id, kind, lang, verdict, len, bad, identity_ok,
+                visible, (double)fade, (double)slide,
+                skip ? "skip" : "through");
+    if (skip) {
+        __atomic_add_fetch(&s_name_seq, 1u, __ATOMIC_ACQ_REL);
+        s_name.seen = now;
+        s_name.valid = 1;
+        s_name.visible = visible;
+        s_name.fade = fade;
+        s_name.slide = slide;
+        s_name.node = node;
+        memcpy(s_name.text, buf, len + 1u);
+        __atomic_add_fetch(&s_name_seq, 1u, __ATOMIC_RELEASE);
+        s_cnt_name_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_name_through();
+}
+static void hud_hook_name(void) { hud_name_caught(); }
 
 static void hud_trio_caught(void)
 {
@@ -9107,6 +9263,40 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
         if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1) {
             *show_tricks = 1;
             *tricks = tr.tricks;
+        }
+    }
+}
+
+/* The overlay's view of the trick name: the resolved name while the
+ * name catch is skipping for it -- fresh within a tenth of a second,
+ * the family's freshness -- with the node's own fade and slide, so
+ * the host's lettering comes in and leaves on the node's timing.
+ * The text is the bounded copy the catch resolved from the game's
+ * own tables at draw time; it is stored nowhere else. */
+void xbox_hud_read_name(int *show, char *buf, size_t cap,
+                        float *fade, float *slide)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_name) nm;
+    memset(&nm, 0, sizeof nm);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_name_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        nm = s_name;
+        if (__atomic_load_n(&s_name_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show = 0; *fade = 0; *slide = 0;
+    if (cap) buf[0] = 0;
+    if (nm.valid && nm.visible && now - nm.seen < 0.1) {
+        size_t n = strlen(nm.text);
+        *show = 1;
+        *fade = nm.fade;
+        *slide = nm.slide;
+        if (cap) {
+            if (n >= cap) n = cap - 1;
+            memcpy(buf, nm.text, n);
+            buf[n] = 0;
         }
     }
 }

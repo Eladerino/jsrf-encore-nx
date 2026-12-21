@@ -26,6 +26,8 @@ race_rules: the timer is a time only while shown and in range, and
 the place and lap are taken only where the stat getter agrees.
 race_draw: Deck's timer sits at the top centre, and its place and lap
 block at the top left in the score's place.
+name_draw: the trick's name under the combo strip, sliding in on the
+name node's own slide and fading on its own alpha.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -49,6 +51,7 @@ cases = {
     "left_popup": ["left_popup: the stamp names one popup, once"],
     "race_rules": ["race_rules: timer, place and lap rules hold"],
     "race_draw": ["race_draw: timer"],
+    "name_draw": ["name_draw: under the strip"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_pieces-") as directory:
