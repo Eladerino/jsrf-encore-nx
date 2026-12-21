@@ -70,7 +70,13 @@ extern void nv2a_set_widescreen(int on);
 extern int  nv2a_wide_stretch(void);
 extern void nv2a_set_wide_stretch(int on);
 
-/* Widescreen choice: 0 4:3, 1 STRETCH, 2 TRUE WIDE. The stored choice
+static int cfg_get(const char *key, int def);   /* the settings file, below */
+
+/* Widescreen choice: 0 4:3, 1 STRETCH, 2 TRUE WIDE -- and on Android
+ * 3 TRUE WIDE 21:9, the GL renderer's picture 2, kept as ultrawide=1
+ * in the settings file like the desktop's own choice. The Switch has
+ * no such picture (its host pins 16:9) and never sees the choice.
+ * The stored choice
  * can differ from the live one: a change involving TRUE WIDE applies
  * from the next start (culling, HUD scopes and texture hashes are
  * latched around it), while 4:3 and STRETCH keep their shipped live
@@ -86,6 +92,12 @@ static void wide_choice_init(void)
     if (s_wide_live < 0) {
         s_wide_live = wide_mode_now();
         s_wide_choice = s_wide_live;
+#if defined(__ANDROID__)
+        /* A stored 21:9 is already the live picture here: the window
+         * layer started at the settings file's picture (ultrawide=). */
+        if (s_wide_live == 2 && cfg_get("ultrawide", 0))
+            s_wide_live = s_wide_choice = 3;
+#endif
     }
 }
 
@@ -813,15 +825,27 @@ static const DkRow k_display_rows[] = {
 };
 
 /* Graphics */
+#if defined(__ANDROID__)
+static const char *k_wide_choices[] = { "4:3", "STRETCH", "TRUE WIDE", "TRUE WIDE 21:9" };
+#else
 static const char *k_wide_choices[] = { "4:3", "STRETCH", "TRUE WIDE" };
+#endif
 static int  wide_get(intptr_t a)
 { (void)a; wide_choice_init(); return s_wide_choice; }
 static void wide_set(intptr_t a, int i)
 { int on = i != 0, stretch = i != 2;   /* 4:3 stores stretch=1: widescreen on alone is never true wide */
+#if defined(__ANDROID__)
+  int ultra = i == 3;                  /* TRUE WIDE 21:9: a true wide, not a stretch */
+  if (ultra) stretch = 0;
+#endif
   (void)a;
   wide_choice_init();
   s_wide_choice = i;
-  if (s_wide_live != 2 && i != 2) {
+  if (s_wide_live != 2 && i != 2
+#if defined(__ANDROID__)
+      && s_wide_live != 3 && i != 3    /* 21:9 is a TRUE WIDE change: from the next start, like 2 */
+#endif
+      ) {
       /* 4:3 and STRETCH, live as shipped. */
       s_wide_live = i;
       nv2a_set_widescreen(on); nv2a_set_wide_stretch(stretch);
@@ -831,6 +855,9 @@ static void wide_set(intptr_t a, int i)
           i == s_wide_live ? "" : " (from the next start)");
   cfg_set("widescreen", on); options_set_int("widescreen", on);
   cfg_set("stretch", stretch); options_set_int("stretch", stretch);
+#if defined(__ANDROID__)
+  cfg_set("ultrawide", ultra);         /* the GL picture's own key: picture 2 reads it back */
+#endif
   /* A pre-merge stretch line reads as widescreen on at the next
    * start; a widescreen choice made here must retire it, or the
    * choice (off, especially) would be overridden by the migration.

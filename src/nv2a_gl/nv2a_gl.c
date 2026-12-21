@@ -2067,7 +2067,7 @@ static float sdl_screen_aspect(void)
 }
 
 /* F10 (round 4:3, 16:9, 21:9), Video > Picture on Windows, and the Android
- * app's widescreen switch (16:9 or 4:3). */
+ * app's widescreen switch (off, or back on at the stored picture). */
 static void sdl_set_picture(int pic)
 {
     nv2a_set_picture(pic, sdl_screen_aspect(), 1);
@@ -3558,7 +3558,13 @@ static void sdl_pump(void)
     if (g_sdl_want_wide >= 0) {
         int want = g_sdl_want_wide;
         g_sdl_want_wide = -1;
-        if (want != nv2a_widescreen()) sdl_set_picture(want ? 1 : 0);
+        if (want != nv2a_widescreen()) {
+            /* On brings back the stored picture -- a 21:9 chosen in
+             * the Encore menu included; with nothing stored it is
+             * 16:9, as the switch has always meant. Off is 4:3. */
+            int pic = want ? sdl_pref_picture() : 0;
+            sdl_set_picture(pic ? pic : 1);
+        }
     }
     if (g_sdl_want_rcam >= 0) {
         int want = g_sdl_want_rcam;
@@ -5862,6 +5868,14 @@ float nv2a_wide_squeeze(void) { return g_wide_s; }
 float nv2a_ultrawide_aspect(float screen);
 float nv2a_ultrawide_aspect(float screen)
 {
+#if defined(__ANDROID__)
+    /* A phone's screen is the ultrawide there is -- 19.5:9 to 21:9 --
+     * so the picture takes the screen's own shape, and no wider than
+     * 21:9, the ceiling everywhere: the desktop's 64:27 would sit
+     * between bars above and below on a 19.5:9 phone. A screen SDL
+     * cannot describe (0) keeps the desktop's 64:27. */
+    if (screen > 0.0f) return screen < 21.0f / 9.0f ? screen : 21.0f / 9.0f;
+#endif
     if (screen >= 2.2f) return screen < 2.4f ? screen : 2.4f;
     return 64.0f / 27.0f;
 }
