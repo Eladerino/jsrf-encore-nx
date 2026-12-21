@@ -91,4 +91,30 @@ static inline int hud_count_skip(int style, int identity_ok,
     return style != 0 && identity_ok && count_proven;
 }
 
+/* Slot-word resolution (the Dec 21 graded-run fix). The session's
+ * slot words (SO_TRIO_SLOT, SO_COUNT_SLOT) hold the node's object
+ * ID, not its pointer -- 0x119D for the trio node, 0x116A for the
+ * count node, on every call the graded run logged. Comparing the
+ * raw word to the node pointer can never pass, and the graded run
+ * proved it never did: both catches exited at the slot branch on
+ * 100% of calls, so the identity gate was never evaluated in play.
+ * The ID resolves through the manager table -- the game's own
+ * lookup, the same one hud_sc_session uses for session ids:
+ * entry = table[id], guarded by 0 <= id < id_max. The resolution
+ * is a pure function of an injected word reader so it can be
+ * checked on a computer (tests/hud_skip); the catch injects the
+ * guest-memory reader. Any failure -- no reader, no table, an
+ * out-of-bounds ID -- returns 0; a null entry reads as 0 too, and
+ * 0 matches no node, so every caller fails closed. */
+typedef uint32_t (*hud_word_read_fn)(void *ctx, uint32_t addr);
+
+static inline uint32_t hud_slot_resolve(hud_word_read_fn read_word,
+                                        void *ctx, uint32_t table_addr,
+                                        uint32_t slot_id, uint32_t id_max)
+{
+    if (!read_word || !table_addr) return 0;
+    if ((int32_t)slot_id < 0 || slot_id >= id_max) return 0;
+    return read_word(ctx, table_addr + slot_id * 4u);
+}
+
 #endif /* JSRF_HUD_SKIP_H */

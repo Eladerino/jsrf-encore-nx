@@ -13,7 +13,11 @@ count slot. cmatrix: the count skip needs Deck, identity and
 a proven count together. cfirst: the count has NO first-call
 exemption (call 1 skips) while the trio's call 1 goes through
 -- the deliberate contrast, locked in. cnovis: visibility is
-not an input to the count decision either.
+not an input to the count decision either. slotid: the slot
+word is an object ID; hud_slot_resolve resolves it through the
+manager table onto the node, and every failure -- out of
+bounds, null entry, wrong node, no reader, no table -- fails
+closed.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -37,6 +41,7 @@ cases = {
     "cmatrix": ["cmatrix: deck and identity and proven only"],
     "cfirst": ["cfirst: count call 1 skips, trio call 1 through"],
     "cnovis": ["cnovis: visibility is not an input"],
+    "slotid": ["slotid: id resolves onto the node, fail closed"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_skip-") as directory:
