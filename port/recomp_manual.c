@@ -2190,6 +2190,8 @@ void recomp_cheat_infinite_cans_toggle(void)
 
 static volatile int s_menu_refill_cans;
 
+#include "cheats.h"   /* Cheats batch 1: the pure gates (port/cheats.h) */
+
 /* Top the spray cans up to 10 once, on the next frame the character
  * struct is live (consumed in test_hooks_step, beside the infinite
  * cheat's own top-up). */
@@ -2227,6 +2229,120 @@ void recomp_cheat_teleport_request(float x, float y, float z)
     __atomic_store_n(&s_menu_teleport_pending, 1, __ATOMIC_RELEASE);
 }
 
+/* ---- Cheats batch 1 (CHEATS-BATCH1-SPEC-2026-12-21.md) -----------------
+ * The state the Cheats page drives. The decisions are the pure pieces
+ * in port/cheats.h; what lives here is state, latches, and the wraps
+ * and consumers further down. Everything is off by default, and the
+ * stage unlock with its save latch is session-only by construction:
+ * no settings key anywhere reads this state. */
+
+/* No damage (spec section 1): while on, the wrap on the game's one
+ * damage subtractor zeroes the amount argument. */
+static volatile int s_cheat_no_damage;
+int recomp_cheat_no_damage_state(void)
+{
+    return __atomic_load_n(&s_cheat_no_damage, __ATOMIC_ACQUIRE);
+}
+void recomp_cheat_no_damage_toggle(void)
+{
+    int on = !recomp_cheat_no_damage_state();
+    __atomic_store_n(&s_cheat_no_damage, on, __ATOMIC_RELEASE);
+    fprintf(stderr, "[CHEAT] no damage %s\n", on ? "on" : "off");
+}
+
+/* Stage select unlock (spec section 2): the reader wrap forces the
+ * type-3 answer while this is on. Arming it the first time also arms
+ * the save latch, which then blocks saving until a save load replaces
+ * the progress bits or the session ends; turning the unlock back off
+ * does not clear the latch. */
+static volatile int s_cheat_stage_unlock;
+static cheats_save_latch s_cheat_latch;
+int recomp_cheat_stage_unlock_state(void)
+{
+    return __atomic_load_n(&s_cheat_stage_unlock, __ATOMIC_ACQUIRE);
+}
+void recomp_cheat_stage_unlock_toggle(void)
+{
+    int on = !recomp_cheat_stage_unlock_state();
+    __atomic_store_n(&s_cheat_stage_unlock, on, __ATOMIC_RELEASE);
+    if (on) {
+        cheats_latch_arm(&s_cheat_latch);
+        fprintf(stderr, "[CHEAT] stage unlock on; saving is blocked until a save is loaded\n");
+    } else
+        fprintf(stderr, "[CHEAT] stage unlock off (the save block stays until a save is loaded)\n");
+}
+int recomp_cheat_save_blocked(void)
+{
+    return cheats_latch_blocked(&s_cheat_latch);
+}
+static void cheats_latch_clear_on_load(void)
+{
+    if (cheats_latch_blocked(&s_cheat_latch)) {
+        cheats_latch_on_load(&s_cheat_latch);
+        fprintf(stderr, "[CHEAT] a save was loaded: the stage-unlock save block is cleared\n");
+    }
+}
+
+/* Quick restart to title (spec section 3c): the menu confirm latches
+ * the request; the flow step applies it away from the title by
+ * storing 1 to game value 0x19B (cheats_restart_step, with the HUD
+ * pieces below). */
+static volatile int s_cheat_restart;
+void recomp_cheat_restart_request(void)
+{
+    __atomic_store_n(&s_cheat_restart, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "[CHEAT] restart to title requested\n");
+}
+
+/* Full health / full cans (spec section 3a): latched by the buttons,
+ * consumed by the health catch where a session is already resolved
+ * (cheats_buttons_step, with the HUD pieces below). */
+static volatile int s_cheat_btn_health, s_cheat_btn_cans;
+void recomp_cheat_full_health(void)
+{
+    __atomic_store_n(&s_cheat_btn_health, 1, __ATOMIC_RELEASE);
+}
+void recomp_cheat_full_cans(void)
+{
+    __atomic_store_n(&s_cheat_btn_cans, 1, __ATOMIC_RELEASE);
+}
+
+/* Position states (spec section 3d): the teleport step publishes the
+ * player's yaw and the stage key (object 9's +0x104C, recorded by the
+ * tag-summary wrap below) beside the position, and consumes a
+ * latched restore. The camera needs no snapshot of its own: every
+ * camera mode handler derives its eye and target from the player's
+ * current position and angles each frame, so a moved player
+ * re-anchors it -- the same reason the teleport above works. */
+static volatile uint32_t s_obj9;            /* object 9, from its summary fill */
+static volatile uint32_t s_menu_stage_key;
+static volatile int s_menu_stage_key_ok;
+static volatile uint32_t s_menu_player_yaw; /* the +0xCC0 word, as bits */
+static volatile int s_cheat_pos_restore;
+static float s_cheat_pos_xyz[3];
+static int32_t s_cheat_pos_yaw;
+int recomp_cheat_player_pose(float xyz[3], int32_t *yaw, uint32_t *stage)
+{
+    int i;
+    if (!xyz || !yaw || !stage) return 0;
+    if (!recomp_cheat_teleport_ready()) return 0;
+    if (!__atomic_load_n(&s_menu_stage_key_ok, __ATOMIC_ACQUIRE)) return 0;
+    for (i = 0; i < 3; i++) {
+        uint32_t bits = __atomic_load_n(&s_menu_player_xyz[i], __ATOMIC_ACQUIRE);
+        memcpy(&xyz[i], &bits, sizeof bits);
+    }
+    *yaw = (int32_t)__atomic_load_n(&s_menu_player_yaw, __ATOMIC_ACQUIRE);
+    *stage = __atomic_load_n(&s_menu_stage_key, __ATOMIC_ACQUIRE);
+    return 1;
+}
+void recomp_cheat_position_restore(float x, float y, float z, int32_t yaw)
+{
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z)) return;
+    s_cheat_pos_xyz[0] = x; s_cheat_pos_xyz[1] = y; s_cheat_pos_xyz[2] = z;
+    s_cheat_pos_yaw = yaw;
+    __atomic_store_n(&s_cheat_pos_restore, 1, __ATOMIC_RELEASE);
+}
+
 static void teleport_step(float *chw)
 {
     static int state = -1; static double t; static float x, y, z;
@@ -2257,6 +2373,33 @@ static void teleport_step(float *chw)
         __atomic_store_n(&s_menu_player_xyz[i], bits, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&s_menu_player_seen, 1, __ATOMIC_RELEASE);
+    /* Cheats batch 1: publish the yaw and the stage key beside the
+     * position, and consume a latched position restore. The restore
+     * writes the saved position and yaw and zeroes the two velocity
+     * floats the stat getter exposes (indices 3 and 2: +0xCD4 and
+     * +0xCD8), so a slot saved mid-fall does not keep its fall speed.
+     * No camera state is touched: the camera re-derives from the
+     * player every frame. */
+    {
+        uint32_t *cw = (uint32_t *)chw;
+        uint32_t obj9 = __atomic_load_n(&s_obj9, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&s_menu_player_yaw, cw[0xCC0 / 4], __ATOMIC_RELAXED);
+        if (obj9 && xbox_guest_span(obj9, 0x104Cu + 4u)) {
+            __atomic_store_n(&s_menu_stage_key, MEM32(obj9 + 0x104Cu), __ATOMIC_RELAXED);
+            __atomic_store_n(&s_menu_stage_key_ok, 1, __ATOMIC_RELEASE);
+        }
+        if (__atomic_exchange_n(&s_cheat_pos_restore, 0, __ATOMIC_ACQ_REL)) {
+            chw[0xCA4 / 4] = s_cheat_pos_xyz[0];
+            chw[0xCA8 / 4] = s_cheat_pos_xyz[1];
+            chw[0xCAC / 4] = s_cheat_pos_xyz[2];
+            cw[0xCC0 / 4] = (uint32_t)s_cheat_pos_yaw;
+            chw[0xCD4 / 4] = 0.0f;
+            chw[0xCD8 / 4] = 0.0f;
+            fprintf(stderr, "[CHEAT] position restored (%.1f %.1f %.1f), yaw %d, velocity zeroed\n",
+                    s_cheat_pos_xyz[0], s_cheat_pos_xyz[1], s_cheat_pos_xyz[2],
+                    (int)s_cheat_pos_yaw);
+        }
+    }
 }
 /* JSRF_CANS="t:n" -- once, at time t, give the player n spray cans
  * (char +0xFA0; sub_0007FC90 checks it against the boost cost, sub_0007FC60
@@ -3080,6 +3223,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
                     r, leaf); } }
     }
 }
+static void cheats_restart_step(uint32_t flow, uint32_t mission);   /* Cheats batch 1, below */
 extern void sub_00051FC0_gen(void);
 void sub_00051FC0(void)
 {
@@ -3128,6 +3272,8 @@ void sub_00051FC0(void)
         music_district_step(flow, map_state_at, now);
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);
+        /* A latched restart-to-title request (Cheats batch 1). */
+        cheats_restart_step(flow, flow_mission);
         /* JSRF_GMVAR_SET="t:idx=val[,idx=val...]" (test only): write game
          * manager variables (+0x7868 + 4*idx) once, at t seconds. */
         { static int gs = -1; static double gt; static char spec[256];
@@ -3225,6 +3371,23 @@ void sub_00051FC0(void)
             fprintf(stderr, "[FLOW] t=%.1f state %u mission %08X\n", pad_now(), last_state,
                     *(uint32_t *)(m + flow + 0x58));
         }
+        /* Cheats batch 1, item 3 Stage 0 census (S3 section 4.1):
+         * JSRF_FLOW_CENSUS=1 samples the title mission's state and
+         * its delay counter (+0xFC0) on every state change and every
+         * quarter second, so a boot's warning state and its timer can
+         * be named from the log alone. Log-only; nothing is written. */
+        { static int fc_on = -1; static uint32_t fc_state = 0xFFFFFFFFu; static double fc_at;
+          if (fc_on < 0) fc_on = getenv("JSRF_FLOW_CENSUS") ? 1 : 0;
+          if (fc_on && *(uint32_t *)(m + flow + 0x58) == 0x5Au) {
+              uint32_t st = *(uint32_t *)(m + flow + 0x5C);
+              double tn = pad_now();
+              if (st != fc_state || tn - fc_at >= 0.25) {
+                  fprintf(stderr, "[FLOWCENSUS] t=%.2f state %u timer %u (0x%X)\n",
+                          tn, st, *(uint32_t *)(m + flow + 0xFC0u),
+                          *(uint32_t *)(m + flow + 0xFC0u));
+                  fc_state = st; fc_at = tn;
+              }
+          } }
     }
     sub_00051FC0_gen();
 }
@@ -8502,10 +8665,12 @@ static int s_name_any = -1;     /* -1 unread, else 0/1 */
  * arguments to the same code here, so they carry over; the address is
  * this disc's own. 7 and 0x10 are not named yet. */
 #define HUD_STAT_FN 0x001084E0u
+#define CHEATS_STAT_SET_FN 0x00108640u   /* the getter's setter twin (Cheats batch 1) */
 enum { ST_HPMAX, ST_HP, ST_F2, ST_F3, ST_CAP, ST_CANS, ST_SCORE, ST_7,
        ST_PLACE, ST_LAP, ST_TRICKS, ST_SOUL, ST_ITEM, ST_CPOINTS, ST_CMULT,
        ST_CTOTAL, ST_16, ST_N };
 static recomp_func_t s_stat_fn;     /* resolved by xbox_hud_known, or 0 */
+static recomp_func_t s_stat_set_fn; /* the setter twin (Cheats batch 1), or 0 */
 
 /* The graffiti registry's two counts (US 0x3E760 the stage's spots,
  * 0x3E7A0(0) the ones done), methods on the registry object itself at
@@ -8729,6 +8894,10 @@ int xbox_hud_known(void)
     fprintf(stderr, "[HUD] stat getter %08X %s\n", HUD_STAT_FN,
             s_stat_fn ? "found: the numbers shown are the game's own"
                       : "not in this build: hand-found fields only");
+    s_stat_set_fn = recomp_lookup(CHEATS_STAT_SET_FN);
+    fprintf(stderr, "[CHEAT] stat setter %08X %s\n", CHEATS_STAT_SET_FN,
+            s_stat_set_fn ? "found: the refill buttons write through the game"
+                          : "not in this build: the refill buttons stay inert");
     s_tags_total_fn = recomp_lookup(HUD_TAGS_TOTAL_FN);
     s_tags_done_fn = recomp_lookup(HUD_TAGS_DONE_FN);
     fprintf(stderr, "[HUD] tags getters %08X %08X %s\n", HUD_TAGS_TOTAL_FN,
@@ -8797,6 +8966,167 @@ static int32_t hud_stat_call(uint32_t ses, uint32_t id, float *fl)
     g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
     g_fp_top = top;
     return r;
+}
+
+/* The stat setter (func_00108640), the getter's twin: same session,
+ * two stack arguments -- index at +4, value at +8, the callee pops
+ * both (ret 8), which a real call site in the generated code proves.
+ * Same register discipline as the getter call above. Cheats batch 1
+ * uses it for the refill buttons; the HUD itself never writes. */
+static void hud_stat_set_call(uint32_t ses, uint32_t index, int32_t value)
+{
+    uint32_t sv[8];
+    int top = g_fp_top;
+    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
+    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
+    g_esp -= 4; MEMW32(g_esp, (uint32_t)value);
+    g_esp -= 4; MEMW32(g_esp, index);
+    g_esp -= 4; MEMW32(g_esp, CHEATS_STAT_SET_FN);
+    g_ecx = ses;
+    s_stat_set_fn();
+    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
+    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
+    g_fp_top = top;
+}
+
+/* The refill buttons' consumer (Cheats batch 1, spec section 3a):
+ * runs in the health catch, where the session is already resolved
+ * and span-checked. Each latched button is the game's own setter fed
+ * from the matching cap getter (port/cheats.h has the index pairs):
+ * current := cap, so the refill respects whatever the run's cap is. */
+static void cheats_buttons_step(uint32_t ses)
+{
+    int which;
+    if (!s_stat_fn || !s_stat_set_fn) return;
+    for (which = 0; which < 2; which++) {
+        volatile int *latch = which == CHEATS_BTN_HEALTH ? &s_cheat_btn_health
+                                                         : &s_cheat_btn_cans;
+        int si, gi;
+        int32_t cap;
+        if (!__atomic_load_n(latch, __ATOMIC_ACQUIRE)) continue;
+        __atomic_store_n(latch, 0, __ATOMIC_RELEASE);
+        if (!cheats_button_indices(which, &si, &gi)) continue;
+        cap = hud_stat_call(ses, (uint32_t)gi, NULL);
+        hud_stat_set_call(ses, (uint32_t)si, cap);
+        fprintf(stderr, "[CHEAT] %s refilled to its cap %d\n",
+                which == CHEATS_BTN_HEALTH ? "health" : "spray cans", (int)cap);
+    }
+}
+
+/* The restart's apply half (spec section 3c): called from the flow
+ * wrap, on the game thread, at the same safe point as the map jump.
+ * Game value 0x19B lives in the manager's store at +0x7868 + 4*idx;
+ * the game's own value setter (func_000127C0) is that one store, and
+ * the JSRF_GMVAR_SET hook in the flow wrap writes the store the same
+ * way. The request holds while the flow is at the title mission:
+ * there is nothing to restart from there, and the value is cleared
+ * at stage entry anyway. */
+static void cheats_restart_step(uint32_t flow, uint32_t mission)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t gm;
+    (void)flow;
+    if (!__atomic_load_n(&s_cheat_restart, __ATOMIC_ACQUIRE)) return;
+    if (!cheats_restart_apply(1, mission)) return;
+    gm = *(uint32_t *)(m + 0x0022FCE0u);
+    if (!xbox_guest_span(gm, 0x7868u + 4u * (CHEATS_RESTART_VALUE + 1u))) return;
+    __atomic_store_n(&s_cheat_restart, 0, __ATOMIC_RELEASE);
+    *(uint32_t *)(m + gm + 0x7868u + 4u * CHEATS_RESTART_VALUE) = 1;
+    fprintf(stderr, "[CHEAT] restart to title: game value 0x19B set at the flow step\n");
+}
+
+/* ---- sub_00092FF0: the damage subtractor -- the no-damage gate --------
+ * The writer census over the GENERATED bodies (re-run for this batch,
+ * both trees) names this the game's only health subtractor: of the
+ * nine writes to +0xF98, the constructor's init, the scripted
+ * stage-entry set, the pickup heal and the setter are not damage;
+ * this function's subtract and its clamp at zero are. While the
+ * toggle is on, the amount argument is zeroed before the original
+ * runs; kind, mode and flag pass through untouched, so the hit
+ * reactions, hit marks and invulnerability timers the call also
+ * drives run exactly as stock. */
+extern void sub_00092FF0_gen(void);
+#pragma weak sub_00092FF0_gen
+void sub_00092FF0(void)
+{
+    if (!sub_00092FF0_gen) { g_esp += 4 + 16; return; }
+    if (recomp_cheat_no_damage_state() && xbox_guest_span(g_esp, 8u)) {
+        int32_t amount = (int32_t)MEM32(g_esp + 4u);
+        int32_t eff = cheats_gate_amount(1, amount);
+        if (eff != amount) {
+            static unsigned long n;
+            MEMW32(g_esp + 4u, (uint32_t)eff);
+            fprintf(stderr, "[CHEAT] no-damage gate: amount %d -> 0 (gated call %lu)\n",
+                    (int)amount, ++n);
+        }
+    }
+    sub_00092FF0_gen();
+}
+
+/* ---- sub_00039DB0: the progress reader -- the stage-unlock gate -------
+ * A pure reader: (type, index) in, the stored bit out in eax. While
+ * the session unlock is on, a type-3 read (the stage-progress set)
+ * comes back set. The stored bits are never written: the reader's
+ * own answer is only overridden on the way out. */
+extern void sub_00039DB0_gen(void);
+#pragma weak sub_00039DB0_gen
+void sub_00039DB0(void)
+{
+    uint32_t type = xbox_guest_span(g_esp, 8u) ? MEM32(g_esp + 4u) : 0xFFFFFFFFu;
+    if (!sub_00039DB0_gen) { g_esp += 4 + 8; return; }
+    sub_00039DB0_gen();
+    if (cheats_unlock_forced(recomp_cheat_stage_unlock_state(), (int)type))
+        g_eax = 1;
+}
+
+/* ---- sub_000678B0: the save screen's write -- the save-block gate -----
+ * The one call that puts a save on the card: it hands JSRFDATA.SAV to
+ * the storage layer, and its only caller is the save screen's state
+ * machine, which plays the game's own failure prompt when this
+ * returns 0. While the stage-unlock latch is armed the write is
+ * refused with that same 0 and nothing reaches disk. Saving is the
+ * only thing gated; loading is never touched, and no entry route
+ * bypasses this call. */
+extern void sub_000678B0_gen(void);
+#pragma weak sub_000678B0_gen
+void sub_000678B0(void)
+{
+    if (recomp_cheat_save_blocked()) {
+        static unsigned long n;
+        fprintf(stderr, "[CHEAT] save refused: the stage-unlock save block is latched (refusal %lu)\n",
+                ++n);
+        g_eax = 0; g_esp += 4; return;
+    }
+    if (sub_000678B0_gen) sub_000678B0_gen();
+}
+
+/* ---- sub_000681C0: the save/load screen opens -- observe only ---------
+ * Blocking the open itself would strand the player (the garage menu
+ * hides before it spawns the screen) and would block loading, which
+ * the latch must never do; the write gate above is the enforcement.
+ * This wrap only notes the open while the latch is armed. */
+extern void sub_000681C0_gen(void);
+#pragma weak sub_000681C0_gen
+void sub_000681C0(void)
+{
+    if (recomp_cheat_save_blocked())
+        fprintf(stderr, "[CHEAT] save/load screen opened while the save block is latched; saves will be refused\n");
+    if (sub_000681C0_gen) sub_000681C0_gen();
+    else g_esp += 4;
+}
+
+/* ---- sub_0003A920: a save load applies -- the latch clears ------------
+ * The progress object's load-apply: it writes a parsed save across
+ * the object and returns 0 when it applied. A load replaces the
+ * progress bits wholesale, so nothing played under the unlock
+ * survives to be saved afterwards: the latch clears here. */
+extern void sub_0003A920_gen(void);
+#pragma weak sub_0003A920_gen
+void sub_0003A920(void)
+{
+    if (!sub_0003A920_gen) { g_esp += 8; return; }   /* ret 4: one stack arg */
+    sub_0003A920_gen();
+    if ((int32_t)g_eax == 0) cheats_latch_clear_on_load();
 }
 
 /* The latest stats, read in the health catch (the core's anchor piece,
@@ -9075,6 +9405,7 @@ static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
         s_stat.v[ST_SCORE] = hud_stat_call(ses, ST_SCORE, NULL);
         s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
     }
+    cheats_buttons_step(ses);   /* Cheats batch 1: the refill buttons */
     s_stat.ok = 1;
 }
 
@@ -10262,6 +10593,10 @@ void sub_0004D460(void)
 {
     uint32_t self = g_ecx, buf = 0, sp = g_esp;
     if (!sub_0004D460_gen) { g_esp += 4; return; }
+    /* Object 9 itself, kept for the position slots' stage key
+     * (Cheats batch 1): its +0x104C is the key the game's own garage
+     * constructor snapshots per stage. */
+    __atomic_store_n(&s_obj9, self, __ATOMIC_RELEASE);
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
     if (hud_ptr_ok(g_esp, 8u)) buf = MEM32(g_esp + 4u);
     sub_0004D460_gen();
