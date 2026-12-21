@@ -51,6 +51,7 @@ extern void nv2a_pb_exec_report(void);
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
 
+#if defined(XBOXRECOMP_DEKO3D)
 /* RECOMP_PB_FENCESCAN=1: answer the bulk block's fence question with a
  * range test instead of the per-word loop. The loop stays whenever the
  * scan is enabled because it also feeds note()'s inventory; the per-word
@@ -72,6 +73,7 @@ static int pb_run_has_fence(uint32_t method, int noninc, uint32_t n)
         return method == 0x1D70u;
     return method <= 0x1D70u && 0x1D70u < method + 4u * n;
 }
+#endif
 
 /* The index methods: two 16-bit indices a word, or one 32-bit index. */
 #define NV097_ARRAY_ELEMENT16 0x1800u
