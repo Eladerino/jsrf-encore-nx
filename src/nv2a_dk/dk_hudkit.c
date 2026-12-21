@@ -99,21 +99,17 @@ static void plate(HkBuf *b, float x, float y, float w, float h, float lean, floa
     quad(b, p, ct, cb);
 }
 
-/* The black strip every label sits on, with three white bar marks at its
- * head: the game's own way of framing a line of text, drawn as a shape. */
+/* The black strip every label sits on, drawn as a shape. It carried
+ * three white bar marks at its head until Brandon's pick (Dec 21,
+ * 2026, sheet rows 511/513): the slashes live on the Deck tape tab
+ * only, so the strip is bare and its callers close up the space. */
 static void strip(HkBuf *b, float x, float y, float w, float h, float u)
 {
     float p[8], s[8];
-    int i;
     para(p, x, y, w, h, h * 0.30f);
     offset(s, p, 1.6f * u, 1.6f * u);
     quad(b, s, C_SHADOW, C_SHADOW);
     quad(b, p, C_STRIP, C_STRIP);
-    for (i = 0; i < 3; i++) {
-        float m[8];
-        para(m, x + 5 * u + i * 3.6f * u, y + h * 0.22f, 1.7f * u, h * 0.56f, h * 0.30f);
-        quad(b, m, C_WHITE, C_WHITE);
-    }
 }
 
 static void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb)
@@ -589,10 +585,10 @@ static void score_block(HkBuf *b, const HkState *s, float u)
             pw = text_width(pts, lh);
             mw = text_width(line, lh);
             aw = text_width(acc, lh);
-            strip(b, x - 4 * u, sy, pw + mw + aw + 50 * u, lh + 8 * u, u);
-            label(b, pts, x + 19 * u, sy + 4 * u, lh, C_WHITE);
-            label(b, line, x + 19 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
-            label(b, acc, x + 19 * u + pw + mw + 14 * u, sy + 4 * u, lh, C_WHITE);
+            strip(b, x - 4 * u, sy, pw + mw + aw + 36 * u, lh + 8 * u, u);
+            label(b, pts, x + 5 * u, sy + 4 * u, lh, C_WHITE);
+            label(b, line, x + 5 * u + pw + 7 * u, sy + 4 * u, lh, C_YEL_T);
+            label(b, acc, x + 5 * u + pw + mw + 14 * u, sy + 4 * u, lh, C_WHITE);
             fade_since(b, n0, s->combo_fade);
         }
         if (s->show_name) {
@@ -640,8 +636,8 @@ static void race_block(HkBuf *b, const HkState *s, float u)
     sy = y + sz + 8 * u;
     snprintf(lap, sizeof lap, "LAP %d/%d", s->lap, laps);
     lw = text_width(lap, lh);
-    strip(b, x - 4 * u, sy, lw + 39 * u, lh + 8 * u, u);
-    label(b, lap, x + 19 * u, sy + 4 * u, lh, C_WHITE);
+    strip(b, x - 4 * u, sy, lw + 25 * u, lh + 8 * u, u);
+    label(b, lap, x + 5 * u, sy + 4 * u, lh, C_WHITE);
     for (i = 0; i < laps && i < 9; i++) {
         float p[8];
         para(p, x + 2 * u + i * 16 * u, sy + lh + 13 * u, 13 * u, 4 * u, 2 * u);
@@ -657,8 +653,8 @@ static void area_block(HkBuf *b, const HkState *s, float h, float u, int tags_be
 {
     const float lh = 9 * u, y = h - (tags_below ? 62 : 36) * u;
     float lw = text_width(s->area, lh);
-    strip(b, EDGE * u - 6 * u, y, lw + 39 * u, lh + 8 * u, u);
-    label(b, s->area, EDGE * u + 17 * u, y + 4 * u, lh, C_WHITE);
+    strip(b, EDGE * u - 6 * u, y, lw + 25 * u, lh + 8 * u, u);
+    label(b, s->area, EDGE * u + 3 * u, y + 4 * u, lh, C_WHITE);
 }
 
 /* Wet paint running down a wall: a band of paint with drips of three
@@ -744,9 +740,9 @@ static void timer_block(HkBuf *b, const HkState *s, float w, float u)
     bw = 4 * (text_width("0", lh) + lh / 3.0f) + 3.2f * lh / 6.0f;
     sw = 2 * (text_width("0", sh) + sh / 3.0f) + 3.2f * sh / 6.0f;
     x = w / 2 - (bw + sw + 30 * u) / 2;
-    strip(b, x, y, bw + sw + 40 * u, lh + 8 * u, u);
-    mono(b, big, x + 24 * u, y + 4 * u, lh, C_CYAN_T);
-    mono(b, small, x + 25 * u + bw, y + 4 * u, sh, C_CYAN_T);
+    strip(b, x, y, bw + sw + 26 * u, lh + 8 * u, u);
+    mono(b, big, x + 10 * u, y + 4 * u, lh, C_CYAN_T);
+    mono(b, small, x + 11 * u + bw, y + 4 * u, sh, C_CYAN_T);
 }
 
 /* A graffiti soul found: GET No. N on a yellow plate in the middle. */
@@ -1794,24 +1790,26 @@ static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
 }
 
 /* A graffiti soul found: GET No. N, large in the middle of the screen, as
- * a cassette label on the deck's own plate (its screws, the black tab with
- * three cyan slashes, ink lettering on the yellow label), tilted a little
- * like BOOST!. It pops in when a soul shows and fades out with the game's
+ * a cassette label on the deck's own plate (its screws, ink lettering
+ * on the yellow label), tilted a little like BOOST!. It pops in when a
+ * soul shows and fades out with the game's
  * own popup (soul_out). Centred on the frame, so a widescreen frame keeps
  * it in the middle. */
 static void deck_soul(HkBuf *b, const HkState *s, float w, float h, float u)
 {
     char num[12];
     const HkDeckAnim *an = s->anim;
-    const float gs = 14 * u, ns = 30 * u, tab = 30 * u, cx = w / 2, cy = h * 0.36f;
+    const float gs = 14 * u, ns = 30 * u, cx = w / 2, cy = h * 0.36f;
     const int n0 = b->n;
-    float gw, nw, lw, L, R, T, B, x, p[8];
-    int k;
+    float gw, nw, lw, L, R, T, B, x;
     snprintf(num, sizeof num, "%d", s->soul_no < 0 ? 0 : s->soul_no);
     gw = text_width("GET No.", gs);
     nw = text_width(num, ns);
-    /* the label's run: margin, tab, gap, GET No., gap, the number, margin */
-    lw = 10 * u + tab + 10 * u + gw + 9 * u + nw + 14 * u;
+    /* the label's run: margin, GET No., gap, the number, margin.
+     * The margins carry the width the slash tab took (rows 511/513
+     * removed the tab, nothing added in its place), so the popup
+     * keeps the large presence it was designed with. */
+    lw = 32 * u + gw + 9 * u + nw + 32 * u;
     L = cx - lw / 2 - 9 * u; R = cx + lw / 2 + 9 * u;
     T = cy - ns / 2 - 14 * u; B = cy + ns / 2 + 14 * u;
     round_rect(b, L + 1.4f * u, T + 1.4f * u, R + 4.6f * u, B + 4.6f * u, 9.6f * u, C_SHADOW);
@@ -1822,14 +1820,7 @@ static void deck_soul(HkBuf *b, const HkState *s, float w, float h, float u)
     disc(b, L + 4.8f * u, B - 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
     disc(b, R - 4.8f * u, B - 4.8f * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
     rect(b, L + 9 * u, T + 8 * u, R - 9 * u, B - 8 * u, C_YEL_T, C_YEL_B);
-    x = L + 9 * u + 10 * u;
-    para(p, x, cy - 12 * u, tab, 24 * u, 4 * u);
-    quad(b, p, C_INK, C_INK);
-    for (k = 0; k < 3; k++) {
-        para(p, x + 7 * u + k * 6.4f * u, cy - 8.5f * u, 3 * u, 17 * u, 3 * u);
-        quad(b, p, C_CYAN_T, C_CYAN_B);
-    }
-    x += tab + 10 * u;
+    x = L + 9 * u + 32 * u;
     /* GET No. sits on the number's baseline */
     label(b, "GET No.", x, cy + ns / 2 - gs, gs, C_INK);
     label(b, num, x + gw + 9 * u, cy - ns / 2, ns, C_INK);
