@@ -1397,13 +1397,10 @@ static unsigned s_game_frames;   /* sound-manager updates: one per game frame */
  * disc's on D:), and a new NN prints one [AREA] line with the wall clock, the
  * game's frame count and the flip count. The renderer's once-a-second frame
  * rate line and the Switch profiler's ten-second reports carry the same tag.
- * Names come from area_display_name below, the table the area banner uses;
- * a stage it has no name for goes by number. */
+ * Names come from area_display_name below, the table the Deck HUD's
+ * location strip uses; a stage it has no name for goes by number. */
 uint32_t nv2a_gl_flips(void);
 static int s_stage = -1;
-/* Every open of a stage file, the same number again included, so the area
- * banner can tell a reload of the same stage from staying in it. */
-static volatile unsigned s_stage_loads;
 int xbox_current_stage(void) { return s_stage; }
 /* The 18 stages that are places, by the number in their StgNN_.bin. The
  * numbering is ReJet's finding on the PAL disc (each one confirmed there
@@ -1411,7 +1408,7 @@ int xbox_current_stage(void) { return s_stage; }
  * 30-34 Benten-cho, in the same order as jsrf_maps.h's free-skate list, and
  * 50-52 the three parks. Brandon's run 9 route saw 00, 10, 11, 12 and 30 on
  * this (US) disc under these names; the others are unconfirmed here. The
- * spellings are jsrf_maps.h's, so the banner says what the map jump and
+ * spellings are jsrf_maps.h's, so the strip says what the map jump and
  * district rows say. 34 also holds Pharaoh Park, which the stage number
  * cannot tell apart, so it is named for the district. 08 is a cutscene's
  * set and has no name. */
@@ -1460,7 +1457,6 @@ static void stage_note(const char *path)
     if (p[0] < '0' || p[0] > '9' || p[1] < '0' || p[1] > '9' || strcmp(p + 2, "_.bin") != 0)
         return;
     n = (p[0] - '0') * 10 + (p[1] - '0');
-    __atomic_add_fetch(&s_stage_loads, 1u, __ATOMIC_RELEASE);
     hud_area_leave();     /* a new stage is loading: no place until play starts in it */
     if (n == s_stage) return;
     fprintf(stderr, "[AREA] t=%.1f Stg%02d (%s), game frame %u, flip %u\n",
@@ -2144,89 +2140,30 @@ int xbox_now_playing_poll(char *artist, size_t an,
     return 1;
 }
 
-/* ---- area names: the entry banner's state --------------------------
- * The stage the game loaded (stage_note) named for the player, once per
- * stage load: the flow step below publishes it when the flow reaches
- * an in-play state, so the name shows as you arrive rather than over
- * the loading screen. Stage 10 also loads behind the title, which is
- * why the title mission never announces, and why leaving it re-arms
- * the banner for whatever plays next. Stage numbers with no name
- * (08, a cutscene's set) publish nothing.
- * The toggle is the settings file's area_names key, seeded lazily
- * the way np_enabled is; default on. */
+/* ---- area names: the Deck location strip's stage -------------------
+ * The flow step below keeps s_hud_area_stage current -- the stage
+ * being played, or -1 outside play -- and xbox_hud_area names it for
+ * the Deck HUD's location strip. (The area entry banner that once
+ * published through here was removed Dec 21, 2026, on Brandon's word;
+ * its area_names setting, publish word and poll went with it, and
+ * nothing else read them.) */
 
-/* What was published, as one word: the publish count above the stage
- * number's byte. The reader looks the name up itself, so no string is
- * ever written while the front-end copies it, and the count and the
- * stage can never be read from two different publishes. */
-static volatile uint32_t s_area_pub;
-static volatile int s_area_enabled = -1;   /* -1: not seeded yet */
-
-static int area_enabled(void)
+/* Called from the flow step every frame the flow object is live.
+ * Stage 10 also loads behind the title, which is why the title
+ * mission leaves the strip blank instead of naming the stage
+ * behind it. */
+static void area_stage_step(uint32_t flow)
 {
-    int v = __atomic_load_n(&s_area_enabled, __ATOMIC_ACQUIRE);
-    const char *sf;
-    FILE *f;
-    char line[256];
-    if (v >= 0) return v;
-    v = 1;
-    sf = getenv("JSRF_SETTINGS_FILE");
-    if (sf && *sf && (f = fopen(sf, "r")) != NULL) {
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "area_names=", 11)) {
-                v = atoi(line + 11) != 0;
-                break;
-            }
-        fclose(f);
-    }
-    __atomic_store_n(&s_area_enabled, v, __ATOMIC_RELEASE);
-    return v;
-}
-
-void xbox_area_names_enable(int on)
-{
-    __atomic_store_n(&s_area_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
-}
-
-/* Called from the flow step every frame the flow object is live. */
-static void area_banner_step(uint32_t flow, double state_at, double now)
-{
-    /* Keyed on the stage load, not the stage number, so reloading the
-     * same stage announces again. The load count is taken when play
-     * begins, so a stage file opened while already playing does not. */
-    static int s_armed;
-    static unsigned s_done, s_entry_load;
-    static double s_entry_at = -1.0;
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     uint32_t state = *(uint32_t *)(m + flow + 0x5Cu);
     uint32_t mission = *(uint32_t *)(m + flow + 0x58u);
-    uint32_t seq;
-    const char *name;
-    if (mission == 0x5Au) { s_armed = 1; hud_area_leave(); return; }
+    if (mission == 0x5Au) { hud_area_leave(); return; }
     if (state != 15u && state != 31u) { hud_area_leave(); return; }
     __atomic_store_n(&s_hud_area_stage, s_stage, __ATOMIC_RELEASE);
-    if (state_at != s_entry_at) {
-        s_entry_at = state_at;
-        s_entry_load = __atomic_load_n(&s_stage_loads, __ATOMIC_ACQUIRE);
-    }
-    /* Half a second into play: past the fade from the loading screen. */
-    if (now - state_at < 0.5) return;
-    if (!s_armed && s_entry_load == s_done) return;
-    s_armed = 0;
-    s_done = s_entry_load;
-    name = area_display_name(s_stage);
-    if (!name || !area_enabled()) return;
-    /* This thread is the only writer, so the read-modify-write is safe.
-     * 24 bits of count; 0 means nothing published, so the wrap skips it. */
-    seq = ((__atomic_load_n(&s_area_pub, __ATOMIC_RELAXED) >> 8) + 1u) & 0xFFFFFFu;
-    if (!seq) seq = 1u;
-    __atomic_store_n(&s_area_pub, (seq << 8) | ((uint32_t)s_stage & 0xFFu), __ATOMIC_RELEASE);
-    fprintf(stderr, "[AREA] t=%.1f banner: %s\n", now, name);
 }
 
 /* The Deck HUD's location: 1 and the area's name in capitals while play
- * runs in a named area. Its own setting, apart from the entry banner's:
- * the banner says where you arrived, the strip says where you are. */
+ * runs in a named area. Its setting is the menu's SHOW LOCATION row. */
 int xbox_hud_area(char *out, size_t n)
 {
     const int st = __atomic_load_n(&s_hud_area_stage, __ATOMIC_ACQUIRE);
@@ -2236,20 +2173,6 @@ int xbox_hud_area(char *out, size_t n)
     for (i = 0; nm[i] && i + 1 < n; i++)
         out[i] = nm[i] >= 'a' && nm[i] <= 'z' ? (char)(nm[i] - 32) : nm[i];
     out[i] = 0;
-    return 1;
-}
-
-/* The front-end's poll, shaped like xbox_now_playing_poll: 1 and the
- * name while banners are on and one has been published, with the
- * publish count in *seq_out so a new entry can be told apart. */
-int xbox_area_banner_poll(char *name, size_t n, unsigned *seq_out)
-{
-    uint32_t pub = __atomic_load_n(&s_area_pub, __ATOMIC_ACQUIRE);
-    unsigned s = pub >> 8;
-    const char *nm = s ? area_display_name((int)(pub & 0xFFu)) : NULL;
-    if (seq_out) *seq_out = s;
-    if (!nm || !area_enabled()) return 0;
-    if (name && n) snprintf(name, n, "%s", nm);
     return 1;
 }
 
@@ -3203,8 +3126,8 @@ void sub_00051FC0(void)
         /* An area's soundtrack assignment, on entry, under the same
          * gate -- after the picks, whose precedence it checks. */
         music_district_step(flow, map_state_at, now);
-        /* The area name banner, from the same in-play gate. */
-        area_banner_step(flow, map_state_at, now);
+        /* The Deck location strip's stage, from the same in-play gate. */
+        area_stage_step(flow);
         /* JSRF_GMVAR_SET="t:idx=val[,idx=val...]" (test only): write game
          * manager variables (+0x7868 + 4*idx) once, at t seconds. */
         { static int gs = -1; static double gt; static char spec[256];

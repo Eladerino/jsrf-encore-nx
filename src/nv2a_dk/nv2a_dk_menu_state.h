@@ -80,7 +80,6 @@ unsigned dk_menu_nowplaying_poll(char *artist, size_t an, char *title, size_t tn
 int dk_menu_tape_track(void);
 /* 1 when the Deck HUD shows where you are, bottom left (LOCATION row) */
 int dk_menu_hud_location(void);
-unsigned dk_menu_area_poll(char *name, size_t n);
 int  dk_menu_modal_action(void);
 const char *dk_menu_modal_title(void);
 const char *dk_menu_modal_body(void);
