@@ -560,6 +560,29 @@ static int drain_apcs(void)
  * Wait on a single object. The object lock must NOT be held.
  * Returns WAIT_OBJECT_0 / WAIT_TIMEOUT.
  */
+/* Whether a wait on o would be satisfied now, and taking what it takes.
+ * Both with o->lock held. */
+static int obj_ready_locked(const w32_object *o)
+{
+    switch (o->kind) {
+    case K_EVENT:  return o->signaled;
+    case K_THREAD: return o->exited;
+    case K_SEM:    return o->sem_count > 0;
+    case K_MUTEX:  return o->mtx_owner == 0 || o->mtx_owner == GetCurrentThreadId();
+    default:       return 1;
+    }
+}
+
+static void obj_take_locked(w32_object *o)
+{
+    switch (o->kind) {
+    case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
+    case K_SEM:   o->sem_count--; break;
+    case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
+    default: break;
+    }
+}
+
 static DWORD wait_single(w32_object *o, DWORD ms)
 {
     struct timespec ts;
@@ -570,33 +593,58 @@ static DWORD wait_single(w32_object *o, DWORD ms)
     DWORD result = WAIT_OBJECT_0;
 
     for (;;) {
-        int ready = 0;
-        switch (o->kind) {
-        case K_EVENT:  ready = o->signaled; break;
-        case K_THREAD: ready = o->exited;   break;
-        case K_SEM:    ready = (o->sem_count > 0); break;
-        case K_MUTEX:
-            ready = (o->mtx_owner == 0 || o->mtx_owner == GetCurrentThreadId());
-            break;
-        default:       ready = 1; break;
-        }
-        if (ready) break;
+        if (obj_ready_locked(o)) break;
 
         int rc = timed ? pthread_cond_timedwait(&o->cond, &o->lock, &ts)
                        : pthread_cond_wait(&o->cond, &o->lock);
         if (rc == ETIMEDOUT) { result = WAIT_TIMEOUT; break; }
     }
 
-    if (result == WAIT_OBJECT_0) {
-        switch (o->kind) {
-        case K_EVENT: if (!o->manual_reset) o->signaled = 0; break;
-        case K_SEM:   o->sem_count--; break;
-        case K_MUTEX: o->mtx_owner = GetCurrentThreadId(); o->mtx_recursion++; break;
-        default: break;
-        }
-    }
+    if (result == WAIT_OBJECT_0)
+        obj_take_locked(o);
     pthread_mutex_unlock(&o->lock);
     return result;
+}
+
+/* One poll of a wait-all: 1 if every object was ready, and then each has
+ * been taken; 0 if any was not, and then none has been. The objects are
+ * locked together (in address order, so two such polls cannot deadlock)
+ * and checked before anything is taken: taking each one as it was found
+ * ready, as this poll once did through WaitForSingleObject(h, 0), consumed
+ * an auto-reset event or a semaphore count whenever its partner was not
+ * ready yet, and the wait then never saw it again. */
+#define W32_WAIT_ALL_MAX 64
+static int wait_all_poll(DWORD count, const HANDLE *handles)
+{
+    w32_object *objs[W32_WAIT_ALL_MAX];
+    DWORD i, j, n = 0;
+    int ready = 1;
+
+    for (i = 0; i < count; i++) {
+        HANDLE h = handles[i];
+        w32_object *o;
+        /* As WaitForSingleObject has them: always signalled. */
+        if (!h || h == PSEUDO_CURRENT_THREAD || h == PSEUDO_CURRENT_PROCESS) continue;
+        o = obj_any(h);
+        if (!o) return 0;            /* as before: a handle not ours is never ready */
+        for (j = 0; j < n && objs[j] != o; j++)
+            ;
+        if (j < n) continue;         /* the same object twice: taken once */
+        for (j = n; j > 0 && objs[j - 1] > o; j--)
+            objs[j] = objs[j - 1];
+        objs[j] = o;
+        n++;
+    }
+    for (i = 0; i < n; i++)
+        pthread_mutex_lock(&objs[i]->lock);
+    for (i = 0; i < n && ready; i++)
+        ready = obj_ready_locked(objs[i]);
+    if (ready)
+        for (i = 0; i < n; i++)
+            obj_take_locked(objs[i]);
+    for (i = n; i > 0; i--)
+        pthread_mutex_unlock(&objs[i - 1]->lock);
+    return ready;
 }
 
 DWORD WaitForSingleObject(HANDLE h, DWORD ms)
@@ -635,10 +683,8 @@ DWORD WaitForMultipleObjectsEx(DWORD count, const HANDLE *handles, BOOL waitAll,
             return WAIT_IO_COMPLETION;
 
         if (waitAll) {
-            DWORD got = 0;
-            for (DWORD i = 0; i < count; i++)
-                if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0) got++;
-            if (got == count) return WAIT_OBJECT_0;
+            if (count > W32_WAIT_ALL_MAX) return WAIT_FAILED;   /* Win32's own limit */
+            if (wait_all_poll(count, handles)) return WAIT_OBJECT_0;
         } else {
             for (DWORD i = 0; i < count; i++)
                 if (WaitForSingleObject(handles[i], 0) == WAIT_OBJECT_0)
