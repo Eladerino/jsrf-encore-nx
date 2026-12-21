@@ -27,9 +27,11 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <android/log.h>
 #include "xiso.h"
 #include "../xbe_check.h"
+#include "../menu_dpad.h"
 
 #ifndef JSRF_VERSION
 #define JSRF_VERSION "dev"
@@ -332,12 +334,63 @@ Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTouch(JNIEnv *env, jclass
     g_touch_shown = shown ? 1 : 0;
 }
 
+/* ---- dpad steps while one of the game's own list menus is up ------------
+ *
+ * port/menu_dpad.h has the reasoning and the machine. The detection is
+ * recomp_manual.c's: it stamps the menu handlers it already wraps and
+ * answers here through a weak hook (declared weak, not defined, as
+ * encore_menu_touch below is -- a build without it reads "no menu").
+ * While a menu counts as open, the buttons below lose the d-pad bits the
+ * Java side derives from the stick and gain this machine's steps, and
+ * nv_window_touch_stick reports no stick, so the guest menu is driven by
+ * steps alone. The moment no menu is open, both functions are exactly
+ * what they were: the machine is reset and the stick is the stick.
+ * RECOMP_MENU_DPAD=0 turns the whole thing off. */
+int xbox_guest_list_menu_open(void) __attribute__((weak));
+
+static uint32_t menu_dpad_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+}
+
+static int menu_dpad_active(void)
+{
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("RECOMP_MENU_DPAD");
+        off = (e && e[0] == '0') ? 1 : 0;
+    }
+    if (off) return 0;
+    return xbox_guest_list_menu_open && xbox_guest_list_menu_open();
+}
+
 /* Merged in by nv2a_gl.c's nv_window_keys; 1 while the controls show. */
 int nv_touch_keys(unsigned short *buttons, unsigned char *analog);
 int nv_touch_keys(unsigned short *buttons, unsigned char *analog)
 {
+    static menu_dpad steps;
+    static int was_open;
     int i, any = g_touch_shown || g_touch_buttons;
+    int open = menu_dpad_active();
     *buttons = g_touch_buttons;
+    if (open) {
+        unsigned bits = menu_dpad_poll(&steps,
+                                       g_touch_stick ? g_touch_x : 0,
+                                       g_touch_stick ? g_touch_y : 0,
+                                       menu_dpad_now_ms(), 1);
+        *buttons = (unsigned short)((*buttons & ~MENU_DPAD_ALL) | bits);
+    } else {
+        menu_dpad_poll(&steps, 0, 0, 0, 0);   /* reset while shut */
+    }
+    if (open != was_open) {
+        static int log = -1;
+        if (log < 0) log = getenv("RECOMP_MENU_DPAD_LOG") ? 1 : 0;
+        if (log) fprintf(stderr, "[DPADMENU] a list menu is %s: the on-screen stick %s\n",
+                         open ? "up" : "shut", open ? "steps the d-pad" : "is a stick again");
+        was_open = open;
+    }
     for (i = 0; i < 8; i++) {
         analog[i] = g_touch_analog[i];
         if (analog[i]) any = 1;
@@ -346,10 +399,13 @@ int nv_touch_keys(unsigned short *buttons, unsigned char *analog)
 }
 
 /* xinput_device.c: the on-screen stick moves the left stick, while a thumb
- * is on it (this replaces its weak "none"). */
+ * is on it (this replaces its weak "none"). While a list menu is up it
+ * reports no stick at all: the menu is stepped by nv_touch_keys' d-pad
+ * bits, and an analog feed alongside would move the cursor a second way. */
 int nv_window_touch_stick(short *x, short *y);
 int nv_window_touch_stick(short *x, short *y)
 {
+    if (menu_dpad_active()) return 0;
     if (!g_touch_stick) return 0;
     *x = g_touch_x;
     *y = g_touch_y;
