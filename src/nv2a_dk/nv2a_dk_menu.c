@@ -752,6 +752,13 @@ static int  wscull_get(intptr_t a)
 { (void)a; const char *e = getenv("RECOMP_WS_CULLING"); return e && e[0] == '1'; }
 static void wscull_set(intptr_t a, int on)
 { (void)a; setenv("RECOMP_WS_CULLING", on ? "1" : "0", 1); options_set("RECOMP_WS_CULLING", on ? "1" : "0"); }
+/* Precise depth: options.txt's precise_depth, exported by the launcher as
+ * RECOMP_DK_PRECISE_DEPTH, which the renderer reads once before its first
+ * depth buffer (nv2a_dk.c, zrev_on). Off unless it reads 1. */
+static int  pdepth_get(intptr_t a)
+{ (void)a; const char *e = getenv("RECOMP_DK_PRECISE_DEPTH"); return e && e[0] == '1'; }
+static void pdepth_set(intptr_t a, int on)
+{ (void)a; setenv("RECOMP_DK_PRECISE_DEPTH", on ? "1" : "0", 1); options_set("precise_depth", on ? "1" : "0"); }
 static const char *k_aniso_choices[] = { "OFF", "2X", "4X", "8X", "16X" };
 static const char *k_aniso_values[]  = { "0", "2", "4", "8", "16" };
 /* The stored choice (RECOMP_DK_ANISO in options.txt, exported to the
@@ -801,6 +808,7 @@ static const DkRow k_graphics_rows[] = {
     CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
     CHECK_NS("WIDE CULLING (RESTART)", "In TRUE WIDE, keep scenery at the sides of the screen drawn instead of letting the game cull it for the 4:3 picture, so less pops in at the edges. Off by default: the extra scenery can slow heavy areas noticeably. The setting is read at start, so it applies from the next start. Kept in options.txt.", wscull_get, wscull_set),
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level. The renderer's samplers are built with it, so it applies from the next start. Kept in options.txt. Your options.txt aniso choice is honoured until you change this.", aniso_get, aniso_set, k_aniso_choices),
+    CHECK_NS("PRECISE DEPTH (RESTART)", "Keep the picture's depth far more precisely than the Xbox's 24 bits, for distant windows, signs and panels that flicker against the wall they sit on as the camera moves. It doubles the memory the depth takes, and what it costs the console's GPU is not measured yet, so it is off by default. The depth is set up at start, so it applies from the next start. Kept in options.txt.", pdepth_get, pdepth_set),
     SECTION("POST-PROCESSING"),
     CHOICE("CRT FILTER", "The texture of a CRT television over the picture: fine dark lines between the picture's rows and the colour grille a tube's mask makes, stronger towards MAX. Applies at once; kept in options.txt.", postcrt_get, postcrt_set, k_post_choices),
     CHOICE("VIGNETTE", "The picture's corners and edges fall off into shadow, as a tube's light does; the middle is untouched. Stronger towards MAX. Applies at once; kept in options.txt.", postvig_get, postvig_set, k_post_choices),
@@ -2058,6 +2066,7 @@ static void reset_apply(void)
     wshold_set(0, 1);       /* hold 4:3 screens: on unless RECOMP_WS_HOLD43=0 */
     wscull_set(0, 0);       /* wide culling: opt-in, off unless RECOMP_WS_CULLING=1 */
     aniso_set(0, 2);        /* 4X: the shipped aniso=4 */
+    pdepth_set(0, 0);       /* precise depth: the shipped precise_depth=0 */
     postcrt_set(0, 0);       /* post-processing off: the shipped defaults */
     postvig_set(0, 0);
     postaa_set(0, 0);
