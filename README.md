@@ -60,6 +60,9 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Camera.** The right-stick camera eases back when you let go, with an
   option to hold its view, an option to keep the follow camera out of walls,
   and the Xbox's graffiti camera cuts on by default.
+- **Quick Start.** An option on the Controller page, off by default: Start
+  or A hurries the graffiti warning before the title instead of waiting it
+  out (from the next start).
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
