@@ -8505,10 +8505,39 @@ static void hud_census_emit(int piece, const char *how)
             dk_ui_draws() - c->draws0, nv2a_kick_count() - c->kicks0,
             c->node, nd, obuf, c->ses, ns, sbuf);
 }
+
+/* Row 431: the soul catch gets a per-frame census line of its own, so
+ * a run can catch the failure ReJet logs as an open bug on their side:
+ * the game's soul text showing beside the replacement display. One
+ * line per caught call that reaches a disposition, naming the node's
+ * identifying fields and whether we skipped or called through. The
+ * esp-guard exit in hud_soul_caught stays unlogged: with the stack
+ * unreadable the call is not a real frame. read=0 marks the
+ * pass/pointer early exit, where the node's fields were never read. */
+static void hud_census_soul(uint32_t node, uint32_t arg, int read,
+                            uint32_t no, uint32_t state, uint32_t fade,
+                            uint32_t ses, int32_t found, int ok,
+                            const char *how)
+{
+    static unsigned long calls;
+    if (!hud_logging()) return;
+    calls++;
+    if (read)
+        fprintf(stderr,
+                "[HUDC] soul pass %u %s call %lu node %08X no %u state %u "
+                "fade %08X ses %08X found %d ok %d style %d\n",
+                arg, how, calls, node, no, state, fade, ses, found, ok,
+                xbox_hud_style());
+    else
+        fprintf(stderr,
+                "[HUDC] soul pass %u %s call %lu node %08X noread\n",
+                arg, how, calls, node);
+}
 #else
 #define hud_census_arm(piece, node, arg) ((void)0)
 #define hud_census_ses(piece, ses)       ((void)0)
 #define hud_census_emit(piece, how)      ((void)0)
+#define hud_census_soul(node, arg, read, no, state, fade, ses, found, ok, how) ((void)0)
 #endif /* JSRF_HUD_CENSUS */
 
 static void hud_sc_through(int piece)
@@ -8842,6 +8871,7 @@ static void hud_soul_caught(void)
     arg = MEM32(g_esp + 4u);
     if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
         || !hud_ptr_ok(node, s_px_need[PX_SOUL])) {
+        hud_census_soul(node, arg, 0, 0, 0, 0, 0, -1, 0, "through");
         hud_px_through(PX_SOUL); return;
     }
     no = MEM32(node + s_hud_poff[PO_SOUL_NO]);
@@ -8877,8 +8907,10 @@ static void hud_soul_caught(void)
     if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
     if (xbox_hud_style() != 0 && ok && state < HUD_SOUL_DONE) {
         s_cnt_soul_skip++;
+        hud_census_soul(node, arg, 1, no, state, fade, ses, found, ok, "skip");
         g_esp += 8; return;   /* ret 4 */
     }
+    hud_census_soul(node, arg, 1, no, state, fade, ses, found, ok, "through");
     hud_px_through(PX_SOUL);
 }
 static void hud_hook_soul(void) { hud_soul_caught(); }
