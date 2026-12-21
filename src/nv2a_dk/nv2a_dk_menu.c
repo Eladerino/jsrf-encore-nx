@@ -1701,6 +1701,35 @@ static void tracks_import_run(intptr_t a)
 /* The app's side: was the file picker asked for (taken once). */
 int encore_tracks_import_take(void);
 int encore_tracks_import_take(void) { return __atomic_exchange_n(&s_tracks_import, 0, __ATOMIC_ACQ_REL); }
+
+/* ADD GRAFFITI is its own page (the GRAFFITI page, below), not a
+ * MUSIC row: it closes the menu and asks the app for the phone's
+ * picker through its own flag, in ADD CUSTOM TRACKS' shape
+ * (encore_graffiti_import_take, read as the menu closes). The app
+ * turns each picked picture into an EGT1 container in the
+ * graffiti-import folder, and the engine's importer (recomp_manual.c)
+ * makes it a real tag the next time the Garage graffiti list opens. */
+static volatile int s_graffiti_import;
+static void graffiti_import_run(intptr_t a)
+{
+    (void)a;
+    __atomic_store_n(&s_graffiti_import, 1, __ATOMIC_RELEASE);
+    xbox_MenuSetOpen(0);
+}
+/* The app's side: was the picture picker asked for (taken once). */
+int encore_graffiti_import_take(void);
+int encore_graffiti_import_take(void) { return __atomic_exchange_n(&s_graffiti_import, 0, __ATOMIC_ACQ_REL); }
+
+extern const char *recomp_graffiti_import_dir(void);   /* port/recomp_manual.c */
+static const char *graffiti_about(intptr_t a, char *buf, size_t n)
+{
+    const char *d = recomp_graffiti_import_dir(), *shown = strstr(d, "/Android/");
+    (void)a;
+    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME YOU OPEN IT IN THE GARAGE, WITH NO RESTART, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. TAKING A TAG BACK OUT IS THE GAME'S OWN GRAFFITI EDITOR'S JOB.", shown ? shown + 1 : d);
+    for (char *p = buf; *p; p++)
+        if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+    return buf;
+}
 #else
 static const char *custom_about(intptr_t a, char *buf, size_t n)
 { (void)a; snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS) EACH TIME THE MENU OPENS. " CUSTOM_RULES); return buf; }
@@ -1951,6 +1980,18 @@ static const DkRow k_music_rows[] = {
     SECTION("AUDIO"),
     CHECKA_NS("MUTE (RESTART)", "Silence ALL of the game's audio, music and sound effects alike. It applies from the next start: flipping it now changes nothing you hear this session, and the state shown is the one the next start will use. Kept in options.txt.", sw_get, sw_set, SW_MUTE),
 };
+
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* The GRAFFITI page: ADD GRAFFITI and its own help. The page leaves
+ * room for more rows of its own (a count of imported tags is the
+ * obvious next one); the import plumbing is shared with ADD CUSTOM
+ * TRACKS, nothing else is. */
+static const DkRow k_graffiti_rows[] = {
+    SECTION("GRAFFITI"),
+    BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time you open it in the Garage. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
+    INFO("ABOUT ADD GRAFFITI", "What a tag is made from, the sizes, and where computer-made tags go.", graffiti_about),
+};
+#endif
 
 /* Developer */
 static double menu_now(void)
@@ -2270,7 +2311,7 @@ static const DkRow k_dev_rows[] = {
  * 0); everything else names pages through the enum. */
 #if defined(XBOXRECOMP_ENCORE_MENU)
 /* Android: TOUCH, the on-screen controls, follows the controller's page. */
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_GRAFFITI, PG_DEV, PG_INFO, PG_COUNT };
 #else
 enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_DEV, PG_INFO, PG_COUNT };
 #endif
@@ -2288,6 +2329,9 @@ static DK_PAGES_CONST DkPage k_pages[PG_COUNT] = {
 #endif
     [PG_CHEATS]     = { "CHEATS",     k_cheat_rows,      (int)(sizeof k_cheat_rows / sizeof k_cheat_rows[0]) },
     [PG_MUSIC]      = { "MUSIC",      k_music_rows,      (int)(sizeof k_music_rows / sizeof k_music_rows[0]) },
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    [PG_GRAFFITI]   = { "GRAFFITI",   k_graffiti_rows,   (int)(sizeof k_graffiti_rows / sizeof k_graffiti_rows[0]) },
+#endif
     [PG_DEV]        = { "DEVELOPER",  k_dev_rows,        (int)(sizeof k_dev_rows / sizeof k_dev_rows[0]) },
     [PG_INFO]       = { "INFO",       k_file_rows,       (int)(sizeof k_file_rows / sizeof k_file_rows[0]) },
 };
