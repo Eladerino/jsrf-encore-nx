@@ -13707,7 +13707,7 @@ void nv2a_gl_method(uint32_t method, uint32_t param)
 /* One cached render target, for the end-of-run report. */
 static const char *surf_desc(int i)
 {
-    static char buf[8][48];
+    static char buf[SURF_CACHE][48];
     if (i < 0 || i >= SURF_CACHE || !g_surf[i].used) return "";
     snprintf(buf[i], sizeof buf[i], " [%d]%08X %ux%u",
              i, g_surf[i].offset, g_surf[i].w, g_surf[i].h);
