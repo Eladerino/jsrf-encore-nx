@@ -2306,108 +2306,15 @@ void build_menu(int fb_w, int fb_h)
  * versions). The kernel still publishes each chosen track's artist
  * and title (kernel_file.c), and dk_menu_nowplaying_poll still
  * feeds the DECK HUD's tape label in hud_style_draw below; only
- * this panel's presentation is gone. The area banner further down
- * keeps the panel dress (wash, cyan cap) it shared with it. */
-
-/* The front-end's cyan (kCyan, #2FD4E8) as a literal: this section
- * sits past the anonymous namespace's close, where the file's
- * u32(ImVec4) helper is ambiguous with libnx's u32 typedef. */
-static const ImU32 kNpCyan = IM_COL32(47, 212, 232, 255);
-
-/* The game font's page is uppercase; the published names are not. */
-static void np_upper(char *dst, size_t n, const char *src)
-{
-    size_t i;
-    for (i = 0; src[i] && i + 1 < n; i++) {
-        char c = src[i];
-        dst[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
-    }
-    dst[i] = 0;
-}
-
-/* Left edge of a redrawn HUD's top-right block this frame (0: none drawn).
- * hud_style_draw sets it before the area banner lays out, so the banner
- * can stay clear of pieces that are not where the game's own bar was. */
-static float s_hud_top_x;
-
-/* ── The area name banner ───────────────────────────────────────────
- * The kernel side (port/recomp_manual.c) publishes an area's name once
- * per entry into play; this shows it in the skin's message-panel dress,
- * one line, centred at the top of the frame where the HUD keeps clear
- * (the health cluster is top right and the game's own message banner
- * sits mid-screen). It fades in, stands, and fades out over three
- * seconds, which is long enough to read the longest name without
- * sitting on the screen through the first trick. Same fail-closed rule
- * as the menu itself: no skin, no banner. */
-static struct {
-    unsigned seen;
-    double t0;
-    char name[64];
-    int active;
-} s_areaui;
-
-static int area_pending(void)
-{
-    char nbuf[64];
-    unsigned seq = dk_menu_area_poll(nbuf, sizeof nbuf);
-    return s_areaui.active || (seq && seq != s_areaui.seen);
-}
-
-static void area_banner_update(int fb_w, int fb_h, int draw)
-{
-    char nbuf[64];
-    unsigned seq = dk_menu_area_poll(nbuf, sizeof nbuf);
-    double now = ImGui::GetTime();
-    const double fade = 0.35, life = 3.0;
-    if (seq && seq != s_areaui.seen) {
-        s_areaui.seen = seq;
-        np_upper(s_areaui.name, sizeof s_areaui.name, nbuf);
-        s_areaui.t0 = now;
-        s_areaui.active = 1;
-    }
-    if (!s_areaui.active) return;
-    if (!dk_menu_skin_ok()) { s_areaui.active = 0; return; }
-    double age = now - s_areaui.t0;
-    if (age >= life) { s_areaui.active = 0; return; }
-    if (!draw) return;
-
-    float W = (float)fb_w, H = (float)fb_h;
-    float s = H / 720.0f;
-    float ink = 20.0f * s, pad = 16.0f * s, bh = 38.0f * s;
-    int cov = dk_menu_game_text_covered(s_areaui.name);
-    float tw = cov
-        ? dk_menu_game_text_width(s_areaui.name, ink)
-        : ImGui::GetFont()->CalcTextSizeA(ink * 1.35f, 1e9f, 0.0f,
-                                          s_areaui.name).x;
-    float a = 1.0f;
-    if (age < fade) a = (float)(age / fade);
-    else if (age > life - fade) a = (float)((life - age) / fade);
-    float x0 = 0.5f * W - 0.5f * tw - pad, x1 = 0.5f * W + 0.5f * tw + pad;
-    /* A redrawn HUD (Deck) can reach into the middle of the top band;
-     * the longest names would run into it, so slide left to clear it,
-     * as the HUD's top block requires, but never off the frame. */
-    if (s_hud_top_x > 0.0f && x1 > s_hud_top_x - 8.0f * s) {
-        float shift = x1 - (s_hud_top_x - 8.0f * s);
-        if (shift > x0 - 8.0f * s) shift = x0 - 8.0f * s;
-        if (shift > 0.0f) { x0 -= shift; x1 -= shift; }
-    }
-    /* Below the frame's top by a fixed drop, clear of the HUD's top
-     * band even on a narrow screen. */
-    float y0 = 0.09f * H;
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    dk_menu_draw_panel_wash(dl, ImVec2(x0, y0), ImVec2(x1, y0 + bh),
-                            0.92f * a, 4.0f * s);
-    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 3.0f * s),
-                      (kNpCyan & ~IM_COL32_A_MASK)
-                      | ((ImU32)(255.0f * a) << IM_COL32_A_SHIFT));
-    ImVec2 tp(x0 + pad, y0 + 9.0f * s);
-    ImU32 white = IM_COL32(255, 255, 255, (int)(255.0f * a));
-    if (cov)
-        dk_menu_draw_game_text(dl, tp, s_areaui.name, ink, white);
-    else
-        dl->AddText(ImGui::GetFont(), ink * 1.35f, tp, white,
-                    s_areaui.name);
-}
+ * this panel's presentation is gone.
+ * ── THE AREA NAME BANNER: REMOVED the same day, also on Brandon's
+ * word (lose the blue banner on entering an area, on all versions).
+ * It showed the published area name in the same panel dress,
+ * centred at the top, for three seconds on each entry into play.
+ * Its whole publish chain went with it (the SHOW AREA NAMES row and
+ * its area_names setting, xbox_area_banner_poll, dk_menu_area_poll):
+ * nothing else read it. The Deck HUD's location strip is a separate
+ * path (xbox_hud_area, the SHOW LOCATION row) and stays. */
 
 /* FLAG -- INIT TIMING (needs a hardware A/B): everything init()
  * does -- the ImGui context, the pl shared-font load, the backend's
@@ -2515,7 +2422,6 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     HkBuf b = { verts, 0, HK_MAX_VERTS, 0 };
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
-    s_hud_top_x = 0.0f;
     if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()))
         return;
     memset(&s, 0, sizeof s);
@@ -2583,15 +2489,6 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     if (!b.n)
         return;
     for (i = 0; i < b.n; i++) { b.v[i].x += float(pic[0]); b.v[i].y += float(pic[1]); }
-    {
-        /* The banner's band is the top 1/12 of the frame. */
-        const float band = float(fb_h) / 12.0f;
-        float left = 0.0f;
-        for (i = 0; i < b.n; i++)
-            if (b.v[i].y < band && b.v[i].x > fb_w * 0.5f && (left == 0.0f || b.v[i].x < left))
-                left = b.v[i].x;
-        s_hud_top_x = left;
-    }
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
     dl->PrimReserve(b.n, b.n);
@@ -2628,10 +2525,7 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
     g_hold_r = buttons & DK_MENU_RIGHT ? g_hold_r + io.DeltaTime : 0.0f;
     feed_input(io, buttons);
     ImGui::NewFrame();
-    /* No redrawn HUD under the settings menu. */
-    s_hud_top_x = 0.0f;
     build_menu(fb_w, fb_h);
-    area_banner_update(fb_w, fb_h, 0);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
 }
@@ -2639,9 +2533,9 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
 void dk_imgui_overlay_frame(int fb_w, int fb_h)
 {
     if (g_broken || !g_init) return;
-    /* Self-gate before any frame begins: a live HUD or area
-     * banner is the only reason to run one. */
-    if (!hud_pending() && !area_pending()) return;
+    /* Self-gate before any frame begins: a live HUD is the only
+     * reason to run one. */
+    if (!hud_pending()) return;
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(fb_w), float(fb_h));
     {
@@ -2659,7 +2553,6 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     }
     ImGui::NewFrame();
     hud_style_draw(fb_w, fb_h, io.DeltaTime);
-    area_banner_update(fb_w, fb_h, 1);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
 }
