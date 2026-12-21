@@ -540,7 +540,7 @@ bool g_back_pending = false;
  * shadow under), the rule under the title is a sprayed stroke that
  * drips, the tabs and the HELP mark are the HUD's slanted plates
  * with a corner cut, section heads sit on the HUD's black label
- * strip with its three bar marks, the focused row is a sprayed band
+ * strip (bare since option 6), the focused row is a sprayed band
  * in the HUD's yellow, read-outs sit on a black strip in cyan like
  * the race timer, and long pages get a JUMP strip that ZL and ZR
  * step through. CLASSIC never reaches any of this. */
@@ -689,23 +689,20 @@ void hk_shape(ImDrawList *dl, const ImVec2 *p, int n, float k, ImVec4 ct, ImVec4
         dl->PrimWriteVtx(p[i], uv, u32(mix(ct, cb, y1 > y0 ? (p[i].y - y0) / (y1 - y0) : 0.0f)));
 }
 
-/* The black strip every HUD label sits on (the area name's), with
- * three white bar marks at its head: the game's own way of framing a
- * line of text, drawn as a shape. Returns where the text starts. */
+/* The black strip every HUD label sits on (the area name's), drawn
+ * as a shape. It carried three white bar marks at its head until
+ * Brandon's pick (Dec 21, 2026, sheet rows 511/513): the slashes
+ * live on the Deck tape tab only, so the strip is bare and the
+ * caller closes up the space. Returns where the text starts. */
 float hk_strip(ImDrawList *dl, float x, float y, float w, float h, float u)
 {
     ImVec2 p[4], s[4];
-    const float lean = h * 0.30f, m = h / 18.0f;  /* the bar marks scale with the strip */
+    const float lean = h * 0.30f, m = h / 18.0f;  /* the text inset scales with the strip */
     hk_para(p, x, y, w, h, lean);
     for (int i = 0; i < 4; i++) s[i] = ImVec2(p[i].x + 1.6f * u, p[i].y + 1.6f * u);
     dl->AddConvexPolyFilled(s, 4, u32(kHkShadow));
     dl->AddConvexPolyFilled(p, 4, u32(kHkStrip));
-    for (int i = 0; i < 3; i++) {
-        ImVec2 q[4];
-        hk_para(q, x + (5.0f + i * 3.6f) * m * u, y + h * 0.22f, 1.7f * m * u, h * 0.56f, h * 0.56f * 0.30f);
-        dl->AddConvexPolyFilled(q, 4, u32(kHkWhite));
-    }
-    return x + (5.0f + 3 * 3.6f + 3.0f) * m * u;
+    return x + 5.0f * m * u;
 }
 
 /* The Remade HUD's spray can, the one beside its can counter
@@ -1054,47 +1051,14 @@ void build_menu(int fb_w, int fb_h)
     if (graffiti) {
         /* The frame: the HUD's tile cut (top right and bottom left)
          * at the window's scale, keylined in ink with its drop
-         * shadow, and the strip's three white bar marks along the
-         * top edge, short of the cut (the badge holds the left
-         * corner). Upright: a lean this wide would push the
-         * panes off their columns. Drawn first, so every row and
-         * pane sits on it. */
+         * shadow (the badge holds the left corner). Upright: a lean
+         * this wide would push the panes off their columns. Drawn
+         * first, so every row and pane sits on it. */
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         ImVec2 fr[6];
         const int n = hk_cut(fr, wp.x, wp.y, ws.x, ws.y, 0.0f, 22.0f * u);
         wdl->PushClipRectFullScreen();
         hk_shape(wdl, fr, n, 2.5f * u, kHkFrameT, kHkFrameB);
-        /* The bar marks' left edge: at the corner as shipped. On
-         * a touch panel that anchor lands them on SETTINGS: the
-         * word is right-anchored to the close button's room while
-         * the marks kept their fixed corner offset, and the
-         * raw-pixel window padding leaves the word's top inside
-         * the marks' band at a phone's scale step (on the pad
-         * screen the word sits a clear step lower and they never
-         * meet). On touch the marks move left to end clear of the
-         * word -- or of the title's end, when the word is not
-         * drawn -- by the header block's own sums. */
-        float bars_x = wp.x + ws.x - 64.0f * u - close_room;
-        if (touch) {
-            const float pad_x = ImGui::GetStyle().WindowPadding.x;
-            const float hdr_right = wp.x + ws.x - pad_x - close_room;
-            const float ts_h = (compact ? 24.0f : 30.0f) * u;
-            const float title_x_h = wp.x + pad_x
-                + (dk_menu_skin_ok() ? badge_w + 8.0f * u : 0.0f);
-            const float tw_h = letter_w("JSRF ", ts_h, u) + 4.0f * u
-                             + letter_w("ENCORE", ts_h, u);
-            const float room_h = hdr_right - 6.0f * u - title_x_h;
-            const float t_end = tw_h > room_h && room_h > 0.0f
-                              ? hdr_right - 6.0f * u : title_x_h + tw_h;
-            const float sx_h = hdr_right - letter_w("SETTINGS", 15.0f * u, u) - 6.0f * u;
-            const float lim = (sx_h > t_end + 12.0f * u ? sx_h : t_end) - 8.0f * u;
-            if (lim - 21.0f * u < bars_x) bars_x = lim - 21.0f * u;
-        }
-        for (int i = 0; i < 3; i++) {
-            ImVec2 q[4];
-            hk_para(q, bars_x + i * 7.0f * u, wp.y + 8.0f * u, 3.4f * u, 12.0f * u, 3.6f * u);
-            wdl->AddConvexPolyFilled(q, 4, u32(kHkWhite));
-        }
         wdl->PopClipRect();
     }
 
@@ -1695,9 +1659,9 @@ void build_menu(int fb_w, int fb_h)
                 g_jump_row = -1;
             }
             if (r->kind == DK_R_SECTION && graffiti) {
-                /* The head on the HUD's black label strip, three
-                 * bar marks at its head and the name lettered white,
-                 * as the HUD frames the area's name. A compact panel
+                /* The head on the HUD's black label strip, bare
+                 * since option 6, and the name lettered white, as
+                 * the HUD frames the area's name. A compact panel
                  * (0.2.10) sets it tighter, and the page's first head
                  * flush with the list's top. */
                 if (!compact) ImGui::Dummy(ImVec2(0.0f, 8.0f * u));
@@ -1705,7 +1669,7 @@ void build_menu(int fb_w, int fb_h)
                 const float hs = 15.0f * u, sh = (compact ? 20.0f : 22.0f) * u;
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const float lw = letter_w(r->label, hs, u);
-                const float tx = hk_strip(dl, p.x, p.y, (5.0f + 3 * 3.6f + 3.0f) * (sh / u / 18.0f) * u + lw + 12.0f * u,
+                const float tx = hk_strip(dl, p.x, p.y, 5.0f * (sh / u / 18.0f) * u + lw + 12.0f * u,
                                           sh, u);
                 letter(dl, ImVec2(tx, p.y + (sh - hs) * 0.5f), r->label, hs, u32(kHkWhite), u);
                 ImGui::Dummy(ImVec2(0.0f, sh + (compact ? 4.0f : 9.0f) * u));
@@ -1721,11 +1685,12 @@ void build_menu(int fb_w, int fb_h)
                      * shipped "//" prefix (build H): the slashes
                      * are a code-comment tell, and a game's menu
                      * does not comment on itself. The fallback
-                     * below prints its own "//" and is untouched.
-                     * Coverage is checked on the label alone, which
-                     * can only widen it. The advance is the text
-                     * path's line height, so the rules below land
-                     * where they always land. */
+                     * below dropped its own "//" with Brandon's
+                     * option 6 pick (Dec 21, 2026), so the two
+                     * paths agree. Coverage is checked on the
+                     * label alone, which can only widen it. The
+                     * advance is the text path's line height, so
+                     * the rules below land where they always land. */
                     ImGui::PushFont(nullptr, 20.0f * u);
                     float lh = ImGui::GetTextLineHeight();
                     ImGui::PopFont();
@@ -1733,8 +1698,6 @@ void build_menu(int fb_w, int fb_h)
                     ImGui::Dummy(ImVec2(0.0f, lh));
                 } else {
                     ImGui::PushFont(nullptr, 20.0f * u);  // a step up the type scale: heads over rows
-                    ImGui::TextColored(kCyan, "//");
-                    ImGui::SameLine(0.0f, 6.0f * u);
                     ImGui::TextColored(kMagenta, "%s", r->label);
                     ImGui::PopFont();
                 }
