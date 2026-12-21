@@ -634,6 +634,37 @@ void sub_0017CEC0(void)
     g_esp += 4;   /* ret: pop the return address */
 }
 
+/* ---- sub_000131A0: the draw-order sort, on the host ------------------------
+ * The game sorts its draw list every frame with four radix passes
+ * (sub_00012A20 per byte of the key). JSRF_DRAW_SORT=1 (draw_sort=1 in
+ * options.txt; off by default) does the same sort once on the host and
+ * leaves guest memory exactly as the four passes would (port/draw_sort.h,
+ * checked byte for byte against a model of the passes by tests/draw_sort).
+ * A list it cannot trust (a node outside guest memory, misaligned, or
+ * too long to be one) is left to the game's own code, untouched. */
+#include "draw_sort.h"
+static int draw_sort_span(uint32_t a, uint32_t len) { return xbox_guest_span(a, len); }
+extern void sub_000131A0_gen(void);
+void sub_000131A0(void)
+{
+    static int on = -1;
+    static unsigned long native, fallback;
+    if (on < 0) {
+        const char *e = getenv("JSRF_DRAW_SORT");
+        on = e && *e == '1';
+        fprintf(stderr, "[DRAWSORT] host draw-order sort %s\n",
+                on ? "on" : "off (draw_sort=1 to try it)");
+    }
+    if (on && draw_sort_run((uint8_t *)g_xbox_mem_offset, g_ecx, draw_sort_span)) {
+        native++;
+        g_esp += 4;   /* ret: pop the return address */
+        return;
+    }
+    if (on && ++fallback <= 8)
+        fprintf(stderr, "[DRAWSORT] list not taken (call %lu), the game sorts it\n", native + fallback);
+    sub_000131A0_gen();
+}
+
 /* ---- sub_0013B180: JSRF's spin thread --------------------------------------
  * `while (!g_exit) g_counter++;` at raised priority: it never blocks and calls
  * nothing, so under the guest scheduler lock it would hold the CPU forever.

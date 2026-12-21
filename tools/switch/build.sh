@@ -518,6 +518,11 @@ write_default_options() {
         "# tested). 0 = as before." \
         "icall_kfirst=0" \
         "" \
+        "# 1 = the game's draw-order sort runs once on the Switch's own" \
+        "# CPU instead of as four passes of the game's code (a CPU saving" \
+        "# being tested; the order drawn is the same). 0 = as before." \
+        "draw_sort=0" \
+        "" \
         "# Log time spent busy-waiting (spinning)." \
         "JSRF_SPIN_LOG=0" \
         "" \
