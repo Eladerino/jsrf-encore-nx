@@ -2661,6 +2661,43 @@ void sub_00067E90(void)
     }
 }
 
+/* ---- which of the game's list menus is up (for the phone's d-pad) --------
+ *
+ * Android's on-screen stick becomes d-pad steps while one of the game's
+ * own list menus is open (port/menu_dpad.h has the decision and the step
+ * machine; port/android/jsrf_android.c does the stepping). The host side
+ * of the detection lives here, because here is where the menus already
+ * are: every handler below runs once a frame while its menu is up, so
+ * each stamps the time, and the input side asks whether the stamp is
+ * fresh. The set is the one this file already trusts -- the MENU_NAV_WRAP
+ * handlers (the menus that read both inputs), the pause family's frame
+ * start sub_00077730 (the pause/garage menus, the music menu and the
+ * map), and the Hold43 select screens (character select, VS setup,
+ * graffiti select) -- plus the title, whose per-frame handler
+ * (sub_0007DBD0) is a seeded function and cannot be wrapped: the flow
+ * step below stamps while the flow's mission is the title's (0x5A, the
+ * mission the scene gate already treats as "the title and its menu").
+ *
+ * Not in the set, deliberately: gameplay (nothing stamps), and the
+ * graffiti editor -- the select screen is in, the drawing screen is not
+ * a wrapped or held function in this file, so the editor keeps the
+ * stick, its own cursor and all. Its colour/size picks cannot be told
+ * apart from the drawing desk-side, so the whole editor stays
+ * unswitched rather than half. One limit rides with sub_00077730: the
+ * pause family's map page shares its frame start with the list pages,
+ * so on the map the stick steps too. */
+#include "menu_dpad.h"
+
+static double s_list_menu_stamp = -1e9;
+static void list_menu_stamp(void) { s_list_menu_stamp = pad_now(); }
+
+/* The Android input side's question, through a weak hook there: 1 while
+ * a stamped menu is still fresh. */
+int xbox_guest_list_menu_open(void)
+{
+    return pad_now() - s_list_menu_stamp < MENU_DPAD_WINDOW_S;
+}
+
 /* ---- list menus and the keyboard -----------------------------------------
  *
  * The game's list menus move their cursor on either input: a new d-pad
@@ -2707,7 +2744,8 @@ static void menu_stick_restore(uint32_t saved[5][2], int mask)
 }
 #define MENU_NAV_WRAP(va) \
     extern void sub_##va##_gen(void); \
-    void sub_##va(void) { uint32_t sv[5][2]; int mk; menu_stick_mute(sv, &mk); \
+    void sub_##va(void) { uint32_t sv[5][2]; int mk; list_menu_stamp(); \
+                          menu_stick_mute(sv, &mk); \
                           sub_##va##_gen(); menu_stick_restore(sv, mk); }
 /* One per line as well as inside the macro: the pipeline's manual_scan finds
  * wrapped functions by these declarations, and emits each body as sub_X_gen
@@ -3135,6 +3173,7 @@ void sub_00051FC0(void)
     if (xbox_guest_span(flow, 0x1100u)) {
         uint32_t flow_state = *(uint32_t *)(m + flow + 0x5Cu);
         uint32_t flow_mission = *(uint32_t *)(m + flow + 0x58u);
+        if (flow_mission == 0x5Au) list_menu_stamp();   /* the title and its menu */
         uint32_t picked = __atomic_exchange_n(&s_menu_map_request, 0, __ATOMIC_ACQ_REL);
         double now = pad_now();
         __atomic_store_n(&s_menu_map_available, 1, __ATOMIC_RELEASE);
@@ -3295,6 +3334,7 @@ static void ws_hold43(const char *site)
     extern void name##_gen(void); \
     void name(void) \
     { \
+        list_menu_stamp(); \
         ws_hold43(#name); \
         name##_gen(); \
     }
@@ -3316,6 +3356,7 @@ extern void sub_0007CFE0_gen(void);
  * away. */
 void sub_00077730(void)
 {
+    list_menu_stamp();
     sub_00077730_gen();
 }
 WS_HOLD43(sub_0011AC50)   /* character select */
