@@ -3430,6 +3430,51 @@ static void bgm_watch(uint32_t o)
     last9c = id9c; lastb8 = idb8;
 }
 
+
+/* ---- W1: the first-song watch, logging only (JSRF_HUD_CENSUS) ---------
+ * Build order W1 of the first-song record (sheet row 422): watch
+ * object 5's +0x9C from beside bgm_watch, on the sound manager's
+ * per-frame update, and log the raw transitions. [NPW] lines: the
+ * locate (object 5's pointer and the +0x9C baseline it holds then --
+ * the constructor leaves -1 there, the distinct "no track" sentinel,
+ * so id 0 may only ever appear after a real write), a re-arm line
+ * when the pointer changes, and one line per +0x9C change with its
+ * frame stamp. No publishing happens here (that is W2, through
+ * xbox_now_playing_notify_id, with the 2-frame debounce); this step
+ * only proves the watch sees every transition. Its own runtime
+ * gate: RECOMP_NPW_LOG=1. */
+#ifdef JSRF_HUD_CENSUS
+static int npw_logging(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_NPW_LOG"); on = e && *e == '1'; }
+    return on;
+}
+
+static void npw_watch(uint32_t o)
+{
+    static uint32_t seen, last;
+    static int have;
+    uint32_t id9c;
+    if (!npw_logging()) return;
+    if (!xbox_guest_span(o, 0x120u)) return;
+    id9c = *(uint32_t *)((uint8_t *)g_xbox_mem_offset + o + 0x9Cu);
+    if (!have || o != seen) {
+        fprintf(stderr, "[NPW] %s sndmgr %08X baseline id9c %d frame %u\n",
+                have ? "re-arm" : "locate", o, (int32_t)id9c, s_game_frames);
+        seen = o; last = id9c; have = 1;
+        return;
+    }
+    if (id9c != last) {
+        fprintf(stderr, "[NPW] frame %u id9c %d -> %d\n",
+                s_game_frames, (int32_t)last, (int32_t)id9c);
+        last = id9c;
+    }
+}
+#else
+static void npw_watch(uint32_t o) { (void)o; }
+#endif /* JSRF_HUD_CENSUS */
+
 /* ---- sub_00116E30: the sound manager's per-frame update; counts frames.
  *
  * JSRF_VOICE_LOG=1 (test only): the speech slots, frame by frame. The
@@ -3466,6 +3511,7 @@ void sub_00116E30(void)
     s_game_frames++;
     sub_00116E30_gen();
     bgm_watch(o);
+    npw_watch(o);
     if (!voice_log_on() || !xbox_guest_span(o, 0x200u)) return;
     s_sndmgr = o;
     if (!init) { init = 1; memset(last, 0xFF, sizeof last); }
@@ -8346,11 +8392,131 @@ void xbox_hud_read(int *show, float *health, int *cans, int *cap,
  * draw pass (argument 0, the core's LK_DRAW_PASS) is ever caught;
  * other passes call through, preserving their node writes. */
 
+
+/* ---- B1 census instrument (JSRF_HUD_CENSUS builds only) ---------------
+ * Build order B1 of the score-display replacement design: prove, per
+ * draw pass of the trio and count catches, what a call-through writes.
+ * Armed at catch entry (node snapshot + submission counters), the
+ * session window is snapshotted once the catch resolves it, and the
+ * diff is emitted inside the call-through funnel or at a skip site:
+ * one [HUDC] line per caught call. Logging only: with the flag off
+ * nothing here exists; with it on, the catches behave exactly as
+ * before apart from the logging. Emission rides hud_logging()
+ * (RECOMP_DK_HUD_LOG=1). The diff spans catch entry to the draw's
+ * return, so on the proven pass it also covers the catch's own
+ * getter calls; the non-draw passes run no getter, so their diffs
+ * isolate the draw itself (the B2 grading reads those first).
+ * dk_ui_draws() counts 2D draws recorded by the DK UI; the kick
+ * counter is the executor's, so its delta attributes loosely when
+ * work is in flight (no DMA put accessor is exported). */
+#ifdef JSRF_HUD_CENSUS
+#include "hud_census.h"
+#define HUDC_NODE_LEN 0x120u
+#define HUDC_SES_OFF  0x16C4u
+#define HUDC_SES_LEN  0x30u   /* +0x16C4..+0x16F4: through the +0x16F0 word */
+#define HUDC_MAX_OFFS 32u
+
+struct hud_census {
+    int armed;
+    uint32_t node, ses, arg;
+    unsigned draws0, kicks0;
+    unsigned long calls;
+    uint8_t node_snap[HUDC_NODE_LEN];
+    uint8_t ses_snap[HUDC_SES_LEN];
+};
+static struct hud_census s_hudc[SC_PIECES];
+
+extern unsigned dk_ui_draws(void);       /* src/nv2a_dk/nv2a_dk_ui.h */
+extern uint32_t nv2a_kick_count(void);   /* src/kernel/xbox_memory_layout.c */
+
+static void hudc_snap(uint8_t *dst, uint32_t va, uint32_t len)
+{
+    uint32_t i;
+    for (i = 0; i < len; i++) dst[i] = MEM8(va + i);
+}
+
+static void hud_census_arm(int piece, uint32_t node, uint32_t arg)
+{
+    struct hud_census *c = &s_hudc[piece];
+    c->armed = 0;
+    c->ses = 0;
+    if (!hud_logging()) return;
+    if (!hud_ptr_ok(node, HUDC_NODE_LEN)) return;
+    hudc_snap(c->node_snap, node, HUDC_NODE_LEN);
+    c->node = node;
+    c->arg = arg;
+    c->draws0 = dk_ui_draws();
+    c->kicks0 = nv2a_kick_count();
+    c->armed = 1;
+}
+
+static void hud_census_ses(int piece, uint32_t ses)
+{
+    struct hud_census *c = &s_hudc[piece];
+    if (!c->armed || c->ses) return;
+    if (!hud_ptr_ok(ses + HUDC_SES_OFF, HUDC_SES_LEN)) return;
+    hudc_snap(c->ses_snap, ses + HUDC_SES_OFF, HUDC_SES_LEN);
+    c->ses = ses;
+}
+
+static void hudc_offs(char *buf, size_t cap, const uint32_t *offs,
+                      unsigned total)
+{
+    size_t used = 0;
+    unsigned i, shown = total < HUDC_MAX_OFFS ? total : HUDC_MAX_OFFS;
+    buf[0] = 0;
+    for (i = 0; i < shown; i++) {
+        int w = snprintf(buf + used, cap - used, "%s+%X",
+                         i ? "," : "", offs[i]);
+        if (w < 0 || (size_t)w >= cap - used) return;
+        used += (size_t)w;
+    }
+    if (total > shown)
+        snprintf(buf + used, cap - used, ",+%u", total - shown);
+}
+
+static void hud_census_emit(int piece, const char *how)
+{
+    struct hud_census *c = &s_hudc[piece];
+    uint8_t now8[HUDC_NODE_LEN];
+    uint32_t offs[HUDC_MAX_OFFS];
+    char obuf[256], sbuf[256];
+    unsigned nd, ns = 0;
+    if (!c->armed) return;
+    c->armed = 0;
+    c->calls++;
+    hudc_snap(now8, c->node, HUDC_NODE_LEN);
+    nd = hud_census_diff(c->node_snap, now8, HUDC_NODE_LEN,
+                         offs, HUDC_MAX_OFFS);
+    hudc_offs(obuf, sizeof obuf, offs, nd);
+    if (c->ses) {
+        uint8_t snow[HUDC_SES_LEN];
+        hudc_snap(snow, c->ses + HUDC_SES_OFF, HUDC_SES_LEN);
+        ns = hud_census_diff(c->ses_snap, snow, HUDC_SES_LEN,
+                             offs, HUDC_MAX_OFFS);
+        hudc_offs(sbuf, sizeof sbuf, offs, ns);
+    } else {
+        snprintf(sbuf, sizeof sbuf, "n/a");
+    }
+    fprintf(stderr,
+            "[HUDC] %s pass %u %s call %lu draws %u kicks %u "
+            "node %08X ndiff %u [%s] ses %08X sdiff %u [%s]\n",
+            piece == SC_TRIO ? "trio" : "count", c->arg, how, c->calls,
+            dk_ui_draws() - c->draws0, nv2a_kick_count() - c->kicks0,
+            c->node, nd, obuf, c->ses, ns, sbuf);
+}
+#else
+#define hud_census_arm(piece, node, arg) ((void)0)
+#define hud_census_ses(piece, ses)       ((void)0)
+#define hud_census_emit(piece, how)      ((void)0)
+#endif /* JSRF_HUD_CENSUS */
+
 static void hud_sc_through(int piece)
 {
     recomp_func_t f = recomp_lookup(s_sc_va[piece]);
     s_cnt_through++;
     if (f) f(); else g_esp += 8;
+    hud_census_emit(piece, "through");
 }
 
 /* The manager/session lookup for a scoring node: the session the
@@ -8381,10 +8547,12 @@ static void hud_trio_caught(void)
     int32_t base, mult, accum, calc, total;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_TRIO); return; }
     arg = MEM32(g_esp + 4u);
+    hud_census_arm(SC_TRIO, node, arg);
     if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
         hud_sc_through(SC_TRIO); return;
     }
     ses = hud_sc_session(node, s_sc_idoff[SC_TRIO], &bits);
+    hud_census_ses(SC_TRIO, ses);
     if (!ses) { hud_sc_through(SC_TRIO); return; }
     /* The trio node is the one the setter stores in the session's
      * trio slot; any other node this draw serves calls through. */
@@ -8442,6 +8610,7 @@ static void hud_trio_caught(void)
     __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
     if (xbox_hud_style() != 0 && visible) {
         s_cnt_trio_skip++;
+        hud_census_emit(SC_TRIO, "skip");
         g_esp += 8; return;   /* ret 4 */
     }
     hud_sc_through(SC_TRIO);
@@ -8456,10 +8625,12 @@ static void hud_count_caught(void)
     int visible, skip;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_COUNT); return; }
     arg = MEM32(g_esp + 4u);
+    hud_census_arm(SC_COUNT, node, arg);
     if (arg != s_hud_lk[LK_DRAW_PASS]) {   /* depth/no-op: never skipped */
         hud_sc_through(SC_COUNT); return;
     }
     ses = hud_sc_session(node, s_sc_idoff[SC_COUNT], &bits);
+    hud_census_ses(SC_COUNT, ses);
     if (!ses) { hud_sc_through(SC_COUNT); return; }
     /* The count node is the one the setter stores in the session's
      * count slot; any other node this draw serves calls through. */
@@ -8499,7 +8670,7 @@ static void hud_count_caught(void)
         && now >= s_snap.multi_until && now >= s_trio.multi_until
         && s_snap.valid && s_snap.visible[HUD_HEALTH]
         && now - s_snap.seen[HUD_HEALTH] < 0.1;
-    if (skip) { s_cnt_count_skip++; g_esp += 8; return; }   /* ret 4 */
+    if (skip) { s_cnt_count_skip++; hud_census_emit(SC_COUNT, "skip"); g_esp += 8; return; }   /* ret 4 */
     hud_sc_through(SC_COUNT);
 }
 static void hud_hook_count(void) { hud_count_caught(); }
