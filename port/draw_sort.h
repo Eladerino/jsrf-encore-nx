@@ -81,8 +81,10 @@ static inline int draw_sort_run(uint8_t *m, uint32_t gm, draw_sort_span_fn span)
         n++;
     }
     /* Descending by key, stable: the same four byte passes, on the host
-     * array, each a counting sort that places high bytes first. */
-    for (pass = 0; pass < 4; pass++) {
+     * array, each a counting sort that places high bytes first. A list of
+     * none or one is already in order (and with none, nothing has been
+     * allocated yet, so the copies below would be handed a null pointer). */
+    for (pass = 0; n > 1 && pass < 4; pass++) {
         uint32_t shift = pass * 8u, at = 0, *on = tmp, *ok = tmp + cap;
         memset(count_, 0, sizeof count_);
         for (i = 0; i < n; i++) count_[(keys[i] >> shift) & 0xFFu]++;
