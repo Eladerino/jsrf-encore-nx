@@ -96,6 +96,7 @@
 #include "dk_compile.h"
 #include "dk_font.h"
 #include "dk_tilefix.h"
+#include "dk_ws_keep.h"
 #include "../kernel/nv2a_backend.h"
 #include "../kernel/nv2a_ae16_neon.h"   /* nv2a_u16_rebase (RECOMP_PB_U16IDX) */
 #if defined(XBOXRECOMP_DK_MENU)
@@ -479,6 +480,7 @@ static struct { const uint8_t *base; uint32_t stride, sz, type; int ok; }
     s_ws_attr9;
 static uint32_t s_ws_can_hits, s_ws_can_near, s_ws_keep_flat;
 static uint32_t s_ws_keep_stencil, s_ws_keep_frame;
+static uint32_t s_ws_sten3d;            /* 3D stencil draws squeezed with the world */
 static uint32_t s_ws_log_frame = 0xFFFFFFFFu;
 static uint32_t s_ws_near_prim, s_ws_near_v, s_ws_near_i;
 static float    s_ws_near_uv[4];
@@ -2947,6 +2949,13 @@ static int ws_fx_full(void)
     static int on = -1;
     if (on < 0) { const char *e = getenv("RECOMP_WS_FX_FULL");
                   on = !(e && e[0] == '0'); }
+    return on;
+}
+/* Latched once, so a frame never mixes the two stencil rules (dk_ws_keep.h). */
+static int ws_stencil_flat(void)
+{
+    static int on = -1;
+    if (on < 0) on = dk_ws_stencil_flat_from_env(getenv("RECOMP_WS_STENCIL_FLAT"));
     return on;
 }
 static uint32_t ws_fx_target(const Nv2aRawBatch *b)
@@ -5862,14 +5871,24 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
             keep = 1; decision = 1; if (screen) s_ws_keep_flat++;
         }
     }
-    if (!keep && has_depth && r[0x32C / 4]) {
+    if (!keep && dk_ws_stencil_keep(flat, has_depth, r[0x32C / 4], ws_stencil_flat())) {
         /* Stencil-tested: the shadow pass's darkening quad. Its stencil
          * mask is in screen space; squeezing the quad but not the mask
          * would misalign them. r[0x32C/4] is the stencil-test enable,
          * the word apply_state reads -- the design's §4.2 cites 0x30C,
          * which is the depth-test enable (nv2a_pb_exec_dk.c:1792), so
          * 0x30C here would have kept nearly every 3D draw. */
+        /* Flat draws only (dk_ws_keep.h): the shadow volumes that write
+         * the mask are 3D, and squeezed with the world they put the mask
+         * where the squeezed world is, which the full-width quad then
+         * darkens pixel for pixel. Kept, they slid off their casters. */
         keep = 1; decision = 2; if (screen) s_ws_keep_stencil++;
+    } else if (!keep && screen && has_depth && r[0x32C / 4]) {
+        if (!s_ws_sten3d++)
+            fprintf(stderr, "[WS] f%u stencil 3D draw squeezed with the world: xf%u prim%u v%u"
+                    " i%u ops %X/%X/%X colour mask %08X (RECOMP_WS_STENCIL_FLAT=0 keeps it)\n",
+                    s_frames, b->xform, b->prim, b->vertex_count, b->index_count,
+                    r[0x370 / 4], r[0x374 / 4], r[0x378 / 4], r[0x358 / 4]);
     }
     if (!keep && !screen) {
         /* A copy into an FX target: whatever it samples already
@@ -6047,7 +6066,7 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
                     " last-near prim%u v%u i%u uv%s[%.3f..%.3f,%.3f..%.3f]"
                     " haze/blur512/rt-unkept %u/%u/%u rtsig %u rtoverflow %u"
                     " fx128 d/sq/keep %u/%u/%u fx512 d/sq/keep %u/%u/%u"
-                    " fxsig %u fxoverflow %u\n",
+                    " fxsig %u fxoverflow %u sten3d %u\n",
                     s_frames, s_ws_can_hits, s_ws_can_near,
                     s_ws_keep_flat, s_ws_keep_stencil, s_ws_keep_frame,
                     s_ws_near_prim, s_ws_near_v, s_ws_near_i,
@@ -6058,7 +6077,7 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
                     s_ws_rt_nsig, s_ws_rt_sig_overflow,
                     s_ws_fx_draws[0], s_ws_fx_squeezed[0], s_ws_fx_kept[0],
                     s_ws_fx_draws[1], s_ws_fx_squeezed[1], s_ws_fx_kept[1],
-                    s_ws_fx_nsig, s_ws_fx_sig_overflow);
+                    s_ws_fx_nsig, s_ws_fx_sig_overflow, s_ws_sten3d);
         }
     }
     /* Boost-icon anchor: only draws the guest tagged in stream order as
