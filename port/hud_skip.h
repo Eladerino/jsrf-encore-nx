@@ -55,4 +55,40 @@ static inline int hud_trio_skip(int style, int identity_ok,
     return style != 0 && identity_ok && life_call >= 2;
 }
 
+/* B5: the count draw's pixel branch. The decomp groups passes
+ * 0/3/5/8 into one identical pixel branch (B2b store read): those
+ * are the only arguments that can put the guest count on screen.
+ * Passes 2/7 write only the node's depth field, and every other
+ * pass stores nothing and emits nothing, so they call through. */
+static inline int hud_count_pixel_pass(uint32_t arg)
+{
+    return arg == 0u || arg == 3u || arg == 5u || arg == 8u;
+}
+
+/* The count node's identity check is the trio's, unchanged: the
+ * check is slot-generic (the caller passes its own slot's node),
+ * so this forwards rather than duplicating the logic. */
+static inline int hud_count_identity(uint32_t node_ses, uint32_t core_ses,
+                                     uint32_t slot_node, uint32_t node)
+{
+    return hud_trio_identity(node_ses, core_ses, slot_node, node);
+}
+
+/* The B5 count skip: Deck only, identity proven, and a count
+ * proven for the host to show in the guest's place -- consumed at
+ * the setter's count case (CASE=1) or read through the getter
+ * (design section 2d: where consumption has not proven the count,
+ * the guest count still draws and the host shows none).
+ * Visibility is not an input, on the trio's terms. There is NO
+ * life-call input either: the B2b store read found no first-call
+ * store in this draw body, so call 1 of a life skips like any
+ * other call -- the deliberate contrast with hud_trio_skip above,
+ * whose call-1-through rule answers a census byte write at node
+ * +0x29 that this node does not have. */
+static inline int hud_count_skip(int style, int identity_ok,
+                                 int count_proven)
+{
+    return style != 0 && identity_ok && count_proven;
+}
+
 #endif /* JSRF_HUD_SKIP_H */
