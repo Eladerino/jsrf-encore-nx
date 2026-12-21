@@ -51,6 +51,7 @@ extern void nv2a_pb_exec_report(void);
 static int s_exec_enabled = -1;
 static int s_scan_enabled = -1;
 
+#if defined(XBOXRECOMP_DEKO3D)
 /* RECOMP_PB_FENCESCAN=1: answer the bulk block's fence question with a
  * range test instead of the per-word loop. The loop stays whenever the
  * scan is enabled because it also feeds note()'s inventory; the per-word
@@ -71,6 +72,17 @@ static int pb_run_has_fence(uint32_t method, int noninc, uint32_t n)
     if (noninc)
         return method == 0x1D70u;
     return method <= 0x1D70u && 0x1D70u < method + 4u * n;
+}
+#endif
+
+/* How many of a command's words the per-word loop would take: those that
+ * start before end_va. The header can leave va up to three bytes past an
+ * end_va that is not word-aligned, and (end_va - va) / 4 then wrapped to a
+ * huge count, so a whole run past the end was handed over; it also dropped
+ * a last word that starts before end_va, which the loop takes. */
+static inline uint32_t pb_words_left(uint32_t va, uint32_t end_va)
+{
+    return va < end_va ? (end_va - va + 3u) / 4u : 0u;
 }
 
 /* The index methods: two 16-bit indices a word, or one 32-bit index. */
@@ -661,7 +673,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
                 && (method == 0x1800 || method == 0x1808) && count) {
                 static uint32_t buf[0x800];
                 uint32_t n = count;
-                if (n > (end_va - va) / 4) n = (end_va - va) / 4;
+                if (n > pb_words_left(va, end_va)) n = pb_words_left(va, end_va);
                 if (bulk && n) {
                     /* A run inside one window is handed over where it lies
                      * in the copy, which grows (and may move) only between
@@ -692,7 +704,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
              * so does everything with RECOMP_PB_BULK=0. */
             if (bulk && s_exec_enabled && count) {
                 uint32_t n = count;
-                if (n > (end_va - va) / 4) n = (end_va - va) / 4;
+                if (n > pb_words_left(va, end_va)) n = pb_words_left(va, end_va);
                 if (n && !s_nwin)
                     params = (const uint32_t *)(mem + va);
                 else if (n) {
@@ -708,7 +720,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
             if (bulk && s_exec_enabled && params && count) {
                 uint32_t n = count;
                 int has_fence = 0;
-                if (n > (end_va - va) / 4) n = (end_va - va) / 4;
+                if (n > pb_words_left(va, end_va)) n = pb_words_left(va, end_va);
                 if (fencescan_on() && !s_scan_enabled)
                     has_fence = pb_run_has_fence(method, noninc, n);
                 else
