@@ -8320,6 +8320,9 @@ static void hud_hook_boost(void)  { hud_caught(HUD_BOOST); }
 static void hud_hook_trio(void);
 static void hud_hook_count(void);
 static void hud_hook_soul(void);
+#ifdef JSRF_HUD_CENSUS
+static void hud_hook_name(void);   /* T1: the trick name's draw (0x1045D0) */
+#endif
 static void hud_hook_title(void);
 static void hud_hook_tags(void);
 static void hud_hook_timer(void);
@@ -8328,6 +8331,12 @@ static void hud_hook_lap(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
+#ifdef JSRF_HUD_CENSUS
+    /* T1: the trick name's draw is censused in census builds only.
+     * Its catch always calls through, so this is inert apart from
+     * its log lines, and it does not wait on the HUD core. */
+    if (va == 0x001045D0u) return hud_hook_name;
+#endif
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) <= 0)
         return (recomp_func_t)0;
@@ -8418,7 +8427,7 @@ void xbox_hud_read(int *show, float *health, int *cans, int *cap,
 
 struct hud_census {
     int armed;
-    uint32_t node, ses, arg;
+    uint32_t node, ses, arg, id;
     unsigned draws0, kicks0;
     unsigned long calls;
     uint8_t node_snap[HUDC_NODE_LEN];
@@ -8445,6 +8454,8 @@ static void hud_census_arm(int piece, uint32_t node, uint32_t arg)
     hudc_snap(c->node_snap, node, HUDC_NODE_LEN);
     c->node = node;
     c->arg = arg;
+    { uint32_t idoff = piece == SC_TRIO ? 0x120u : 0x138u;
+      c->id = hud_ptr_ok(node + idoff, 4u) ? MEM32(node + idoff) : 0u; }
     c->draws0 = dk_ui_draws();
     c->kicks0 = nv2a_kick_count();
     c->armed = 1;
@@ -8500,10 +8511,10 @@ static void hud_census_emit(int piece, const char *how)
     }
     fprintf(stderr,
             "[HUDC] %s pass %u %s call %lu draws %u kicks %u "
-            "node %08X ndiff %u [%s] ses %08X sdiff %u [%s]\n",
+            "node %08X ndiff %u [%s] ses %08X sdiff %u [%s] id %u\n",
             piece == SC_TRIO ? "trio" : "count", c->arg, how, c->calls,
             dk_ui_draws() - c->draws0, nv2a_kick_count() - c->kicks0,
-            c->node, nd, obuf, c->ses, ns, sbuf);
+            c->node, nd, obuf, c->ses, ns, sbuf, c->id);
 }
 
 /* Row 431: the soul catch gets a per-frame census line of its own, so
@@ -8533,6 +8544,116 @@ static void hud_census_soul(uint32_t node, uint32_t arg, int read,
                 "[HUDC] soul pass %u %s call %lu node %08X noread\n",
                 arg, how, calls, node);
 }
+/* ---- T1: the trick-name census (design section 3.3a, step T1) --------
+ * Logging only at the label node's draw (0x1045D0), the trick name's
+ * text: the catch always calls through -- there is no skip in T1.
+ * Per call: the node's string id (+0x44) and table kind (+0x4C), the
+ * slide (+0x64) and alpha (+0x60) fields its lifetime rides on, the
+ * language the game's own getter returns, the length of the string
+ * those resolve to in the game's own tables, and a glyph verdict
+ * against the Deck kit's set. The string is resolved here read-only,
+ * exactly as the draw resolves it (the per-language pointer table
+ * for the kind, indexed as hud_census.h's routing says), and its
+ * text is never printed -- length and verdict only. Emission rides
+ * hud_logging() (RECOMP_DK_HUD_LOG=1), like the rest of the family. */
+
+/* The game's language getter (0x43700), called the way the draw
+ * calls it: thiscall on the object at 0x1FC724, one stack dword
+ * (the draw's own 1.0f), the register discipline of hud_stat_call.
+ * Returns the language index, or -1 if the call could not be made. */
+extern void sub_00043700(void);
+static int32_t hud_census_lang(void)
+{
+    static recomp_func_t fn;
+    uint32_t sv[8];
+    int32_t r;
+    if (!fn) fn = recomp_lookup(0x00043700u);
+    if (!fn) return -1;
+    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
+    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
+    g_esp -= 4; MEMW32(g_esp, 0x3F800000u);
+    g_esp -= 4; MEMW32(g_esp, 0x00043700u);
+    g_ecx = 0x1FC724u;
+    fn();
+    r = (int32_t)g_eax;
+    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
+    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
+    return r;
+}
+
+/* Resolve (kind, id, lang) to the game's string, read-only and
+ * bounded at every step: 1 = resolved, every byte in the kit's
+ * glyph set; -1 = resolved with a byte outside it (*bad_out holds
+ * the first); 0 = could not resolve within bounds. */
+static int hud_census_name_resolve(int32_t kind, uint32_t id, int32_t lang,
+                                   unsigned *len_out, unsigned *bad_out)
+{
+    uint32_t base = hud_census_name_base(kind);
+    uint32_t index = hud_census_name_index(kind, id);
+    uint32_t arr, str;
+    unsigned len;
+    int bad = -1;
+    *len_out = 0; *bad_out = 0;
+    if (lang < 0 || lang > 15 || index > 0x10000u) return 0;
+    if (!hud_ptr_ok(base + (uint32_t)lang * 4u, 4u)) return 0;
+    arr = MEM32(base + (uint32_t)lang * 4u);
+    if (!hud_ptr_ok(arr + index * 4u, 4u)) return 0;
+    str = MEM32(arr + index * 4u);
+    for (len = 0; len < 128u; len++) {
+        uint8_t ch;
+        if (!hud_ptr_ok(str + len, 1u)) return 0;
+        ch = MEM8(str + len);
+        if (!ch) break;
+        if (bad < 0 && !hud_census_glyph_ok(ch)) bad = ch;
+    }
+    if (len >= 128u) return 0;   /* no NUL within bounds */
+    *len_out = len;
+    if (bad >= 0) { *bad_out = (unsigned)bad; return -1; }
+    return 1;
+}
+
+static void hud_census_name(uint32_t node, uint32_t arg)
+{
+    static unsigned long calls;
+    uint32_t id;
+    int32_t kind, lang;
+    float slide, fade;
+    unsigned len = 0, bad = 0;
+    int v;
+    char verdict[24];
+    if (!hud_logging()) return;
+    calls++;
+    if (!hud_ptr_ok(node, 0x68u)) {
+        fprintf(stderr, "[HUDC] name pass %u through call %lu "
+                "node %08X noread\n", arg, calls, node);
+        return;
+    }
+    id = MEM32(node + 0x44u);
+    kind = (int32_t)MEM32(node + 0x4Cu);
+    fade = MEMF(node + 0x60u);
+    slide = MEMF(node + 0x64u);
+    lang = hud_census_lang();
+    v = hud_census_name_resolve(kind, id, lang, &len, &bad);
+    if (v == 1) snprintf(verdict, sizeof verdict, "ok");
+    else if (v == -1) snprintf(verdict, sizeof verdict, "bad %02X", bad);
+    else snprintf(verdict, sizeof verdict, "unres");
+    fprintf(stderr, "[HUDC] name pass %u through call %lu node %08X "
+            "id %u kind %d slide %.3f fade %.3f lang %d len %u glyph %s\n",
+            arg, calls, node, id, kind, (double)slide, (double)fade,
+            lang, len, verdict);
+}
+
+static void hud_name_caught(void)
+{
+    uint32_t node = g_ecx, arg = 0;
+    if (hud_ptr_ok(g_esp, 8u)) {
+        arg = MEM32(g_esp + 4u);
+        hud_census_name(node, arg);
+    }
+    { recomp_func_t f = recomp_lookup(0x001045D0u);
+      if (f) f(); else g_esp += 8; }
+}
+static void hud_hook_name(void) { hud_name_caught(); }
 #else
 #define hud_census_arm(piece, node, arg) ((void)0)
 #define hud_census_ses(piece, ses)       ((void)0)

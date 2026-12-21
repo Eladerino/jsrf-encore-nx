@@ -6,6 +6,8 @@ changed byte lists its offset. edges: the first and last byte of
 the session-window shape are both found. overflow: the returned
 count is the true total past the output capacity. scratch: the
 B2 pixel-pass expectation, diffs confined to +0xA0..+0x104.
+glyph: the Deck kit's glyph set, folding and rejection (T1).
+nameindex: the trick name's table routing (T1).
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -24,6 +26,8 @@ cases = {
     "edges": ["edges: 2 diffs"],
     "overflow": ["overflow: total 16"],
     "scratch": ["scratch: 3 diffs"],
+    "glyph": ["glyph: kit set folds"],
+    "nameindex": ["nameindex: table routing"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_census-") as directory:
