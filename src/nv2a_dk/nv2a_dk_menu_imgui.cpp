@@ -1020,9 +1020,11 @@ void build_menu(int fb_w, int fb_h)
     const float close_sz = touch ? (compact ? 40.0f : 48.0f) * u : 0.0f;
     const float close_inset = touch ? 14.0f * u : 0.0f;  /* the cut corner's reach */
     const float close_room = touch ? close_sz + close_inset + 14.0f * u : 0.0f;
-    /* The badge sticker's width: the mock's 96u, or 66u on a touch
-     * screen's shorter header (0.2.9). */
-    const float badge_w = (touch ? 66.0f : 96.0f) * u;
+    /* The badge sticker's width: the mock's 96u at a touch under
+     * (88u since Dec 21, 2026: Brandon asked for it a touch
+     * smaller), or 60u on a touch screen's shorter header (66u in
+     * 0.2.9, shrunk with the rest). */
+    const float badge_w = (touch ? 60.0f : 88.0f) * u;
     if (touch) {
         /* Phantom Tracks' scrim: the game dimmed behind the panel,
          * under every window, so the panel reads as on top and a tap
@@ -1092,7 +1094,7 @@ void build_menu(int fb_w, int fb_h)
              * the title, never over it. */
             const float right = ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x
                               - close_room;
-            title_x = hp.x + (dk_menu_skin_ok() ? (touch ? badge_w + 8.0f * u : 104.0f * u) : 0.0f);
+            title_x = hp.x + (dk_menu_skin_ok() ? (touch ? badge_w + 8.0f * u : 96.0f * u) : 0.0f);
             float ts = (touch ? (compact ? 24.0f : 30.0f) : 40.0f) * u;
             {
                 const float tw = letter_w("JSRF ", ts, u) + 4.0f * u + letter_w("ENCORE", ts, u);
@@ -1123,9 +1125,9 @@ void build_menu(int fb_w, int fb_h)
             float th = ImGui::GetTextLineHeight();
             ImGui::PopFont();
             float ty = hp.y + (th - 27.0f * u) * 0.5f;
-            float w1 = dk_menu_draw_game_text(wdl, ImVec2(hp.x + 104.0f * u, ty),
+            float w1 = dk_menu_draw_game_text(wdl, ImVec2(hp.x + 96.0f * u, ty),
                                               "JSRF ", 27.0f * u, u32(kTitle));
-            dk_menu_draw_game_text(wdl, ImVec2(hp.x + 104.0f * u + w1 + 2.0f * u, ty),
+            dk_menu_draw_game_text(wdl, ImVec2(hp.x + 96.0f * u + w1 + 2.0f * u, ty),
                                    "ENCORE", 27.0f * u, u32(kEncoreYel));
             ImGui::SetCursorPosY(y0 + th + 6.0f * u);
         } else {
@@ -1398,8 +1400,9 @@ void build_menu(int fb_w, int fb_h)
     }
     /* The badge sticker: drawn last in the header stack, so it
      * sits over the panel corner and the spray band the way the
-     * approved mock has it. Its size is the mock's (96x78 at the
-     * 720p scale step). */
+     * approved mock has it. Its size is the mock's shape at a
+     * touch under the mock's size (88x71.5 at the 720p scale
+     * step; Brandon, Dec 21, 2026: a touch smaller). */
     if (dk_menu_skin_ok()) {
         ImVec2 uv0, uv1;
         dk_menu_skin_sprite_uv(DK_SPR_BADGE, uv0, uv1);
@@ -1449,7 +1452,16 @@ void build_menu(int fb_w, int fb_h)
 
     /* ── The body: rows and help on their own sub-panels ── */
     const float footer_h = hint_gone ? 0.0f : 38.0f * u;
-    const float body_all = ImGui::GetContentRegionAvail().y - footer_h - (hint_gone ? 0.0f : 6.0f * u);
+    /* The frame's bottom-left corner is cut on the diagonal
+     * (22u); whatever ends at the body's bottom left must clear
+     * it. The window padding is a raw 20x16 px, which at a touch
+     * panel's scale step is only a few units, so reserve what
+     * the diagonal still needs (nothing where it already
+     * clears). */
+    const float cut_need = 26.0f * u - (ImGui::GetStyle().WindowPadding.x
+                                      + ImGui::GetStyle().WindowPadding.y);
+    const float cut_res = cut_need > 0.0f ? cut_need : 0.0f;
+    const float body_all = ImGui::GetContentRegionAvail().y - footer_h - (hint_gone ? 0.0f : 6.0f * u) - cut_res;
     /* A touch panel is narrow and its type is finger-sized, so the
      * rows take the whole width and the help pane becomes a strip
      * under them (the focused row's name and words, scrolled by a
