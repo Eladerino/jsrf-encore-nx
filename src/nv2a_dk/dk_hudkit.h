@@ -75,6 +75,8 @@ typedef struct {
     uint32_t tricks;
     int   show_tags;
     int   tags_done, tags_total;
+    int   tags_left;        /* total - done: the Deck counter's headline */
+    float tags_pulse;       /* seconds since a tag was done; <0 none */
     int   show_area;
     char  area[40];         /* upper case; the kit draws A-Z, 0-9 and a little punctuation */
     int   show_race;        /* the race block replaces the score */

@@ -2968,7 +2968,7 @@ __attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
-__attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total);
+__attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
@@ -3048,7 +3048,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     if (xbox_hud_read_item)
         xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     if (xbox_hud_read_tags)
-        xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total);   /* under the deck */
+        xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total, &s.tags_left, &s.tags_pulse);   /* under the deck */
     if (style == 3 && xbox_hud_area && dk_menu_hud_location())
         s.show_area = xbox_hud_area(s.area, sizeof s.area);           /* bottom left */
     if (xbox_hud_read_race)
