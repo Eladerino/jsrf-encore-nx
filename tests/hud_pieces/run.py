@@ -17,6 +17,11 @@ tags popup's count is the area's tags only with the area's own total
 and no step back. tags_draw: the count sits under the deck at the
 right, its tape fills, every tag done turns it cyan, one more tag
 kicks it, and Deck leaves the area strip where it is.
+left_rules: LEFT is the pair read each frame, shown once a total
+agrees with itself, held and hushed on an area change, hidden and
+logged once on a count that cannot be one. left_popup: only the
+completion the wrap's stamp names is the player's popup, and only
+once.
 race_rules: the timer is a time only while shown and in range, and
 the place and lap are taken only where the stat getter agrees.
 race_draw: Deck's timer sits at the top centre, and its place and lap
@@ -40,6 +45,8 @@ cases = {
     "item_draw": ["item_draw: deck"],
     "tags_rules": ["tags_rules: plausibility and the area's total hold"],
     "tags_draw": ["tags_draw: plate"],
+    "left_rules": ["left_rules: agreement, settling, bad counts and recovery hold"],
+    "left_popup": ["left_popup: the stamp names one popup, once"],
     "race_rules": ["race_rules: timer, place and lap rules hold"],
     "race_draw": ["race_draw: timer"],
 }

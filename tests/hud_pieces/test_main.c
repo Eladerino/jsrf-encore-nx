@@ -246,6 +246,8 @@ static void tags_state(HkState *s, int done, int total)
     s->show_tags = 1;
     s->tags_done = done;
     s->tags_total = total;
+    s->tags_left = total - done;
+    s->tags_pulse = -1.0f;
 }
 
 static int count_colour(const HkBuf *b, uint32_t col)
@@ -253,6 +255,18 @@ static int count_colour(const HkBuf *b, uint32_t col)
     int n = 0, i;
     for (i = 0; i < b->n; i++)
         if (b->v[i].col == col) n++;
+    return n;
+}
+
+/* The tape's fill, counted where the tape sits (x past 550 in the
+ * 640-wide test frame): cyan there is the fill and nothing else. */
+static int tape_fill(const HkBuf *b)
+{
+    const uint32_t ct = 124u | 238u << 8 | 255u << 16 | 255u << 24;
+    const uint32_t cb = 16u | 172u << 8 | 226u << 16 | 255u << 24;
+    int n = 0, i;
+    for (i = 0; i < b->n; i++)
+        if (b->v[i].x > 550.0f && (b->v[i].col == ct || b->v[i].col == cb)) n++;
     return n;
 }
 
@@ -274,16 +288,38 @@ static void tags_draw(void)
     part_cyan = count_colour(&b, cyan_top);
     tags_state(&s, 0, 16);
     draw(&b, &s);
-    none = b.n;
-    tags_state(&s, 9, 16);
+    none = tape_fill(&b);
+    tags_state(&s, 1, 16);
     draw(&b, &s);
-    some = b.n;
+    some = tape_fill(&b);
     if (!(some > none)) fail("tags_draw: the tape did not fill");
     tags_state(&s, 16, 16);
     draw(&b, &s);
     all_cyan = count_colour(&b, cyan_top);
     if (!(all_cyan > part_cyan)) fail("tags_draw: every tag done did not turn the count cyan");
-    /* the kick: one more tag kicks; a new area's count arriving does not */
+    /* the kick: a completion's pulse moves the drawing inside its
+     * window and is gone past it */
+    {
+        static float px[HK_MAX_VERTS], py[HK_MAX_VERTS];
+        HkBuf b2;
+        int i, n0, moved = 0;
+        tags_state(&s, 5, 16);
+        draw(&b, &s);
+        n0 = b.n;
+        for (i = 0; i < n0; i++) { px[i] = b.v[i].x; py[i] = b.v[i].y; }
+        s.tags_pulse = 0.05f;
+        draw(&b2, &s);
+        if (b2.n != n0) fail("tags_draw: the pulse changed the drawing's shape");
+        for (i = 0; i < n0; i++)
+            if (b2.v[i].x != px[i] || b2.v[i].y != py[i]) moved = 1;
+        if (!moved) fail("tags_draw: a tag done did not kick the left count");
+        s.tags_pulse = 1.0f;
+        draw(&b2, &s);
+        for (i = 0; i < n0; i++)
+            if (b2.v[i].x != px[i] || b2.v[i].y != py[i])
+                fail("tags_draw: the kick outlived its window");
+    }
+    /* the deck's own motion still notices a tag done, for its other pieces */
     memset(&an, 0, sizeof an);
     tags_state(&s, 5, 16);
     hk_deck_step(&an, &s, 1.0f / 60);
@@ -307,8 +343,112 @@ static void tags_draw(void)
             if (b.v[i].x < 320.0f && b.v[i].y < y0) y0 = b.v[i].y;
         if (!(y0 > 480.0f - 37.0f && y0 < 480.0f - 35.0f)) fail("tags_draw: Deck lifted the area strip");
     }
-    printf("tags_draw: plate %.0f..%.0f x %.0f..%.0f, tape %d -> %d verts, cyan %d -> %d\n",
+    printf("tags_draw: plate %.0f..%.0f x %.0f..%.0f, tape fill %d -> %d verts, cyan %d -> %d\n",
            box.x0, box.x1, box.y0, box.y1, none, some, part_cyan, all_cyan);
+}
+
+/* LEFT: the number is the pair read each frame; the machine only
+ * decides when a pair may be shown. */
+static void left_rules(void)
+{
+    hud_left L;
+    memset(&L, 0, sizeof L);
+    L.stage = -2; L.cand_total = -1;
+    /* a stage's total needs two agreeing frames before anything shows */
+    hud_left_frame(&L, 3, 16, 0);
+    if (L.show) fail("left_rules: shown on the first frame");
+    hud_left_frame(&L, 3, 16, 0);
+    if (!L.show || hud_left_value(&L) != 16) fail("left_rules: not shown once agreed");
+    /* a done against a steady total moves LEFT on its own frame */
+    hud_left_frame(&L, 3, 16, 1);
+    if (!L.show || hud_left_value(&L) != 15) fail("left_rules: a completion did not move LEFT at once");
+    hud_left_frame(&L, 3, 16, 5);
+    if (hud_left_value(&L) != 11 || L.done != 5) fail("left_rules: the pair behind LEFT is not the read");
+    /* a kick is allowed once the area has settled (the change that
+     * brought the counter up hushed kicks for thirty frames first) */
+    {
+        int i;
+        if (hud_left_kick(&L)) fail("left_rules: a kick before the area settled");
+        for (i = 0; i < 30; i++) hud_left_frame(&L, 3, 16, 5);
+        if (!hud_left_kick(&L)) fail("left_rules: no kick in a settled area");
+        if (hud_left_value(&L) != 11) fail("left_rules: the settling frames moved LEFT");
+    }
+    /* cleared: LEFT 0 stands */
+    hud_left_frame(&L, 3, 16, 16);
+    if (!L.show || hud_left_value(&L) != 0) fail("left_rules: a cleared area did not stand at 0");
+    /* a new stage with the same total still re-agrees, and kicks wait */
+    hud_left_frame(&L, 4, 16, 0);
+    if (L.show) fail("left_rules: the last area's number carried into the next");
+    if (hud_left_kick(&L)) fail("left_rules: a kick inside the settling window");
+    hud_left_frame(&L, 4, 16, 0);
+    if (!L.show || hud_left_value(&L) != 16) fail("left_rules: the new area never showed");
+    if (L.suppress == 0) fail("left_rules: kicks not suppressed after an area change");
+    if (hud_left_kick(&L)) fail("left_rules: a kick while pulses are suppressed");
+    /* the total moving mid-area is a change too: hold, suppress */
+    hud_left_frame(&L, 4, 20, 0);
+    if (L.show) fail("left_rules: shown on a moved total's first frame");
+    hud_left_frame(&L, 4, 20, 0);
+    if (!L.show || hud_left_value(&L) != 20) fail("left_rules: the moved total never showed");
+    /* no spots: nothing shows, and it is not a bad count */
+    {
+        hud_left M;
+        memset(&M, 0, sizeof M);
+        M.stage = -2; M.cand_total = -1;
+        if (hud_left_frame(&M, 5, 0, 0) & HUD_LEFT_LOG_BAD)
+            fail("left_rules: a spotless area logged as bad");
+        hud_left_frame(&M, 5, 0, 0);
+        if (M.show) fail("left_rules: a spotless area showed a counter");
+    }
+    /* done past the total: hide, log once per episode */
+    {
+        int ev1, ev2, ev3;
+        hud_left_frame(&L, 4, 20, 3);
+        ev1 = hud_left_frame(&L, 4, 20, 21);
+        if (L.show) fail("left_rules: an impossible count still showed");
+        ev2 = hud_left_frame(&L, 4, 20, 22);
+        ev3 = hud_left_frame(&L, 4, 20, 3);
+        if (!(ev1 & HUD_LEFT_LOG_BAD)) fail("left_rules: the bad count was not logged");
+        if (ev2 & HUD_LEFT_LOG_BAD) fail("left_rules: the bad count was logged twice");
+        if (ev3 & HUD_LEFT_LOG_BAD) fail("left_rules: the recovery was logged as bad");
+        hud_left_frame(&L, 4, 20, 3);
+        if (!L.show || hud_left_value(&L) != 17) fail("left_rules: no recovery after a bad count");
+    }
+    /* a total that was shown and is gone: hide, log once */
+    {
+        int ev = hud_left_frame(&L, 4, 0, 0);
+        if (L.show) fail("left_rules: a vanished total still showed");
+        if (!(ev & HUD_LEFT_LOG_BAD)) fail("left_rules: the vanished total was not logged");
+    }
+    printf("left_rules: agreement, settling, bad counts and recovery hold\n");
+}
+
+/* Whose popup: only the completion the stamp names, and only once. */
+static void left_popup(void)
+{
+    hud_left_stamp st;
+    memset(&st, 0, sizeof st);
+    /* no stamp: nobody's */
+    if (hud_left_popup_is_player(&st, 5, 16, 100, 100)) fail("left_popup: a popup with no stamp taken");
+    st.valid = 1; st.done = 5; st.total = 16; st.frame = 100;
+    /* another count entirely: not the player's */
+    if (hud_left_popup_is_player(&st, 3, 7, 100, 100)) fail("left_popup: the police count taken");
+    if (st.consumed) fail("left_popup: a refused popup consumed the stamp");
+    /* the completion's own popup: its life begins on the stamp's frame */
+    if (!hud_left_popup_is_player(&st, 5, 16, 100, 101)) fail("left_popup: the player's popup refused");
+    if (!st.consumed) fail("left_popup: the stamp was not consumed");
+    /* a second popup with the same numbers is not the player's */
+    if (hud_left_popup_is_player(&st, 5, 16, 102, 103)) fail("left_popup: the second popup taken");
+    /* a life already running when the stamp lands was rebuilt by it */
+    st.valid = 1; st.consumed = 0; st.done = 6; st.total = 16; st.frame = 200;
+    if (!hud_left_popup_is_player(&st, 6, 16, 150, 205)) fail("left_popup: the rebuilt popup refused");
+    /* a stale stamp names nothing */
+    st.valid = 1; st.consumed = 0; st.frame = 200;
+    if (hud_left_popup_is_player(&st, 6, 16, 150, 200 + HUD_LEFT_STAMP_FRAMES + 1))
+        fail("left_popup: a stale stamp taken");
+    /* a life that begins long after the completion is a later popup */
+    st.valid = 1; st.consumed = 0; st.frame = 200;
+    if (hud_left_popup_is_player(&st, 6, 16, 220, 230)) fail("left_popup: a later life taken");
+    printf("left_popup: the stamp names one popup, once\n");
 }
 
 static void race_rules(void)
@@ -372,6 +512,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "item_draw")) item_draw();
     else if (!strcmp(argv[1], "tags_rules")) tags_rules();
     else if (!strcmp(argv[1], "tags_draw")) tags_draw();
+    else if (!strcmp(argv[1], "left_rules")) left_rules();
+    else if (!strcmp(argv[1], "left_popup")) left_popup();
     else if (!strcmp(argv[1], "race_rules")) race_rules();
     else if (!strcmp(argv[1], "race_draw")) race_draw();
     else return 2;

@@ -146,4 +146,120 @@ static inline int hud_lap_ok(int32_t lap, int32_t laps, int stat_known, int32_t 
         && hud_race_agrees(lap, stat);
 }
 
+/* ---- LEFT: the area's remaining tags ----------------------------------- */
+
+/* Frames a completion's kick stays suppressed after the total (or the
+ * stage) changes: inside the window the count still moves, it just does
+ * not kick, so a settling area never flashes. */
+#define HUD_LEFT_SUPPRESS 30u
+
+/* The remaining counter's state, fed one frame of the registry's pair
+ * at a time. The number shown is always the pair as read; the machine
+ * only decides when a pair may be shown. A stage's total is shown once
+ * two consecutive frames agree on it (an area change can never file
+ * the last area's number under the new one); a done read against a
+ * steady total is shown at once, so a completion moves LEFT on its own
+ * frame; a reading that cannot be a count (done past the total, or a
+ * total that was shown and is gone) hides the counter and is reported
+ * once per episode. A stage with no spots shows nothing. */
+typedef struct {
+    int stage;            /* the stage the candidate belongs to; -2 none */
+    int32_t cand_total;   /* the total the agreement is counting */
+    unsigned agree;       /* consecutive frames on that total */
+    int show;             /* the counter is up */
+    int32_t total, done;  /* the pair shown, while show */
+    unsigned suppress;    /* frames of kick suppression left */
+    int bad;              /* inside a reading that cannot be a count */
+    unsigned long frame;  /* frames read so far */
+} hud_left;
+
+/* hud_left_frame's event: a bad episode started this frame (log once). */
+#define HUD_LEFT_LOG_BAD 1
+
+static inline int hud_left_frame(hud_left *L, int stage, int32_t total, int32_t done)
+{
+    int ev = 0;
+    int bad = done < 0 || done > total || (total == 0 && L->show);
+    L->frame++;
+    if (L->suppress) L->suppress--;
+    if (bad) {
+        if (!L->bad) ev |= HUD_LEFT_LOG_BAD;
+        L->bad = 1;
+        L->show = 0;
+        L->agree = 0;
+        L->cand_total = -1;
+        L->stage = stage;
+        return ev;
+    }
+    L->bad = 0;
+    if (total == 0) {          /* no spots here, or not loaded yet */
+        L->show = 0;
+        L->agree = 0;
+        L->cand_total = 0;
+        L->stage = stage;
+        return ev;
+    }
+    if (stage != L->stage || total != L->cand_total) {
+        /* a new stage, or its total moved: hold the counter until the
+         * total agrees with itself on the next frame, and keep kicks
+         * quiet while the area settles */
+        L->stage = stage;
+        L->cand_total = total;
+        L->agree = 1;
+        L->show = 0;
+        L->suppress = HUD_LEFT_SUPPRESS;
+        return ev;
+    }
+    if (L->agree < 2) L->agree++;
+    if (L->agree >= 2) {
+        L->show = 1;
+        L->total = total;
+        L->done = done;
+    }
+    return ev;
+}
+
+/* What is left, while the counter is up: total - done, from the pair
+ * read this frame, never from anywhere else. */
+static inline int32_t hud_left_value(const hud_left *L)
+{
+    return L->show ? L->total - L->done : 0;
+}
+
+/* A completion may kick the counter only while it is up and the area
+ * has settled. Inside the suppression window the number still moves
+ * (the next frame's read shows it); it just does not kick. */
+static inline int hud_left_kick(const hud_left *L)
+{
+    return L->show && L->suppress == 0;
+}
+
+/* The last player completion, as the wrap on the game's completion
+ * call recorded it: the pair the game published for it, and the frame
+ * the counter's own count had reached. A popup is that completion's
+ * only while its pair is the stamp's, the stamp is fresh and
+ * unconsumed, and the popup's life did not begin long before it (a
+ * life already running when the stamp lands was rebuilt by the
+ * completion in place; its first frame is the earlier one, which the
+ * same bound admits). Consumed by the first popup it names, so a
+ * second popup with the same numbers is not the player's. */
+typedef struct {
+    int valid, consumed;
+    int32_t done, total;
+    unsigned long frame;
+} hud_left_stamp;
+
+#define HUD_LEFT_STAMP_FRAMES 90ul   /* a stamp lives a second and a half */
+
+static inline int hud_left_popup_is_player(hud_left_stamp *st, int32_t done, int32_t total,
+                                           unsigned long life_frame, unsigned long now_frame)
+{
+    if (!st->valid || st->consumed) return 0;
+    if (done != st->done || total != st->total) return 0;
+    if (now_frame < st->frame || now_frame - st->frame > HUD_LEFT_STAMP_FRAMES) return 0;
+    if (life_frame > st->frame + 4) return 0;   /* this life began after the stamp's popup */
+    st->consumed = 1;
+    return 1;
+}
+
 #endif

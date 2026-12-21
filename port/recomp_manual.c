@@ -7685,6 +7685,14 @@ enum { ST_HPMAX, ST_HP, ST_F2, ST_F3, ST_CAP, ST_CANS, ST_SCORE, ST_7,
        ST_PLACE, ST_LAP, ST_TRICKS, ST_SOUL, ST_ITEM, ST_CPOINTS, ST_CMULT,
        ST_CTOTAL, ST_16, ST_N };
 static recomp_func_t s_stat_fn;     /* resolved by xbox_hud_known, or 0 */
+
+/* The graffiti registry's two counts (US 0x3E760 the stage's spots,
+ * 0x3E7A0(0) the ones done), methods on the registry object itself at
+ * 0x2314B0. Resolved the same way, in xbox_hud_known. */
+#define HUD_TAGS_TOTAL_FN 0x0003E760u
+#define HUD_TAGS_DONE_FN  0x0003E7A0u
+#define HUD_TAGS_REG      0x002314B0u
+static recomp_func_t s_tags_total_fn, s_tags_done_fn;
 /* The popups and titles Deck draws its own of: producer addresses only,
  * since none is read through a player id of its own (in single player
  * each takes the session the core resolved), and the node offsets read
@@ -7874,6 +7882,13 @@ int xbox_hud_known(void)
     fprintf(stderr, "[HUD] stat getter %08X %s\n", HUD_STAT_FN,
             s_stat_fn ? "found: the numbers shown are the game's own"
                       : "not in this build: hand-found fields only");
+    s_tags_total_fn = recomp_lookup(HUD_TAGS_TOTAL_FN);
+    s_tags_done_fn = recomp_lookup(HUD_TAGS_DONE_FN);
+    fprintf(stderr, "[HUD] tags getters %08X %08X %s\n", HUD_TAGS_TOTAL_FN,
+            HUD_TAGS_DONE_FN,
+            s_tags_total_fn && s_tags_done_fn
+                ? "found: LEFT is read from the registry every frame"
+                : "not in this build: the tags counter keeps its feeds");
     v = ok ? HUD_PIECES : 0;
     fprintf(stderr, "[HUD] built-in lookup %s pieces %d\n",
             ok ? "configured" : "invalid, Classic", v);
@@ -7953,7 +7968,8 @@ static struct {
     uint32_t soul_no, soul_state, soul_fade;
     int soul_ok;
     int tags_known;
-    int32_t tags_done, tags_total;
+    int32_t tags_done, tags_total, tags_left;
+    double tags_pulse_at;
     double timer_seen, place_seen, lap_seen;
     int timer_ok, place_ok, lap_ok;
     float timer_s;
@@ -7966,8 +7982,16 @@ static unsigned long s_cnt_soul_skip, s_cnt_title_skip, s_cnt_tags_skip;
  * stage it was given in (game thread only; s_px publishes it). */
 static struct { int stage, known; int32_t total, done; } s_tags = { -2, 0, 0, 0 };
 
+/* B6: the remaining counter's machine, its completion stamp, and
+ * whether its frame read has run (once it has, it owns the overlay's
+ * tags fields and hud_tags_publish leaves them to it). */
+static hud_left s_left = { -2, -1, 0, 0, 0, 0, 0, 0, 0 };
+static hud_left_stamp s_left_stamp;
+static int s_left_ran;
+
 static void hud_tags_publish(void)
 {
+    if (s_left_ran) return;
     __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
     s_px.tags_known = s_tags.known;
     s_px.tags_total = s_tags.total;
@@ -7987,6 +8011,79 @@ static void hud_tags_stage_check(double now)
     hud_tags_publish();
     if (hud_logging())
         fprintf(stderr, "[HUDTAGS] t=%.2f stage %d: the area's count starts again\n", now, st);
+}
+
+/* One of the registry's two counts, called the way the game calls it:
+ * the registry object itself in ecx, the argument (for the done count)
+ * on the stack, the function's own address in the return slot, and
+ * every register, the stack pointer and the x87 top put back
+ * afterwards -- the register discipline of hud_stat_call. The safety
+ * of calling them at all: both bodies are pure counting loops over
+ * the registry's list (they write nothing, in the matched decomp and
+ * in this build's generated code alike), the game calls them on this
+ * same object from its own summary fill, and this call runs on the
+ * game thread inside the health catch, where the game's own code is
+ * the only other thing that touches the list and is not running. A
+ * registry not yet loaded reads as an empty list, which is a count of
+ * zero, not a bad call. */
+static int32_t hud_tags_getter_call(recomp_func_t fn, uint32_t fnaddr, int has_arg, uint32_t arg)
+{
+    uint32_t sv[8];
+    int top = g_fp_top;
+    int32_t r;
+    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
+    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
+    if (has_arg) { g_esp -= 4; MEMW32(g_esp, arg); }
+    g_esp -= 4; MEMW32(g_esp, fnaddr);
+    g_ecx = HUD_TAGS_REG;
+    fn();
+    r = (int32_t)g_eax;
+    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
+    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
+    g_fp_top = top;
+    return r;
+}
+
+/* What the frame read decided, for the overlay: the shown pair, what
+ * is left, under the popups' own sequence lock. The kick's instant
+ * (tags_pulse_at) is the wrap's to write, not this one's. */
+static void hud_left_publish(void)
+{
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+    s_px.tags_known = s_left.show;
+    s_px.tags_total = s_left.show ? s_left.total : 0;
+    s_px.tags_done = s_left.show ? s_left.done : 0;
+    s_px.tags_left = hud_left_value(&s_left);
+    __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* Every frame the HUD core walks (the health catch, game thread): the
+ * area's pair from the game's own registry counts, fed to the
+ * remaining counter's machine. This is the counter's number from B6
+ * on; the summary and popup feeds below stay as the stage's backstop
+ * for the popup catch's own area test, and publish to the overlay
+ * only until this read has run. */
+static void hud_left_frame_read(double now)
+{
+    static int32_t l_total = -9, l_done = -9;
+    static int l_show = -1;
+    int32_t total, done;
+    int st = xbox_current_stage(), ev;
+    if (!s_tags_total_fn || !s_tags_done_fn) return;
+    total = hud_tags_getter_call(s_tags_total_fn, HUD_TAGS_TOTAL_FN, 0, 0);
+    done = hud_tags_getter_call(s_tags_done_fn, HUD_TAGS_DONE_FN, 1, 0);
+    s_left_ran = 1;
+    ev = hud_left_frame(&s_left, st, total, done);
+    if ((ev & HUD_LEFT_LOG_BAD) && hud_logging())
+        fprintf(stderr, "[HUDLEFT] t=%.2f stage %d: a count that cannot be one "
+                "(%d done of %d); the counter hides\n", now, st, (int)done, (int)total);
+    hud_left_publish();
+    if (hud_logging() && (total != l_total || done != l_done || s_left.show != l_show)) {
+        l_total = total; l_done = done; l_show = s_left.show;
+        fprintf(stderr, "[HUDLEFT] t=%.2f stage %d: %d in the stage, %d done, "
+                "%d left (%s)\n", now, st, (int)total, (int)done,
+                (int)hud_left_value(&s_left), s_left.show ? "shown" : "held");
+    }
 }
 
 /* Which candidate for a finished combo's total the game credited (HUD
@@ -8180,6 +8277,7 @@ static void hud_caught(int piece)
         s_core.ses = ses;
         s_core.at = now;
         hud_tags_stage_check(now);
+        hud_left_frame_read(now);
     } else if (piece == HUD_BOOST && s_stat_fn) {
         /* the slot's own frame: its item fresh, for its own decision */
         s_stat.v[ST_ITEM] = hud_stat_call(ses, ST_ITEM, NULL);
@@ -9114,13 +9212,15 @@ void xbox_hud_read_item(int *known, int *item)
  * area's only when its total is the area's. That total comes from the
  * game's own tag summary (US 0x4D460), wrapped below: when a tag is done
  * the game fills the summary's buffer (tags in the stage, then tags
- * done) and spawns the popup from it. The counter reads what the game
- * computed in its own call and never makes the call itself: the object
- * it runs on is not named on this disc yet, and a call on a guessed
- * object could take the game down. So a stage's count shows from its
- * first tag; the log below says whether the object stays the same from
- * stage to stage, which is what a call of our own at a stage's start
- * would need. */
+ * done) and spawns the popup from it. The summary itself is still
+ * never called by us -- the object it runs on is not named on this
+ * disc, and a call on a guessed object could take the game down.
+ * What B6 calls instead is the pair the summary itself is filled
+ * from, the registry's two counts: their object is the registry at
+ * 0x2314B0, named on the disc, and both bodies only read. They are
+ * read every frame in the health catch (hud_left_frame_read), and
+ * they are the counter's number now; the summary's feed below stays
+ * as the popup catch's own area test. */
 
 /* The summary's buffer, once the game's own call has filled it. Under
  * the HUD log, a [HUDTAGS] line whenever what it gave changes, with the
@@ -9185,11 +9285,15 @@ void sub_0004D460(void)
 static void hud_tags_caught(void)
 {
     static int32_t l_done = -9, l_total = -9;
-    static int l_tag = -1;
+    static int l_tag = -1, l_player = -1;
+    /* The life of the popup node being drawn: a new one starts when
+     * the node changes or after a silence. Whose popup it is is
+     * decided once per life, by the completion stamp. */
+    static struct { uint32_t node; double at; unsigned long frame; int player; } life;
     uint32_t node = g_ecx, arg;
     double now = jsrf_now();
     int32_t done, total;
-    int tag;
+    int tag, player;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_TAGS); return; }
     arg = MEM32(g_esp + 4u);
     if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
@@ -9205,18 +9309,31 @@ static void hud_tags_caught(void)
         s_tags.done = done;
         hud_tags_publish();
     }
-    if (hud_logging() && (done != l_done || total != l_total || tag != l_tag)) {
-        l_done = done; l_total = total; l_tag = tag;
+    if (node != life.node || now - life.at > 0.35) {
+        life.node = node;
+        life.frame = s_left.frame;
+        life.player = 0;
+    }
+    life.at = now;
+    if (tag && !life.player)
+        life.player = hud_left_popup_is_player(&s_left_stamp, done, total,
+                                               life.frame, s_left.frame);
+    player = life.player;
+    if (hud_logging() && (done != l_done || total != l_total || tag != l_tag
+                          || player != l_player)) {
+        l_done = done; l_total = total; l_tag = tag; l_player = player;
         fprintf(stderr, "[HUDTAGS] t=%.2f popup %08X: %d/%d fade raw %08X | area %d/%d (%s) "
-                "-> %s, left out %lu\n", now, node, done, total,
+                "-> %s%s, left out %lu\n", now, node, done, total,
                 MEM32(node + s_hud_poff[PO_TAGS_FADE]), s_tags.done, s_tags.total,
                 s_tags.known ? "known" : "unknown", tag ? "the area's tags" : "not the area's",
+                tag ? (player ? ", the player's completion" : ", not the player's") : "",
                 s_cnt_tags_skip);
     }
-    /* In Deck the counter under the cans shows the same numbers, so the
-     * game's popup goes only when it counts the area's tags; any other
-     * count (the police) stays the game's own. */
-    if (xbox_hud_style() != 0 && tag) {
+    /* In Deck the counter shows the same numbers, so the game's popup
+     * goes -- but only the player's own completion popup (B6): the
+     * stamp the completion wrap left names it, and any other count on
+     * this node (the police, a partner's) stays the game's own. */
+    if (xbox_hud_style() != 0 && tag && player) {
         s_cnt_tags_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -9224,9 +9341,73 @@ static void hud_tags_caught(void)
 }
 static void hud_hook_tags(void) { hud_tags_caught(); }
 
+/* A tag completed, seen at the game's own completion call
+ * (US 0x106D90, wrapped below). Kind 0 is the player's graffiti-region
+ * update finishing a spot -- its only caller on this disc is
+ * func_0008D280, the player's own region update, and inside the call
+ * the game gates it the same way: the id must be one of the popup
+ * owners (0x115E..0x1162) and the owner's 0x8000 flag set, or no popup
+ * is built. Kind 1 is the partner's count (func_000C1E60) and never
+ * reaches here. What the event leaves behind is only the stamp the
+ * popup catch reads and, when the counter may kick, the kick's
+ * instant -- never the number: LEFT is the frame read's alone, so a
+ * missed or extra fire here cannot make it wrong. The pair stamped
+ * is the registry's own, read back after the call with the same
+ * getter calls the frame read makes: it is the pair the game just
+ * published into the popup (its summary fill reads the same two). */
+static void hud_left_completion(uint32_t id)
+{
+    uint32_t mgr = 0, obj = 0;
+    int32_t total, done;
+    if (id < 0x115Eu || id > 0x1162u) return;
+    if (hud_ptr_ok(s_hud_lk[LK_MGR], 4u)) mgr = MEM32(s_hud_lk[LK_MGR]);
+    if (!hud_ptr_ok(mgr, s_hud_lk[LK_MGR_NEED])) return;
+    obj = MEM32(mgr + id * 4u + s_hud_lk[LK_TABLE]);
+    if (!hud_ptr_ok(obj, 0x16B0u)) return;
+    if (!(MEM32(obj + 0x16ACu) & 0x8000u)) return;   /* the game builds no popup */
+    if (!s_tags_total_fn || !s_tags_done_fn) return;
+    total = hud_tags_getter_call(s_tags_total_fn, HUD_TAGS_TOTAL_FN, 0, 0);
+    done = hud_tags_getter_call(s_tags_done_fn, HUD_TAGS_DONE_FN, 1, 0);
+    if (!hud_tags_plausible(total, done)) return;
+    s_left_stamp.valid = 1;
+    s_left_stamp.consumed = 0;
+    s_left_stamp.done = done;
+    s_left_stamp.total = total;
+    s_left_stamp.frame = s_left.frame;
+    if (hud_left_kick(&s_left)) {
+        __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_ACQ_REL);
+        s_px.tags_pulse_at = jsrf_now();
+        __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
+    }
+    if (hud_logging())
+        fprintf(stderr, "[HUDLEFT] t=%.2f a tag done (owner %04X): %d of %d, %d left%s\n",
+                jsrf_now(), id, (int)done, (int)total, (int)(total - done),
+                hud_left_kick(&s_left) ? "; the counter kicks" : "");
+}
+
+/* The completion call, wrapped (port/CMakeLists.txt renames the
+ * generated body for the declaration below). Two stack arguments
+ * (the id, the kind), cdecl -- the caller cleans them, so a build
+ * without the generated body has nothing to pop here. The generated
+ * body always runs, untouched; the observation happens after it, so
+ * nothing the game does with the call can be changed by it. Weak,
+ * like the summary's wrap, so a build whose generated code has no
+ * function at this address still links. */
+extern void sub_00106D90_gen(void);
+#pragma weak sub_00106D90_gen
+void sub_00106D90(void)
+{
+    uint32_t id = 0, kind = 0;
+    int have = hud_ptr_ok(g_esp, 12u);
+    if (have) { id = MEM32(g_esp + 4u); kind = MEM32(g_esp + 8u); }
+    if (!sub_00106D90_gen) return;
+    sub_00106D90_gen();
+    if (have && kind == 0) hud_left_completion(id);
+}
+
 /* The overlay's view of the area's tags: the count while the core is
  * live (in play, one player), once this stage's summary gave one. */
-void xbox_hud_read_tags(int *show, int *done, int *total)
+void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse)
 {
     double now = jsrf_now();
     int tries;
@@ -9250,6 +9431,8 @@ void xbox_hud_read_tags(int *show, int *done, int *total)
          && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
     *done = px.tags_done;
     *total = px.tags_total;
+    *left = px.tags_left;
+    *pulse = px.tags_pulse_at > 0.0 ? (float)(now - px.tags_pulse_at) : -1.0f;
 }
 
 /* ---- The race: timer, place and lap ---------------------------------------
