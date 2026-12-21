@@ -840,7 +840,7 @@ void build_menu(int fb_w, int fb_h)
              * yellow. */
             ImVec2 hp = ImGui::GetCursorScreenPos();
             const float ts = 40.0f * u;
-            title_x = hp.x + (dk_menu_skin_ok() ? 104.0f * u : 0.0f);
+            title_x = hp.x + (dk_menu_skin_ok() ? 96.0f * u : 0.0f);
             float w1 = hk_letter(wdl, ImVec2(title_x, hp.y), "JSRF ", ts, u32(kHkWhite), u);
             hk_letter(wdl, ImVec2(title_x + w1 + 4.0f * u, hp.y), "ENCORE", ts, u32(kHkYelT), u);
             const float sw = letter_w("SETTINGS", 15.0f * u, u);
@@ -864,9 +864,9 @@ void build_menu(int fb_w, int fb_h)
             float th = ImGui::GetTextLineHeight();
             ImGui::PopFont();
             float ty = hp.y + (th - 27.0f * u) * 0.5f;
-            float w1 = dk_menu_draw_game_text(wdl, ImVec2(hp.x + 104.0f * u, ty),
+            float w1 = dk_menu_draw_game_text(wdl, ImVec2(hp.x + 96.0f * u, ty),
                                               "JSRF ", 27.0f * u, u32(kTitle));
-            dk_menu_draw_game_text(wdl, ImVec2(hp.x + 104.0f * u + w1 + 2.0f * u, ty),
+            dk_menu_draw_game_text(wdl, ImVec2(hp.x + 96.0f * u + w1 + 2.0f * u, ty),
                                    "ENCORE", 27.0f * u, u32(kEncoreYel));
             ImGui::SetCursorPosY(y0 + th + 6.0f * u);
         } else {
@@ -1081,15 +1081,16 @@ void build_menu(int fb_w, int fb_h)
     }
     /* The badge sticker: drawn last in the header stack, so it
      * sits over the panel corner and the spray band the way the
-     * approved mock has it. Its size is the mock's (96x78 at the
-     * 720p scale step). */
+     * approved mock has it. Its size is the mock's shape at a
+     * touch under the mock's size (88x71.5 at the 720p scale
+     * step; Brandon, Dec 21, 2026: a touch smaller). */
     if (dk_menu_skin_ok()) {
         ImVec2 uv0, uv1;
         dk_menu_skin_sprite_uv(DK_SPR_BADGE, uv0, uv1);
         ImVec2 wp = ImGui::GetWindowPos();
         wdl->AddImage(dk_menu_skin_atlas_ref(),
                       ImVec2(wp.x + 6.0f * u, wp.y + 3.0f * u),
-                      ImVec2(wp.x + 102.0f * u, wp.y + 81.0f * u), uv0, uv1);
+                      ImVec2(wp.x + 94.0f * u, wp.y + 74.5f * u), uv0, uv1);
     }
     /* ── GRAFFITI: the JUMP strip, display only (ZL/ZR do the
      * stepping, above). A small HUD plate per section, black, the
@@ -1130,7 +1131,15 @@ void build_menu(int fb_w, int fb_h)
 
     /* ── The body: rows and help on their own sub-panels ── */
     const float footer_h = 38.0f * u;
-    const float body_h = ImGui::GetContentRegionAvail().y - footer_h - 6.0f * u;
+    /* The frame's bottom-left corner is cut on the diagonal
+     * (22u); whatever ends at the body's bottom left must clear
+     * it. The window padding is a raw 20x16 px, which at a large
+     * scale step is only a few units, so reserve what the
+     * diagonal still needs (nothing where it already clears). */
+    const float cut_need = 26.0f * u - (ImGui::GetStyle().WindowPadding.x
+                                      + ImGui::GetStyle().WindowPadding.y);
+    const float cut_res = cut_need > 0.0f ? cut_need : 0.0f;
+    const float body_h = ImGui::GetContentRegionAvail().y - footer_h - 6.0f * u - cut_res;
     const float rows_w = ImGui::GetContentRegionAvail().x * 0.60f;
     /* A core modal (map jump confirm, cheat warning, ...) is armed.
      * Sampled here, after page handling: landing on the Cheats page
