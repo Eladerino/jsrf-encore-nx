@@ -66,6 +66,10 @@ endif()
 if(JSRF_ICALL_FEEDBACK)
     add_compile_definitions(RECOMP_ICALL_FEEDBACK)
 endif()
+option(JSRF_HUD_CENSUS "B1 census + W1 watch logging instruments" OFF)
+if(JSRF_HUD_CENSUS)
+    add_compile_definitions(JSRF_HUD_CENSUS)
+endif()
 
 get_filename_component(JSRF_REPO "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
