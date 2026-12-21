@@ -328,6 +328,36 @@ int nv_window_pref_rstick_holdview(void)
     return s_rcam_hold;
 }
 
+static volatile int s_rcam_inv_x = -1;
+static volatile int s_rcam_inv_y = -1;
+static volatile int s_rcam_sens = -1;
+
+int nv_window_pref_rstick_invert_x(void)
+{
+    if (s_rcam_inv_x < 0) s_rcam_inv_x = cfg_get("rstick_invert_x", 0) != 0;
+    return s_rcam_inv_x;
+}
+
+int nv_window_pref_rstick_invert_y(void)
+{
+    if (s_rcam_inv_y < 0) s_rcam_inv_y = cfg_get("rstick_invert_y", 0) != 0;
+    return s_rcam_inv_y;
+}
+
+/* The right-stick camera's speed, as a percent of the shipped speed
+ * (rstick_sens in the settings file; 100 is the shipped camera).
+ * Read clamped to 25..400: the menu offers 25..300, and a
+ * hand-edited file cannot ask for a camera that barely moves or
+ * one that only spins. */
+int nv_window_pref_rstick_sens(void)
+{
+    if (s_rcam_sens < 0) {
+        int v = cfg_get("rstick_sens", 100);
+        s_rcam_sens = v < 25 ? 25 : v > 400 ? 400 : v;
+    }
+    return s_rcam_sens;
+}
+
 int nv_window_pref_nintendo_layout(void)
 {
     if (s_layout < 0) {
@@ -355,6 +385,24 @@ static void rcam_set_hold(int on)
 {
     s_rcam_hold = on ? 1 : 0;
     cfg_set("rstick_holdview", s_rcam_hold);
+}
+
+static void rcam_set_inv_x(int on)
+{
+    s_rcam_inv_x = on ? 1 : 0;
+    cfg_set("rstick_invert_x", s_rcam_inv_x);
+}
+
+static void rcam_set_inv_y(int on)
+{
+    s_rcam_inv_y = on ? 1 : 0;
+    cfg_set("rstick_invert_y", s_rcam_inv_y);
+}
+
+static void rcam_set_sens(int pct)
+{
+    s_rcam_sens = pct < 25 ? 25 : pct > 400 ? 400 : pct;
+    cfg_set("rstick_sens", s_rcam_sens);
 }
 
 static void layout_set(int on)
@@ -818,6 +866,30 @@ static int  ease_get(intptr_t a) { (void)a; return nv_window_pref_rstick_ease();
 static void ease_set(intptr_t a, int on) { (void)a; rcam_set_ease(on); }
 static int  hold_get(intptr_t a) { (void)a; return nv_window_pref_rstick_holdview(); }
 static void hold_set(intptr_t a, int on) { (void)a; rcam_set_hold(on); }
+static int  invx_get(intptr_t a) { (void)a; return nv_window_pref_rstick_invert_x(); }
+static void invx_set(intptr_t a, int on) { (void)a; rcam_set_inv_x(on); }
+static int  invy_get(intptr_t a) { (void)a; return nv_window_pref_rstick_invert_y(); }
+static void invy_set(intptr_t a, int on) { (void)a; rcam_set_inv_y(on); }
+static const char *k_rcam_sens_choices[] = { "25%", "50%", "75%", "100%", "125%", "150%", "200%", "300%" };
+static const int k_rcam_sens_values[] = { 25, 50, 75, 100, 125, 150, 200, 300 };
+static int  sens_get(intptr_t a)
+{
+    int v = nv_window_pref_rstick_sens(), i, best = 3, bd = 1 << 30;
+    (void)a;
+    for (i = 0; i < (int)(sizeof k_rcam_sens_values / sizeof k_rcam_sens_values[0]); i++) {
+        int d = v - k_rcam_sens_values[i]; if (d < 0) d = -d;
+        if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+}
+static void sens_set(intptr_t a, int i)
+{
+    (void)a;
+    if (i < 0) i = 0;
+    if (i > (int)(sizeof k_rcam_sens_values / sizeof k_rcam_sens_values[0]) - 1)
+        i = (int)(sizeof k_rcam_sens_values / sizeof k_rcam_sens_values[0]) - 1;
+    rcam_set_sens(k_rcam_sens_values[i]);
+}
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
 static int  sw_get(intptr_t a) { return switch_get(&k_sw[a]); }
@@ -847,6 +919,9 @@ static const DkRow k_controller_rows[] = {
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
     CHECK("CAMERA EASES BACK WHEN RELEASED", "After you let go of the right stick, the view drifts back behind the skater. On by default; turn it off to keep the view where you put it, and the L trigger already resets the turn. Kept in the settings file.", ease_get, ease_set),
     { "CAMERA HOLDS ITS VIEW", R_CHECK, "With the ease back on, it only drifts home while the movement stick is also untouched: pan, let go of the right stick and keep skating, and the view stays where you put it. Off by default; turn it on to hold the view while you skate. Dimmed while the ease back is off, since there is nothing to hold back. Kept in the settings file.", 0, ease_on, hold_get, hold_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
+    CHECK("INVERT CAMERA X", "Left and right on the right stick run the other way for the right-stick camera: push right to turn the view left. Only the right-stick camera (Camera and Tracking) is affected; with the right-stick camera off, the stick is the game's own, exactly as shipped. Off by default. Applies at once; kept in the settings file.", invx_get, invx_set),
+    CHECK("INVERT CAMERA Y", "Up and down on the right stick run the other way for the right-stick camera: push up to look down. Only the right-stick camera (Camera and Tracking) is affected; with the right-stick camera off, the stick is the game's own, exactly as shipped. Off by default. Applies at once; kept in the settings file.", invy_get, invy_set),
+    CHOICE("CAMERA SPEED", "How fast the right-stick camera turns, as a share of the shipped speed. 100% is the camera exactly as it shipped. Only the right-stick camera is affected. Applies at once; kept in the settings file.", sens_get, sens_set, k_rcam_sens_choices),
     CHECK("GRAFFITI CAMERA", "On, as on the Xbox: spraying graffiti cuts the camera to frame the spot, then snaps it back behind you. Off: spraying graffiti no longer cuts the camera to the spot; enemy target locking still works, and talking is unchanged. Applies at once; kept in options.txt.", grafcam_get, grafcam_set),
     /* CAMERA WALLS row hidden for this release (Nov 11): with
      * RECOMP_CAM_WALLS=1 the game crashes in gameplay (data abort in
@@ -2070,6 +2145,9 @@ static void reset_apply(void)
      * away from what a new card starts with. */
     rcam_set_ease(1);
     rcam_set_hold(0);
+    rcam_set_inv_x(0);
+    rcam_set_inv_y(0);
+    rcam_set_sens(100);
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
     /* The hidden CAMERA WALLS row: the shipped =0, and the only safe
      * value while =1 crashes in gameplay. */

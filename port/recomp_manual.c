@@ -6458,6 +6458,12 @@ __attribute__((weak)) int nv_window_pref_rstick_ease(void);
 __attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: upstream's ease back */
 __attribute__((weak)) int nv_window_pref_rstick_holdview(void);
 __attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /* no switch: the ease back runs as it always has */
+__attribute__((weak)) int nv_window_pref_rstick_invert_x(void);
+__attribute__((weak)) int nv_window_pref_rstick_invert_x(void) { return 0; }   /* no switch: the shipped direction */
+__attribute__((weak)) int nv_window_pref_rstick_invert_y(void);
+__attribute__((weak)) int nv_window_pref_rstick_invert_y(void) { return 0; }   /* no switch: the shipped direction */
+__attribute__((weak)) int nv_window_pref_rstick_sens(void);
+__attribute__((weak)) int nv_window_pref_rstick_sens(void) { return 100; }   /* no switch: the shipped speed */
 
 #define RCAM_DEAD   0.20f      /* of full deflection: a resting stick drifts */
 /* The speed: what is past the dead zone, to the power 1.5 -- fine near the
@@ -6478,6 +6484,24 @@ __attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /
  * by default, where the held view reads as the camera snapping away from
  * what you were looking at -- worst in tracking, where looking without
  * steering is the point -- and the L trigger already resets the turn. */
+
+/* ---- rcam stick shaping ---- */
+/* One frame of the player's camera choices, applied to the stick:
+ * the invert switches run a stick axis the other way, and the speed
+ * (a percent of the shipped speed) scales the turn. At the shipped
+ * defaults (both inverts off, 100%) every step is the input's own,
+ * bit for bit, so a fresh install's camera is the one that shipped.
+ * Pure, so the host test (tests/rcam_sens) drives this same text. */
+static void rcam_shape(float rx, float ry, int inv_x, int inv_y, int sens_pct,
+                       float dt, float *yaw_step, float *pitch_step)
+{
+    float sx = inv_x ? -rx : rx;
+    float sy = inv_y ? -ry : ry;
+    float s = (float)sens_pct * 0.01f;
+    *yaw_step   = RCAM_CURVE(sx) * RCAM_YAW * dt * s;
+    *pitch_step = RCAM_CURVE(sy) * RCAM_PITCH * dt * s;
+}
+/* ---- end rcam stick shaping ---- */
 
 static struct {
     float    rx, ry;           /* the right stick, -1..1, dead zone taken out */
@@ -6628,8 +6652,12 @@ static void rcam_apply(uint8_t *m, uint32_t cam)
         s_rcam.yaw = s_rcam.pitch = 0.0f;   /* the game puts its camera back behind as well */
         s_rcam.idle = 0.0f;
     } else if (s_rcam.rx != 0.0f || s_rcam.ry != 0.0f) {
-        s_rcam.yaw   += RCAM_CURVE(s_rcam.rx) * RCAM_YAW * dt;
-        s_rcam.pitch += RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * dt;
+        float ys, ps;
+        rcam_shape(s_rcam.rx, s_rcam.ry,
+                   nv_window_pref_rstick_invert_x(), nv_window_pref_rstick_invert_y(),
+                   nv_window_pref_rstick_sens(), dt, &ys, &ps);
+        s_rcam.yaw   += ys;
+        s_rcam.pitch += ps;
         s_rcam.idle = 0.0f;
     } else if (nv_window_pref_rstick_ease()) {
         /* Hold the view (a platform choice; the Deko3D build's menu
