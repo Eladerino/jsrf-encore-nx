@@ -3358,7 +3358,8 @@ extern int draw_behind_kick_enter(void);
 extern void draw_behind_kick_leave(int token);
 void sub_001912A0(void)
 {
-    int db = g_draw_behind_mode ? draw_behind_kick_enter() : 0;
+    int db = __atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED)
+             ? draw_behind_kick_enter() : 0;
     xbox_nv2a_hurry(1);
     sub_001912A0_gen();
     xbox_nv2a_hurry(0);
@@ -3749,7 +3750,10 @@ extern void sub_00013930_gen(void);
 extern void draw_behind_call(void (*gen)(void));
 void sub_00013930(void)
 {
-    if (g_draw_behind_mode == 0) { sub_00013930_gen(); return; }
+    if (__atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED) == 0) {
+        sub_00013930_gen();
+        return;
+    }
     draw_behind_call(sub_00013930_gen);
 }
 

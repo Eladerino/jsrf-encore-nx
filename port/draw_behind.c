@@ -360,7 +360,8 @@ static int db_thread_ready(void)
         return db_thread_state > 0;
     pthread_mutex_lock(&db_mu);
     if (!db_thread_state) {
-        db_thread_state = -1;
+        /* Atomic, as the unlocked fast path above reads it. */
+        __atomic_store_n(&db_thread_state, -1, __ATOMIC_RELAXED);
         base = xbox_HeapAlloc(DB_STACK_BYTES, 4096);
         if (!base) {
             fprintf(stderr, "[DRAWB] no guest memory for the draw thread's stack: "
@@ -508,7 +509,12 @@ static void db_post(void (*gen)(void), uint32_t e, int sync)
         pthread_mutex_lock(&db_mu);
         db_wait_r_locked();
     }
-    if (!sync) db_scan_refs(j, e);
+    /* Every hand-off, waited for or not: the references are a property
+     * of what the draw is handed, the same in every mode, and counting
+     * them only for overlapped draws left modes 1 and 3 (and mode 2's
+     * learning draws) reporting 0 by construction, though the flight
+     * recipe treats any as a no-go in every arm. */
+    db_scan_refs(j, e);
     db_r_owner = DB_R_DRAW;
     db_busy = 1;
     db_posted = 1;
