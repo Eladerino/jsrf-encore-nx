@@ -373,13 +373,38 @@ static size_t obj_hash(const void *p)
     return (size_t)(v & (W32_OBJ_SET - 1));
 }
 
+/* A slot whose object has been freed. Lookups probe past it (only an empty
+ * slot ends a probe), and an add may reuse it. */
+#define W32_OBJ_GONE ((void *)1)
+
 static void obj_set_add(void *p)
+{
+    size_t i, h = obj_hash(p), reuse = W32_OBJ_SET;
+    pthread_mutex_lock(&g_obj_set_lock);
+    for (i = 0; i < W32_OBJ_SET; i++) {
+        size_t k = (h + i) & (W32_OBJ_SET - 1);
+        if (g_obj_set[k] == p) { reuse = W32_OBJ_SET; break; }   /* already in */
+        if (g_obj_set[k] == W32_OBJ_GONE) {
+            if (reuse == W32_OBJ_SET) reuse = k;
+            continue;
+        }
+        if (!g_obj_set[k]) { if (reuse == W32_OBJ_SET) reuse = k; break; }
+    }
+    if (reuse != W32_OBJ_SET) g_obj_set[reuse] = p;
+    pthread_mutex_unlock(&g_obj_set_lock);
+}
+
+/* An object is being freed: its handle stops being one of ours, so a stale
+ * copy of it fails the lookup instead of reaching freed memory (and a second
+ * CloseHandle does not free it twice). */
+static void obj_set_remove(void *p)
 {
     size_t i, h = obj_hash(p);
     pthread_mutex_lock(&g_obj_set_lock);
     for (i = 0; i < W32_OBJ_SET; i++) {
         size_t k = (h + i) & (W32_OBJ_SET - 1);
-        if (!g_obj_set[k] || g_obj_set[k] == p) { g_obj_set[k] = p; break; }
+        if (!g_obj_set[k]) break;
+        if (g_obj_set[k] == p) { g_obj_set[k] = W32_OBJ_GONE; break; }
     }
     pthread_mutex_unlock(&g_obj_set_lock);
 }
@@ -436,6 +461,7 @@ static void obj_release(w32_object *o)
 {
     if (InterlockedDecrement(&o->refcount) > 0)
         return;
+    obj_set_remove(o);
     if (o->kind == K_FILE) {
         if (o->fd >= 0) close(o->fd);
         free(o->file_path);
@@ -448,6 +474,7 @@ static void obj_release(w32_object *o)
     pthread_mutex_destroy(&o->lock);
     pthread_cond_destroy(&o->cond);
     pthread_cond_destroy(&o->gate);
+    pthread_cond_destroy(&o->left_gate);
     free(o);
 }
 
@@ -489,7 +516,8 @@ BOOL DuplicateHandle(HANDLE srcProc, HANDLE src, HANDLE dstProc, PHANDLE dst,
     if (src == PSEUDO_CURRENT_THREAD)  src = GetCurrentThread();
     if (src == PSEUDO_CURRENT_PROCESS) { *dst = src; return TRUE; }
     if (src == PSEUDO_CURRENT_THREAD || !src) { *dst = src; return TRUE; }
-    w32_object *o = (w32_object *)src;
+    w32_object *o = obj_any(src);
+    if (!o) { *dst = src; return TRUE; }   /* not one of ours: nothing to count */
     InterlockedIncrement(&o->refcount);
     *dst = src;
     if (options & DUPLICATE_CLOSE_SOURCE)
