@@ -315,7 +315,7 @@ static void tags_draw(void)
         if (b2.n != n0) fail("tags_draw: the pulse changed the drawing's shape");
         for (i = 0; i < n0; i++)
             if (b2.v[i].x != px[i] || b2.v[i].y != py[i]) moved = 1;
-        if (!moved) fail("tags_draw: a tag done did not kick the left count");
+        if (!moved) fail("tags_draw: a tag done did not kick the count");
         s.tags_pulse = 1.0f;
         draw(&b2, &s);
         for (i = 0; i < n0; i++)
