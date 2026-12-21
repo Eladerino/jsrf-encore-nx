@@ -58,8 +58,11 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   by default, removes the dark outline leaves and fences can show above
   1x (from the next start).
 - **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, an option to keep the follow camera out of walls,
-  and the Xbox's graffiti camera cuts on by default.
+  option to hold its view, an experimental option (off by default, not yet
+  tried on a console) that turns the game's own camera instead of the
+  picture so the game's wall test applies to every turn, an option to keep
+  the follow camera out of walls, and the Xbox's graffiti camera cuts on by
+  default.
 - **Quick Start.** An option on the Controller page, off by default: Start
   or A hurries the graffiti warning before the title instead of waiting it
   out (from the next start).

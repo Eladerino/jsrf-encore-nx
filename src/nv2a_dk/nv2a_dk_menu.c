@@ -852,6 +852,22 @@ static void hold_set(intptr_t a, int on) { (void)a; rcam_set_hold(on); }
  * poll of a run, so a change here is for the next start. */
 static int  quick_get(intptr_t a) { (void)a; if (s_quick_cache < 0) s_quick_cache = cfg_get("quick_start", 0) != 0; return s_quick_cache; }
 static void quick_set(intptr_t a, int on) { (void)a; cfg_set("quick_start", !!on); }
+/* The right-stick camera's turn made on the game's own camera, so its wall
+ * test applies (port/recomp_manual.c, port/rcam_turn.h). The port keeps the
+ * switch, read from RECOMP_RCAM_WALLTEST at its first use, and the row sets
+ * it live; options.txt carries it to the next start. Off unless the key is
+ * 1: an opt-in, while it is tried on the console. Weak, so a build without
+ * the port's half links and reads the environment. */
+__attribute__((weak)) int  xbox_rcam_walltest(void);
+__attribute__((weak)) int  xbox_rcam_walltest(void)
+{ const char *e = getenv("RECOMP_RCAM_WALLTEST"); return e && e[0] == '1'; }
+__attribute__((weak)) void xbox_rcam_walltest_set(int on);
+__attribute__((weak)) void xbox_rcam_walltest_set(int on) { (void)on; }
+static int  walltest_get(intptr_t a) { (void)a; return xbox_rcam_walltest(); }
+static void walltest_set(intptr_t a, int on)
+{ (void)a; xbox_rcam_walltest_set(on); setenv("RECOMP_RCAM_WALLTEST", on ? "1" : "0", 1);
+  options_set_int("RECOMP_RCAM_WALLTEST", on); }
+static int rcam_on(intptr_t a) { (void)a; return nv_window_pref_rstick_camera() != 0; }
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
 static int  sw_get(intptr_t a) { return switch_get(&k_sw[a]); }
@@ -882,6 +898,7 @@ static const DkRow k_controller_rows[] = {
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
     CHECK("CAMERA EASES BACK WHEN RELEASED", "After you let go of the right stick, the view drifts back behind the skater. On by default; turn it off to keep the view where you put it, and the L trigger already resets the turn. Kept in the settings file.", ease_get, ease_set),
     { "CAMERA HOLDS ITS VIEW", R_CHECK, "With the ease back on, it only drifts home while the movement stick is also untouched: pan, let go of the right stick and keep skating, and the view stays where you put it. Off by default; turn it on to hold the view while you skate. Dimmed while the ease back is off, since there is nothing to hold back. Kept in the settings file.", 0, ease_on, hold_get, hold_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
+    { "TURNS KEPT OUT OF WALLS (EXPERIMENTAL)", R_CHECK, "Experimental, off by default. On: the right stick turns the game's own camera round your skater instead of turning the picture, so the game's own wall test keeps each turn out of walls, and a tilt stops in front of a wall. The camera then stays where you put it: it swings in behind you as you skate, as the game's camera does, and the L trigger puts it straight behind, so the ease back only brings the tilt back. In Tracking, a direction you hold on the left stick keeps its course while you turn; let go and the next push goes where the camera looks. Off: the right-stick camera as before. Dimmed while the right-stick camera is off. Applies at once; kept in options.txt.", 0, rcam_on, walltest_get, walltest_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     CHECK("GRAFFITI CAMERA", "On, as on the Xbox: spraying graffiti cuts the camera to frame the spot, then snaps it back behind you. Off: spraying graffiti no longer cuts the camera to the spot; enemy target locking still works, and talking is unchanged. Applies at once; kept in options.txt.", grafcam_get, grafcam_set),
     /* CAMERA WALLS row hidden for this release (Nov 11): with
      * RECOMP_CAM_WALLS=1 the game crashes in gameplay (data abort in
@@ -2108,6 +2125,7 @@ static void reset_apply(void)
      * away from what a new card starts with. */
     rcam_set_ease(1);
     rcam_set_hold(0);
+    walltest_set(0, 0);     /* the shipped RECOMP_RCAM_WALLTEST=0: the turn on the picture */
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
     /* The hidden CAMERA WALLS row: the shipped =0, and the only safe
      * value while =1 crashes in gameplay. */
