@@ -2813,7 +2813,8 @@ static void music_track_step(uint32_t flow, double state_at, double now)
               now, (unsigned)GetCurrentThreadId(), g_esp, id, state, mission, id9c, idb8);
       { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
         fprintf(stderr, "[TRACK] PlayBGM(%u) returned %08X; watch for the [BGM] line and its [ADXOPEN]\n",
-                id, r); } }
+                id, r);
+        xbox_now_playing_notify_id(id); } }
 }
 /* ---- the custom-track consumer: fire a latched pick on its carrier ---
  *
