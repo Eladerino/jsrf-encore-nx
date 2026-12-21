@@ -822,8 +822,9 @@ static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_lay
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
 static int  sw_get(intptr_t a) { return switch_get(&k_sw[a]); }
 static void sw_set(intptr_t a, int on) { (void)on; switch_flip(&k_sw[a]); }
-/* The graffiti camera (and the talk look-at): the game's camera modes
- * 13 and 9, masked in the camera update (port/recomp_manual.c) when off.
+/* The graffiti camera: the game's spot camera request (+0xE3C, mode
+ * 13), masked in the camera update (port/recomp_manual.c) when off.
+ * Target lock (mode 9) and talking (mode 12) are not touched.
  * RECOMP_CAM_GRAFFITI in options.txt, exported to the environment by the
  * launcher and set live here; absent or 1 is the game's behaviour, so
  * the row reads ON until a player turns it off. */
