@@ -87,6 +87,173 @@ inside a minute), it stands down for the rest of the boot and says
 so. clock_floor=0 turns it off; a lower clock_watch override becomes
 that domain's floor.
 
+## Where an engine thread's time goes (thread_cpu)
+
+The sampling profiler (`sample=1`) counts a thread that is asleep in the
+kernel at the call it sleeps in, so lock functions in a profile can mean
+instructions or time spent waiting for a lock to come back. `thread_cpu=1`
+logs, every 2 s, the share of wall time each engine thread actually ran on
+a core, read from the kernel's own per-thread count (`[SWCPU]` lines). An
+engine thread near 100% is CPU-bound; one well under is losing the rest to
+waiting. Log only, off by default. Pair it with `RECOMP_LOCK_WATCH=1`,
+whose `[LOCK]` lines say how long each thread queued for the guest lock.
+
+## What KickOff costs the game thread (kick_time)
+
+Each time the game hands its push buffer to the GPU (D3D's KickOff), the
+game thread wakes the flush-ack and pushbuffer threads and spins until the
+flush bit clears. `kick_time=1` logs, every 2 s, how many KickOffs ran, the
+game-thread time spent inside them and the longest one (`[KICKT]` lines).
+Log only, off by default. Divide the ms/s figure by passes per second to
+get ms per pass.
+
+## Fewer wake-up calls per KickOff (kick_lean)
+
+On the Switch, signalling a condition variable is a kernel call whether or
+not a thread is waiting on it, and each KickOff signalled up to three.
+`kick_lean=1` (off by default) signals only when the thread is actually
+waiting; every thread still wakes exactly when it did. Host test:
+`python3 tests/kick_lean/run.py`. Fly it with `kick_time=1` to compare the
+time inside KickOff.
+
+## Lean critical sections (cs_lean)
+
+cs_lean=1 (off by default) cuts the bookkeeping around the game's own
+critical sections without moving the point where the guest lock
+changes hands, which is what the closed cs_fast trial (PR 27) moved.
+With it on, a take or release finds its host lock without the
+table's rwlock, the lock watchdog's owner record is found from a
+per-thread cache instead of a 64-slot scan, a release skips the
+waiter scan when nobody is waiting, the guest lock's retake reads
+the thread's priority without the handle table's mutex, and the 2 s
+kernel summary reuses the call's clock read. Host test:
+`python3 tests/cs_lean/run.py`.
+
+What to watch in a flight: nothing should look different. Audio,
+loading screens and New Game behave as with cs_lean=0; a stall, or
+`[CS]` or `[LOCK]` lines the cs_lean=0 run does not print, is a
+regression.
+
+## The host draw sort (draw_sort)
+
+Every frame the game sorts its draw list by a 32-bit key with four
+radix passes of its own code. draw_sort=1 (off by default) sorts it
+once on the Switch's own CPU instead and leaves the list, its tail and
+the 512 chain words exactly as the four passes would; tests/draw_sort
+checks that byte for byte against a model of the passes. A list it
+cannot trust is left to the game's code, with a `[DRAWSORT]` line for
+the first few. Its saving on a Switch is not measured yet.
+
+## The draw on its own thread (draw_behind)
+
+Experimental and off by default. `draw_behind` moves the game's draw
+phase (CActMan::draw, sub_00013930, about 12 ms of a 36.7 ms pass at
+99th Street) onto a host thread of its own. It is a new wrap in
+port/recomp_manual.c, so it needs a gen run: a build that reuses an
+older port/recomp/gen (SKIP_RECOMP=1) may never call it, and then the
+`[DRAWB]` lines count no draws. The code and the list of what the two
+threads share without a lock are in port/draw_behind.c.
+
+- `draw_behind=0`: as before; nothing runs.
+- `draw_behind=1`: the draw runs on the other thread and the game
+  waits for it. No speedup. It checks that the draw is correct off
+  the game's thread (registers, x87 and SSE state, its own TIB and
+  guest stack, kernel calls, running outside the guest lock).
+- `draw_behind=2`: one pass behind. The game waits for the previous
+  draw, hands this one over and goes on with the next pass's logic
+  at once. The first three draws are waited for, to learn how the
+  function returns; if a later one returns differently, every draw is
+  waited for from then on (a `CONTRACT` line says so).
+- `draw_behind=3`: as 1, but the draw thread takes the guest lock like
+  any other guest thread. Only for bisecting: if 3 plays and 1 does
+  not, running outside the lock is what breaks.
+
+Every 2 s, three `[DRAWB]` lines: draws handed over, overlapped,
+waited for and run in place; how long the game waited (for the draw
+before, and on draws it waited for); how busy the draw thread was and
+its longest draw; KickOffs on each thread and how many on the game's
+thread found a draw running and waited (the render lock); how often
+the pushbuffer's put moved between draws; the draw thread's kernel
+calls and IRQL raises; and pointers into the game's stack the draw
+was given. A `WATCHDOG` line means a draw has been in flight over
+500 ms.
+
+What decides it:
+
+- Mode 1 first. It must play like 0. "Pushbuffer put moved outside
+  the draw" near zero and "0 on the engine" KickOffs mean the logic
+  issues no D3D of its own; if both are high (Present, say), mode 2
+  as built cannot be safe. "Holding a lock" must stay 0.
+- Mode 2 then. "Engine waited ... for the draw before" near 0 ms/s
+  with the pass shorter means the overlap is real. Any KickOffs "while
+  a draw ran" on the engine, any `CONTRACT` line, engine-stack refs,
+  IRQL raises or a crash a few minutes in (an object the logic freed
+  while the draw still read it, the main risk) is a no-go for that
+  build.
+
+## What the draw shares with the logic (hazard_trace)
+
+Whether mode 2 can be made safe comes down to which guest memory the
+draw (EXEC) and the rest of the pass (MAIN: the logic for the next
+pass) both touch. The hazard trace records that, with the passes still
+run one after the other, and writes the list to `hazards.txt`. The code
+and what it does not see are in port/hazard_trace.c.
+
+Build: it needs a hazard build, which hooks every guest load and store
+in the generated code. On the Switch:
+
+    JSRF_GEN_OPT="-O2 -DRECOMP_HAZARD_TRACE" SKIP_RECOMP=1 tools/switch/build.sh <game image>
+
+This recompiles the generated C without regenerating it, and CMake
+adds port/hazard_trace.c and the phase marks in the draw and KickOff
+wrappers when it sees the flag. On the LOQ PC, the same flag:
+`cmake -S port -B build-hz -DCMAKE_BUILD_TYPE=Release
+-DJSRF_GEN_OPT="-O2 -DRECOMP_HAZARD_TRACE"` (copy
+templates/runtime/recomp_types.h over port/recomp/gen/recomp_types.h
+first if the generated set is older than this; build.sh does that
+itself). It is slow even with the trace off, and with it on every
+access on the game and draw threads is looked up in a table, so expect
+a fraction of normal speed. Never ship or time a hazard build. A normal
+build ignores hazard_trace and says so once in the log.
+
+Run: `hazard_trace=1`, `log=1` and `draw_behind=0` (or 1, which also
+checks the draw thread) in options.txt; on the PC, RECOMP_HAZARD=1 and
+RECOMP_DRAW_BEHIND in the environment. With `draw_behind=2` it refuses
+and records nothing. Play the 99th Street patrol for a few minutes,
+with crowds and police on screen: every 300 passes hazards.txt is
+rewritten beside the log (Logs/ on the Switch, the working directory
+on the PC) with the whole run's counts, and one `[HAZARD]` line goes to
+the log.
+
+Reading hazards.txt: one line per word, kind and MAIN call site, most
+hits first: the kind (`main-writes-exec-read`: the logic wrote a word
+the draw read; `main-reads-exec-write`: the logic read a word the draw
+wrote; `both-write`), the guest word, hits, "open" hits, the MAIN call
+site and the draw's. Open hits are the ones before the engine's first
+KickOff after the draw: in mode 2 a KickOff waits for the draw, so
+only those can really overlap it. Then a summary by 4 KB page with
+the region it is in (image, heap, contiguous). The call sites are nro
+offsets: `tools/switch/prof.sh Logs/hazards.txt` prints the file with
+each one replaced by its function, using the .elf of that build. The
+`[HAZARD]` line also says how many words a draw touched and whether
+anything was dropped (tables full) or recorded on two threads at once
+(collisions, which should be 0).
+
+What it means for mode 2:
+
+- A short list (tens of words, a few pages) with the hits in a few
+  known objects: go. Each one gets a fix in draw_behind: a value the
+  draw reads and the logic changes (a camera matrix, a timer) is
+  copied at hand-off or double-buffered; a word both write (a counter)
+  gets a lock or moves to one side; a word the logic reads back after
+  the draw wrote it is taken from the finished draw instead.
+- Hits that are not open (they come after a KickOff) are already
+  serialised by the render lock; they matter only if that wait goes.
+- Thousands of words spread over the heap, the actor lists or D3D's
+  state: mode 2 as built is not safe, and the overlap needs a
+  different cut (a smaller part of the draw, or the logic's D3D
+  deferred) before it is worth fixing words one by one.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's

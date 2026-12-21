@@ -5243,15 +5243,18 @@ static uint32_t upload_texture_inner(const TexStage *t)
                     if (back[x*4] | back[x*4+1] | back[x*4+2]) nz++;
                 snprintf(nm, sizeof nm, "%s%02d_%08X_f%02X_%ux%u.bmp",
                          pfx, shots++, t->offset, t->color, w, h);
+                /* The header both pictures share, built before either is
+                 * opened: the alpha picture below uses it even when this
+                 * one could not be opened. */
+                row = (w * 3 + 3) & ~3u; sz = 54 + row * h;
+                memset(hdr, 0, sizeof hdr);
+                hdr[0]='B'; hdr[1]='M'; memcpy(hdr+2,&sz,4);
+                { uint32_t o=54; memcpy(hdr+10,&o,4); }
+                { uint32_t n=40; memcpy(hdr+14,&n,4); }
+                memcpy(hdr+18,&w,4); memcpy(hdr+22,&h,4);
+                hdr[26]=1; hdr[28]=24;
                 f = fopen(nm, "wb");
                 if (f) {
-                    row = (w * 3 + 3) & ~3u; sz = 54 + row * h;
-                    memset(hdr, 0, sizeof hdr);
-                    hdr[0]='B'; hdr[1]='M'; memcpy(hdr+2,&sz,4);
-                    { uint32_t o=54; memcpy(hdr+10,&o,4); }
-                    { uint32_t n=40; memcpy(hdr+14,&n,4); }
-                    memcpy(hdr+18,&w,4); memcpy(hdr+22,&h,4);
-                    hdr[26]=1; hdr[28]=24;
                     fwrite(hdr,1,sizeof hdr,f);
                     for (y = 0; y < h; y++) {
                         const uint8_t *r = back + (size_t)(h-1-y) * w * 4;
@@ -13704,7 +13707,7 @@ void nv2a_gl_method(uint32_t method, uint32_t param)
 /* One cached render target, for the end-of-run report. */
 static const char *surf_desc(int i)
 {
-    static char buf[8][48];
+    static char buf[SURF_CACHE][48];
     if (i < 0 || i >= SURF_CACHE || !g_surf[i].used) return "";
     snprintf(buf[i], sizeof buf[i], " [%d]%08X %ux%u",
              i, g_surf[i].offset, g_surf[i].w, g_surf[i].h);

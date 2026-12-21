@@ -518,6 +518,11 @@ static void stop_log_flusher(void)
 
 static char s_logs_dir[1024];   /* <base>/Logs, for the profiler's file */
 
+/* For port/hazard_trace.c in a hazard build: hazards.txt goes beside the
+ * log, and its call sites are nro offsets like the profiler's. */
+const char *jsrf_switch_logs_dir(void) { return s_logs_dir; }
+uint64_t jsrf_switch_module_base(void) { return module_base(); }
+
 static void open_log(const char *data)
 {
     char logs[1024], last[1100], prev[1100], prev2[1100], prev3[1100], prev4[1100];
@@ -624,11 +629,19 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "stretch",      "JSRF_WIDE_STRETCH",   0 },
     { "scale",        JSRF_SCALE_ENV,          0 },
     { "aniso",        "RECOMP_GL_ANISO",     0 },
+    /* Deko3D only; listed for both builds because the shipped file has
+     * the line for both, and the GLES build would log it as unknown. */
+    { "precise_depth", "RECOMP_DK_PRECISE_DEPTH", 0 },
     { "fps",          "RECOMP_FPS",          0 },
     { "mute",         "RECOMP_MUTE",         0 },
     { "shader_cache", "RECOMP_SHADER_CACHE", 0 },
     { "profile",      "RECOMP_GL_PROFILE",   1 },
     { "sample",       "JSRF_SAMPLE",         0 },
+    { "thread_cpu",   "JSRF_THREAD_CPU",     0 },
+    { "kick_time",    "RECOMP_KICK_TIME",    0 },
+    { "kick_lean",    "RECOMP_KICK_LEAN",    0 },
+    { "draw_behind",  "RECOMP_DRAW_BEHIND",  0 },
+    { "hazard_trace", "RECOMP_HAZARD",       0 },
     { "log_direct",   "JSRF_LOG_DIRECT",     0 },
     { "log",          "JSRF_LOG",            0 },
     { "clock_watch",  "JSRF_CLOCK_WATCH",    0 },
@@ -636,8 +649,11 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "clock_gpu",    "JSRF_CLOCK_GPU",      0 },
     { "clock_mem",    "JSRF_CLOCK_MEM",      0 },
     { "clock_floor",  "JSRF_CLOCK_FLOOR",    0 },
+    { "draw_sort",    "JSRF_DRAW_SORT",      0 },
     { "dkserver",     "JSRF_DKSERVER",       0 },
     { "fast_gpu",     "RECOMP_NV2A_FLUSH_ACK", 0 },
+    { "cs_lean",      "RECOMP_CS_LEAN",      0 },
+    { "icall_kfirst", "RECOMP_ICALL_KFIRST", 0 },
     { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
 #if defined(JSRF_DEKO3D)
     { "show_fps",     "RECOMP_DK_FPS",       0 },
@@ -1418,9 +1434,88 @@ static void clock_floor_step(void)
     }
 }
 
+/* ---- on-CPU time per thread (thread_cpu=1, JSRF_THREAD_CPU) -------------
+ *
+ * Why: the sampling profiler counts a thread blocked in the kernel at the
+ * svc it blocks in, so a profile can say "7.7% in lock services" without
+ * saying whether that is instructions or time spent asleep waiting for the
+ * guest lock to come back. The two are fixed by different changes. Horizon
+ * keeps a per-thread count of the ticks each thread actually ran (19.2 MHz,
+ * svcGetInfo ThreadTickCount), so this line gives, every 2 s, the share of
+ * wall time each engine thread was on a core. An engine thread near 100%
+ * is truly CPU-bound and the lock theory is mostly dead; one well under is
+ * losing the difference to waiting, and that gap is what a lock change can
+ * win back. Log-only, off by default. Any thread whose count can't be read
+ * (an old firmware, an exited thread) shows as "-". */
+static int thread_cpu_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("JSRF_THREAD_CPU"); on = e && atoi(e) ? 1 : 0; }
+    return on;
+}
+
+static int thread_ticks(Handle h, u64 *out)
+{
+    /* 25 is the type from 13.0.0 on; 0xF0000002 is the same count on
+     * earlier firmware. -1 as the sub-type means all cores together. */
+    if (R_SUCCEEDED(svcGetInfo(out, 25, h, UINT64_MAX))) return 1;
+    return R_SUCCEEDED(svcGetInfo(out, 0xF0000002u, h, UINT64_MAX));
+}
+
+static void thread_cpu_step(void)
+{
+    static u64 prev_ticks[MAX_PROF_THREADS], prev_wall;
+    static unsigned char seen[MAX_PROF_THREADS];
+    u64 wall = armGetSystemTick();
+    int t, nt = s_nthreads < MAX_PROF_THREADS ? s_nthreads : MAX_PROF_THREADS;
+    char line[512];
+    int n;
+    if (!thread_cpu_on()) return;
+    n = snprintf(line, sizeof line, "[SWCPU] on-CPU share of the last %.1f s:",
+                 prev_wall ? (double)(wall - prev_wall) / armGetSystemTickFreq() : 0.0);
+    for (t = 0; t < nt && n < (int)sizeof line - 32; t++) {
+        Handle h = __atomic_load_n(&s_threads[t].h, __ATOMIC_ACQUIRE);
+        u64 ticks = 0;
+        if (!h || !thread_ticks(h, &ticks)) {
+            n += snprintf(line + n, sizeof line - n, " %s%u:-",
+                          s_threads[t].what, s_threads[t].id);
+            seen[t] = 0;
+            continue;
+        }
+        if (prev_wall && seen[t] && wall > prev_wall && ticks >= prev_ticks[t])
+            n += snprintf(line + n, sizeof line - n, " %s%u:%d%%",
+                          s_threads[t].what, s_threads[t].id,
+                          (int)((ticks - prev_ticks[t]) * 100 / (wall - prev_wall)));
+        prev_ticks[t] = ticks;
+        seen[t] = 1;
+    }
+    if (prev_wall) fprintf(stderr, "%s\n", line);
+    prev_wall = wall;
+}
+
+/* [KICKT] KickOff cost on the game thread (port/recomp_manual.c,
+ * RECOMP_KICK_TIME). Weak, so a build without that file still links. */
+extern int recomp_kick_time_enabled(void) __attribute__((weak));
+extern void recomp_kick_time_take(uint64_t *, uint64_t *, uint64_t *) __attribute__((weak));
+static void kick_time_step(double window_s)
+{
+    uint64_t n, ns, max_ns;
+    if (!recomp_kick_time_enabled || !recomp_kick_time_take || !recomp_kick_time_enabled())
+        return;
+    recomp_kick_time_take(&n, &ns, &max_ns);
+    fprintf(stderr, "[KICKT] %llu KickOffs in %.1f s: %.2f ms/s inside them, "
+                    "%.1f us each, longest %.1f us\n",
+            (unsigned long long)n, window_s, ns / 1e6 / window_s,
+            n ? ns / 1e3 / (double)n : 0.0, max_ns / 1e3);
+}
+
 /* [VBLJIT] accumulator reader (kernel_bridge.c; declared in
  * nv2a_backend.h, which this TU does not include). */
 extern int kernel_vblank_jitter(double *, double *, double *);
+
+/* [DRAWB] lines (port/draw_behind.c, draw_behind=1/2/3): prints nothing
+ * while the mode is 0. Weak, so a build without that file still links. */
+extern void draw_behind_report(double window_s) __attribute__((weak));
 
 static void perf_reporter(void *arg)
 {
@@ -1475,6 +1570,9 @@ static void perf_reporter(void *arg)
                         vjn, vjm, vjp50, vjp90);
         }
         clock_floor_step();
+        thread_cpu_step();
+        if (round) kick_time_step(2.0);
+        if (round && draw_behind_report) draw_behind_report(2.0);
         if (round % 15 == 0) log_clocks();
     }
 }

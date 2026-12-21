@@ -210,11 +210,36 @@ static int nv2a_ack_wait(long us)
 static pthread_mutex_t s_kick_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  s_kick_cv = PTHREAD_COND_INITIALIZER;
 static int s_kick_pending;
+
+/* RECOMP_KICK_LEAN=1: signal a condition variable only when a thread is
+ * actually waiting on it.
+ *
+ * KickOff runs about 82 times a frame at the 99th patrol, and each one
+ * signalled up to three condition variables. On the Switch a signal is a
+ * kernel call (svcSignalProcessWideKey) whether or not anyone is waiting,
+ * so most of those calls woke nobody. Each waiter now counts itself in
+ * under the same mutex the signaller takes, so a waiter is either counted
+ * before the signaller looks (and is signalled) or has not reached its
+ * wait yet (and sees the pending flag first): no wake can be lost, and
+ * every thread wakes exactly when it did before. Off by default until a
+ * flight shows it helps. */
+static int s_kick_lean = -1;
+static int kick_lean_on(void)
+{
+    if (s_kick_lean < 0) { const char *e = getenv("RECOMP_KICK_LEAN"); s_kick_lean = e && atoi(e) ? 1 : 0; }
+    return s_kick_lean;
+}
+static int s_kick_waiters;
+static unsigned long s_kick_signals_skipped;
+
 static void nv2a_kick_signal(void)
 {
     pthread_mutex_lock(&s_kick_mu);
     s_kick_pending = 1;
-    pthread_cond_signal(&s_kick_cv);
+    if (!kick_lean_on() || s_kick_waiters)
+        pthread_cond_signal(&s_kick_cv);
+    else
+        s_kick_signals_skipped++;
     pthread_mutex_unlock(&s_kick_mu);
 }
 /* Sleep up to us microseconds, or until kicked. Returns 1 if kicked. */
@@ -226,8 +251,11 @@ static int nv2a_ack_wait(long us)
     ts.tv_nsec += us * 1000L;
     while (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
     pthread_mutex_lock(&s_kick_mu);
-    if (!s_kick_pending)
+    if (!s_kick_pending) {
+        s_kick_waiters++;
         pthread_cond_timedwait(&s_kick_cv, &s_kick_mu, &ts);
+        s_kick_waiters--;
+    }
     kicked = s_kick_pending;
     s_kick_pending = 0;
     pthread_mutex_unlock(&s_kick_mu);
@@ -256,11 +284,17 @@ static int nv2a_ack_wait(long us)
  * wait (0x0019151B) for good on the loading screen. */
 static pthread_mutex_t s_flush_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  s_flush_cv = PTHREAD_COND_INITIALIZER;
+static int s_flush_waiters;
 static void nv2a_flush_wake(void)
 {
     if (s_flush_ack <= 0) return;
     pthread_mutex_lock(&s_flush_mu);
-    pthread_cond_signal(&s_flush_cv);
+    /* The flush thread reads s_hurry after taking this mutex, so when it is
+     * not waiting it will see hurry set without a signal (RECOMP_KICK_LEAN). */
+    if (!kick_lean_on() || s_flush_waiters)
+        pthread_cond_signal(&s_flush_cv);
+    else
+        s_kick_signals_skipped++;
     pthread_mutex_unlock(&s_flush_mu);
 }
 /* On the Switch, a thread at the same priority is not preempted: the flush
@@ -283,7 +317,9 @@ static DWORD WINAPI nv2a_flush_ack_thread(LPVOID param)
             clock_gettime(CLOCK_REALTIME, &ts);
             ts.tv_nsec += 20000000L;     /* to notice the stop flag */
             if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+            s_flush_waiters++;
             pthread_cond_timedwait(&s_flush_cv, &s_flush_mu, &ts);
+            s_flush_waiters--;
         }
         pthread_mutex_unlock(&s_flush_mu);
         while (s_hurry) {

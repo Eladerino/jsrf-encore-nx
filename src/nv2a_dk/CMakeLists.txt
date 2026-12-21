@@ -26,6 +26,8 @@ add_library(xbox_nv2a_dk STATIC
     dk_xbe_scan.c
     # The HUD styles' shapes and lettering (HUD STYLE in the menu).
     dk_hudkit.c
+    # The DXT edge fix (RECOMP_DK_DXT_FIX): BC1 cut-outs re-encoded as BC3.
+    dk_dxtfix.c
     # The settings menu's front-end: Dear ImGui (vendored under imgui/,
     # the version SwitchWakerHD's overlay runs) on a hand-written
     # deko3d backend, both adapted from that overlay (see imgui/

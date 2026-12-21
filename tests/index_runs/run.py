@@ -35,7 +35,7 @@ here = root / "tests/index_runs"
 with tempfile.TemporaryDirectory(prefix="index-runs-") as directory:
     tmp = pathlib.Path(directory)
     walk = str(tmp / "walk")
-    subprocess.run(["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", str(here / "test_walk.c"),
+    subprocess.run(["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root / "src"), str(here / "test_walk.c"),
                     str(root / "src/kernel/nv2a_pb_scan.c"), "-o", walk], check=True)
     logs = {}
     for name in ("scan", "whole"):

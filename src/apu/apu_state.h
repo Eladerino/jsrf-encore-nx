@@ -234,7 +234,11 @@ hrtf_filter_set_target_params(HrtfFilter *f, float hrir_coeff[2][HRTF_NUM_TAPS],
         for (int k = 0; k < HRTF_NUM_TAPS; k++) {
             s += fabsf(coeff[k]);
         }
-        if (s == 0.0f || s == 1.0f) break;
+        /* Nothing to normalise in this ear; the other still needs its
+         * coefficients. This was a break, which left the right ear on the
+         * previous entry's filter (or silent) whenever the left one summed
+         * to exactly 0 or 1. Only reached with RECOMP_APU_HRTF=1. */
+        if (s == 0.0f || s == 1.0f) continue;
         for (int k = 0; k < HRTF_NUM_TAPS; k++) {
             coeff[k] /= s;
         }

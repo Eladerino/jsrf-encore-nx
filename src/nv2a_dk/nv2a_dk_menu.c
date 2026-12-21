@@ -144,10 +144,12 @@ static void file_set(const char *path, const char *key, const char *val, int dro
  * so a change still lands the moment it is made. np_get (the Music
  * page's SHOW TRACK NAMES row) and vsync_get's settings-file
  * fallback (the Display page's VSYNC row) are drawn the same way
- * and cache the same way. */
+ * and cache the same way, as does quick_get (the Controller page's
+ * QUICK START row). */
 static int s_warn_cache = -1;
 static int s_np_cache = -1;
 static int s_vsync_cache = -1;
+static int s_quick_cache = -1;
 
 static void cfg_set(const char *key, int val)
 {
@@ -158,6 +160,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "cheat_warnings")) s_warn_cache = -1;
     if (!strcmp(key, "now_playing")) s_np_cache = -1;
     if (!strcmp(key, "vsync")) s_vsync_cache = -1;
+    if (!strcmp(key, "quick_start")) s_quick_cache = -1;
 }
 
 /* options.txt: the file beside the settings file. val NULL drops the
@@ -752,6 +755,31 @@ static int  wscull_get(intptr_t a)
 { (void)a; const char *e = getenv("RECOMP_WS_CULLING"); return e && e[0] == '1'; }
 static void wscull_set(intptr_t a, int on)
 { (void)a; setenv("RECOMP_WS_CULLING", on ? "1" : "0", 1); options_set("RECOMP_WS_CULLING", on ? "1" : "0"); }
+/* Precise depth: options.txt's precise_depth, exported by the launcher as
+ * RECOMP_DK_PRECISE_DEPTH, which the renderer reads once before its first
+ * depth buffer (nv2a_dk.c, zrev_on). Off unless it reads 1. */
+static int  pdepth_get(intptr_t a)
+{ (void)a; const char *e = getenv("RECOMP_DK_PRECISE_DEPTH"); return e && e[0] == '1'; }
+static void pdepth_set(intptr_t a, int on)
+{ (void)a; setenv("RECOMP_DK_PRECISE_DEPTH", on ? "1" : "0", 1); options_set("precise_depth", on ? "1" : "0"); }
+/* Read once by the renderer at start, so the row only stores it. */
+static int s_dxtfix = -1;
+static int  dxtfix_get(intptr_t a)
+{
+    (void)a;
+    if (s_dxtfix < 0) {
+        const char *e = getenv("RECOMP_DK_DXT_FIX");
+        s_dxtfix = e && *e && *e != '0';
+    }
+    return s_dxtfix;
+}
+static void dxtfix_set(intptr_t a, int on)
+{
+    (void)a;
+    s_dxtfix = on != 0;
+    setenv("RECOMP_DK_DXT_FIX", on ? "1" : "0", 1);
+    options_set_int("RECOMP_DK_DXT_FIX", on != 0);
+}
 static const char *k_aniso_choices[] = { "OFF", "2X", "4X", "8X", "16X" };
 static const char *k_aniso_values[]  = { "0", "2", "4", "8", "16" };
 /* The stored choice (RECOMP_DK_ANISO in options.txt, exported to the
@@ -800,7 +828,9 @@ static const DkRow k_graphics_rows[] = {
     CHECK_NS("HUD AT SCREEN EDGES (RESTART)", "In TRUE WIDE, move the health bar, gauge and spray count out to the screen's edges instead of leaving them where the 4:3 picture had them. Off leaves the whole cluster in the middle. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshud_get, wshud_set),
     CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
     CHECK_NS("WIDE CULLING (RESTART)", "In TRUE WIDE, keep scenery at the sides of the screen drawn instead of letting the game cull it for the 4:3 picture, so less pops in at the edges. Off by default: the extra scenery can slow heavy areas noticeably. The setting is read at start, so it applies from the next start. Kept in options.txt.", wscull_get, wscull_set),
+    CHECK_NS("SMOOTH CUT-OUT EDGES (RESTART)", "Removes the dark outline that leaves, fences and other cut-out textures pick up when the picture is drawn above 1x. Those textures are re-encoded once as they load, which takes a little more memory. Off is the original look. Applies from the next start; kept in options.txt.", dxtfix_get, dxtfix_set),
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level. The renderer's samplers are built with it, so it applies from the next start. Kept in options.txt. Your options.txt aniso choice is honoured until you change this.", aniso_get, aniso_set, k_aniso_choices),
+    CHECK_NS("PRECISE DEPTH (RESTART)", "Keep the picture's depth far more precisely than the Xbox's 24 bits, for distant windows, signs and panels that flicker against the wall they sit on as the camera moves. It doubles the memory the depth takes, and what it costs the console's GPU is not measured yet, so it is off by default. The depth is set up at start, so it applies from the next start. Kept in options.txt.", pdepth_get, pdepth_set),
     SECTION("POST-PROCESSING"),
     CHOICE("CRT FILTER", "The texture of a CRT television over the picture: fine dark lines between the picture's rows and the colour grille a tube's mask makes, stronger towards MAX. Applies at once; kept in options.txt.", postcrt_get, postcrt_set, k_post_choices),
     CHOICE("VIGNETTE", "The picture's corners and edges fall off into shadow, as a tube's light does; the middle is untouched. Stronger towards MAX. Applies at once; kept in options.txt.", postvig_get, postvig_set, k_post_choices),
@@ -818,12 +848,33 @@ static int  ease_get(intptr_t a) { (void)a; return nv_window_pref_rstick_ease();
 static void ease_set(intptr_t a, int on) { (void)a; rcam_set_ease(on); }
 static int  hold_get(intptr_t a) { (void)a; return nv_window_pref_rstick_holdview(); }
 static void hold_set(intptr_t a, int on) { (void)a; rcam_set_hold(on); }
+/* Quick start (port/recomp_manual.c): read once, at the first pad
+ * poll of a run, so a change here is for the next start. */
+static int  quick_get(intptr_t a) { (void)a; if (s_quick_cache < 0) s_quick_cache = cfg_get("quick_start", 0) != 0; return s_quick_cache; }
+static void quick_set(intptr_t a, int on) { (void)a; cfg_set("quick_start", !!on); }
+/* The right-stick camera's turn made on the game's own camera, so its wall
+ * test applies (port/recomp_manual.c, port/rcam_turn.h). The port keeps the
+ * switch, read from RECOMP_RCAM_WALLTEST at its first use, and the row sets
+ * it live; options.txt carries it to the next start. Off unless the key is
+ * 1: an opt-in, while it is tried on the console. Weak, so a build without
+ * the port's half links and reads the environment. */
+__attribute__((weak)) int  xbox_rcam_walltest(void);
+__attribute__((weak)) int  xbox_rcam_walltest(void)
+{ const char *e = getenv("RECOMP_RCAM_WALLTEST"); return e && e[0] == '1'; }
+__attribute__((weak)) void xbox_rcam_walltest_set(int on);
+__attribute__((weak)) void xbox_rcam_walltest_set(int on) { (void)on; }
+static int  walltest_get(intptr_t a) { (void)a; return xbox_rcam_walltest(); }
+static void walltest_set(intptr_t a, int on)
+{ (void)a; xbox_rcam_walltest_set(on); setenv("RECOMP_RCAM_WALLTEST", on ? "1" : "0", 1);
+  options_set_int("RECOMP_RCAM_WALLTEST", on); }
+static int rcam_on(intptr_t a) { (void)a; return nv_window_pref_rstick_camera() != 0; }
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
 static int  sw_get(intptr_t a) { return switch_get(&k_sw[a]); }
 static void sw_set(intptr_t a, int on) { (void)on; switch_flip(&k_sw[a]); }
-/* The graffiti camera (and the talk look-at): the game's camera modes
- * 13 and 9, masked in the camera update (port/recomp_manual.c) when off.
+/* The graffiti camera: the game's spot camera request (+0xE3C, mode
+ * 13), masked in the camera update (port/recomp_manual.c) when off.
+ * Target lock (mode 9) and talking (mode 12) are not touched.
  * RECOMP_CAM_GRAFFITI in options.txt, exported to the environment by the
  * launcher and set live here; absent or 1 is the game's behaviour, so
  * the row reads ON until a player turns it off. */
@@ -847,6 +898,7 @@ static const DkRow k_controller_rows[] = {
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
     CHECK("CAMERA EASES BACK WHEN RELEASED", "After you let go of the right stick, the view drifts back behind the skater. On by default; turn it off to keep the view where you put it, and the L trigger already resets the turn. Kept in the settings file.", ease_get, ease_set),
     { "CAMERA HOLDS ITS VIEW", R_CHECK, "With the ease back on, it only drifts home while the movement stick is also untouched: pan, let go of the right stick and keep skating, and the view stays where you put it. Off by default; turn it on to hold the view while you skate. Dimmed while the ease back is off, since there is nothing to hold back. Kept in the settings file.", 0, ease_on, hold_get, hold_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
+    { "TURNS KEPT OUT OF WALLS (EXPERIMENTAL)", R_CHECK, "Experimental, off by default. On: the right stick turns the game's own camera round your skater instead of turning the picture, so the game's own wall test keeps each turn out of walls, and a tilt stops in front of a wall. The camera then stays where you put it: it swings in behind you as you skate, as the game's camera does, and the L trigger puts it straight behind, so the ease back only brings the tilt back. In Tracking, a direction you hold on the left stick keeps its course while you turn; let go and the next push goes where the camera looks. Off: the right-stick camera as before. Dimmed while the right-stick camera is off. Applies at once; kept in options.txt.", 0, rcam_on, walltest_get, walltest_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     CHECK("GRAFFITI CAMERA", "On, as on the Xbox: spraying graffiti cuts the camera to frame the spot, then snaps it back behind you. Off: spraying graffiti no longer cuts the camera to the spot; enemy target locking still works, and talking is unchanged. Applies at once; kept in options.txt.", grafcam_get, grafcam_set),
     /* CAMERA WALLS row hidden for this release (Nov 11): with
      * RECOMP_CAM_WALLS=1 the game crashes in gameplay (data abort in
@@ -856,6 +908,7 @@ static const DkRow k_controller_rows[] = {
     */
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
+    CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
 };
 
@@ -2058,6 +2111,8 @@ static void reset_apply(void)
     wshold_set(0, 1);       /* hold 4:3 screens: on unless RECOMP_WS_HOLD43=0 */
     wscull_set(0, 0);       /* wide culling: opt-in, off unless RECOMP_WS_CULLING=1 */
     aniso_set(0, 2);        /* 4X: the shipped aniso=4 */
+    pdepth_set(0, 0);       /* precise depth: the shipped precise_depth=0 */
+    dxtfix_set(0, 0);       /* cut-outs as the disc has them */
     postcrt_set(0, 0);       /* post-processing off: the shipped defaults */
     postvig_set(0, 0);
     postaa_set(0, 0);
@@ -2070,11 +2125,13 @@ static void reset_apply(void)
      * away from what a new card starts with. */
     rcam_set_ease(1);
     rcam_set_hold(0);
+    walltest_set(0, 0);     /* the shipped RECOMP_RCAM_WALLTEST=0: the turn on the picture */
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
     /* The hidden CAMERA WALLS row: the shipped =0, and the only safe
      * value while =1 crashes in gameplay. */
     camwalls_set(0, 0);
     layout_set(0);          /* nintendo_layout=0 */
+    quick_set(0, 0);        /* quick start off */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
     /* Cheats */
     warn_set(0, 1);         /* cheat_warnings back on */

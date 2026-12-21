@@ -422,6 +422,14 @@ write_default_options() {
         "# once made, stands over this line." \
         "aniso=4" \
         "" \
+        "# Precise depth (Deko3D build only), the Graphics page's" \
+        "# PRECISE DEPTH row: 1 keeps depth as 32-bit floating point" \
+        "# instead of the Xbox's 24 bits, for distant windows and signs" \
+        "# that flicker against the walls they sit on. It doubles" \
+        "# the depth's memory and its GPU cost is not measured yet," \
+        "# so 0 (off) is the default. Read at start." \
+        "precise_depth=0" \
+        "" \
         "# Post-processing, the Graphics page's CRT FILTER and" \
         "# VIGNETTE rows: 0 = off, 1 to 4 = LOW, MED, HIGH, MAX." \
         "RECOMP_DK_POST_CRT=0" \
@@ -430,6 +438,11 @@ write_default_options() {
         "# HUD style (experimental), the Graphics page's HUD STYLE row:" \
         "# 0 = CLASSIC, the game's own; 3 = DECK (the default). Anything else is DECK." \
         "RECOMP_DK_HUD=3" \
+        "" \
+        "# Smooth cut-out edges: 1 removes the dark outline leaves and" \
+        "# fences get above scale=1, at a little memory. The Graphics" \
+        "# page's SMOOTH CUT-OUT EDGES row. Read at start." \
+        "RECOMP_DK_DXT_FIX=0" \
         "" \
         "# Frame rate cap: 60 as on the Xbox. 0 removes the cap (testing only)." \
         "fps=60" \
@@ -446,10 +459,17 @@ write_default_options() {
         "# widescreen). 0 = the game's behaviour exactly." \
         "RECOMP_CAM_WALLS=0" \
         "" \
-        "# Graffiti camera: 1 = spraying cuts the camera to the spot and" \
-        "# talking turns the view to face them, as on the Xbox. 0 = the" \
-        "# camera stays behind your skater. Also the GRAFFITI CAMERA row" \
-        "# in the menu (Controller > Camera)." \
+        "# Right-stick camera turns kept out of walls (experimental):" \
+        "# 1 = the right stick turns the game's own camera round your" \
+        "# skater, so its own wall test applies, and the camera stays" \
+        "# where you put it. 0 = the stick turns the picture, as before." \
+        "# Also the TURNS KEPT OUT OF WALLS row (Controller > Camera)." \
+        "RECOMP_RCAM_WALLTEST=0" \
+        "" \
+        "# Graffiti camera: 1 = spraying cuts the camera to the spot, as" \
+        "# on the Xbox. 0 = the camera stays behind your skater while you" \
+        "# spray. Enemy lock-on and talking work the same either way." \
+        "# Also the GRAFFITI CAMERA row in the menu (Controller > Camera)." \
         "RECOMP_CAM_GRAFFITI=1" \
         "" \
         "# Settings menu look: graffiti (the default) or classic." \
@@ -458,6 +478,12 @@ write_default_options() {
         "# ---- sound" \
         "" \
         "mute=0" \
+        "" \
+        "# 3D sound (experimental): 1 = the console's HRTF filter on" \
+        "# positioned sounds, so they come from the left or the right" \
+        "# (headphones best). Its cost on a Switch is not measured yet." \
+        "# 0 = both ears get the same mix, as before." \
+        "RECOMP_APU_HRTF=0" \
         "" \
         "# ---- performance and testing (leave as shipped for normal play)" \
         "" \
@@ -470,6 +496,30 @@ write_default_options() {
         "# Which functions each thread is busy in, every 10 seconds" \
         "# (turn into names with tools/switch/prof.sh)." \
         "sample=0" \
+        "" \
+        "# 1 = log, every 2 s, how much of the time each engine thread" \
+        "# actually ran on a core ([SWCPU] lines). Log only." \
+        "thread_cpu=0" \
+        "" \
+        "# 1 = log, every 2 s, how long the game spends handing draw" \
+        "# work to the GPU thread (KickOff, [KICKT] lines). Log only." \
+        "kick_time=0" \
+        "" \
+        "# 1 = skip the GPU hand-off's wake-up calls when nobody is" \
+        "# asleep to hear them (a CPU saving being tested)." \
+        "kick_lean=0" \
+        "" \
+        "# Experimental: draw each frame on a second thread. 1 = moved," \
+        "# no overlap (a correctness check); 2 = one frame behind the" \
+        "# game (faster if it holds); 3 = as 1 with the game lock taken." \
+        "# Logs [DRAWB] lines every 2 s. Leave 0 for normal play." \
+        "draw_behind=0" \
+        "" \
+        "# Hazard trace, for draw_behind work. Only a hazard build reads it" \
+        "# (JSRF_GEN_OPT=\"-O2 -DRECOMP_HAZARD_TRACE\"); others ignore it." \
+        "# 1 = record what the draw shares with the rest of each frame in" \
+        "# Logs/hazards.txt (needs log=1 and draw_behind 0 or 1; slow)." \
+        "# hazard_trace=1" \
         "" \
         "# Write the run's log (Logs/last-run.log). Off for normal play:" \
         "# nothing is written to the card, and a crash leaves no log" \
@@ -495,6 +545,21 @@ write_default_options() {
         "# overclocks are left alone, and it does nothing docked." \
         "# 0 = the floor is off. This is not a performance claim." \
         "clock_floor=1" \
+        "" \
+        "# 1 = the game's locks do less bookkeeping each time they are" \
+        "# taken (a CPU saving being tested; threads still take turns" \
+        "# exactly as before). 0 = as before." \
+        "cs_lean=0" \
+        "" \
+        "# 1 = calls into the system look themselves up first, skipping" \
+        "# three searches that can never match them (a CPU saving being" \
+        "# tested). 0 = as before." \
+        "icall_kfirst=0" \
+        "" \
+        "# 1 = the game's draw-order sort runs once on the Switch's own" \
+        "# CPU instead of as four passes of the game's code (a CPU saving" \
+        "# being tested; the order drawn is the same). 0 = as before." \
+        "draw_sort=0" \
         "" \
         "# Log time spent busy-waiting (spinning)." \
         "JSRF_SPIN_LOG=0" \
@@ -540,7 +605,8 @@ write_default_options() {
         "" \
         "# Any other engine variable can go here too as NAME=value" \
         "# (RECOMP_... or JSRF_...). Two more developer ones:" \
-        "#   JSRF_FENCE_LOG=1          log the game's GPU waits, once a second" > "$1"
+        "#   JSRF_FENCE_LOG=1          log the game's GPU waits, once a second" \
+        "#   RECOMP_APU_3DLOG=1        log each 3D sound's filter and volumes" > "$1"
 }
 
 # ---------------------------------------------------------------- package manifest

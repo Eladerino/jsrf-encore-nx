@@ -48,13 +48,24 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   restarts unless a row says it lasts one session.
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
   option, or the original 4:3. Wide culling is a separate option, off by
-  default, and the extra scenery it draws costs performance.
+  default, and the extra scenery it draws costs performance. Precise
+  depth, also off by default and not yet tried on a Switch, keeps depth as
+  32-bit floating point so distant windows and signs should stop
+  flickering against their walls.
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
-  sharpening filters, all off by default.
+  sharpening filters, all off by default. Smooth Cut-out Edges, also off
+  by default, removes the dark outline leaves and fences can show above
+  1x (from the next start).
 - **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, an option to keep the follow camera out of walls,
-  and the Xbox's graffiti camera cuts on by default.
+  option to hold its view, an experimental option (off by default, not yet
+  tried on a console) that turns the game's own camera instead of the
+  picture so the game's wall test applies to every turn, an option to keep
+  the follow camera out of walls, and the Xbox's graffiti camera cuts on by
+  default.
+- **Quick Start.** An option on the Controller page, off by default: Start
+  or A hurries the graffiti warning before the title instead of waiting it
+  out (from the next start).
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
@@ -163,9 +174,11 @@ More of v0.6.0, its limits, and what is not in it:
   GPU drew the low clock every time and the floor corrected it to stock,
   with no clean stock boot to compare against. Sleep and wake and docked
   play are NOT TESTED. This is not a performance claim.
-- **Enemy camera with the graffiti camera off.** The candidate fix is in
-  this pre-release, but enemy lock is NOT TESTED hands on, so it is not
-  claimed as fixed.
+- **Enemy camera with the graffiti camera off.** The fix is in this
+  pre-release. In a Dec 19 hands-on run of a development build with the
+  graffiti camera off,
+  locking on to Rokkaku still worked, so turning the graffiti camera off
+  no longer takes enemy lock-on with it.
 - **The Graffiti settings menu.** The new menu look is in v0.6.0, using
   art and fonts loaded at run time from your own
   copy of the game. Classic remains an option. It has been captured on real
