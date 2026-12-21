@@ -41,6 +41,14 @@ static _Atomic uint32_t g_wr, g_rd;
 static _Atomic uint32_t g_underruns;
 static _Atomic uint32_t g_drops;
 static _Atomic uint64_t g_last_pull_ms;
+/* Taken by every pull, and by a submit only when the ring is full. Dropping
+ * the oldest frames moves the read index from the producer's side, and both
+ * that move and the frames written over the dropped ones must not overlap a
+ * pull that is still copying them: otherwise the pull stores its own, older
+ * read index over the drop (the ring then reads as holding more than it
+ * can), and plays frames the producer is rewriting under it. Uncontended in
+ * every pull that does not meet a drop. */
+static pthread_mutex_t  g_ring_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static uint64_t sa_now_ms(void)
 {
@@ -52,6 +60,8 @@ static uint64_t sa_now_ms(void)
 /* One device pull: n frames out of the ring, silence for any it lacks. */
 static void sa_pull(int16_t (*out)[SA_CHANNELS], uint32_t want)
 {
+    pthread_mutex_lock(&g_ring_mu);
+    {
     uint32_t rd = atomic_load_explicit(&g_rd, memory_order_relaxed);
     uint32_t wr = atomic_load_explicit(&g_wr, memory_order_acquire);
     uint32_t have = wr - rd;
@@ -65,6 +75,8 @@ static void sa_pull(int16_t (*out)[SA_CHANNELS], uint32_t want)
         atomic_fetch_add_explicit(&g_underruns, 1, memory_order_relaxed);
     }
     atomic_store_explicit(&g_rd, rd + n, memory_order_release);
+    }
+    pthread_mutex_unlock(&g_ring_mu);
 }
 
 static void sa_callback(void *user, Uint8 *stream, int len)
@@ -197,9 +209,28 @@ int xa2_submit_samples(const int16_t *samples, int num_samples)
     /* Full: the guest is ahead of real time. Drop the oldest audio, not the
      * newest, so the delay cannot grow without bound. */
     if ((uint32_t)num_samples > space) {
-        uint32_t drop = (uint32_t)num_samples - space;
-        atomic_store_explicit(&g_rd, rd + drop, memory_order_release);
-        atomic_fetch_add_explicit(&g_drops, drop, memory_order_relaxed);
+        /* Full: drop the oldest, under the lock the pull holds (above),
+         * and write the new frames before letting go of it. A chunk longer
+         * than the whole ring keeps only its newest frames. */
+        uint32_t drop;
+        if ((uint32_t)num_samples > SA_RING_FRAMES) {
+            samples += ((uint32_t)num_samples - SA_RING_FRAMES) * SA_CHANNELS;
+            num_samples = (int)SA_RING_FRAMES;
+        }
+        pthread_mutex_lock(&g_ring_mu);
+        rd = atomic_load_explicit(&g_rd, memory_order_acquire);
+        space = SA_RING_FRAMES - (wr - rd);
+        drop = (uint32_t)num_samples > space ? (uint32_t)num_samples - space : 0;
+        if (drop) {
+            atomic_store_explicit(&g_rd, rd + drop, memory_order_release);
+            atomic_fetch_add_explicit(&g_drops, drop, memory_order_relaxed);
+        }
+        for (i = 0; i < num_samples; i++)
+            memcpy(g_ring[(wr + (uint32_t)i) & (SA_RING_FRAMES - 1)],
+                   &samples[i * SA_CHANNELS], sizeof g_ring[0]);
+        atomic_store_explicit(&g_wr, wr + (uint32_t)num_samples, memory_order_release);
+        pthread_mutex_unlock(&g_ring_mu);
+        return 1;
     }
     /* RECOMP_APU_STATS=1: the ring once a second (see apu_coreaudio.c). */
     { static int on = -1; static uint64_t last_ms; static uint32_t lu, ld;
