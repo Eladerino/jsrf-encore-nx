@@ -143,6 +143,7 @@ the 512 chain words exactly as the four passes would; tests/draw_sort
 checks that byte for byte against a model of the passes. A list it
 cannot trust is left to the game's code, with a `[DRAWSORT]` line for
 the first few. Its saving on a Switch is not measured yet.
+
 ## The draw on its own thread (draw_behind)
 
 Experimental and off by default. `draw_behind` moves the game's draw
