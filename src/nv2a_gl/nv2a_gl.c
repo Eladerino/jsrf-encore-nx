@@ -1589,9 +1589,20 @@ static int gl_init(uint32_t w, uint32_t h)
         SDL_Rect usable;
         const char *e;
         (void)w; (void)h;
-        /* The stored picture's shape, unless the environment says (tests). */
+        /* The stored picture's shape, unless the environment says (tests).
+         * On Android the host itself turns the stored choice into
+         * RECOMP_WIDESCREEN before the engine starts (read_options in
+         * jsrf_android.c), so there the env var settles on/off only and
+         * must not suppress the picture: the stored picture still
+         * decides the shape. RECOMP_WIDE_ASPECT, a test's, keeps its
+         * precedence -- nv2a_set_picture honours it itself. */
+#if defined(__ANDROID__)
+        if (!getenv("RECOMP_WIDE_ASPECT"))
+            nv2a_set_picture(sdl_pref_picture(), sdl_screen_aspect(), 0);
+#else
         if (!getenv("RECOMP_WIDESCREEN") && !getenv("RECOMP_WIDE_ASPECT"))
             nv2a_set_picture(sdl_pref_picture(), sdl_screen_aspect(), 0);
+#endif
         if (nv2a_widescreen()) ww = (int)((float)wh * nv2a_wide_aspect() + 0.5f);
         if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.h > 0 && usable.w > 0) {
             int maxh = usable.h * 9 / 10, maxw = usable.w * 9 / 10;
@@ -3609,8 +3620,10 @@ static void sdl_pump(void)
                 for (i = 0; i < 8; i++) g_sdl_kb_analog[i] = 0;
             }
 #if SDL_VERSION_ATLEAST(2, 0, 18)
-            /* 21:9 is the screen's own shape: moved to another screen, the
-             * window takes that one's. */
+            /* 21:9 follows the screen it is on: moved to another screen,
+             * the window takes that one's shape. (Android authors 21:9 at
+             * the fixed 2.333 -- nv2a_ultrawide_aspect -- so there this
+             * simply re-authors the same shape.) */
             if (ev.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED && sdl_picture_now() == 2
                 && !getenv("RECOMP_WIDE_ASPECT")) {
                 nv2a_set_picture(2, sdl_screen_aspect(), 0);
@@ -5869,12 +5882,18 @@ float nv2a_ultrawide_aspect(float screen);
 float nv2a_ultrawide_aspect(float screen)
 {
 #if defined(__ANDROID__)
-    /* A phone's screen is the ultrawide there is -- 19.5:9 to 21:9 --
-     * so the picture takes the screen's own shape, and no wider than
-     * 21:9, the ceiling everywhere: the desktop's 64:27 would sit
-     * between bars above and below on a 19.5:9 phone. A screen SDL
-     * cannot describe (0) keeps the desktop's 64:27. */
-    if (screen > 0.0f) return screen < 21.0f / 9.0f ? screen : 21.0f / 9.0f;
+    /* 21:9 is authored at 21:9 exactly -- 2.333:1 on any phone, the
+     * contract PT's menu follows -- not at the screen's own shape.
+     * 2.333 is wider than every phone panel, so the presenter's
+     * contain-fit is always width-bound: the picture spans the full
+     * width of whatever surface the OS hands over, and any shortfall
+     * (a cutout strip, a smaller surface) degrades to bars above and
+     * below, never side margins. Authoring at the screen's own shape
+     * instead measured the panel one way (SDL_GetDesktopDisplayMode)
+     * and the surface another (SDL_GL_GetDrawableSize), and any
+     * divergence between the two became side bars. */
+    (void)screen;
+    return 21.0f / 9.0f;
 #endif
     if (screen >= 2.2f) return screen < 2.4f ? screen : 2.4f;
     return 64.0f / 27.0f;
