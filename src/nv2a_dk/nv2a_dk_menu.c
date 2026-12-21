@@ -1707,12 +1707,25 @@ static void graffiti_import_run(intptr_t a)
 int encore_graffiti_import_take(void);
 int encore_graffiti_import_take(void) { return __atomic_exchange_n(&s_graffiti_import, 0, __ATOMIC_ACQ_REL); }
 
+/* The importer's kill switch (0.2.18): the engine reads
+ * RECOMP_GRAFFITI_IMPORT (or RECOMP_GRFI_IMPORT) on every import
+ * run, so this applies at once; the options.txt line keeps it for
+ * the next start. On by default. */
+static int  grfirow_get(intptr_t a)
+{ (void)a; const char *e = getenv("RECOMP_GRAFFITI_IMPORT");
+  if (e) return e[0] != '0';
+  e = getenv("RECOMP_GRFI_IMPORT"); return !(e && e[0] == '0'); }
+static void grfirow_set(intptr_t a, int on)
+{ (void)a; setenv("RECOMP_GRAFFITI_IMPORT", on ? "1" : "0", 1);
+  setenv("RECOMP_GRFI_IMPORT", on ? "1" : "0", 1);
+  options_set_int("RECOMP_GRAFFITI_IMPORT", on); }
+
 extern const char *recomp_graffiti_import_dir(void);   /* port/recomp_manual.c */
 static const char *graffiti_about(intptr_t a, char *buf, size_t n)
 {
     const char *d = recomp_graffiti_import_dir(), *shown = strstr(d, "/Android/");
     (void)a;
-    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME YOU OPEN IT IN THE GARAGE, WITH NO RESTART, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. TAKING A TAG BACK OUT IS THE GAME'S OWN GRAFFITI EDITOR'S JOB.", shown ? shown + 1 : d);
+    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME THE GAME STARTS, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. TAKING A TAG BACK OUT IS THE GAME'S OWN GRAFFITI EDITOR'S JOB.", shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
     return buf;
@@ -1975,7 +1988,8 @@ static const DkRow k_music_rows[] = {
  * TRACKS, nothing else is. */
 static const DkRow k_graffiti_rows[] = {
     SECTION("GRAFFITI"),
-    BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time you open it in the Garage. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
+    BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time the game starts. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
+    CHECK("GRAFFITI IMPORT", "The importer itself. On: pictures picked with ADD GRAFFITI, and .egt files dropped in the import folder, become tags when the game starts. Off is the kill switch: nothing is imported, and the game's own graffiti menu is left completely alone. Tags already imported stay in the game's list either way. Applies at once; kept in options.txt.", grfirow_get, grfirow_set),
     INFO("ABOUT ADD GRAFFITI", "What a tag is made from, the sizes, and where computer-made tags go.", graffiti_about),
 };
 #endif

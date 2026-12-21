@@ -3600,6 +3600,9 @@ void sub_00117060(void)
 #include "graffiti_import.h"
 #if !defined(_WIN32)
 #include <dirent.h>
+#include <sys/stat.h>
+#else
+#include <direct.h>
 #endif
 
 extern void sub_0002D480(void);   /* writes GRAFFITInnn for a slot */
@@ -3631,12 +3634,18 @@ extern void sub_0004A8F0(void);   /* the game's operator new (__fastcall) */
 
 static int grfi_enabled(void)
 {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("RECOMP_GRFI_IMPORT");
-        on = !(e && e[0] == '0');
-    }
-    return on;
+    /* Read on every call, never cached: the overlay's GRAFFITI page
+     * row flips the setting live (setenv), and the next import run
+     * must see it. Either name with a leading '0' turns the importer
+     * off -- RECOMP_GRFI_IMPORT is the original engine name,
+     * RECOMP_GRAFFITI_IMPORT the one options.txt and the menu use.
+     * Both are honoured from options.txt (the Android launcher
+     * passes raw RECOMP_ lines through before the engine starts). */
+    const char *a = getenv("RECOMP_GRFI_IMPORT");
+    const char *b = getenv("RECOMP_GRAFFITI_IMPORT");
+    if (a && a[0] == '0') return 0;
+    if (b && b[0] == '0') return 0;
+    return 1;
 }
 
 static int grfi_guest_ready(void)
@@ -3797,7 +3806,8 @@ static int grfi_import_one(const grfi_egt1 *egt, const grfi_block_sizes *sizes,
     static const char *stage_names[] = { "create", "open", "sign", "write" };
     const grfi_block_sizes *s = &sizes[egt->kind];
     uint32_t total = grfi_file_size(s);
-    uint8_t *img = NULL, *argb = NULL;
+    uint8_t *img = NULL;
+    uint32_t *argb = NULL;
     uint16_t *canvas = NULL;
     uint32_t soff[7], slen[7];
     uint32_t handle;
@@ -3876,13 +3886,33 @@ static int grfi_name_cmp(const void *a, const void *b)
 
 static volatile int s_grfi_running;
 
-static void grfi_import_run(void)
+/* After a container is imported (or found already imported, or
+ * refused as invalid), move it out of the import folder into its
+ * done/ subfolder: the file is kept, and a later run early-outs on
+ * an empty folder instead of re-probing all 280 slots for
+ * containers the ledger already knows. Best effort: a failed move
+ * changes nothing (the ledger still guards the import). */
+static void grfi_move_done(const char *dir, const char *path, const char *name)
+{
+    char sub[600], dst[840];
+    snprintf(sub, sizeof sub, "%s/done", dir);
+#if defined(_WIN32)
+    _mkdir(sub);
+#else
+    mkdir(sub, 0777);
+#endif
+    snprintf(dst, sizeof dst, "%s/%s", sub, name);
+    rename(path, dst);
+}
+
+static int grfi_import_run(void)
 {
     char names[256][256];
     int count = 0, i;
+    int completed = 1;
     const char *dir;
-    if (!grfi_enabled()) return;
-    if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL)) return;
+    if (!grfi_enabled()) return 0;
+    if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL)) return 0;
     dir = recomp_graffiti_import_dir();
 #if defined(_WIN32)
     {
@@ -3973,11 +4003,13 @@ static void grfi_import_run(void)
                 }
                 fclose(f);
                 if (grfi_egt1_parse(buf, (size_t)len, &egt) != GRFI_OK) {
+                    grfi_move_done(dir, path, names[i]);
                     free(buf); invalid++; continue;
                 }
                 grfi_sha256(egt.payload, egt.payload_len, digest);
                 grfi_hex32(digest, hex);
                 if (grfi_ledger_contains(ledger, hex)) {
+                    grfi_move_done(dir, path, names[i]);
                     free(buf); dup++; continue;
                 }
                 if (grfi_room(existing, GRFI_SLOTS) <= 0) {
@@ -3989,6 +4021,7 @@ static void grfi_import_run(void)
                     existing++;
                     imported++;
                     grfi_ledger_add(ledger, hex, slot, s_grfi_folder);
+                    grfi_move_done(dir, path, names[i]);
                 } else {
                     failed++;
                 }
@@ -4000,41 +4033,120 @@ static void grfi_import_run(void)
                         "%d of %d slots used\n",
                         imported, dup, invalid, leftout, failed,
                         existing, GRFI_SLOTS);
+        } else {
+            static int said_skip;
+            if (!said_skip) {
+                said_skip = 1;
+                fprintf(stderr, "[GRFI] import skipped this time: the game's allocator was not ready for the import buffers\n");
+            }
+            completed = 0;
         }
     }
     __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+    return completed;
 }
 
 /* Once at boot, a few seconds in: the point the step-1 spike proved
  * the save system answers. Called from the sound manager's update. */
+/* The boot import, retried until a run completes: a run that
+ * could not get its guest buffers yet (the allocator is not ready
+ * that early -- seen on PC, where the frame-180 run skips and a
+ * later one works) is tried again every 300 frames. A completed
+ * run (imported, nothing to import, or the size tables refused)
+ * ends it. While the kill switch is off the check stays armed, so
+ * turning GRAFFITI IMPORT on in the overlay imports without a
+ * restart. Nothing here runs at any menu's entry. */
 static void grfi_boot_check(void)
 {
     static int done;
+    static int next_try;
     if (done || s_game_frames < 180) return;
-    done = 1;
-    grfi_import_run();
+    if (s_game_frames < next_try) return;
+    next_try = s_game_frames + 300;
+    if (grfi_import_run()) done = 1;
 }
 
-/* The safety-net hooks (row 443): at the ENTRY of the graffiti
- * list's two start functions, synchronously, on the calling guest
- * thread, then through to the game untouched. Never inside the
- * worker func_0012F220. */
+/* ---- scan watchdog (row 552 check 4) ----
+ * sub_0012F2B0 stamps the scan start below; if game value 0x1C8 is
+ * still 0 ten seconds later, one [GRFI] line says where things
+ * stand: the last slot the scan's per-slot check (func_0012DC50)
+ * entered, how long ago, how many checks this scan has made, and
+ * whether the importer is inside a run. The check runs on the
+ * sound manager's thread beside the boot check; it only reads
+ * guest memory and our own stamps. The DC50 wrap is a stamp and
+ * a call-through, nothing else. */
+static double s_grfi_scan_t0 = -1.0;
+static int s_grfi_scan_said;
+static volatile int s_grfi_last_slot = -1;
+static double s_grfi_last_slot_t;
+static volatile unsigned s_grfi_dc50_hits;
+static unsigned s_grfi_dc50_base;
+
+static int grfi_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("RECOMP_GRFI_LOG") ? 1 : 0;
+    return on;
+}
+
+extern void sub_0012DC50_gen(void);
+#pragma weak sub_0012DC50_gen
+void sub_0012DC50(void)
+{
+    uint32_t idx = xbox_guest_span(g_esp, 16u) ? MEM32(g_esp + 12u) : 0xFFFFFFFFu;
+    if (idx < (uint32_t)GRFI_SLOTS) s_grfi_last_slot = (int)idx;
+    s_grfi_last_slot_t = pad_now();
+    __sync_add_and_fetch(&s_grfi_dc50_hits, 1);
+    if (sub_0012DC50_gen) sub_0012DC50_gen();
+}
+
+static void grfi_watchdog(void)
+{
+    uint32_t game, val;
+    if (s_grfi_scan_t0 < 0) return;
+    game = MEM32(0x0022FCE0u);
+    if (!game || !xbox_guest_span(game, 0x8000u)) return;
+    val = MEM32(game + 0x7868u + 0x1C8u * 4u);
+    if (val) {
+        if (grfi_log_on())
+            fprintf(stderr, "[GRFI] scan finished in %.2f s (%u slot checks)\n",
+                    pad_now() - s_grfi_scan_t0, s_grfi_dc50_hits - s_grfi_dc50_base);
+        s_grfi_scan_t0 = -1.0;
+        return;
+    }
+    if (!s_grfi_scan_said && pad_now() - s_grfi_scan_t0 > 10.0) {
+        s_grfi_scan_said = 1;
+        if (s_grfi_last_slot < 0)
+            fprintf(stderr,
+                "[GRFI] scan watchdog: value 0x1C8 still 0, %.1f s after the scan started; "
+                "no slot check yet (%u checks); importer %s\n",
+                pad_now() - s_grfi_scan_t0, s_grfi_dc50_hits - s_grfi_dc50_base,
+                s_grfi_running ? "inside an import run" : "idle");
+        else
+            fprintf(stderr,
+                "[GRFI] scan watchdog: value 0x1C8 still 0, %.1f s after the scan started; "
+                "last slot check %d, %.1f s ago (%u checks); importer %s\n",
+                pad_now() - s_grfi_scan_t0, s_grfi_last_slot,
+                pad_now() - s_grfi_last_slot_t, s_grfi_dc50_hits - s_grfi_dc50_base,
+                s_grfi_running ? "inside an import run" : "idle");
+    }
+}
+
+/* The graffiti list's start functions are NOT hooked for import
+ * any more (0.2.18): the import runs at boot; the overlay's
+ * ADD GRAFFITI button only feeds it pictures for the next start.
+ * Nothing of ours sits between the menu and its hard-disk scan. The one wrap left here only stamps
+ * the scan watchdog above, then calls the game untouched. */
 extern void sub_0012F2B0_gen(void);
 #pragma weak sub_0012F2B0_gen
 void sub_0012F2B0(void)
 {
-    grfi_import_run();
+    s_grfi_scan_t0 = pad_now();
+    s_grfi_scan_said = 0;
+    s_grfi_dc50_base = s_grfi_dc50_hits;
     if (sub_0012F2B0_gen) sub_0012F2B0_gen();
 }
 
-extern void sub_0012F1D0_gen(void);
-#pragma weak sub_0012F1D0_gen
-void sub_0012F1D0(void)
-{
-    uint32_t mode = xbox_guest_span(g_esp, 8u) ? MEM32(g_esp + 4u) : 0xFFFFFFFFu;
-    if (mode == 8) grfi_import_run();
-    if (sub_0012F1D0_gen) sub_0012F1D0_gen();
-}
 
 /* ---- sub_00116E30: the sound manager's per-frame update; counts frames.
  *
@@ -4074,6 +4186,7 @@ void sub_00116E30(void)
     bgm_watch(o);
     npw_watch(o);
     grfi_boot_check();
+    grfi_watchdog();
     if (!voice_log_on() || !xbox_guest_span(o, 0x200u)) return;
     s_sndmgr = o;
     if (!init) { init = 1; memset(last, 0xFF, sizeof last); }
