@@ -6,6 +6,9 @@ import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.ExifInterface;
 import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Bundle;
@@ -18,6 +21,7 @@ import android.widget.RelativeLayout;
 import android.widget.Toast;
 
 import java.io.File;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -59,8 +63,11 @@ public class JsrfActivity extends SDLActivity
      * once), and the folder the engine reads custom tracks from. */
     static native boolean nativeTracksImportTake();
     static native String nativeCustomTracksDir();
+    static native boolean nativeGraffitiImportTake();
+    static native String nativeGraffitiImportDir();
 
     private static final int PICK_TRACKS = 0x4A53;
+    private static final int PICK_GRAFFITI = 0x4752;
 
     private TouchPadView mPad;
     private InputManager mInput;
@@ -207,7 +214,8 @@ public class JsrfActivity extends SDLActivity
 
     /** The menu has closed: the TOUCH page's settings again, and its layout
      *  editor if MOVE AND RESIZE CONTROLS closed it, or the file picker if
-     *  the MUSIC page's ADD CUSTOM TRACKS did. */
+     *  the MUSIC page's ADD CUSTOM TRACKS or the GRAFFITI page's ADD
+     *  GRAFFITI did. */
     @Override
     public void onMenuClosed() {
         if (mPad == null) return;
@@ -216,8 +224,10 @@ public class JsrfActivity extends SDLActivity
         updateCamera();
         boolean edit = nativeTouchEditTake();
         boolean tracks = nativeTracksImportTake();
+        boolean graffiti = nativeGraffitiImportTake();
         if (edit) mPad.startEditing();
         else if (tracks) pickTracks();
+        else if (graffiti) pickGraffiti();
     }
 
     /* ---- custom tracks (the menu's ADD CUSTOM TRACKS) ---- */
@@ -255,7 +265,9 @@ public class JsrfActivity extends SDLActivity
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_TRACKS || result != RESULT_OK || data == null) return;
+        if (result != RESULT_OK || data == null) return;
+        if (request == PICK_GRAFFITI) { graffitiPicked(data); return; }
+        if (request != PICK_TRACKS) return;
         final List<Uri> picked = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null)
@@ -307,6 +319,159 @@ public class JsrfActivity extends SDLActivity
             .setMessage(done + "\n\nLeft out:" + left
                 + "\n\nOnly real CRI ADX files play: convert your audio first (VGAudio encodes ADX and "
                 + "writes loop points).")
+            .setPositiveButton("OK", null)
+            .show();
+    }
+
+    /* ---- graffiti (the menu's GRAFFITI page: ADD GRAFFITI) ---- */
+
+    /** Where the engine's importer reads tag containers
+     *  (port/recomp_manual.c): the app folder's mods/graffiti-import
+     *  unless options.txt names another. */
+    private File graffitiDir() {
+        String d = nativeGraffitiImportDir();
+        if (d != null && d.startsWith("/")) return new File(d);
+        return new File(new File(getExternalFilesDir(null), "mods"), "graffiti-import");
+    }
+
+    /** The phone's file picker, several at once: pictures and Studio's
+     *  .egt files alike, so every file is offered and CustomGraffiti
+     *  sorts out what each one is. */
+    private void pickGraffiti() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        mPad.reset();
+        try {
+            startActivityForResult(i, PICK_GRAFFITI);
+        } catch (ActivityNotFoundException e) {
+            dialog().setTitle("Add graffiti")
+                .setMessage("This device has no file picker. A computer connected by USB can put .egt tag files in "
+                    + graffitiDir().getAbsolutePath() + ".")
+                .setPositiveButton("OK", null)
+                .show();
+        }
+    }
+
+    private void graffitiPicked(Intent data) {
+        final List<Uri> picked = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null)
+            for (int k = 0; k < clip.getItemCount(); k++) picked.add(clip.getItemAt(k).getUri());
+        else if (data.getData() != null)
+            picked.add(data.getData());
+        if (picked.isEmpty()) return;
+        final File dir = graffitiDir();
+        Toast.makeText(this, picked.size() == 1 ? "Adding the tag..." : "Adding " + picked.size() + " tags...",
+                Toast.LENGTH_SHORT).show();
+        /* Off the main thread: decoding a big photo takes a moment, and
+         * a file from a cloud drive is downloaded as it is read. */
+        new Thread(() -> {
+            int added = 0;
+            final int[] bySize = new int[CustomGraffiti.SIZE_NAME.length];
+            StringBuilder left = new StringBuilder();
+            for (Uri u : picked) {
+                String name = displayName(u);
+                String why = addGraffiti(u, name, dir, bySize);
+                if (why == null) added++;
+                else left.append("\n").append(name).append(": ").append(why);
+            }
+            final int n = added;
+            final String whyLeft = left.toString();
+            /* Counts only, as with custom tracks. */
+            nativeLog("[GRFI] app: " + n + " of " + picked.size() + " picked file(s) turned into tag containers");
+            runOnUiThread(() -> graffitiAdded(n, bySize, whyLeft));
+        }, "JSRF add graffiti").start();
+    }
+
+    /** One picked file to one container in the import folder. Null on
+     *  success, else why it was left out. */
+    private String addGraffiti(Uri u, String name, File dir, int[] bySize) {
+        byte[] bytes;
+        try (InputStream in = getContentResolver().openInputStream(u)) {
+            if (in == null) return "it could not be opened";
+            bytes = CustomGraffiti.readCapped(in, CustomGraffiti.MAX_BYTES);
+        } catch (Exception e) {
+            return "it could not be read";
+        }
+        if (bytes == null) return "the file is over 16 MB";
+        if (!dir.isDirectory() && !dir.mkdirs()) return "the import folder could not be made";
+
+        /* A Studio-made container goes in as it is, once it checks out. */
+        if (CustomGraffiti.isEgt1(bytes, bytes.length)) {
+            CustomGraffiti.Parsed p = CustomGraffiti.parseEgt1(bytes);
+            if (p == null) return "the .egt file is not a valid tag";
+            CustomGraffiti.Result w = CustomGraffiti.writeFile(bytes,
+                    new File(dir, CustomGraffiti.fileNameFor(p.name, bytes)));
+            if (w.why != null) return w.why;
+            bySize[p.kind]++;
+            return null;
+        }
+
+        /* A picture: bounds first (a side over 4096 is refused before
+         * any full decode), then a decode sampled down to what a
+         * 1024-wide texture can use, EXIF orientation honoured. */
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0)
+            return "the picture could not be read";
+        if (bounds.outWidth > CustomGraffiti.MAX_SIDE || bounds.outHeight > CustomGraffiti.MAX_SIDE)
+            return "the picture is over 4096 pixels on a side";
+        int orientation = 1;
+        try {
+            orientation = new ExifInterface(new ByteArrayInputStream(bytes))
+                    .getAttributeInt(ExifInterface.TAG_ORIENTATION, 1);
+        } catch (Exception e) {
+            /* no readable EXIF: the picture is taken as it lies */
+        }
+        int sample = 1;
+        while (bounds.outWidth / (sample * 2) >= 1024 && bounds.outHeight / (sample * 2) >= 1024)
+            sample *= 2;
+        BitmapFactory.Options opts = new BitmapFactory.Options();
+        opts.inSampleSize = sample;
+        Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+        if (bmp == null) return "the picture could not be read";
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int[] px = new int[w * h];
+        bmp.getPixels(px, 0, w, 0, 0, w, h);
+        bmp.recycle();
+        CustomGraffiti.unpremultiply(px);
+        int[] turned = CustomGraffiti.applyOrientation(px, w, h, orientation);
+        CustomGraffiti.Result r = CustomGraffiti.fromPixels(turned,
+                CustomGraffiti.orientedWidth(w, h, orientation),
+                CustomGraffiti.orientedHeight(w, h, orientation),
+                CustomGraffiti.tagName(name));
+        if (r.egt == null) return r.why;
+        CustomGraffiti.Result wr = CustomGraffiti.writeFile(r.egt,
+                new File(dir, CustomGraffiti.fileNameFor(CustomGraffiti.tagName(name), r.egt)));
+        if (wr.why != null) return wr.why;
+        bySize[r.kind]++;
+        return null;
+    }
+
+    /** What the pick came to: the toast names the count and the sizes,
+     *  as the menu page promises. */
+    private void graffitiAdded(int added, int[] bySize, String left) {
+        if (isFinishing() || isDestroyed()) return;
+        StringBuilder sizes = new StringBuilder();
+        for (int k = 0; k < bySize.length; k++) {
+            if (bySize[k] == 0) continue;
+            if (sizes.length() > 0) sizes.append(", ");
+            sizes.append(bySize[k]).append(" ").append(CustomGraffiti.SIZE_NAME[k]);
+        }
+        String done = added == 0 ? "No tag was added."
+            : added + (added == 1 ? " tag" : " tags") + " added: " + sizes
+                + ". They join the graffiti list the next time you open it in the Garage.";
+        if (left.isEmpty()) {
+            Toast.makeText(this, done, Toast.LENGTH_LONG).show();
+            return;
+        }
+        dialog().setTitle("Add graffiti")
+            .setMessage(done + "\n\nLeft out:" + left
+                + "\n\nEach picture is fitted to the tag size its shape is closest to; "
+                + "a picture over 4096 pixels on a side, or a file over 16 MB, cannot be taken.")
             .setPositiveButton("OK", null)
             .show();
     }
