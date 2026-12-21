@@ -423,6 +423,19 @@ else()
         ${JSRF_GEN_SOURCES}
     )
 endif()
+# The hazard trace (port/hazard_trace.c, for draw_behind=2): the generated
+# code built with -DRECOMP_HAZARD_TRACE in JSRF_GEN_OPT calls into it, and
+# JSRF_HAZARD_BUILD turns on the two wrappers' and the draw thread's phase
+# marks. A build without the flag has neither, and costs nothing.
+if(JSRF_GEN_OPT MATCHES "RECOMP_HAZARD_TRACE")
+    target_sources(jsrf_recomp PRIVATE hazard_trace.c)
+    set_property(SOURCE
+        "${CMAKE_CURRENT_SOURCE_DIR}/hazard_trace.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/draw_behind.c"
+        APPEND PROPERTY COMPILE_DEFINITIONS JSRF_HAZARD_BUILD=1)
+    message(STATUS "Hazard trace: built in (hazard_trace=1 in options.txt records)")
+endif()
 # The shader seed (src/nv2a_gl/nv2a_gl.c, seed_import): the states of the
 # shaders the game draws with, collected by playing it, carried in the engine
 # as bytes made from port/shader_seed.dat at configure time -- none without it.

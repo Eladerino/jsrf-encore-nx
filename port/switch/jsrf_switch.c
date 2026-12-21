@@ -518,6 +518,11 @@ static void stop_log_flusher(void)
 
 static char s_logs_dir[1024];   /* <base>/Logs, for the profiler's file */
 
+/* For port/hazard_trace.c in a hazard build: hazards.txt goes beside the
+ * log, and its call sites are nro offsets like the profiler's. */
+const char *jsrf_switch_logs_dir(void) { return s_logs_dir; }
+uint64_t jsrf_switch_module_base(void) { return module_base(); }
+
 static void open_log(const char *data)
 {
     char logs[1024], last[1100], prev[1100], prev2[1100], prev3[1100], prev4[1100];
@@ -633,6 +638,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "kick_time",    "RECOMP_KICK_TIME",    0 },
     { "kick_lean",    "RECOMP_KICK_LEAN",    0 },
     { "draw_behind",  "RECOMP_DRAW_BEHIND",  0 },
+    { "hazard_trace", "RECOMP_HAZARD",       0 },
     { "log_direct",   "JSRF_LOG_DIRECT",     0 },
     { "log",          "JSRF_LOG",            0 },
     { "clock_watch",  "JSRF_CLOCK_WATCH",    0 },

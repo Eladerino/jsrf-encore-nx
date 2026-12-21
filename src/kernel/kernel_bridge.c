@@ -2788,6 +2788,9 @@ static void guest_callback_exit(void)
     t_in_callback--;
     __atomic_sub_fetch(&g_xbox_guest_callback_depth, 1, __ATOMIC_RELAXED);
 }
+/* For port/hazard_trace.c, which leaves these routines out of the pass it
+ * records: they would run on another thread than the draw in mode 2. */
+int xbox_guest_in_callback_here(void) { return t_in_callback; }
 static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
 {
     int r;

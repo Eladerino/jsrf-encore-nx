@@ -308,6 +308,18 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 #else
                         "left out");
 #endif
+#ifndef JSRF_HAZARD_BUILD
+                /* hazard_trace=1 records nothing without the hooks in the
+                 * generated code; port/hazard_trace.c speaks for itself in a
+                 * hazard build. */
+                {
+                    const char *hz = getenv("RECOMP_HAZARD");
+                    if (hz && atoi(hz) > 0)
+                        fprintf(stderr, "[HAZARD] hazard_trace=1 needs a hazard build "
+                                        "(JSRF_GEN_OPT=\"-O2 -DRECOMP_HAZARD_TRACE\"): "
+                                        "ignored\n");
+                }
+#endif
             }
             fflush(stderr);
         }
@@ -3448,6 +3460,9 @@ static uint64_t kick_now_ns(void)
 extern int g_draw_behind_mode;
 extern int draw_behind_kick_enter(void);
 extern void draw_behind_kick_leave(int token);
+#ifdef JSRF_HAZARD_BUILD
+extern void hazard_trace_kick(void);   /* port/hazard_trace.c */
+#endif
 
 void sub_001912A0(void)
 {
@@ -3455,6 +3470,10 @@ void sub_001912A0(void)
     int timed = kick_time_on();
     int db = __atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED)
              ? draw_behind_kick_enter() : 0;
+#ifdef JSRF_HAZARD_BUILD
+    /* Past the render lock: in mode 2 the draw has finished by here. */
+    hazard_trace_kick();
+#endif
     if (timed) t0 = kick_now_ns();
     xbox_nv2a_hurry(1);
     sub_001912A0_gen();
@@ -3863,13 +3882,24 @@ extern void sub_00013930_gen(void);
 void sub_00013930_gen(void) __attribute__((weak));
 void sub_00013930(void) __attribute__((weak));
 extern void draw_behind_call(void (*gen)(void));
+#ifdef JSRF_HAZARD_BUILD
+/* port/hazard_trace.c: the draw is EXEC, the engine's work from here to the
+ * next draw is MAIN, and each entry is a pass. */
+extern int hazard_trace_draw_enter(uint32_t esp);
+extern void hazard_trace_draw_leave(int token);
+#endif
 void sub_00013930(void)
 {
-    if (__atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED) == 0) {
+#ifdef JSRF_HAZARD_BUILD
+    int hz = hazard_trace_draw_enter(g_esp);
+#endif
+    if (__atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED) == 0)
         sub_00013930_gen();
-        return;
-    }
-    draw_behind_call(sub_00013930_gen);
+    else
+        draw_behind_call(sub_00013930_gen);
+#ifdef JSRF_HAZARD_BUILD
+    hazard_trace_draw_leave(hz);
+#endif
 }
 
 /* ---- sub_00013A80: one pass of the game's main loop (test only log) ------

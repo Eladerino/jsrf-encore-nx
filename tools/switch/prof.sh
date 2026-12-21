@@ -3,6 +3,10 @@
 #
 # Usage:
 #   tools/switch/prof.sh /path/to/last-run.log [jsrf_recomp.elf]
+#   tools/switch/prof.sh /path/to/hazards.txt [jsrf_recomp.elf]
+#
+# The second names the call sites in a hazard trace (hazard_trace=1 in a
+# hazard build; see docs/switch-testing-notes.md) and prints the file back.
 #
 # The .elf defaults to the one the last build left in
 # ~/jsrf-switch-build/dist/debug/. It must be the build that produced the
@@ -28,6 +32,32 @@ command -v "$ADDR2LINE" >/dev/null 2>&1 || ADDR2LINE="$(command -v aarch64-none-
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 grep -a -o 'nro+0x[0-9a-f]*' "$LOG" | sed 's/nro+//' | sort -u > "$tmp/addrs" || true
+
+# A hazard trace's hazards.txt (port/hazard_trace.c) instead of a log: the
+# file again with each call site replaced by the function it is in. Its
+# offsets sit inside the inlined access helpers (recomp_hz_w32, XMM_MEM,
+# ...), so the outermost function of addr2line's inline chain is the game
+# function that made the access.
+if head -n 1 "$LOG" | grep -q '^# JSRF hazard trace'; then
+    [ -s "$tmp/addrs" ] || { echo "no nro offsets in $LOG" >&2; exit 1; }
+    "$ADDR2LINE" -a -f -i -C -e "$ELF" $(cat "$tmp/addrs") | LC_ALL=C awk '
+        function out() { if (a != "") print a "\t" fn }
+        /^0x[0-9a-f]+$/ { out(); a = $0; sub(/^0x0*/, "0x", a); if (a == "0x") a = "0x0"; fn = ""; k = 0; next }
+        { if (k++ % 2 == 0) fn = $0 }
+        END { out() }' > "$tmp/hzmap"
+    LC_ALL=C awk -v map="$tmp/hzmap" '
+        BEGIN { while ((getline l < map) > 0) { split(l, f, "\t"); name[f[1]] = f[2] } }
+        {
+            line = $0; out = ""
+            while (match(line, /nro\+0x[0-9a-f]+/)) {
+                t = substr(line, RSTART + 4, RLENGTH - 4); n = name[t]
+                out = out substr(line, 1, RSTART - 1) (n == "" || n == "??" ? "nro+" t : n)
+                line = substr(line, RSTART + RLENGTH)
+            }
+            print out line
+        }' "$LOG"
+    exit 0
+fi
 [ -s "$tmp/addrs" ] || { echo "no [SWPROF] samples in $LOG (was JSRF_SAMPLE=1 in env?)" >&2; exit 1; }
 "$ADDR2LINE" -f -C -e "$ELF" $(cat "$tmp/addrs") | paste - - > "$tmp/names"
 paste "$tmp/addrs" "$tmp/names" > "$tmp/map"
