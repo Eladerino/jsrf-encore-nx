@@ -7599,6 +7599,7 @@ void sub_0014C410(void)
  * game's own count agrees with them (port/hud_rules.h decides), so an
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
+#include "hud_skip.h"
 enum { HUD_HEALTH, HUD_GAUGE, HUD_SPRAY, HUD_BOOST, HUD_PIECES };
 enum { LK_FLOOR, LK_END, LK_MGR, LK_MGR_NEED, LK_TABLE, LK_ID_MAX,
        LK_SES_NEED, LK_SES_CID, LK_SES_BITS, LK_HOLD_NEED, LK_HOLD_CHR,
@@ -8614,7 +8615,10 @@ static void hud_trio_caught(void)
     static int id_valid;
     static uint32_t latched;
     static double id_seen, multi_until;
-    uint32_t node = g_ecx, arg, ses, bits = 0, id;
+    static struct hud_life life;
+    uint32_t node = g_ecx, arg, ses, bits = 0, id, core_ses;
+    int identity_ok = 0;
+    unsigned long life_call = 0;
     double now = jsrf_now();
     float fade;
     int visible;
@@ -8634,15 +8638,29 @@ static void hud_trio_caught(void)
         hud_sc_through(SC_TRIO); return;
     }
     id = MEM32(node + s_sc_idoff[SC_TRIO]);
-    if (id_valid && id != latched && (now - id_seen < 0.25 || now < multi_until))
+    if (id_valid && id != latched && (now - id_seen < 0.25 || now < multi_until)) {
         multi_until = now + 0.5;
-    if (now < multi_until) {
-        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
-        s_trio.multi_until = multi_until;
-        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
-        hud_sc_through(SC_TRIO); return;
+        if (hud_logging())
+            fprintf(stderr, "[HUD] t=%.2f trio: an identity change inside "
+                    "the guard window (multi_until %.2f) -- since B3 this is "
+                    "a log line only, never a gate\n", now, multi_until);
     }
     latched = id; id_valid = 1; id_seen = now;
+    /* B3 (row 421 changes 1-2, census ruling Dec 21): the skip gate is
+     * identity, not timing and not visibility. The node is the trio-slot
+     * node of its own session (checked above); it is the local player's
+     * only when that session is the one the HUD core resolved (s_core,
+     * fresh within half a second, the core's own freshness). The first
+     * call of the node's life still goes through -- the census found
+     * one unexplained byte write at node +0x29 on call 1 only -- and
+     * skipping starts at call 2 (hud_skip.h). multi_until is published
+     * to the snapshot below, where it keeps its old host-side meaning
+     * for the renderer's own hide; it gates nothing here any more. */
+    core_ses = (s_core.ses && now - s_core.at <= 0.5) ? s_core.ses : 0;
+    identity_ok = hud_trio_identity(ses, core_ses,
+                                    MEM32(ses + s_hud_soff[SO_TRIO_SLOT]), node);
+    if (identity_ok)
+        life_call = hud_life_call(&life, node, now, 0.25);
     if (!hud_ptr_ok(node, s_hud_soff[SO_TRIO_FADE] + 4u)) {
         hud_sc_through(SC_TRIO); return;
     }
@@ -8678,11 +8696,18 @@ static void hud_trio_caught(void)
     s_trio.accum = accum;
     s_trio.total = total;
     s_trio.fade = fade;
+    s_trio.multi_until = multi_until;
     s_trio.visible = visible;
     s_trio.seen = now;
     s_trio.valid = 1;
     __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
-    if (xbox_hud_style() != 0 && visible) {
+    /* The skip is independent of visibility (row 421 change 2): on
+     * every call the identity gate proves, from the life's second call
+     * on, the guest draw is left out, visible or not -- a frame where
+     * the guest would draw and the host would not is exactly the
+     * duplication the replacement exists to remove. Only the host
+     * draw gates on visible, through the snapshot the reader reads. */
+    if (hud_trio_skip(xbox_hud_style(), identity_ok, life_call)) {
         s_cnt_trio_skip++;
         hud_census_emit(SC_TRIO, "skip");
         g_esp += 8; return;   /* ret 4 */
