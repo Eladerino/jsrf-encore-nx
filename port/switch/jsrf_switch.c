@@ -632,6 +632,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "thread_cpu",   "JSRF_THREAD_CPU",     0 },
     { "kick_time",    "RECOMP_KICK_TIME",    0 },
     { "kick_lean",    "RECOMP_KICK_LEAN",    0 },
+    { "draw_behind",  "RECOMP_DRAW_BEHIND",  0 },
     { "log_direct",   "JSRF_LOG_DIRECT",     0 },
     { "log",          "JSRF_LOG",            0 },
     { "clock_watch",  "JSRF_CLOCK_WATCH",    0 },
@@ -1503,6 +1504,10 @@ static void kick_time_step(double window_s)
  * nv2a_backend.h, which this TU does not include). */
 extern int kernel_vblank_jitter(double *, double *, double *);
 
+/* [DRAWB] lines (port/draw_behind.c, draw_behind=1/2/3): prints nothing
+ * while the mode is 0. Weak, so a build without that file still links. */
+extern void draw_behind_report(double window_s) __attribute__((weak));
+
 static void perf_reporter(void *arg)
 {
     u64 pi[3] = { 0 }, pt[3] = { 0 };
@@ -1558,6 +1563,7 @@ static void perf_reporter(void *arg)
         clock_floor_step();
         thread_cpu_step();
         if (round) kick_time_step(2.0);
+        if (round && draw_behind_report) draw_behind_report(2.0);
         if (round % 15 == 0) log_clocks();
     }
 }

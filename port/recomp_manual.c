@@ -3442,15 +3442,25 @@ static uint64_t kick_now_ns(void)
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
+/* draw_behind (port/draw_behind.c): with the draw on its own thread, a
+ * KickOff anywhere else waits until the draw in flight has returned (the
+ * render lock), and is counted, because it means LOGIC issues D3D. */
+extern int g_draw_behind_mode;
+extern int draw_behind_kick_enter(void);
+extern void draw_behind_kick_leave(int token);
+
 void sub_001912A0(void)
 {
     uint64_t t0 = 0, dt, max;
     int timed = kick_time_on();
+    int db = __atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED)
+             ? draw_behind_kick_enter() : 0;
     if (timed) t0 = kick_now_ns();
     xbox_nv2a_hurry(1);
     sub_001912A0_gen();
     xbox_nv2a_hurry(0);
     xbox_nv2a_kick();
+    if (db) draw_behind_kick_leave(db);
     if (!timed) return;
     dt = kick_now_ns() - t0;
     __atomic_add_fetch(&s_kick_n, 1, __ATOMIC_RELAXED);
@@ -3833,6 +3843,34 @@ static unsigned fq_pres_sec[3];
 static unsigned long fq_vblanks_last;       /* at the last [SPEED] print */
 static unsigned long fq_vblanks_last_pres;  /* at the last presented pass */
 static int fq_have_pres_ref;
+
+/* ---- sub_00013930: CActMan::draw, the pass's draw phase ------------------
+ * options.txt draw_behind=1/2/3 (RECOMP_DRAW_BEHIND) runs it on a host
+ * thread of its own, and with 2 one pass behind the engine; see
+ * port/draw_behind.c. 0 (the default) calls the generated body here, as
+ * before the wrap. A new wrap: the generated code has to be made again
+ * (not SKIP_RECOMP=1 on an older port/recomp/gen) for this to be called.
+ *
+ * Both weak, so an older generated set still links: it defines
+ * sub_00013930 itself (strong, which wins over this one) and no
+ * sub_00013930_gen (left null, and never called, because this wrapper is
+ * then never called). draw_behind is then inert and [DRAWB] counts no
+ * draws, as said above. Without this such a build failed to link on a
+ * duplicate sub_00013930 and a missing sub_00013930_gen. The weak
+ * attribute sits on separate declarations so that tools/recomp/
+ * manual_scan.py still reads the two lines it looks for. */
+extern void sub_00013930_gen(void);
+void sub_00013930_gen(void) __attribute__((weak));
+void sub_00013930(void) __attribute__((weak));
+extern void draw_behind_call(void (*gen)(void));
+void sub_00013930(void)
+{
+    if (__atomic_load_n(&g_draw_behind_mode, __ATOMIC_RELAXED) == 0) {
+        sub_00013930_gen();
+        return;
+    }
+    draw_behind_call(sub_00013930_gen);
+}
 
 /* ---- sub_00013A80: one pass of the game's main loop (test only log) ------
  * JSRF_FRAME_LOG=1: once a second, how many passes ran, how many of them
