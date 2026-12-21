@@ -1781,6 +1781,68 @@ const char *recomp_custom_tracks_dir(void)
 #endif
 }
 
+/* The ADD GRAFFITI import folder and its ledger, in the same shape
+ * as recomp_custom_tracks_dir above: on the Switch the card folder;
+ * elsewhere JSRF_GRAFFITI_IMPORT when set, else the settings file's
+ * folder (on Android the app's own folder, where the launcher's
+ * picker writes) under mods/graffiti-import. The ledger sits beside
+ * the settings file (on the Switch, in the game's card folder): it
+ * is the importer's own record, one line per imported container,
+ * and it must survive the player tidying the import folder. */
+const char *recomp_graffiti_import_dir(void)
+{
+#if defined(__SWITCH__)
+    return "sdmc:/switch/jsrf-encore/mods/graffiti-import";
+#else
+    static char dir[512];
+    static volatile int state;
+    int expected = 0;
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2)
+        return dir;
+    if (__atomic_compare_exchange_n(&state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        const char *e = getenv("JSRF_GRAFFITI_IMPORT"), *f = getenv("JSRF_SETTINGS_FILE");
+        const char *slash = f ? strrchr(f, '/') : NULL;
+        if (e && *e)
+            snprintf(dir, sizeof dir, "%s", e);
+        else if (slash)
+            snprintf(dir, sizeof dir, "%.*s/mods/graffiti-import", (int)(slash - f), f);
+        else
+            snprintf(dir, sizeof dir, "mods/graffiti-import");
+        __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) { }
+    }
+    return dir;
+#endif
+}
+
+static const char *grfi_ledger_path(void)
+{
+#if defined(__SWITCH__)
+    return "sdmc:/switch/jsrf-encore/graffiti_ledger.txt";
+#else
+    static char dir[512];
+    static volatile int state;
+    int expected = 0;
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2)
+        return dir;
+    if (__atomic_compare_exchange_n(&state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        const char *e = getenv("JSRF_GRAFFITI_LEDGER"), *f = getenv("JSRF_SETTINGS_FILE");
+        const char *slash = f ? strrchr(f, '/') : NULL;
+        if (e && *e)
+            snprintf(dir, sizeof dir, "%s", e);
+        else if (slash)
+            snprintf(dir, sizeof dir, "%.*s/graffiti_ledger.txt", (int)(slash - f), f);
+        else
+            snprintf(dir, sizeof dir, "graffiti_ledger.txt");
+        __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) { }
+    }
+    return dir;
+#endif
+}
+
 void recomp_custom_track_request(const char *leaf)
 {
     if (!leaf) return;
@@ -2599,43 +2661,6 @@ void sub_00067E90(void)
     }
 }
 
-/* ---- which of the game's list menus is up (for the phone's d-pad) --------
- *
- * Android's on-screen stick becomes d-pad steps while one of the game's
- * own list menus is open (port/menu_dpad.h has the decision and the step
- * machine; port/android/jsrf_android.c does the stepping). The host side
- * of the detection lives here, because here is where the menus already
- * are: every handler below runs once a frame while its menu is up, so
- * each stamps the time, and the input side asks whether the stamp is
- * fresh. The set is the one this file already trusts -- the MENU_NAV_WRAP
- * handlers (the menus that read both inputs), the pause family's frame
- * start sub_00077730 (the pause/garage menus, the music menu and the
- * map), and the Hold43 select screens (character select, VS setup,
- * graffiti select) -- plus the title, whose per-frame handler
- * (sub_0007DBD0) is a seeded function and cannot be wrapped: the flow
- * step below stamps while the flow's mission is the title's (0x5A, the
- * mission the scene gate already treats as "the title and its menu").
- *
- * Not in the set, deliberately: gameplay (nothing stamps), and the
- * graffiti editor -- the select screen is in, the drawing screen is not
- * a wrapped or held function in this file, so the editor keeps the
- * stick, its own cursor and all. Its colour/size picks cannot be told
- * apart from the drawing desk-side, so the whole editor stays
- * unswitched rather than half. One limit rides with sub_00077730: the
- * pause family's map page shares its frame start with the list pages,
- * so on the map the stick steps too. */
-#include "menu_dpad.h"
-
-static double s_list_menu_stamp = -1e9;
-static void list_menu_stamp(void) { s_list_menu_stamp = pad_now(); }
-
-/* The Android input side's question, through a weak hook there: 1 while
- * a stamped menu is still fresh. */
-int xbox_guest_list_menu_open(void)
-{
-    return pad_now() - s_list_menu_stamp < MENU_DPAD_WINDOW_S;
-}
-
 /* ---- list menus and the keyboard -----------------------------------------
  *
  * The game's list menus move their cursor on either input: a new d-pad
@@ -2682,8 +2707,7 @@ static void menu_stick_restore(uint32_t saved[5][2], int mask)
 }
 #define MENU_NAV_WRAP(va) \
     extern void sub_##va##_gen(void); \
-    void sub_##va(void) { uint32_t sv[5][2]; int mk; list_menu_stamp(); \
-                          menu_stick_mute(sv, &mk); \
+    void sub_##va(void) { uint32_t sv[5][2]; int mk; menu_stick_mute(sv, &mk); \
                           sub_##va##_gen(); menu_stick_restore(sv, mk); }
 /* One per line as well as inside the macro: the pipeline's manual_scan finds
  * wrapped functions by these declarations, and emits each body as sub_X_gen
@@ -3111,7 +3135,6 @@ void sub_00051FC0(void)
     if (xbox_guest_span(flow, 0x1100u)) {
         uint32_t flow_state = *(uint32_t *)(m + flow + 0x5Cu);
         uint32_t flow_mission = *(uint32_t *)(m + flow + 0x58u);
-        if (flow_mission == 0x5Au) list_menu_stamp();   /* the title and its menu */
         uint32_t picked = __atomic_exchange_n(&s_menu_map_request, 0, __ATOMIC_ACQ_REL);
         double now = pad_now();
         __atomic_store_n(&s_menu_map_available, 1, __ATOMIC_RELEASE);
@@ -3272,7 +3295,6 @@ static void ws_hold43(const char *site)
     extern void name##_gen(void); \
     void name(void) \
     { \
-        list_menu_stamp(); \
         ws_hold43(#name); \
         name##_gen(); \
     }
@@ -3294,7 +3316,6 @@ extern void sub_0007CFE0_gen(void);
  * away. */
 void sub_00077730(void)
 {
-    list_menu_stamp();
     sub_00077730_gen();
 }
 WS_HOLD43(sub_0011AC50)   /* character select */
@@ -3580,6 +3601,477 @@ void sub_00117060(void)
         fprintf(stderr, "[NPW] publish id %u frame %u (leg)\n", track, s_game_frames);
 }
 
+/* ---- ADD GRAFFITI: the engine importer --------------------------------
+ *
+ * The route is CUSTOM-GRAFFITI-ROUTE-2026-12-20.md (rows 433/443 of
+ * the Sudo-Claude Handoffs sheet): pictures arrive as EGT1 containers
+ * in mods/graffiti-import/ (written by the phone's ADD GRAFFITI, or
+ * by Encore Studio on the PC); the importer turns each into a real
+ * graffiti save with the game's own machinery -- the save is created
+ * by the game's own XCreateSaveGame path (func_00146FA7), the file
+ * is laid out exactly as the game's writer (func_0012CCB0) lays it
+ * out, and all seven signatures are computed by the game's own
+ * signature trio, so both the spray path's reader (func_0002D570,
+ * which verifies signatures 0 and 4) and the editor's loader
+ * (func_0012D6C0, which verifies all seven) accept it. A ledger on
+ * the returned save path stops a container being imported twice;
+ * saves the player removes are left alone (their ledger lines stay,
+ * so a removed tag is not silently resurrected).
+ *
+ * When it runs: once at boot (from the sound manager's update below,
+ * a few seconds in, the point the step-1 spike proved the save
+ * system is up), and at the entry of the graffiti list's two start
+ * functions -- func_0012F2B0 (the scene starts) and func_0012F1D0
+ * with mode 8 (the list reloads) -- the row 443 safety nets, so a
+ * tag added while the game runs is in the list the next time the
+ * list opens, with no relaunch. It never runs inside the list's
+ * worker (func_0012F220). The pure parts -- the container, the
+ * layout, the ledger, the SHA-256 -- are port/graffiti_import.h and
+ * host-tested; the block sizes are read from the game's own tables
+ * (data_002285B8) at runtime, never baked in.
+ *
+ * RECOMP_GRFI_IMPORT=0 turns the importer off. [GRFI] lines keep
+ * counts only, never a file's name (the [CUSTOM] rule).
+ */
+#include "graffiti_import.h"
+#if !defined(_WIN32)
+#include <dirent.h>
+#endif
+
+extern void sub_0002D480(void);   /* writes GRAFFITInnn for a slot */
+#pragma weak sub_0002D480
+extern void sub_00146FA7(void);   /* the save create/open (XCreateSaveGame path) */
+#pragma weak sub_00146FA7
+extern void sub_0014720A(void);   /* XDeleteSaveGame */
+#pragma weak sub_0014720A
+extern void sub_001455A3(void);   /* CreateFile */
+#pragma weak sub_001455A3
+extern void sub_00146078(void);   /* WriteFile */
+#pragma weak sub_00146078
+extern void sub_00145585(void);   /* CloseHandle */
+#pragma weak sub_00145585
+extern void sub_00145D84(void);   /* DeleteFile */
+#pragma weak sub_00145D84
+extern void sub_00146C44(void);   /* XCalculateSignatureBegin */
+#pragma weak sub_00146C44
+extern void sub_00146BCD(void);   /* XCalculateSignatureUpdate */
+#pragma weak sub_00146BCD
+extern void sub_00146BE7(void);   /* XCalculateSignatureEnd */
+#pragma weak sub_00146BE7
+extern void sub_0004A8F0(void);   /* the game's operator new (__fastcall) */
+#pragma weak sub_0004A8F0
+
+#define GRFI_TITLE_VA 0x00230D9Cu  /* data_00230D9C: the title buffer */
+#define GRFI_SIZES_VA 0x002285B8u  /* data_002285B8: writer block sizes */
+#define GRFI_NAME_VA  0x001EE530u  /* data_001EE530: the save file name ptr */
+
+static int grfi_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_GRFI_IMPORT");
+        on = !(e && e[0] == '0');
+    }
+    return on;
+}
+
+static int grfi_guest_ready(void)
+{
+    return sub_0002D480 && sub_00146FA7 && sub_0014720A && sub_001455A3 &&
+           sub_00146078 && sub_00145585 && sub_00145D84 && sub_00146C44 &&
+           sub_00146BCD && sub_00146BE7 && sub_0004A8F0;
+}
+
+/* operator new is __fastcall (the size in ECX); guest_call_cdecl
+ * covers the stack-called functions. The two buffers this allocates
+ * are kept for the process: a 1 KB scratch and one staging buffer
+ * the size of the largest save block, both bounded, both reused by
+ * every run -- the game's heap holds far larger for far longer. */
+static uint32_t s_grfi_scratch;    /* 0x400 bytes */
+static uint32_t s_grfi_stage;
+static uint32_t s_grfi_stage_len;
+static char s_grfi_folder[64];     /* the last created save's folder */
+#define GRFI_OFF_ROOT   0x000u     /* "U:\" */
+#define GRFI_OFF_PATH   0x010u     /* the save path, then path + file name */
+#define GRFI_OFF_SIGOUT 0x1E0u     /* one 0x14 signature record */
+#define GRFI_OFF_WRITTEN 0x200u    /* WriteFile's count out-param */
+
+static uint32_t grfi_guest_new(uint32_t size)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t sv[8], ret;
+    int top = g_fp_top;
+    if (!sub_0004A8F0) return 0;
+    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
+    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
+    g_ecx = size;
+    g_esp -= 4; *(uint32_t *)(m + g_esp) = 0x0004A8F0u;
+    sub_0004A8F0();
+    ret = g_eax;
+    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
+    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
+    g_fp_top = top;
+    return ret;
+}
+
+static int grfi_buffers_up(uint32_t need_stage)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    if (!s_grfi_scratch) {
+        s_grfi_scratch = grfi_guest_new(0x400);
+        if (!s_grfi_scratch) return 0;
+        memcpy(m + s_grfi_scratch + GRFI_OFF_ROOT, "U:\\", 4);
+    }
+    if (need_stage > s_grfi_stage_len) {
+        uint32_t p = grfi_guest_new(need_stage);
+        if (!p) return 0;
+        s_grfi_stage = p;
+        s_grfi_stage_len = need_stage;
+    }
+    return 1;
+}
+
+static void grfi_title(int slot)
+{
+    uint32_t a[1];
+    a[0] = (uint32_t)slot;
+    guest_call_cdecl(sub_0002D480, 0x0002D480u, 1, a);
+}
+
+/* 1 when the slot's save exists. The path out-param lands in the
+ * scratch path field either way. */
+static int grfi_save_probe(int slot, uint32_t disp)
+{
+    uint32_t a[6];
+    grfi_title(slot);
+    a[0] = s_grfi_scratch + GRFI_OFF_ROOT;
+    a[1] = GRFI_TITLE_VA;
+    a[2] = disp;
+    a[3] = 0;
+    a[4] = s_grfi_scratch + GRFI_OFF_PATH;
+    a[5] = 0x104;
+    return guest_call_cdecl(sub_00146FA7, 0x00146FA7u, 6, a) == 0;
+}
+
+/* The folder component of the path the create returned, for the
+ * ledger (the XDK hashed form, e.g. 85BE4CFBC301). */
+static void grfi_folder_of_path(char *out, size_t cap)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    char path[0x108];
+    size_t i, n = 0, start = 0, end;
+    for (i = 0; i < 0x104; i++) {
+        uint8_t ch = m[s_grfi_scratch + GRFI_OFF_PATH + i];
+        if (!ch) break;
+        path[n++] = (char)ch;
+    }
+    path[n] = 0;
+    for (i = 0; i < n; i++)
+        if (path[i] == '\\') { start = i + 1; break; }
+    end = start;
+    while (end < n && path[end] != '\\') end++;
+    if (end - start >= cap) end = start + cap - 1;
+    memcpy(out, path + start, end - start);
+    out[end - start] = 0;
+}
+
+/* Append the game's own save file name to the scratch path, the
+ * strcat the game's writer and reader both do. */
+static void grfi_path_append_name(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t name_va = MEM32(GRFI_NAME_VA);
+    size_t at = 0, i;
+    if (!xbox_guest_span(name_va, 16u)) return;
+    while (at < 0x104 && m[s_grfi_scratch + GRFI_OFF_PATH + at]) at++;
+    for (i = 0; i < 24 && at < 0x1C0; i++) {
+        uint8_t ch = MEM8(name_va + (uint32_t)i);
+        m[s_grfi_scratch + GRFI_OFF_PATH + at++] = ch;
+        if (!ch) break;
+    }
+}
+
+static int grfi_sign_block(const uint8_t *data, uint32_t len, uint8_t out20[0x14])
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t a[1], b[3], c[2], ctx;
+    a[0] = 0;
+    ctx = guest_call_cdecl(sub_00146C44, 0x00146C44u, 1, a);
+    if (!ctx) return 0;
+    memcpy(m + s_grfi_stage, data, len);
+    b[0] = ctx; b[1] = s_grfi_stage; b[2] = len;
+    guest_call_cdecl(sub_00146BCD, 0x00146BCDu, 3, b);
+    c[0] = ctx; c[1] = s_grfi_scratch + GRFI_OFF_SIGOUT;
+    guest_call_cdecl(sub_00146BE7, 0x00146BE7u, 2, c);
+    memcpy(out20, m + s_grfi_scratch + GRFI_OFF_SIGOUT, 0x14);
+    return 1;
+}
+
+static int grfi_write_all(uint32_t handle, const uint8_t *data, uint32_t len)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    while (len) {
+        uint32_t chunk = len > s_grfi_stage_len ? s_grfi_stage_len : len;
+        uint32_t a[5];
+        memcpy(m + s_grfi_stage, data, chunk);
+        a[0] = handle; a[1] = s_grfi_stage; a[2] = chunk;
+        a[3] = s_grfi_scratch + GRFI_OFF_WRITTEN; a[4] = 0;
+        if (!guest_call_cdecl(sub_00146078, 0x00146078u, 5, a)) return 0;
+        if (MEM32(s_grfi_scratch + GRFI_OFF_WRITTEN) != chunk) return 0;
+        data += chunk;
+        len -= chunk;
+    }
+    return 1;
+}
+
+/* Import one parsed container into a free slot. Returns the slot,
+ * or -1 (any partial save is removed again). On success the created
+ * save's folder is in s_grfi_folder, for the ledger. */
+static int grfi_import_one(const grfi_egt1 *egt, const grfi_block_sizes *sizes,
+                           const uint8_t *used)
+{
+    static const char *stage_names[] = { "create", "open", "sign", "write" };
+    const grfi_block_sizes *s = &sizes[egt->kind];
+    uint32_t total = grfi_file_size(s);
+    uint8_t *img = NULL, *argb = NULL;
+    uint16_t *canvas = NULL;
+    uint32_t soff[7], slen[7];
+    uint32_t handle;
+    int slot = -1, stage = 0, i;
+    for (i = 0; i < GRFI_SLOTS; i++)
+        if (!used[i]) { slot = i; break; }
+    if (slot < 0) return -1;
+
+    img = (uint8_t *)malloc(total);
+    argb = (uint32_t *)malloc((size_t)grfi_canvas_w[egt->kind] * grfi_canvas_h[egt->kind] * 4u);
+    canvas = (uint16_t *)malloc((size_t)grfi_canvas_w[egt->kind] * grfi_canvas_h[egt->kind] * 2u);
+    if (!img || !argb || !canvas) goto fail;
+    grfi_dxt3_decode(egt->payload, grfi_canvas_w[egt->kind], grfi_canvas_h[egt->kind], argb);
+    grfi_argb_to_canvas565(argb, (uint32_t)grfi_canvas_w[egt->kind] * grfi_canvas_h[egt->kind], canvas);
+    if (!grfi_build_save(img, total, egt->kind, slot, s, canvas,
+                         egt->payload, egt->payload_len, soff, slen))
+        goto fail;
+
+    if (!grfi_save_probe(slot, 1)) goto fail;      /* CREATE_NEW */
+    grfi_folder_of_path(s_grfi_folder, sizeof s_grfi_folder);
+    stage = 1;
+    grfi_path_append_name();
+    {
+        uint32_t a[7];
+        a[0] = s_grfi_scratch + GRFI_OFF_PATH;
+        a[1] = 0x40000000u; a[2] = 2; a[3] = 0; a[4] = 4; a[5] = 0x80; a[6] = 0;
+        handle = guest_call_cdecl(sub_001455A3, 0x001455A3u, 7, a);
+    }
+    if ((int32_t)handle < 0) goto fail;
+    stage = 2;
+    {
+        grfi_offsets o;
+        int ok = 1;
+        grfi_offsets_of(s, &o);
+        for (i = 0; i < 7 && ok; i++)
+            ok = grfi_sign_block(img + soff[i], slen[i], img + o.sig + (size_t)i * 0x14);
+        if (!ok) {
+            uint32_t a[1];
+            a[0] = handle;
+            guest_call_cdecl(sub_00145585, 0x00145585u, 1, a);
+            goto fail;
+        }
+    }
+    stage = 3;
+    if (!grfi_write_all(handle, img, total)) {
+        uint32_t a[1];
+        a[0] = handle;
+        guest_call_cdecl(sub_00145585, 0x00145585u, 1, a);
+        goto fail;
+    }
+    {
+        uint32_t a[1];
+        a[0] = handle;
+        guest_call_cdecl(sub_00145585, 0x00145585u, 1, a);
+    }
+    free(img); free(argb); free(canvas);
+    return slot;
+fail:
+    fprintf(stderr, "[GRFI] import failed at %s; the partial save was removed\n",
+            stage_names[stage]);
+    if (slot >= 0 && stage >= 1) {
+        uint32_t a[2];
+        grfi_title(slot);
+        a[0] = s_grfi_scratch + GRFI_OFF_ROOT;
+        a[1] = GRFI_TITLE_VA;
+        guest_call_cdecl(sub_0014720A, 0x0014720Au, 2, a);
+    }
+    free(img); free(argb); free(canvas);
+    return -1;
+}
+
+static int grfi_name_cmp(const void *a, const void *b)
+{
+    return strcmp((const char *)a, (const char *)b);
+}
+
+static volatile int s_grfi_running;
+
+static void grfi_import_run(void)
+{
+    char names[256][256];
+    int count = 0, i;
+    const char *dir;
+    if (!grfi_enabled()) return;
+    if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL)) return;
+    dir = recomp_graffiti_import_dir();
+#if defined(_WIN32)
+    {
+        char pat[560];
+        WIN32_FIND_DATAA fd;
+        HANDLE h;
+        snprintf(pat, sizeof pat, "%s\\*.egt", dir);
+        h = FindFirstFileA(pat, &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (count < 256)
+                    snprintf(names[count++], 256, "%s", fd.cFileName);
+            } while (FindNextFileA(h, &fd));
+            FindClose(h);
+        }
+    }
+#else
+    {
+        DIR *d = opendir(dir);
+        if (d) {
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL) {
+                size_t n = strlen(de->d_name);
+                if (n > 4 && (strcmp(de->d_name + n - 4, ".egt") == 0 ||
+                              strcmp(de->d_name + n - 4, ".EGT") == 0) &&
+                    count < 256)
+                    snprintf(names[count++], 256, "%s", de->d_name);
+            }
+            closedir(d);
+        }
+    }
+#endif
+    if (count && grfi_guest_ready()) {
+        grfi_block_sizes sizes[GRFI_KIND_COUNT];
+        uint32_t maxblock = 0;
+        int tables_ok = 1;
+        uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+        for (i = 0; i < GRFI_KIND_COUNT && tables_ok; i++) {
+            uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)i;
+            sizes[i].a = MEM32(base);
+            sizes[i].b = MEM32(base + 4);
+            sizes[i].c = MEM32(base + 8);
+            sizes[i].pixels = MEM32(base + 12);
+            if (!sizes[i].a || !sizes[i].b || !sizes[i].c ||
+                sizes[i].pixels < grfi_dxt3_size(i) ||
+                sizes[i].c < (uint32_t)grfi_canvas_w[i] * grfi_canvas_h[i] * 2u ||
+                grfi_file_size(&sizes[i]) > 4u * 1024 * 1024)
+                tables_ok = 0;
+            if (sizes[i].a > maxblock) maxblock = sizes[i].a;
+            if (sizes[i].b > maxblock) maxblock = sizes[i].b;
+            if (sizes[i].c > maxblock) maxblock = sizes[i].c;
+            if (sizes[i].pixels > maxblock) maxblock = sizes[i].pixels;
+        }
+        if (!tables_ok) {
+            static int said;
+            if (!said) {
+                said = 1;
+                fprintf(stderr, "[GRFI] import off: the game's size tables did not read back sane\n");
+            }
+        } else if (grfi_buffers_up(maxblock)) {
+            uint8_t used[GRFI_SLOTS];
+            int existing = 0, imported = 0, dup = 0, invalid = 0, leftout = 0, failed = 0;
+            const char *ledger = grfi_ledger_path();
+            for (i = 0; i < GRFI_SLOTS; i++) {
+                used[i] = grfi_save_probe(i, 3) ? 1 : 0;   /* OPEN_EXISTING */
+                existing += used[i];
+            }
+            qsort(names, (size_t)count, 256, grfi_name_cmp);
+            for (i = 0; i < count; i++) {
+                char path[768];
+                FILE *f;
+                long len;
+                uint8_t *buf;
+                grfi_egt1 egt;
+                uint8_t digest[32];
+                char hex[65];
+                int slot = -1;
+                snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+                f = fopen(path, "rb");
+                if (!f) { invalid++; continue; }
+                fseek(f, 0, SEEK_END);
+                len = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (len <= 0 || len > 300000) { fclose(f); invalid++; continue; }
+                buf = (uint8_t *)malloc((size_t)len);
+                if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) {
+                    fclose(f); free(buf); invalid++; continue;
+                }
+                fclose(f);
+                if (grfi_egt1_parse(buf, (size_t)len, &egt) != GRFI_OK) {
+                    free(buf); invalid++; continue;
+                }
+                grfi_sha256(egt.payload, egt.payload_len, digest);
+                grfi_hex32(digest, hex);
+                if (grfi_ledger_contains(ledger, hex)) {
+                    free(buf); dup++; continue;
+                }
+                if (grfi_room(existing, GRFI_SLOTS) <= 0) {
+                    free(buf); leftout++; continue;
+                }
+                slot = grfi_import_one(&egt, sizes, used);
+                if (slot >= 0) {
+                    used[slot] = 1;
+                    existing++;
+                    imported++;
+                    grfi_ledger_add(ledger, hex, slot, s_grfi_folder);
+                } else {
+                    failed++;
+                }
+                free(buf);
+            }
+            if (imported || dup || invalid || leftout || failed)
+                fprintf(stderr, "[GRFI] import run: %d imported, %d already in, "
+                        "%d not valid, %d left out (slots full), %d failed; "
+                        "%d of %d slots used\n",
+                        imported, dup, invalid, leftout, failed,
+                        existing, GRFI_SLOTS);
+        }
+    }
+    __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+}
+
+/* Once at boot, a few seconds in: the point the step-1 spike proved
+ * the save system answers. Called from the sound manager's update. */
+static void grfi_boot_check(void)
+{
+    static int done;
+    if (done || s_game_frames < 180) return;
+    done = 1;
+    grfi_import_run();
+}
+
+/* The safety-net hooks (row 443): at the ENTRY of the graffiti
+ * list's two start functions, synchronously, on the calling guest
+ * thread, then through to the game untouched. Never inside the
+ * worker func_0012F220. */
+extern void sub_0012F2B0_gen(void);
+#pragma weak sub_0012F2B0_gen
+void sub_0012F2B0(void)
+{
+    grfi_import_run();
+    if (sub_0012F2B0_gen) sub_0012F2B0_gen();
+}
+
+extern void sub_0012F1D0_gen(void);
+#pragma weak sub_0012F1D0_gen
+void sub_0012F1D0(void)
+{
+    uint32_t mode = xbox_guest_span(g_esp, 8u) ? MEM32(g_esp + 4u) : 0xFFFFFFFFu;
+    if (mode == 8) grfi_import_run();
+    if (sub_0012F1D0_gen) sub_0012F1D0_gen();
+}
+
 /* ---- sub_00116E30: the sound manager's per-frame update; counts frames.
  *
  * JSRF_VOICE_LOG=1 (test only): the speech slots, frame by frame. The
@@ -3617,6 +4109,7 @@ void sub_00116E30(void)
     sub_00116E30_gen();
     bgm_watch(o);
     npw_watch(o);
+    grfi_boot_check();
     if (!voice_log_on() || !xbox_guest_span(o, 0x200u)) return;
     s_sndmgr = o;
     if (!init) { init = 1; memset(last, 0xFF, sizeof last); }

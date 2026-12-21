@@ -1,0 +1,523 @@
+/* graffiti_import.h -- ADD GRAFFITI: the EGT1 container, the graffiti
+ * save.dat layout, a DXT3 decoder and the import ledger.
+ *
+ * The route is settled in CUSTOM-GRAFFITI-ROUTE-2026-12-20.md (the
+ * Sudo-Claude Handoffs sheet, rows 433 and 443): a picture becomes one
+ * EGT1 container in mods/graffiti-import/; the engine importer turns
+ * each container into a real graffiti save with the game's own save
+ * and signature machinery, and a ledger on the returned save path
+ * stops a container being imported twice.
+ *
+ * Everything in this header is pure and host-tested
+ * (tests/graffiti_import): the container parser, the save image
+ * builder, the DXT3 (BC2) decoder the builder uses to fill the
+ * editor's canvas block, the SHA-256 the container carries, and the
+ * ledger. The guest-thread wiring -- the directory scan, the slot
+ * probes, the game's own create/write/sign calls -- lives in
+ * recomp_manual.c, which reads the block sizes from the game's own
+ * tables at runtime; nothing size-like is baked in here beyond the
+ * five canvases, which are the format's own constants (docs/mods.md).
+ *
+ * The container format (also written into docs/mods.md; Encore Studio
+ * writes the same bytes from the PC side):
+ *
+ *   0   4   "EGT1"
+ *   4   2   version, little-endian, 1
+ *   6   1   size class: 0 SS, 1 S, 2 M, 3 L, 4 XL
+ *   7   1   reserved, 0
+ *   8   2   canvas width, little-endian
+ *   10  2   canvas height, little-endian
+ *   12  1   name length N (0..64), then N bytes of UTF-8 name
+ *   ..  4   payload length P, little-endian
+ *   ..  P   the payload: the canvas as DXT3 (BC2), row-major blocks
+ *   ..  32  SHA-256 of the payload
+ *
+ * The canvas for a class is fixed: SS and S are 128x128, M is
+ * 384x256, L is 512x256, XL is 1024x256, so P is fixed per class.
+ * The name is the tag's display name as the maker chose it; the game
+ * names saves GRAFFITInnn itself, so the importer only keeps the
+ * name for the record, never for the save.
+ */
+#ifndef GRAFFITI_IMPORT_H
+#define GRAFFITI_IMPORT_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <string.h>
+
+/* ---- the five sizes ------------------------------------------------ */
+
+#define GRFI_KIND_COUNT 5
+#define GRFI_SLOTS 280 /* the game's own cap: two loops of i < 0x118 */
+
+static const uint16_t grfi_canvas_w[GRFI_KIND_COUNT] = { 128, 128, 384, 512, 1024 };
+static const uint16_t grfi_canvas_h[GRFI_KIND_COUNT] = { 128, 128, 256, 256, 256 };
+
+static uint32_t grfi_dxt3_size(int kind)
+{
+    if (kind < 0 || kind >= GRFI_KIND_COUNT) return 0;
+    return (uint32_t)(grfi_canvas_w[kind] / 4) * (grfi_canvas_h[kind] / 4) * 16u;
+}
+
+/* Slots left under the cap, never negative. */
+static int grfi_room(int existing, int cap)
+{
+    return existing >= cap ? 0 : cap - existing;
+}
+
+/* ---- SHA-256 (FIPS 180-4) -------------------------------------------
+ * Written for this feature: the container carries a SHA-256 of its
+ * payload, and the ledger keys on it. */
+
+typedef struct {
+    uint32_t h[8];
+    uint64_t total;
+    uint8_t buf[64];
+    size_t buflen;
+} grfi_sha256_ctx;
+
+static const uint32_t grfi_sha_k[64] = {
+    0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+    0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+    0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu, 0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+    0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u, 0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+    0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u, 0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+    0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u, 0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+    0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u, 0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+    0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u, 0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u
+};
+
+#define GRFI_ROTR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+
+static void grfi_sha_block(grfi_sha256_ctx *c, const uint8_t *p)
+{
+    uint32_t w[64];
+    int i;
+    for (i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[4 * i] << 24) | ((uint32_t)p[4 * i + 1] << 16) |
+               ((uint32_t)p[4 * i + 2] << 8) | (uint32_t)p[4 * i + 3];
+    for (i = 16; i < 64; i++) {
+        uint32_t s0 = GRFI_ROTR(w[i - 15], 7) ^ GRFI_ROTR(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        uint32_t s1 = GRFI_ROTR(w[i - 2], 17) ^ GRFI_ROTR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    {
+        uint32_t a = c->h[0], b = c->h[1], d = c->h[3], e = c->h[4],
+                 f = c->h[5], g = c->h[6], h = c->h[7], cc = c->h[2];
+        for (i = 0; i < 64; i++) {
+            uint32_t S1 = GRFI_ROTR(e, 6) ^ GRFI_ROTR(e, 11) ^ GRFI_ROTR(e, 25);
+            uint32_t ch = (e & f) ^ (~e & g);
+            uint32_t t1 = h + S1 + ch + grfi_sha_k[i] + w[i];
+            uint32_t S0 = GRFI_ROTR(a, 2) ^ GRFI_ROTR(a, 13) ^ GRFI_ROTR(a, 22);
+            uint32_t mj = (a & b) ^ (a & cc) ^ (b & cc);
+            uint32_t t2 = S0 + mj;
+            h = g; g = f; f = e; e = d + t1; d = cc; cc = b; b = a; a = t1 + t2;
+        }
+        c->h[0] += a; c->h[1] += b; c->h[2] += cc; c->h[3] += d;
+        c->h[4] += e; c->h[5] += f; c->h[6] += g; c->h[7] += h;
+    }
+}
+
+static void grfi_sha256_init(grfi_sha256_ctx *c)
+{
+    static const uint32_t h0[8] = {
+        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+    };
+    memcpy(c->h, h0, sizeof h0);
+    c->total = 0;
+    c->buflen = 0;
+}
+
+static void grfi_sha256_update(grfi_sha256_ctx *c, const void *data, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    c->total += len;
+    while (len) {
+        size_t take = 64 - c->buflen;
+        if (take > len) take = len;
+        memcpy(c->buf + c->buflen, p, take);
+        c->buflen += take;
+        p += take;
+        len -= take;
+        if (c->buflen == 64) {
+            grfi_sha_block(c, c->buf);
+            c->buflen = 0;
+        }
+    }
+}
+
+static void grfi_sha256_final(grfi_sha256_ctx *c, uint8_t out[32])
+{
+    uint64_t bits = c->total * 8;
+    uint8_t pad = 0x80, zero = 0;
+    int i;
+    grfi_sha256_update(c, &pad, 1);
+    while (c->buflen != 56) grfi_sha256_update(c, &zero, 1);
+    {
+        uint8_t lb[8];
+        for (i = 0; i < 8; i++) lb[i] = (uint8_t)(bits >> (56 - 8 * i));
+        /* feed the length without counting it in c->total's meaning;
+           update() bumps total, which no longer matters */
+        grfi_sha256_update(c, lb, 8);
+    }
+    for (i = 0; i < 8; i++) {
+        out[4 * i] = (uint8_t)(c->h[i] >> 24);
+        out[4 * i + 1] = (uint8_t)(c->h[i] >> 16);
+        out[4 * i + 2] = (uint8_t)(c->h[i] >> 8);
+        out[4 * i + 3] = (uint8_t)(c->h[i]);
+    }
+}
+
+static void grfi_sha256(const void *data, size_t len, uint8_t out[32])
+{
+    grfi_sha256_ctx c;
+    grfi_sha256_init(&c);
+    grfi_sha256_update(&c, data, len);
+    grfi_sha256_final(&c, out);
+}
+
+static void grfi_hex32(const uint8_t digest[32], char out[65])
+{
+    static const char hexd[] = "0123456789abcdef";
+    int i;
+    for (i = 0; i < 32; i++) {
+        out[2 * i] = hexd[digest[i] >> 4];
+        out[2 * i + 1] = hexd[digest[i] & 15];
+    }
+    out[64] = 0;
+}
+
+#undef GRFI_ROTR
+
+/* ---- the EGT1 container --------------------------------------------- */
+
+#define GRFI_EGT1_VERSION 1
+#define GRFI_NAME_MAX 64
+
+enum {
+    GRFI_OK = 0,
+    GRFI_E_SHORT,   /* the buffer ends before the format says it should */
+    GRFI_E_MAGIC,   /* not an EGT1 container */
+    GRFI_E_VERSION, /* a version this build does not read */
+    GRFI_E_KIND,    /* a size class outside 0..4 */
+    GRFI_E_CANVAS,  /* canvas fields that are not the class's canvas */
+    GRFI_E_PAYLEN,  /* a payload length that is not the class's DXT3 size */
+    GRFI_E_SHA      /* the payload does not match its SHA-256 */
+};
+
+typedef struct {
+    int kind;
+    uint16_t width, height;
+    char name[GRFI_NAME_MAX + 1];
+    const uint8_t *payload; /* into the parsed buffer */
+    uint32_t payload_len;
+} grfi_egt1;
+
+/* Validate a whole container. On GRFI_OK, *out describes it; the
+ * payload pointer borrows the input buffer. */
+static int grfi_egt1_parse(const uint8_t *buf, size_t len, grfi_egt1 *out)
+{
+    size_t at;
+    unsigned nlen;
+    uint32_t plen;
+    uint8_t digest[32];
+    if (!buf || len < 13) return GRFI_E_SHORT;
+    if (memcmp(buf, "EGT1", 4) != 0) return GRFI_E_MAGIC;
+    if (((unsigned)buf[4] | ((unsigned)buf[5] << 8)) != GRFI_EGT1_VERSION)
+        return GRFI_E_VERSION;
+    if (buf[6] >= GRFI_KIND_COUNT) return GRFI_E_KIND;
+    out->kind = buf[6];
+    out->width = (uint16_t)(buf[8] | (buf[9] << 8));
+    out->height = (uint16_t)(buf[10] | (buf[11] << 8));
+    if (out->width != grfi_canvas_w[out->kind] ||
+        out->height != grfi_canvas_h[out->kind])
+        return GRFI_E_CANVAS;
+    nlen = buf[12];
+    if (nlen > GRFI_NAME_MAX) return GRFI_E_SHORT;
+    at = 13 + nlen;
+    if (len < at + 4) return GRFI_E_SHORT;
+    memcpy(out->name, buf + 13, nlen);
+    out->name[nlen] = 0;
+    plen = (uint32_t)buf[at] | ((uint32_t)buf[at + 1] << 8) |
+           ((uint32_t)buf[at + 2] << 16) | ((uint32_t)buf[at + 3] << 24);
+    if (plen != grfi_dxt3_size(out->kind)) return GRFI_E_PAYLEN;
+    at += 4;
+    if (len < at + plen + 32) return GRFI_E_SHORT;
+    if (len != at + plen + 32) return GRFI_E_SHORT; /* no trailing bytes */
+    grfi_sha256(buf + at, plen, digest);
+    if (memcmp(digest, buf + at + plen, 32) != 0) return GRFI_E_SHA;
+    out->payload = buf + at;
+    out->payload_len = plen;
+    return GRFI_OK;
+}
+
+/* Write a container. Returns the total length, or 0 when the payload
+ * is not the class's DXT3 size or the output is too small. The name
+ * is truncated to GRFI_NAME_MAX bytes (on a byte boundary the caller
+ * already guarantees; makers pass short names). */
+static size_t grfi_egt1_build(uint8_t *out, size_t cap, int kind,
+                              const char *name, const uint8_t *payload,
+                              uint32_t payload_len)
+{
+    size_t nlen, total, at;
+    uint8_t digest[32];
+    if (kind < 0 || kind >= GRFI_KIND_COUNT) return 0;
+    if (payload_len != grfi_dxt3_size(kind)) return 0;
+    nlen = name ? strlen(name) : 0;
+    if (nlen > GRFI_NAME_MAX) nlen = GRFI_NAME_MAX;
+    total = 13 + nlen + 4 + payload_len + 32;
+    if (!out || cap < total) return 0;
+    memcpy(out, "EGT1", 4);
+    out[4] = GRFI_EGT1_VERSION & 0xFF;
+    out[5] = (GRFI_EGT1_VERSION >> 8) & 0xFF;
+    out[6] = (uint8_t)kind;
+    out[7] = 0;
+    out[8] = (uint8_t)(grfi_canvas_w[kind] & 0xFF);
+    out[9] = (uint8_t)(grfi_canvas_w[kind] >> 8);
+    out[10] = (uint8_t)(grfi_canvas_h[kind] & 0xFF);
+    out[11] = (uint8_t)(grfi_canvas_h[kind] >> 8);
+    out[12] = (uint8_t)nlen;
+    if (nlen) memcpy(out + 13, name, nlen);
+    at = 13 + nlen;
+    out[at] = (uint8_t)(payload_len & 0xFF);
+    out[at + 1] = (uint8_t)((payload_len >> 8) & 0xFF);
+    out[at + 2] = (uint8_t)((payload_len >> 16) & 0xFF);
+    out[at + 3] = (uint8_t)((payload_len >> 24) & 0xFF);
+    memcpy(out + at + 4, payload, payload_len);
+    grfi_sha256(payload, payload_len, digest);
+    memcpy(out + at + 4 + payload_len, digest, 32);
+    return total;
+}
+
+/* ---- DXT3 (BC2) decode ----------------------------------------------
+ * The importer needs the picture back as pixels to fill the editor's
+ * RGB565 canvas block (the block the editor reload reads), and the
+ * EGT1 payload is the only picture data the container carries. The
+ * decode is the standard one: explicit 4-bit alpha, two RGB565
+ * endpoints, four colours in 565 space expanded to 8 bits. */
+
+static void grfi_expand565(uint16_t c, uint8_t rgb[3])
+{
+    unsigned r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
+    rgb[0] = (uint8_t)((r << 3) | (r >> 2));
+    rgb[1] = (uint8_t)((g << 2) | (g >> 4));
+    rgb[2] = (uint8_t)((b << 3) | (b >> 2));
+}
+
+/* argb_out receives w*h pixels, 0xAARRGGBB each. w and h are
+ * multiples of 4 (every canvas is). */
+static void grfi_dxt3_decode(const uint8_t *src, uint32_t w, uint32_t h,
+                             uint32_t *argb_out)
+{
+    uint32_t bx, by, x, y;
+    for (by = 0; by < h / 4; by++) {
+        for (bx = 0; bx < w / 4; bx++) {
+            const uint8_t *blk = src + ((size_t)by * (w / 4) + bx) * 16;
+            uint16_t c0 = (uint16_t)(blk[8] | (blk[9] << 8));
+            uint16_t c1 = (uint16_t)(blk[10] | (blk[11] << 8));
+            uint8_t pal[4][3];
+            uint32_t bits = (uint32_t)blk[12] | ((uint32_t)blk[13] << 8) |
+                            ((uint32_t)blk[14] << 16) | ((uint32_t)blk[15] << 24);
+            int i;
+            grfi_expand565(c0, pal[0]);
+            grfi_expand565(c1, pal[1]);
+            for (i = 0; i < 3; i++) {
+                pal[2][i] = (uint8_t)((2 * pal[0][i] + pal[1][i]) / 3);
+                pal[3][i] = (uint8_t)((pal[0][i] + 2 * pal[1][i]) / 3);
+            }
+            for (y = 0; y < 4; y++) {
+                for (x = 0; x < 4; x++) {
+                    unsigned pi = y * 4 + x;
+                    unsigned abyte = blk[y * 2 + (x / 2)];
+                    unsigned anib = (x & 1) ? (abyte >> 4) : (abyte & 15);
+                    unsigned a = anib * 17;
+                    unsigned ci = (bits >> (2 * pi)) & 3;
+                    argb_out[(by * 4 + y) * w + bx * 4 + x] =
+                        ((uint32_t)a << 24) | ((uint32_t)pal[ci][0] << 16) |
+                        ((uint32_t)pal[ci][1] << 8) | (uint32_t)pal[ci][2];
+                }
+            }
+        }
+    }
+}
+
+/* The editor's canvas key: pixels under half alpha are the
+ * transparent colour, exactly as the game's own converter treats
+ * them (the canvas is RGB565 and 0xC618 is its transparent key). */
+#define GRFI_TRANSPARENT_KEY 0xC618u
+
+static void grfi_argb_to_canvas565(const uint32_t *argb, uint32_t count,
+                                   uint16_t *out)
+{
+    uint32_t i;
+    for (i = 0; i < count; i++) {
+        uint32_t px = argb[i];
+        unsigned a = px >> 24;
+        unsigned r, g, b;
+        if (a < 128) {
+            out[i] = GRFI_TRANSPARENT_KEY;
+            continue;
+        }
+        r = (px >> 16) & 0xFF;
+        g = (px >> 8) & 0xFF;
+        b = px & 0xFF;
+        out[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+    }
+}
+
+/* ---- the save.dat layout --------------------------------------------
+ * What the game's writer (func_0012CCB0) puts in a graffiti save,
+ * byte for byte: a 0x10 header, seven 0x14 signature records, then
+ * blocks A, C, B, the pixels, a 0x2D0 records block and a copy of
+ * the header. The block sizes {a, b, c, pixels} come from the game's
+ * own tables (data_002285B8 / data_001EE538, identical); the importer
+ * reads them from guest memory, so only the fixed parts live here. */
+
+typedef struct {
+    uint32_t a, b, c, pixels;
+} grfi_block_sizes;
+
+#define GRFI_HEADER_BYTES 0x10u
+#define GRFI_SIG_BYTES (7u * 0x14u)
+#define GRFI_RECORDS_BYTES 0x2D0u
+
+static uint32_t grfi_file_size(const grfi_block_sizes *s)
+{
+    return GRFI_HEADER_BYTES + GRFI_SIG_BYTES + s->a + s->c + s->b +
+           s->pixels + GRFI_RECORDS_BYTES + GRFI_HEADER_BYTES;
+}
+
+typedef struct {
+    uint32_t header, sig, a, c, b, pixels, records, tag;
+} grfi_offsets;
+
+static void grfi_offsets_of(const grfi_block_sizes *s, grfi_offsets *o)
+{
+    o->header = 0;
+    o->sig = GRFI_HEADER_BYTES;
+    o->a = o->sig + GRFI_SIG_BYTES;
+    o->c = o->a + s->a;
+    o->b = o->c + s->c;
+    o->pixels = o->b + s->b;
+    o->records = o->pixels + s->pixels;
+    o->tag = o->records + GRFI_RECORDS_BYTES;
+}
+
+/* The save header, as the editor builds it (func_0012E240): the
+ * kind, the global slot index (page * 0x1c + slot in page, which is
+ * just the slot), "JSRF", the rest zero. */
+static void grfi_save_header(uint8_t hdr[16], int kind, int slot)
+{
+    memset(hdr, 0, 16);
+    hdr[0] = (uint8_t)(kind & 7);
+    hdr[1] = (uint8_t)slot;
+    memcpy(hdr + 4, "JSRF", 4);
+}
+
+/* Build the whole save image in host memory. The payload (the
+ * container's DXT3) goes at the head of the pixels block; the rest of
+ * the block is zero (for M the game's table size is larger than the
+ * canvas's DXT3 -- the game's own writer leaves the tail as whatever
+ * its buffer held, and zero is the honest fill). canvas565, when not
+ * NULL, fills the C block up to the canvas's pixel count; the rest
+ * of C, all of A and B and the records block are zero: those blocks
+ * carry the editor's working state, an imported tag has none, and
+ * zero is what a reader that checks only signatures and the header
+ * (the spray path) and a loader that verifies all seven signatures
+ * (the editor path) both accept on the evidence gathered.
+ *
+ * sig_off/sig_len receive the seven ranges to sign, in the writer's
+ * order: header, A, C, B, pixels, records, tag. The signature records
+ * themselves (at o.sig) are left zero here; the caller writes each
+ * digest into its record as it computes it.
+ *
+ * Returns the file size, or 0 when the output is too small or the
+ * payload is larger than the pixels block. */
+static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
+                                const grfi_block_sizes *s,
+                                const uint16_t *canvas565,
+                                const uint8_t *payload, uint32_t payload_len,
+                                uint32_t sig_off[7], uint32_t sig_len[7])
+{
+    grfi_offsets o;
+    uint32_t total = grfi_file_size(s);
+    if (!out || cap < total) return 0;
+    if (payload_len > s->pixels) return 0;
+    memset(out, 0, total);
+    grfi_offsets_of(s, &o);
+    grfi_save_header(out + o.header, kind, slot);
+    if (canvas565) {
+        uint32_t count = (uint32_t)grfi_canvas_w[kind] * grfi_canvas_h[kind];
+        if (count * 2u > s->c) count = s->c / 2u;
+        memcpy(out + o.c, canvas565, count * 2u);
+    }
+    if (payload_len) memcpy(out + o.pixels, payload, payload_len);
+    memcpy(out + o.tag, out + o.header, GRFI_HEADER_BYTES);
+    sig_off[0] = o.header;  sig_len[0] = GRFI_HEADER_BYTES;
+    sig_off[1] = o.a;       sig_len[1] = s->a;
+    sig_off[2] = o.c;       sig_len[2] = s->c;
+    sig_off[3] = o.b;       sig_len[3] = s->b;
+    sig_off[4] = o.pixels;  sig_len[4] = s->pixels;
+    sig_off[5] = o.records; sig_len[5] = GRFI_RECORDS_BYTES;
+    sig_off[6] = o.tag;     sig_len[6] = GRFI_HEADER_BYTES;
+    return total;
+}
+
+/* ---- the ledger -------------------------------------------------------
+ * One line per imported container: "<sha256 hex> <slot> <folder>".
+ * The folder is the one the game's create returned (the XDK hashed
+ * form), which is what makes the entry a record of a real save. */
+
+static int grfi_ledger_find(const char *path, const char *hash_hex,
+                            int *count_out)
+{
+    FILE *f;
+    char line[256];
+    int found = 0, count = 0;
+    if (count_out) *count_out = 0;
+    if (!path) return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
+    while (fgets(line, sizeof line, f)) {
+        char hex[65];
+        if (sscanf(line, "%64s", hex) == 1 && strlen(hex) == 64) {
+            count++;
+            if (hash_hex && strcmp(hex, hash_hex) == 0) found = 1;
+        }
+    }
+    fclose(f);
+    if (count_out) *count_out = count;
+    return found;
+}
+
+static int grfi_ledger_contains(const char *path, const char *hash_hex)
+{
+    return grfi_ledger_find(path, hash_hex, NULL);
+}
+
+static int grfi_ledger_count(const char *path)
+{
+    int n = 0;
+    grfi_ledger_find(path, NULL, &n);
+    return n;
+}
+
+/* Append one entry. Returns 1 when the line is in the file
+ * afterwards (including when it was already there), 0 on any write
+ * failure. */
+static int grfi_ledger_add(const char *path, const char *hash_hex, int slot,
+                           const char *folder)
+{
+    FILE *f;
+    if (!path || !hash_hex) return 0;
+    if (grfi_ledger_contains(path, hash_hex)) return 1;
+    f = fopen(path, "a");
+    if (!f) return 0;
+    fprintf(f, "%s %d %s\n", hash_hex, slot, folder ? folder : "");
+    if (fclose(f) != 0) return 0;
+    return grfi_ledger_contains(path, hash_hex);
+}
+
+#endif /* GRAFFITI_IMPORT_H */
