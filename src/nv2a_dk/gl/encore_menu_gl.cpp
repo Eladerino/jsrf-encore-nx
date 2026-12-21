@@ -128,14 +128,16 @@ static std::atomic<int> g_want_back{0};  // the phone's Back, for the draw threa
 extern "C" void dk_ui_menu_panel(int fb_w, int fb_h, float *x, float *y, float *w, float *h)
 {
     /* Phantom Tracks' side panel: flush to the right edge, the full
-     * height, a little over half the width (58%, never narrower than
-     * the menu's own layout needs), the game left of it under a
-     * scrim. Upright, the panel takes the whole screen. */
+     * height, a little over half the width (62% since Dec 21, 2026:
+     * Brandon asked for the menu out a bit further, so its bottom
+     * panes sit clear of the frame's cut corner; never narrower
+     * than the menu's own layout needs), the game left of it under
+     * a scrim. Upright, the panel takes the whole screen. */
     if (fb_w <= fb_h) {
         *x = 0.0f; *y = 0.0f; *w = float(fb_w); *h = float(fb_h);
         return;
     }
-    float pw = fb_w * 0.58f;
+    float pw = fb_w * 0.62f;
     if (pw < fb_h * 0.95f) pw = fb_h * 0.95f;
     if (pw > float(fb_w)) pw = float(fb_w);
     *w = pw;

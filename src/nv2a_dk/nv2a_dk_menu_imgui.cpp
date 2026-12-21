@@ -1064,9 +1064,35 @@ void build_menu(int fb_w, int fb_h)
         const int n = hk_cut(fr, wp.x, wp.y, ws.x, ws.y, 0.0f, 22.0f * u);
         wdl->PushClipRectFullScreen();
         hk_shape(wdl, fr, n, 2.5f * u, kHkFrameT, kHkFrameB);
+        /* The bar marks' left edge: at the corner as shipped. On
+         * a touch panel that anchor lands them on SETTINGS: the
+         * word is right-anchored to the close button's room while
+         * the marks kept their fixed corner offset, and the
+         * raw-pixel window padding leaves the word's top inside
+         * the marks' band at a phone's scale step (on the pad
+         * screen the word sits a clear step lower and they never
+         * meet). On touch the marks move left to end clear of the
+         * word -- or of the title's end, when the word is not
+         * drawn -- by the header block's own sums. */
+        float bars_x = wp.x + ws.x - 64.0f * u - close_room;
+        if (touch) {
+            const float pad_x = ImGui::GetStyle().WindowPadding.x;
+            const float hdr_right = wp.x + ws.x - pad_x - close_room;
+            const float ts_h = (compact ? 24.0f : 30.0f) * u;
+            const float title_x_h = wp.x + pad_x
+                + (dk_menu_skin_ok() ? badge_w + 8.0f * u : 0.0f);
+            const float tw_h = letter_w("JSRF ", ts_h, u) + 4.0f * u
+                             + letter_w("ENCORE", ts_h, u);
+            const float room_h = hdr_right - 6.0f * u - title_x_h;
+            const float t_end = tw_h > room_h && room_h > 0.0f
+                              ? hdr_right - 6.0f * u : title_x_h + tw_h;
+            const float sx_h = hdr_right - letter_w("SETTINGS", 15.0f * u, u) - 6.0f * u;
+            const float lim = (sx_h > t_end + 12.0f * u ? sx_h : t_end) - 8.0f * u;
+            if (lim - 21.0f * u < bars_x) bars_x = lim - 21.0f * u;
+        }
         for (int i = 0; i < 3; i++) {
             ImVec2 q[4];
-            hk_para(q, wp.x + ws.x - (64.0f - i * 7.0f) * u - close_room, wp.y + 8.0f * u, 3.4f * u, 12.0f * u, 3.6f * u);
+            hk_para(q, bars_x + i * 7.0f * u, wp.y + 8.0f * u, 3.4f * u, 12.0f * u, 3.6f * u);
             wdl->AddConvexPolyFilled(q, 4, u32(kHkWhite));
         }
         wdl->PopClipRect();
@@ -1183,7 +1209,13 @@ void build_menu(int fb_w, int fb_h)
          * it faintly, so the paint has the same grain as CLASSIC's
          * bands. */
         ImVec2 p = ImGui::GetCursorScreenPos();
-        const float x1 = p.x + ImGui::GetContentRegionAvail().x, h = (compact ? 5.0f : 7.0f) * u, y = p.y + 3.0f * u;
+        float x1 = p.x + ImGui::GetContentRegionAvail().x;
+        /* Touch: the close plate hangs into the stripe's band at
+         * the header's right end, so the stripe (and its drips,
+         * which share x1) stops clear of it instead of running
+         * underneath. */
+        if (touch && x1 > close_at.x - 8.0f * u) x1 = close_at.x - 8.0f * u;
+        const float h = (compact ? 5.0f : 7.0f) * u, y = p.y + 3.0f * u;
         const float k = 1.5f * u;
         const float drip0 = (compact ? 4.0f : 6.0f) * u, drip1 = (compact ? 10.0f : 16.0f) * u;
         spray_stroke(wdl, ImVec2(title_x, y - k), ImVec2(x1, y + h + k), kHkInk, nullptr, kHkInk, 7u, u,
@@ -1209,6 +1241,9 @@ void build_menu(int fb_w, int fb_h)
          * thin under the title. The fallback keeps its 3u. */
         float w = ImGui::GetContentRegionAvail().x,
               sh = (dk_menu_skin_ok() ? 4.0f : 3.0f) * u;
+        /* Touch: the same stop as the spray stripe's -- the bands
+         * end clear of the close plate, not under it. */
+        if (touch && p.x + w > close_at.x - 8.0f * u) w = close_at.x - 8.0f * u - p.x;
         if (dk_menu_skin_ok()) {
             /* The game's TV-static texture, tinted per band, in
              * the same stepped layout as the flat bands. Build I:
