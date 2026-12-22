@@ -120,6 +120,7 @@ extern int  xbox_guest_lock_drop(void)   __attribute__((weak));
 extern unsigned long g_vblank_count      __attribute__((weak));
 extern void xbox_guest_lock_retake(int)  __attribute__((weak));
 extern void xbox_nv2a_vblank_service(void) __attribute__((weak));
+extern int  menu_pause_hold_after_present(void);  /* D1, kernel_bridge.c */
 /* The stage the title has loaded (port/recomp_manual.c), for the frame rate
  * line: -1 before the first one, and absent in the capture harness. */
 extern int  xbox_current_stage(void)     __attribute__((weak));
@@ -3167,6 +3168,11 @@ static void sdl_present_on_device(const void *arg)
 {
     const uint32_t *a = (const uint32_t *)arg;
     sdl_present(nv2a_gfx_gl_fbo(nv2a_gfx_thread_real_target(a[0])), (int)a[1], (int)a[2]);
+    /* D1 (PAUSE GAME IN MENU): hold this thread in its present hook
+     * while the menu is open, re-presenting the last frame with the
+     * menu over it, until the hold releases. */
+    while (menu_pause_hold_after_present())
+        sdl_present(nv2a_gfx_gl_fbo(nv2a_gfx_thread_real_target(a[0])), (int)a[1], (int)a[2]);
 }
 static void sdl_ctx_release(void) { SDL_GL_MakeCurrent(g_window, NULL); }
 static int sdl_ctx_take(void)
@@ -12184,7 +12190,13 @@ static void present(int is_frame)
             if (g_presenter == 1) sdl_hand_over(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
             else
 #endif
-            sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+            {
+                sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+                /* D1: as on the device thread -- hold in the present
+                 * hook, the menu redrawn over the last frame. */
+                while (menu_pause_hold_after_present())
+                    sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+            }
             sdl_pump();
         }
 #endif
