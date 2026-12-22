@@ -134,6 +134,30 @@ loading screens and New Game behave as with cs_lean=0; a stall, or
 `[CS]` or `[LOCK]` lines the cs_lean=0 run does not print, is a
 regression.
 
+## Button remapping (Controller > BUTTONS)
+
+The map is `src/input/pad_remap.h`, one `pad_map=` line in the settings
+file, written only once something is changed. Host test:
+`python3 tests/pad_remap/run.py`. Not flown yet. On the console, about ten
+minutes, no special build options:
+
+1. Before touching the new rows, skate for a minute: jump, boost, spray,
+   camera and pause are where they were. Nothing named `pad_map` is in the
+   settings file.
+2. Controller > BUTTONS, in both MENU LOOKs: the button pictures are sharp
+   and the right ones for the pad, handheld and docked.
+3. SPRAY / TALK: right, A, then R. R and ZR both spray. The R press must
+   not turn the menu's page.
+4. JUMP / OK: A, then A. JUMP shows A and BOOST DASH shows B, and the game
+   agrees. In the game's own menus A is now OK and B is back.
+5. Open a prompt and press Minus: it shuts and the menu stays open. Open
+   one and wait: it shuts after ten seconds with nothing changed.
+6. Turn NINTENDO LAYOUT on: A and B, and X and Y, trade places in the rows
+   and in the game.
+7. Close the game and start it again: the choices are still there.
+8. RESET BUTTONS, then check jump, boost and spray once more.
+9. With a second pad connected, bind from it, and check split screen.
+
 ## The host draw sort (draw_sort)
 
 Every frame the game sorts its draw list by a 32-bit key with four

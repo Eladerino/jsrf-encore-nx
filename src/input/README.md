@@ -8,6 +8,7 @@ Maps the Xbox controller API to Windows XInput. The original Xbox used `XInputGe
 |------|-----|---------|
 | `xinput_xbox.h` | 189 | Public header — types, button constants, function prototypes |
 | `xinput_device.c` | 23 | Implementation (maps Xbox calls to Windows XInput) |
+| `pad_remap.h` | 304 | The player's button map: rules, settings line, and the route each poll walks |
 
 ## Quick Start
 

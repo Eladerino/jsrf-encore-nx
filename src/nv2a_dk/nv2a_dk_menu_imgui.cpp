@@ -41,6 +41,7 @@
 #include "nv2a_dk_menu_skin.h"
 #include "nv2a_dk_menu_state.h"
 #include "dk_hudkit.h"
+#include "dk_button_icons.h"
 
 #if defined(XBOXRECOMP_DK_MENU)
 
@@ -127,6 +128,47 @@ int g_jump_row = -1;     // GRAFFITI: the section ZL/ZR stepped to, scrolled to 
 int g_reveal_row = -1;   // a page entry owes this row a scroll into full view
 float g_choice_row_y0 = 0.0f;  // the choice row's top, so a list can open above it
 float g_body_y0 = 0.0f, g_body_y1 = 0.0f;  // the rows/help body, screen y: a choice list stays inside it
+
+int g_bind_slot = 0;     // a BUTTONS row's picked place: its first or second button
+ImTextureData *g_icons = nullptr;
+
+/* The button pictures (dk_button_icons.h): coverage in the alpha of plain
+ * white, so one texture takes any colour the row wants. They are ours to
+ * ship, unlike the footer's tiles, so they show with the skin off too.
+ * Android's pads aren't Nintendo's: there the names are written out. */
+constexpr int kIconStep = DK_ICON_CELL + 2;  // a clear gap, so filtering can't pick up a neighbour
+void icons_init()
+{
+#if !defined(ANDROID)
+    ImTextureData *td = IM_NEW(ImTextureData)();
+    td->Create(ImTextureFormat_RGBA32, DK_ICON_COUNT * kIconStep, DK_ICON_CELL);
+    memset(td->Pixels, 255, size_t(td->Width) * size_t(td->Height) * 4);
+    for (int i = 0; i < td->Width * td->Height; i++) td->Pixels[i * 4 + 3] = 0;
+    for (int n = 0; n < DK_ICON_COUNT; n++)
+        for (int i = 0; i < DK_ICON_CELL * DK_ICON_CELL; i++) {
+            const int v = k_button_icons[n][i / 2] >> (i & 1 ? 0 : 4) & 15;
+            td->Pixels[((i / DK_ICON_CELL) * td->Width + n * kIconStep + i % DK_ICON_CELL) * 4 + 3] = (unsigned char)(v * 17);
+        }
+    td->SetStatus(ImTextureStatus_WantCreate);
+    ImGui::RegisterUserTexture(td);
+    g_icons = td;
+#endif
+}
+/* Button src (a PAD_SRC_*) centred on c in a box size tall. */
+void draw_button(ImDrawList *dl, int src, ImVec2 c, float size, ImU32 col)
+{
+    if (src < 1 || src > DK_ICON_COUNT) return;
+    if (!g_icons) {
+        const char *nm = dk_menu_bind_name(src);
+        const ImVec2 ts = ImGui::CalcTextSize(nm);
+        dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, nm);
+        return;
+    }
+    const float x = float((src - 1) * kIconStep), w = float(DK_ICON_COUNT * kIconStep);
+    dl->AddImage(g_icons->GetTexRef(), ImVec2(c.x - size * 0.5f, c.y - size * 0.5f),
+                 ImVec2(c.x + size * 0.5f, c.y + size * 0.5f),
+                 ImVec2(x / w, 0.0f), ImVec2((x + float(DK_ICON_CELL)) / w, 1.0f), col);
+}
 
 /* GSP_CHOICE_BOX_BEGIN: where a choice list goes, pure so the host
  * test can extract it. Below its row when it fits there, above the
@@ -255,6 +297,7 @@ bool init()
      * player's copy): optional by construction -- if it cannot
      * load, the menu below renders exactly as it always has. */
     dk_menu_skin_init();
+    icons_init();
     /* Skin live: the window field takes the game's dark teal
      * (kPanelTeal) in place of the shipped blue-black. Skin off:
      * the style is never touched, so the menu renders exactly
@@ -1529,6 +1572,57 @@ void build_menu(int fb_w, int fb_h)
                 }
                 break;
             }
+            case DK_R_BIND: {
+                draw_band(i, fh);
+                ImVec2 rp = ImGui::GetCursorScreenPos();
+                const float rw = ImGui::GetContentRegionAvail().x;
+                const bool activated = ImGui::InvisibleButton("##row", ImVec2(rw, fh),
+                                                              ImGuiButtonFlags_EnableNav);
+                note_focus(i, en);
+                if (ImGui::IsItemFocused()) {
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false)) g_bind_slot = 0;
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false)) g_bind_slot = 1;
+                }
+                /* Two value tiles in the choice chip's own dress, one a
+                 * button, all one width so they stand in columns. */
+                float tile = 44.0f * u;
+                const float chh = fh - 2.0f * u, gap = 6.0f * u;
+                if (!g_icons)
+                    for (int k = 0; k < 2; k++) {
+                        const float w = ImGui::CalcTextSize(dk_menu_bind_name(dk_menu_bind_src(r->arg, k))).x + 16.0f * u;
+                        if (w > tile) tile = w;
+                    }
+                const float rin = dk_menu_skin_ok() ? 6.0f * u : 0.0f;
+                const float x0 = rp.x + rw - rin - 2.0f * tile - gap;
+                dl->PushClipRect(rp, ImVec2(x0 - 8.0f * u, rp.y + fh), true);
+                dl->AddText(ImVec2(rp.x + (i == g_focus_row ? focus_dx : 0.0f),
+                                   rp.y + (fh - ImGui::GetTextLineHeight()) * 0.5f),
+                            u32(en ? row_text : kDisabled), r->label);
+                dl->PopClipRect();
+                for (int k = 0; k < 2; k++) {
+                    const ImVec2 c0(x0 + float(k) * (tile + gap), rp.y + 1.0f * u), c1(c0.x + tile, c0.y + chh);
+                    const ImVec2 mid((c0.x + c1.x) * 0.5f, (c0.y + c1.y) * 0.5f);
+                    const bool picked = i == g_focus_row && k == g_bind_slot;
+                    if (graffiti) {
+                        ImVec2 t[6];
+                        const int n = hk_cut(t, c0.x, c0.y, tile - 3.0f * u, chh, 3.0f * u, 4.0f * u);
+                        dl->AddConvexPolyFilled(t, n, u32(kHkInk));
+                        dl->AddPolyline(t, n, u32(picked ? kHkCyanT : en ? kHkEmpty : kDisEdge),
+                                        (picked ? 2.6f : 1.4f) * u, ImDrawFlags_Closed);
+                    } else {
+                        dl->AddRectFilled(c0, c1, u32(kChipFace), 3.0f * u);
+                        dl->AddRect(c0, c1, u32(picked ? kOrange : en ? kChipEdge : kDisEdge), 3.0f * u,
+                                    picked ? 2.0f * u : 1.0f, 0);
+                    }
+                    if (const int src = dk_menu_bind_src(r->arg, k))
+                        draw_button(dl, src, mid, chh, u32(en ? row_value : kDisabled));
+                    else   /* no second button: a dash, quieter than a value */
+                        dl->AddLine(ImVec2(mid.x - 5.0f * u, mid.y), ImVec2(mid.x + 5.0f * u, mid.y),
+                                    u32(kOffWord), 2.0f * u);
+                }
+                if (activated && en) dk_menu_bind_start(r, g_bind_slot);
+                break;
+            }
             case DK_R_BUTTON: {
                 draw_band(i, fh);
                 ImVec2 rp = ImGui::GetCursorScreenPos();
@@ -2227,56 +2321,70 @@ void build_menu(int fb_w, int fb_h)
                 ImGui::Dummy(ImVec2(0.0f, 8.0f * u));
                 ImGui::TextWrapped("%s", dk_menu_modal_body());
                 ImGui::Dummy(ImVec2(0.0f, 12.0f * u));
-                const char *ok = action == DK_ACT_CHEAT_WARNING ? "A  I UNDERSTAND" : "A  CONFIRM";
-                const char *no = action == DK_ACT_CHEAT_WARNING ? "B  GO BACK" : "B  CANCEL";
-                bool close = false;
-                const ImVec4 okf = graffiti ? kHkYelT : kOrange;
-                ImGui::PushStyleColor(ImGuiCol_Button, okf);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okf);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, okf);
-                ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkInk : kInk);
-                if (ImGui::Button(ok, ImVec2(ImGui::CalcTextSize(ok).x + 20.0f * u, 34.0f * u))) {
-                    dk_menu_modal_confirm();
-                    close = true;
-                }
-                const ImGuiID ok_id = ImGui::GetItemID();
-                const bool ok_focused = ImGui::IsItemFocused();
-                if (g_modal_fresh) {
-                    ImGui::SetItemDefaultFocus();
+                if (action == DK_ACT_BIND) {
+                    /* No buttons to land on: every button is an answer
+                     * here, A and B included. The core shuts the prompt
+                     * on a press, on Minus, or when the time is up. */
+                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "- CANCELS. CLOSING IN %d", dk_menu_bind_left());
+                    if (dk_menu_bind_poll()) {
+                        ImGui::CloseCurrentPopup();
+                        g_modal_shown = DK_ACT_NONE;
+                        g_restore_row = g_focus_row;
+                        g_restore_age = 0;
+                    }
                     g_modal_fresh = false;
-                }
-                ImGui::PopStyleColor(4);
-                float no_w = ImGui::CalcTextSize(no).x + 20.0f * u;
-                ImGui::SameLine(0.0f, 0.0f);
-                ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - no_w);
-                ImGui::PushStyleColor(ImGuiCol_Button, graffiti ? kHkInk : kChipFace);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, graffiti ? kHkEmpty : kActFace);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, graffiti ? kHkInk : kChipFace);
-                ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkWhite : kMagenta);
-                if (ImGui::Button(no, ImVec2(no_w, 34.0f * u))) {
-                    dk_menu_modal_cancel();
-                    close = true;
-                }
-                const bool no_focused = ImGui::IsItemFocused();
-                ImGui::PopStyleColor(4);
-                if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
-                    dk_menu_modal_cancel();
-                    close = true;
-                }
-                /* The dialog is modal for the pad, not just in name:
-                 * while it is up, the pad's focus lives on its own
-                 * buttons. If neither holds it (the nav init went
-                 * elsewhere, or focus was moved behind the dialog),
-                 * put it on the confirm button outright, the same
-                 * SetFocusID the rows' restore uses -- inside the
-                 * dialog's own window, so nothing behind it can be
-                 * navigated or activated until it closes. Self-
-                 * limiting: once a button holds focus this stops. */
-                if (!close && !ok_focused && !no_focused && ok_id != 0)
-                    ImGui::SetFocusID(ok_id, ImGui::GetCurrentWindow());
-                if (close) {
-                    ImGui::CloseCurrentPopup();
-                    g_modal_shown = DK_ACT_NONE;
+                } else {
+                    const char *ok = action == DK_ACT_CHEAT_WARNING ? "A  I UNDERSTAND" : "A  CONFIRM";
+                    const char *no = action == DK_ACT_CHEAT_WARNING ? "B  GO BACK" : "B  CANCEL";
+                    bool close = false;
+                    const ImVec4 okf = graffiti ? kHkYelT : kOrange;
+                    ImGui::PushStyleColor(ImGuiCol_Button, okf);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okf);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, okf);
+                    ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkInk : kInk);
+                    if (ImGui::Button(ok, ImVec2(ImGui::CalcTextSize(ok).x + 20.0f * u, 34.0f * u))) {
+                        dk_menu_modal_confirm();
+                        close = true;
+                    }
+                    const ImGuiID ok_id = ImGui::GetItemID();
+                    const bool ok_focused = ImGui::IsItemFocused();
+                    if (g_modal_fresh) {
+                        ImGui::SetItemDefaultFocus();
+                        g_modal_fresh = false;
+                    }
+                    ImGui::PopStyleColor(4);
+                    float no_w = ImGui::CalcTextSize(no).x + 20.0f * u;
+                    ImGui::SameLine(0.0f, 0.0f);
+                    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - no_w);
+                    ImGui::PushStyleColor(ImGuiCol_Button, graffiti ? kHkInk : kChipFace);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, graffiti ? kHkEmpty : kActFace);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, graffiti ? kHkInk : kChipFace);
+                    ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkWhite : kMagenta);
+                    if (ImGui::Button(no, ImVec2(no_w, 34.0f * u))) {
+                        dk_menu_modal_cancel();
+                        close = true;
+                    }
+                    const bool no_focused = ImGui::IsItemFocused();
+                    ImGui::PopStyleColor(4);
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+                        dk_menu_modal_cancel();
+                        close = true;
+                    }
+                    /* The dialog is modal for the pad, not just in name:
+                     * while it is up, the pad's focus lives on its own
+                     * buttons. If neither holds it (the nav init went
+                     * elsewhere, or focus was moved behind the dialog),
+                     * put it on the confirm button outright, the same
+                     * SetFocusID the rows' restore uses -- inside the
+                     * dialog's own window, so nothing behind it can be
+                     * navigated or activated until it closes. Self-
+                     * limiting: once a button holds focus this stops. */
+                    if (!close && !ok_focused && !no_focused && ok_id != 0)
+                        ImGui::SetFocusID(ok_id, ImGui::GetCurrentWindow());
+                    if (close) {
+                        ImGui::CloseCurrentPopup();
+                        g_modal_shown = DK_ACT_NONE;
+                    }
                 }
                 ImGui::PopFont();
                 ImGui::EndPopup();

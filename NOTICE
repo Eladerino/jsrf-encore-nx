@@ -237,8 +237,36 @@ OFL-1.1 -- Sedgwick Ave Display
   download: the lettering is stored as outlines in the branding SVGs
   and as raster art in the banner and icon.
 
+
+CC0-1.0 -- Input Prompts, by Kenney
+-----------------------------------
+
+  https://kenney.nl
+
+  The button pictures on the menu's Controller page are from Kenney's
+  Input Prompts, released into the public domain (CC0); the licence text
+  is in LICENSES/CC0-Kenney-Input-Prompts.txt. The SVGs used are in
+  tools/button_icons/, and src/nv2a_dk/dk_button_icons.h is made from
+  them. They came here through spm-nx, which uses the same set.
+
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md; its MIT
 licence text, with sp00nz's copyright, is LICENSES/MIT-xboxrecomp.txt.
+
+
+Design credit -- press to bind, from FrightWorks and spm-nx
+-----------------------------------------------------------
+
+  https://github.com/FrightWorks/FrightWorks-no100f
+  https://github.com/Eladerino/no100f-nx
+  https://github.com/Eladerino/spm-nx
+
+  The button remapping's prompt follows FrightWorks' controller page as
+  no100f-nx carries it: only a button that goes down while the prompt is
+  up counts, a job can have a second button, and running out of time
+  changes nothing. Pressing a job's own button to take it off, a check
+  that no choice can lock the player out, and the button pictures follow
+  spm-nx's Controls page. The code was written here.
 
 
 Design credit -- ReJet, by Rossybergg

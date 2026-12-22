@@ -132,6 +132,13 @@ __attribute__((weak)) int nv_window_touch_stick(short *x, short *y)
 __attribute__((weak)) int nv_window_pref_nintendo_layout(void);
 __attribute__((weak)) int nv_window_pref_nintendo_layout(void) { return 0; }
 
+/* Which Xbox input each button drives (the Controller page's BUTTONS
+ * rows, nv2a_dk_menu.c). Weak for the same reason: a build without that
+ * menu gets the plain pad. */
+#include "pad_remap.h"
+__attribute__((weak)) PadRoute nv_window_pref_pad_route(void);
+__attribute__((weak)) PadRoute nv_window_pref_pad_route(void) { return pad_route_default(); }
+
 static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes[4])
 {
     extern int nv_window_keys(unsigned short *b, unsigned char *a)
@@ -489,6 +496,31 @@ static void open_controllers(void)
     }
 }
 
+/* How far each button the map covers is down, by seat. SDL names the face
+ * buttons by Xbox position, which is a seat too: its A is the bottom one,
+ * printed B on a Switch pad. */
+static void read_buttons(SDL_GameController *c, unsigned char val[PAD_SRC_COUNT])
+{
+    static const struct { SDL_GameControllerButton b; int src; } k[] = {
+        { SDL_CONTROLLER_BUTTON_A, PAD_SRC_SOUTH },
+        { SDL_CONTROLLER_BUTTON_B, PAD_SRC_EAST },
+        { SDL_CONTROLLER_BUTTON_X, PAD_SRC_WEST },
+        { SDL_CONTROLLER_BUTTON_Y, PAD_SRC_NORTH },
+        { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_SRC_L1 },
+        { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_SRC_R1 },
+        { SDL_CONTROLLER_BUTTON_LEFTSTICK, PAD_SRC_L3 },
+        { SDL_CONTROLLER_BUTTON_RIGHTSTICK, PAD_SRC_R3 },
+        { SDL_CONTROLLER_BUTTON_START, PAD_SRC_START },
+    };
+    size_t i;
+    memset(val, 0, PAD_SRC_COUNT);
+    for (i = 0; i < sizeof k / sizeof k[0]; i++)
+        val[k[i].src] = SDL_GameControllerGetButton(c, k[i].b) ? 255 : 0;
+    /* SDL trigger axes are 0..32767 -> Xbox analog button 0..255 */
+    val[PAD_SRC_L2] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
+    val[PAD_SRC_R2] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
+}
+
 void xbox_InputInit(void)
 {
     if (host_pad_off()) return;
@@ -541,6 +573,11 @@ static void menu_button_tick(SDL_GameController *c)
     if (down && !was_down) {
         down_at = now;
         fired = 0;
+#if defined(XBOXRECOMP_DK_MENU)
+        /* While a BUTTONS row waits for a press, Minus calls that off: it
+         * is the one button that can't be an answer. */
+        if (nv2a_dk_menu_capture_cancel()) { fired = 1; was_down = down; return; }
+#endif
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
          && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             xbox_MenuSetOpen(!xbox_MenuIsOpen());
@@ -612,6 +649,16 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16384)
                 keys |= DK_MENU_SEC_NEXT;
         }
+        {
+            /* A BUTTONS row waiting for a press takes the whole pad. */
+            unsigned char val[PAD_SRC_COUNT] = { 0 };
+            uint16_t held = 0;
+            int s;
+            if (c && SDL_GameControllerGetAttached(c)) read_buttons(c, val);
+            for (s = 1; s < PAD_SRC_COUNT; s++)
+                if (val[s] > 127) held |= (uint16_t)(1u << s);
+            if (nv2a_dk_menu_capture((int)dwPort, held, SDL_GetTicks())) keys = 0;
+        }
         nv2a_dk_menu_input(keys);
         g_controller_connected[dwPort] = TRUE;
         pState->dwPacketNumber = ++g_packet[dwPort];
@@ -636,41 +683,25 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
           if (dwPort == 0 && now >= next) { next = now + 1.0; open_controllers(); } }
         c = g_pads[dwPort];
         if (c && SDL_GameControllerGetAttached(c)) {
+            unsigned char val[PAD_SRC_COUNT];
             SDL_GameControllerUpdate();
             have_pad = 1;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP))    out |= XBOX_GAMEPAD_DPAD_UP;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN))  out |= XBOX_GAMEPAD_DPAD_DOWN;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT))  out |= XBOX_GAMEPAD_DPAD_LEFT;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) out |= XBOX_GAMEPAD_DPAD_RIGHT;
-            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))      out |= XBOX_GAMEPAD_START;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK))       out |= XBOX_GAMEPAD_BACK;
 #if defined(__SWITCH__) && defined(XBOXRECOMP_MENU)
             out &= ~(WORD)XBOX_GAMEPAD_BACK;   /* Minus is the menu's button */
 #endif
-            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))  out |= XBOX_GAMEPAD_LEFT_THUMB;
-            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) out |= XBOX_GAMEPAD_RIGHT_THUMB;
             /* analog[] in the order the Mac's backend uses:
              * A B X Y Black White LT RT; the shoulders are Black and White.
              * SDL names the face buttons by Xbox position (A is the bottom
              * one), which on a Switch pad is the button printed B; with the
              * Nintendo layout on, both pairs trade places so the printed
              * name is the one that reaches the game. */
-            if (nv_window_pref_nintendo_layout()) {
-                analog[0] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ? 255 : 0;
-                analog[1] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;
-                analog[2] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y) ? 255 : 0;
-                analog[3] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ? 255 : 0;
-            } else {
-                analog[0] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;
-                analog[1] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ? 255 : 0;
-                analog[2] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ? 255 : 0;
-                analog[3] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y) ? 255 : 0;
-            }
-            analog[4] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) ? 255 : 0;
-            analog[5] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) ? 255 : 0;
-            /* SDL trigger axes are 0..32767 -> Xbox analog button 0..255 */
-            analog[6] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
-            analog[7] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
+            read_buttons(c, val);
+            pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
             /* SDL Y axes point down; the Xbox's up -- invert, as (-1 - v) so
              * v = -32768 does not overflow. */
             axes[0] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
@@ -699,24 +730,17 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (inj & (1ull << 13)) out |= XBOX_GAMEPAD_DPAD_UP;
             if (inj & (1ull << 14)) out |= XBOX_GAMEPAD_DPAD_RIGHT;
             if (inj & (1ull << 15)) out |= XBOX_GAMEPAD_DPAD_DOWN;
-            if (inj & (1ull << 10)) out |= XBOX_GAMEPAD_START;
             if (inj & (1ull << 11)) out |= XBOX_GAMEPAD_BACK;
-            if (inj & (1ull << 4))  out |= XBOX_GAMEPAD_LEFT_THUMB;
-            if (inj & (1ull << 5))  out |= XBOX_GAMEPAD_RIGHT_THUMB;
-            if (inj & (1ull << 6))  analog[4] = 255;   /* L (Black) */
-            if (inj & (1ull << 7))  analog[5] = 255;   /* R (White) */
-            if (inj & (1ull << 8))  analog[6] = 255;   /* ZL */
-            if (inj & (1ull << 9))  analog[7] = 255;   /* ZR */
-            if (nv_window_pref_nintendo_layout()) {
-                if (inj & (1ull << 0)) analog[0] = 255;   /* A */
-                if (inj & (1ull << 1)) analog[1] = 255;   /* B */
-                if (inj & (1ull << 2)) analog[2] = 255;   /* X */
-                if (inj & (1ull << 3)) analog[3] = 255;   /* Y */
-            } else {
-                if (inj & (1ull << 0)) analog[1] = 255;   /* A */
-                if (inj & (1ull << 1)) analog[0] = 255;   /* B */
-                if (inj & (1ull << 2)) analog[3] = 255;   /* X */
-                if (inj & (1ull << 3)) analog[2] = 255;   /* Y */
+            {
+                /* libnx's bits by seat, through the same map as the pad. */
+                static const unsigned char seat[11] = {
+                    PAD_SRC_EAST, PAD_SRC_SOUTH, PAD_SRC_NORTH, PAD_SRC_WEST,   /* A B X Y */
+                    PAD_SRC_L3, PAD_SRC_R3, PAD_SRC_L1, PAD_SRC_R1,
+                    PAD_SRC_L2, PAD_SRC_R2, PAD_SRC_START };
+                unsigned char val[PAD_SRC_COUNT] = { 0 };
+                int i;
+                for (i = 0; i < 11; i++) if (inj & (1ull << i)) val[seat[i]] = 255;
+                pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
             }
             axes[0] = (short)ist[0]; axes[1] = (short)ist[1];
             axes[2] = (short)ist[2]; axes[3] = (short)ist[3];

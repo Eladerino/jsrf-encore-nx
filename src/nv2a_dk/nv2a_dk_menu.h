@@ -21,4 +21,11 @@ int  xbox_MenuIsOpen(void);
 void xbox_MenuSetOpen(int on);
 void nv2a_dk_menu_input(uint32_t buttons);
 
+/* The Controller page's press-to-bind (src/input/pad_remap.h). Called on
+ * every poll while the menu is open, with the buttons held on that port;
+ * returns 1 while the press belongs to the BUTTONS row, so the caller keeps
+ * it from the menu. The cancel returns 1 if there was one to call off. */
+int  nv2a_dk_menu_capture(int port, uint16_t held, uint32_t now_ms);
+int  nv2a_dk_menu_capture_cancel(void);
+
 #endif
