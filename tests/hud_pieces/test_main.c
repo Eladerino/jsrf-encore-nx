@@ -18,7 +18,7 @@
  * count is the area's tags only with the area's own total and no step
  * back (the police in a fight count with a total of their own).
  * tags_draw: the count sits under the deck at the right edge, its tape
- * fills as tags are done, every tag done turns it cyan, one more tag
+ * fills as tags are done, every tag done turns it yellow, one more tag
  * kicks it (a new area's count does not), and Deck leaves the area strip
  * where it is.
  * race_rules: the timer is a time only while shown and in range, and the
@@ -262,11 +262,11 @@ static int count_colour(const HkBuf *b, uint32_t col)
 }
 
 /* The tape's fill, counted where the tape sits (x past 550 in the
- * 640-wide test frame): cyan there is the fill and nothing else. */
+ * 640-wide test frame): yellow there is the fill and nothing else. */
 static int tape_fill(const HkBuf *b)
 {
-    const uint32_t ct = 124u | 238u << 8 | 255u << 16 | 255u << 24;
-    const uint32_t cb = 16u | 172u << 8 | 226u << 16 | 255u << 24;
+    const uint32_t ct = 255u | 230u << 8 | 70u << 16 | 255u << 24;
+    const uint32_t cb = 246u | 172u << 8 | 0u << 16 | 255u << 24;
     int n = 0, i;
     for (i = 0; i < b->n; i++)
         if (b->v[i].x > 550.0f && (b->v[i].col == ct || b->v[i].col == cb)) n++;
@@ -279,8 +279,8 @@ static void tags_draw(void)
     HkBuf b;
     HkDeckAnim an;
     Box box;
-    int none, some, all_cyan, part_cyan;
-    const uint32_t cyan_top = 124u | 238u << 8 | 255u << 16 | 255u << 24;
+    int none, some, all_yellow, part_yellow;
+    const uint32_t yel_top = 255u | 230u << 8 | 70u << 16 | 255u << 24;
     tags_state(&s, 5, 16);
     if (!draw(&b, &s)) fail("tags_draw: drew nothing");
     box = box_of(&b);
@@ -288,7 +288,7 @@ static void tags_draw(void)
     if (!(box.x1 > 640.0f - 22.0f - 1.0f && box.x1 < 640.0f - 22.0f + 6.0f))
         fail("tags_draw: not at the right edge");
     if (!(box.y0 > 82.0f && box.y0 < 92.0f)) fail("tags_draw: not under the deck");
-    part_cyan = count_colour(&b, cyan_top);
+    part_yellow = count_colour(&b, yel_top);
     tags_state(&s, 0, 16);
     draw(&b, &s);
     none = tape_fill(&b);
@@ -298,8 +298,8 @@ static void tags_draw(void)
     if (!(some > none)) fail("tags_draw: the tape did not fill");
     tags_state(&s, 16, 16);
     draw(&b, &s);
-    all_cyan = count_colour(&b, cyan_top);
-    if (!(all_cyan > part_cyan)) fail("tags_draw: every tag done did not turn the count cyan");
+    all_yellow = count_colour(&b, yel_top);
+    if (!(all_yellow > part_yellow)) fail("tags_draw: every tag done did not turn the count yellow");
     /* the kick: a completion's pulse moves the drawing inside its
      * window and is gone past it */
     {
@@ -346,8 +346,8 @@ static void tags_draw(void)
             if (b.v[i].x < 320.0f && b.v[i].y < y0) y0 = b.v[i].y;
         if (!(y0 > 480.0f - 37.0f && y0 < 480.0f - 35.0f)) fail("tags_draw: Deck lifted the area strip");
     }
-    printf("tags_draw: plate %.0f..%.0f x %.0f..%.0f, tape fill %d -> %d verts, cyan %d -> %d\n",
-           box.x0, box.x1, box.y0, box.y1, none, some, part_cyan, all_cyan);
+    printf("tags_draw: plate %.0f..%.0f x %.0f..%.0f, tape fill %d -> %d verts, yellow %d -> %d\n",
+           box.x0, box.x1, box.y0, box.y1, none, some, part_yellow, all_yellow);
 }
 
 /* LEFT: the number is the pair read each frame; the machine only

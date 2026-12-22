@@ -1737,14 +1737,316 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
-/* The area's tags, under the deck at the right: the cyan tile with a
- * paint drip, the done over total as the tile's number, and a strip
- * of tape filling as the tags are done, on a small plate of the
- * deck's own. A tag done kicks the count (tags_pulse, stamped by the
- * game thread at the completion); with all done the count turns
- * cyan. The owner's call (Dec 21): the fraction is the tile's face --
- * the LEFT headline that stood beside it is not drawn. LEFT still
- * gates whether the tile shows (hud_left); it is not drawn on it. */
+/* ---- The graffiti marker -------------------------------------------------
+ * The tags tile's symbol is the game's own graffiti marker, read from
+ * the player's copy at run time (see dk_hudkit.h): nothing of its shape
+ * is in this file. What is ours is the paint under it: three short runs
+ * off the ring's lower edge, and the plain ring drawn when the read or
+ * the checks fail, so the tile is never empty. */
+
+#define HK_MARKER_MAX_TRIS 400
+
+static float s_marker[HK_MARKER_MAX_TRIS][3][2];  /* projected, ring radius 1 */
+static int s_marker_n, s_marker_ok, s_marker_logged;
+
+static int marker_fail(const char *why)
+{
+    if (!s_marker_logged) {
+        fprintf(stderr, "[hudkit] graffiti marker: %s; the plain ring is drawn instead\n", why);
+        s_marker_logged = 1;
+    }
+    s_marker_n = 0;
+    s_marker_ok = 0;
+    return 0;
+}
+
+void hk_marker_reset(void)
+{
+    s_marker_n = 0;
+    s_marker_ok = 0;
+    s_marker_logged = 0;
+}
+
+int hk_marker_ok(void) { return s_marker_ok; }
+
+/* One vertex of a mesh, by index: the position heads its vertex. */
+static int marker_vertex(const HkMarkerMesh *m, uint32_t i, float out[3])
+{
+    const float *p;
+    if (i >= m->vcount || m->stride < 3 || !m->verts)
+        return 0;
+    p = m->verts + (size_t)i * (size_t)m->stride;
+    out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+    return isfinite(out[0]) && isfinite(out[1]) && isfinite(out[2]);
+}
+
+int hk_marker_load(const HkMarkerMesh *meshes, int nmesh)
+{
+    static float raw[HK_MARKER_MAX_TRIS][3][3];
+    float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+    float ext[3], cen[3];
+    int n = 0, mi, thin, horiz, vert, i, k, a;
+    float hsign, rad, w, h;
+
+    s_marker_ok = 0;
+    s_marker_n = 0;
+    if (!meshes || nmesh <= 0)
+        return marker_fail("no marker model was read");
+    for (mi = 0; mi < nmesh; mi++) {
+        const HkMarkerMesh *m = &meshes[mi];
+        uint32_t cnt = m->indices ? m->icount : m->vcount, t, ntri;
+        if (m->type == 0)
+            ntri = cnt / 3;
+        else if (m->type == 1)
+            ntri = cnt >= 3 ? cnt - 2 : 0;
+        else
+            return marker_fail("the marker model has a primitive type the counter cannot walk");
+        for (t = 0; t < ntri; t++) {
+            uint32_t ix[3];
+            float p[3][3];
+            if (m->type == 0) {
+                for (k = 0; k < 3; k++)
+                    ix[k] = m->indices ? m->indices[t * 3 + k] : t * 3 + k;
+            } else {
+                /* a strip: alternate the winding so every triangle
+                 * keeps the strip's own facing */
+                ix[0] = t; ix[1] = t + 1 + (t & 1); ix[2] = t + 2 - (t & 1);
+                if (m->indices) {
+                    uint32_t s0 = m->indices[ix[0]], s1 = m->indices[ix[1]], s2 = m->indices[ix[2]];
+                    ix[0] = s0; ix[1] = s1; ix[2] = s2;
+                }
+            }
+            for (k = 0; k < 3; k++)
+                if (!marker_vertex(m, ix[k], p[k]))
+                    return marker_fail("the marker model holds a vertex that is not a finite position");
+            /* a degenerate triangle carries no outline: skip it */
+            {
+                float ux = p[1][0] - p[0][0], uy = p[1][1] - p[0][1], uz = p[1][2] - p[0][2];
+                float vx = p[2][0] - p[0][0], vy = p[2][1] - p[0][1], vz = p[2][2] - p[0][2];
+                float cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+                if (cx * cx + cy * cy + cz * cz < 1e-20f)
+                    continue;
+            }
+            if (n >= HK_MARKER_MAX_TRIS)
+                return marker_fail("the marker model has too many triangles");
+            for (k = 0; k < 3; k++) {
+                for (a = 0; a < 3; a++) {
+                    raw[n][k][a] = p[k][a];
+                    if (p[k][a] < lo[a]) lo[a] = p[k][a];
+                    if (p[k][a] > hi[a]) hi[a] = p[k][a];
+                }
+            }
+            n++;
+        }
+    }
+    if (n <= 20)
+        return marker_fail("the marker model has too few triangles to be the marker");
+    for (a = 0; a < 3; a++) {
+        ext[a] = hi[a] - lo[a];
+        cen[a] = (hi[a] + lo[a]) * 0.5f;
+    }
+    /* The thin axis is the one the model's own bounds make smallest:
+     * the marker is a flat ring, so that axis is its depth, whichever
+     * axis it is. It is found here, never assumed. */
+    thin = 0;
+    if (ext[1] < ext[thin]) thin = 1;
+    if (ext[2] < ext[thin]) thin = 2;
+    /* The screen's up is the model's own up (its second axis) unless
+     * that is the thin one; the other kept axis runs across. The
+     * across sign is picked so across x up points along the thin axis:
+     * the symbol is then seen from the front, the side the thin axis
+     * points out of, and is not mirrored. (The look on a phone next to
+     * a real marker over a spot is the check of this choice; it is
+     * still owed.) */
+    vert = thin != 1 ? 1 : 2;
+    horiz = 3 - thin - vert;
+    {
+        /* unit axes: cross(horiz, vert) dotted with thin */
+        float cr[3];
+        cr[0] = (horiz == 1 && vert == 2) - (horiz == 2 && vert == 1);
+        cr[1] = (horiz == 2 && vert == 0) - (horiz == 0 && vert == 2);
+        cr[2] = (horiz == 0 && vert == 1) - (horiz == 1 && vert == 0);
+        hsign = cr[thin] < 0 ? -1.0f : 1.0f;
+    }
+    w = ext[horiz];
+    h = ext[vert];
+    if (w <= 0 || h <= 0)
+        return marker_fail("the marker model has no outline");
+    if (fabsf(w - h) > 0.05f * (w > h ? w : h))
+        return marker_fail("the marker model's outline is not round");
+    rad = (w > h ? w : h) * 0.5f;   /* the ring's outer radius becomes 1 */
+    for (i = 0; i < n; i++)
+        for (k = 0; k < 3; k++) {
+            s_marker[i][k][0] = hsign * (raw[i][k][horiz] - cen[horiz]) / rad;
+            s_marker[i][k][1] = (raw[i][k][vert] - cen[vert]) / rad;
+        }
+    s_marker_n = n;
+    s_marker_ok = 1;
+    return 1;
+}
+
+/* The guest walk. An item of the game's Misc file is an array of
+ * 0x80-byte records whose first word is the record's mesh (matched
+ * decompilation, func_00048190 and func_00069A70); a mesh holds its
+ * vertices at +0x00 and their count at +0x04, its 16-bit indices at
+ * +0x10 and their count at +0x14, and its primitive type at +0x18
+ * (func_00069A70, func_00042D80). A source vertex is 0x18 bytes:
+ * position first, then the normal. Every value is read through the
+ * caller's bounds-checked callback and checked before use. */
+#define HK_MARKER_MAX_BONES 64
+#define HK_MARKER_MAX_VERTS 4096
+#define HK_MARKER_MAX_INDEX 12288
+
+int hk_marker_load_guest(HkMarkerRead read, void *ctx, uint32_t model)
+{
+    static HkMarkerMesh meshes[HK_MARKER_MAX_BONES];
+    static float gv[HK_MARKER_MAX_VERTS * 3];
+    static uint16_t gi[HK_MARKER_MAX_INDEX];
+    int nm = 0, i;
+    uint32_t voff = 0, ioff = 0;
+
+    if (!read || !model)
+        return marker_fail("no marker model was read");
+    for (i = 0; i < HK_MARKER_MAX_BONES; i++) {
+        uint32_t hdr[7], mesh, verts, vcount, idx, icount, type, j;
+        if (read(ctx, model + (uint32_t)i * 0x80u, &mesh, 4))
+            return marker_fail("the marker model could not be read");
+        if (!mesh)
+            break;
+        if (read(ctx, mesh, hdr, sizeof hdr))
+            return marker_fail("the marker model could not be read");
+        verts = hdr[0]; vcount = hdr[1]; idx = hdr[4]; icount = hdr[5]; type = hdr[6];
+        if (!verts || vcount == 0 || vcount > HK_MARKER_MAX_VERTS - voff
+            || (type != 0 && type != 1) || icount > HK_MARKER_MAX_INDEX - ioff
+            || (idx && icount == 0))
+            return marker_fail("the marker model's mesh does not read as a marker mesh");
+        for (j = 0; j < vcount; j++)
+            if (read(ctx, verts + j * 0x18u, &gv[(voff + j) * 3], 12))
+                return marker_fail("the marker model could not be read");
+        if (idx && read(ctx, idx, &gi[ioff], icount * 2u))
+            return marker_fail("the marker model could not be read");
+        meshes[nm].verts = &gv[voff * 3];
+        meshes[nm].stride = 3;
+        meshes[nm].vcount = vcount;
+        meshes[nm].indices = idx ? &gi[ioff] : NULL;
+        meshes[nm].icount = idx ? icount : vcount;
+        meshes[nm].type = (int)type;
+        nm++;
+        voff += vcount;
+        if (idx)
+            ioff += icount;
+    }
+    if (!nm)
+        return marker_fail("the marker model holds no meshes");
+    return hk_marker_load(meshes, nm);
+}
+
+/* Yellow by height: C_YEL_T at the ring's top, C_YEL_B at 1.35 r below
+ * its centre. */
+static uint32_t marker_col(float y, float cy, float r)
+{
+    float t = (y - (cy - r)) / (2.35f * r);
+    int rr, gg, bb;
+    if (t < 0) t = 0;
+    if (t > 1) t = 1;
+    rr = 255 + (int)((246 - 255) * t);
+    gg = 230 + (int)((172 - 230) * t);
+    bb = 70 + (int)((0 - 70) * t);
+    return RGBA(rr, gg, bb, 255);
+}
+
+/* The cached triangles at radius r about (cx, cy); ink draws the whole
+ * symbol in C_INK at r + grow, the keyline. */
+static void marker_tris(HkBuf *b, float cx, float cy, float r, int ink)
+{
+    int i, k;
+    for (i = 0; i < s_marker_n; i++) {
+        float x[3], y[3];
+        uint32_t c[3];
+        for (k = 0; k < 3; k++) {
+            x[k] = cx + s_marker[i][k][0] * r;
+            y[k] = cy - s_marker[i][k][1] * r;
+            c[k] = ink ? C_INK : marker_col(y[k], cy, r);
+        }
+        tri(b, x[0], y[0], c[0], x[1], y[1], c[1], x[2], y[2], c[2]);
+    }
+}
+
+/* The fallback's ring: outer radius r, inner 0.86 r, nothing inside. */
+static void marker_ring(HkBuf *b, float cx, float cy, float ro, float ri, int ink)
+{
+    enum { N = 28 };
+    int i;
+    for (i = 0; i < N; i++) {
+        float a0 = 6.2831853f * i / N, a1 = 6.2831853f * (i + 1) / N;
+        float ox0 = cx + ro * cosf(a0), oy0 = cy + ro * sinf(a0);
+        float ox1 = cx + ro * cosf(a1), oy1 = cy + ro * sinf(a1);
+        float ix0 = cx + ri * cosf(a0), iy0 = cy + ri * sinf(a0);
+        float ix1 = cx + ri * cosf(a1), iy1 = cy + ri * sinf(a1);
+        uint32_t co0 = ink ? C_INK : marker_col(oy0, cy, ro), co1 = ink ? C_INK : marker_col(oy1, cy, ro);
+        uint32_t ci0 = ink ? C_INK : marker_col(iy0, cy, ro), ci1 = ink ? C_INK : marker_col(iy1, cy, ro);
+        tri(b, ox0, oy0, co0, ox1, oy1, co1, ix1, iy1, ci1);
+        tri(b, ox0, oy0, co0, ix1, iy1, ci1, ix0, iy0, ci0);
+    }
+}
+
+/* Three runs of paint off the ring's lower edge: across, start, end and
+ * width, in r from the centre, each a stroke ending in a bead 0.66 by
+ * 0.80 of its width (radii). Ours, and part of the fallback too. */
+static void marker_runs(HkBuf *b, float cx, float cy, float r, int ink, float grow)
+{
+    static const float runs[3][4] = {
+        { -0.38f, 0.80f, 1.10f, 0.150f },
+        {  0.10f, 0.92f, 1.34f, 0.170f },
+        {  0.50f, 0.74f, 0.98f, 0.130f },
+    };
+    int i, k;
+    for (i = 0; i < 3; i++) {
+        float x = cx + runs[i][0] * r, y0 = cy + runs[i][1] * r, y1 = cy + runs[i][2] * r;
+        float wdt = runs[i][3] * r;
+        if (ink) {
+            stroke(b, x, y0, x, y1, wdt + 2 * grow, C_INK);
+            disc(b, x, y1, 0.66f * wdt + grow, 0.80f * wdt + grow, C_INK, C_INK);
+        } else {
+            for (k = 0; k < 4; k++) {
+                float ya = y0 + (y1 - y0) * k / 4, yb = y0 + (y1 - y0) * (k + 1) / 4;
+                stroke(b, x, ya, x, yb, wdt, marker_col((ya + yb) * 0.5f, cy, r));
+            }
+            disc(b, x, y1, 0.66f * wdt, 0.80f * wdt,
+                 marker_col(y1, cy, r), marker_col(y1, cy, r));
+        }
+    }
+}
+
+/* The tile's symbol at (x, top) with tile size ts: the marker (or the
+ * plain ring) in yellow with its three runs, ink-keylined, no tile
+ * behind it. */
+static void tags_marker(HkBuf *b, float x, float top, float ts)
+{
+    const float cx = x + 0.53f * ts, cy = top + 0.40f * ts, r = 0.545f * ts;
+    const float grow = 0.06f * ts;
+    if (s_marker_ok)
+        marker_tris(b, cx, cy, r + grow, 1);
+    else
+        marker_ring(b, cx, cy, r + grow, 0.86f * r - grow > 0 ? 0.86f * r - grow : 0, 1);
+    marker_runs(b, cx, cy, r, 1, grow);
+    if (s_marker_ok)
+        marker_tris(b, cx, cy, r, 0);
+    else
+        marker_ring(b, cx, cy, r, 0.86f * r, 0);
+    marker_runs(b, cx, cy, r, 0, 0);
+}
+
+/* The area's tags, under the deck at the right: the game's own graffiti
+ * marker in yellow with three runs of ours under its ring (the plain
+ * ring when the marker cannot be read), the done over total as the
+ * tile's number, and a strip of tape filling as the tags are done, on
+ * a small plate of the deck's own. A tag done kicks the count
+ * (tags_pulse, stamped by the game thread at the completion); with all
+ * done the count turns yellow, the colour of paint that is yours. The
+ * owner's call (Dec 21): the fraction is the tile's face -- the LEFT
+ * headline that stood beside it is not drawn. LEFT still gates whether
+ * the tile shows (hud_left); it is not drawn on it. */
 static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
 {
     char pair[24];
@@ -1761,19 +2063,17 @@ static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
     round_rect(b, L - 1.6f * u, y0 - 1.6f * u, R + 1.6f * u, y0 + ph + 1.6f * u, 7.6f * u, C_INK);
     round_rect(b, L, y0, R, y0 + ph, 6 * u, C_PLATE);
     x = L + 6 * u;
-    tile(b, x, mid - ts / 2, ts, u, C_CYAN_T, C_CYAN_B);
-    drip_shape(b, x, mid - ts / 2, ts, 0.06f * ts, C_INK);
-    drip_shape(b, x, mid - ts / 2, ts, 0, C_WHITE);
+    tags_marker(b, x, mid - ts / 2, ts);
     x += ts + 8 * u;
     ty = mid - ds / 2;
     n0 = b->n;
-    text(b, pair, x, ty, ds, all ? C_CYAN_T : C_WHITE);
+    text(b, pair, x, ty, ds, all ? C_YEL_T : C_WHITE);
     if (s->tags_pulse >= 0 && s->tags_pulse < DK_POP_S) {
         /* a kick, not an entrance: from a little under full size */
         f = s->tags_pulse / DK_POP_S;
         scale_since(b, n0, x + fw / 2, mid, 0.6f + 0.4f * ease_back(f));
     }
-    /* the tape: a dark track, filled cyan for the share done */
+    /* the tape: a dark track, filled yellow for the share done */
     x = R - 9 * u - bw;
     round_rect(b, x - 1.1f * u, mid - bh / 2 - 1.1f * u, x + bw + 1.1f * u, mid + bh / 2 + 1.1f * u,
                2.6f * u, C_INK);
@@ -1781,7 +2081,7 @@ static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
     f = s->tags_total > 0 ? (float)s->tags_done / (float)s->tags_total : 0;
     if (f > 1) f = 1;
     if (f > 0)
-        rect(b, x, mid - bh / 2, x + bw * f, mid + bh / 2, C_CYAN_T, C_CYAN_B);
+        rect(b, x, mid - bh / 2, x + bw * f, mid + bh / 2, C_YEL_T, C_YEL_B);
 }
 
 /* A graffiti soul found: GET No. N, large in the middle of the screen, as

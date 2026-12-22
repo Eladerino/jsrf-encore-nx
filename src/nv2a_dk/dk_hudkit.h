@@ -8,7 +8,10 @@
  * for progress) with every shape and glyph drawn here from scratch: no
  * shape, glyph or texture comes from the game or from another project.
  * Where the game's own font is wanted later it is loaded at run time from
- * the player's disc, and this lettering stays as the fallback.
+ * the player's disc, and this lettering stays as the fallback. The one
+ * exception is the graffiti counter's marker, which stands for a thing
+ * in the game: it is read at run time from the player's copy (below),
+ * never shipped, and the kit's own plain ring is its fallback.
  *
  * Plain C with no deko3d or ImGui dependency, so the same code draws the
  * HUD in game (nv2a_dk_menu_imgui.cpp) and the host mockup
@@ -121,6 +124,39 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h);
 #define HK_FX_STREAKS  4u   /* boosting: flecks of paint spatter up and back off the tip */
 #define HK_FX_GLOW     8u   /* boosting: pink glow round the deck, reels blur */
 int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h);
+
+/* ---- The graffiti counter's marker ---------------------------------------
+ * The Deck tags tile draws the game's own graffiti marker (the turning
+ * ring with the arrow-like G above each spot), read at run time from the
+ * player's copy: its shape is never in this code. hk_marker_load takes
+ * the marker model's meshes, already in host memory; hk_marker_load_guest
+ * walks the model in guest memory through a bounds-checked read callback.
+ * Either validates the shape (finite, a round outline, 21..400 triangles),
+ * drops the model's thin axis (found from its own bounds, so the marker
+ * is seen flat from the front), fits the ring's outer radius to 1 and
+ * caches the triangles host-side. Any failure leaves the cache empty and
+ * the tile draws the kit's own plain ring instead, logging one line. */
+typedef struct {
+    const float *verts;      /* vertex positions: 3 floats at the head of
+                                each vertex, `stride` floats per vertex */
+    int stride;
+    uint32_t vcount;
+    const uint16_t *indices; /* NULL: the vertices are in draw order */
+    uint32_t icount;         /* index count, or vcount in draw order */
+    int type;                /* the model buffer's own type (+0x18):
+                                0 a triangle list, 1 a triangle strip */
+} HkMarkerMesh;
+
+int hk_marker_load(const HkMarkerMesh *meshes, int nmesh);
+
+/* A guest-memory read: copies n bytes from guest address addr into dst,
+ * returns 0 on success. Every pointer and count the walk meets is checked
+ * before it is trusted, so a bad read only costs the fallback. */
+typedef int (*HkMarkerRead)(void *ctx, uint32_t addr, void *dst, uint32_t n);
+int hk_marker_load_guest(HkMarkerRead read, void *ctx, uint32_t model);
+
+void hk_marker_reset(void);  /* forget the marker (a new area reloads it) */
+int hk_marker_ok(void);      /* 1 when a validated marker is cached */
 
 /* Move the Deck's motion on by dt seconds from what s shows now: the reels
  * turn with speed, a heal sprays on, a hit jolts the deck, a filled lamp
