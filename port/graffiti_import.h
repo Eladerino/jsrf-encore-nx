@@ -354,7 +354,9 @@ static void grfi_dxt3_decode(const uint8_t *src, uint32_t w, uint32_t h,
  * are shifted up, not bit-replicated -- red is (px >> 8) & 0xF8,
  * green (px >> 3) & 0xFC, blue (px << 3) & 0xFF, so full red lands
  * at 0xF8, not 0xFF. The word is 0xAARRGGBB, the byte order the
- * preview texture is filled with. */
+ * preview texture is filled with. The preview fill uses this for
+ * visible pixels only; the key becomes 0 there instead
+ * (grfi_fill_preview_b). */
 static uint32_t grfi_565_to_bgra(uint16_t px)
 {
     uint32_t a = (px == GRFI_TRANSPARENT_KEY) ? 0u : 0xFFu;
@@ -388,7 +390,15 @@ static int grfi_fill_preview_b(uint8_t *b, uint32_t b_bytes, int kind,
     if (b_bytes < (stride * (rows - 1) + cols) * 4u) return 0;
     for (r = 0; r < rows; r++)
         for (c = 0; c < cols; c++) {
-            uint32_t word = grfi_565_to_bgra(canvas565[r * cols + c]);
+            uint16_t px = canvas565[r * cols + c];
+            /* The key lands as all zero, not as the expansion's
+             * colour under an alpha of 0: B is the editor's paint
+             * surface, which is cleared to 0x00000000, so a real
+             * save's unpainted pixels are 0 (decomps.md A.2/A.3).
+             * The expansion's coloured key belongs to the tiles
+             * path (func_0012DFC0), not to B's source. */
+            uint32_t word = px == GRFI_TRANSPARENT_KEY ? 0u
+                            : grfi_565_to_bgra(px);
             memcpy(b + (stride * r + c) * 4u, &word, 4);
         }
     return 1;
@@ -416,9 +426,14 @@ static void grfi_argb_to_canvas565(const uint32_t *argb, uint32_t count,
 /* ---- the save.dat layout --------------------------------------------
  * What the game's writer (func_0012CCB0) puts in a graffiti save,
  * byte for byte: a 0x10 header, seven 0x14 signature records, then
- * blocks A, C, B, the pixels, a 0x2D0 records block and a copy of
- * the header. The block sizes {a, b, c, pixels} come from the game's
- * own tables (data_002285B8 / data_001EE538, identical); the importer
+ * the palette block A, the 565 canvas block C, the preview block B,
+ * the tiles (the payload's block), the 0x2D0 layer record and the
+ * 0x10 pen record. The game's size table lists its columns as
+ * {palette, B, canvas, tiles}; the file's order is palette, canvas,
+ * B, tiles -- B sits after the canvas in the file whatever the
+ * table's column order says (Handoffs row 797, decomps.md A.1).
+ * The block sizes {a, b, c, pixels} come from the game's own
+ * tables (data_002285B8 / data_001EE538, identical); the importer
  * reads them from guest memory, so only the fixed parts live here. */
 
 typedef struct {
@@ -436,7 +451,7 @@ static uint32_t grfi_file_size(const grfi_block_sizes *s)
 }
 
 typedef struct {
-    uint32_t header, sig, a, c, b, pixels, records, tag;
+    uint32_t header, sig, a, c, b, pixels, records, pen;
 } grfi_offsets;
 
 static void grfi_offsets_of(const grfi_block_sizes *s, grfi_offsets *o)
@@ -448,7 +463,7 @@ static void grfi_offsets_of(const grfi_block_sizes *s, grfi_offsets *o)
     o->b = o->c + s->c;
     o->pixels = o->b + s->b;
     o->records = o->pixels + s->pixels;
-    o->tag = o->records + GRFI_RECORDS_BYTES;
+    o->pen = o->records + GRFI_RECORDS_BYTES;
 }
 
 /* The save header, as the editor builds it (func_0012E240): the
@@ -473,17 +488,22 @@ static void grfi_save_header(uint8_t hdr[16], int kind, int slot)
  * preview and the editor's texture read (func_0012EDC0), and leaving
  * it zero -- as this builder did up to 0.2.19 -- shows a bare wall
  * there while the spray, which reads only the pixels block, is
- * perfect. The rest of C, all of A and the records block are zero:
- * those blocks carry the editor's working state, an imported tag
- * has none, and zero is what a reader that checks only signatures
- * and the header (the spray path) and a loader that verifies all
- * seven signatures (the editor path) both accept on the evidence
- * gathered.
+ * perfect. The rest of C and all of A are zero: those blocks carry
+ * the editor's working state and an imported tag has none. The
+ * layer and pen records are NOT zero, though: the layer's fifteen
+ * stamp parts each carry id -1 (zero would read as fifteen copies
+ * of part 0, which the preview composite draws over the picture),
+ * and the pen record is {0, 0, 0, 3} (the size indexes the part
+ * tables; the header copy this builder wrote there up to 0.2.20
+ * put "JSRF" in angleY and 0 in the size). Those two faults, over
+ * a correct B, are what kept the preview blank on 0.2.20
+ * (decomps.md A.3).
  *
  * sig_off/sig_len receive the seven ranges to sign, in the writer's
- * order: header, A, C, B, pixels, records, tag. The signature records
+ * order: header, A, C, B, pixels, records, pen. The signature records
  * themselves (at o.sig) are left zero here; the caller writes each
- * digest into its record as it computes it.
+ * digest into its record as it computes it, LAST, over the finished
+ * image, in that file order.
  *
  * Returns the file size, or 0 when the output is too small or the
  * payload is larger than the pixels block. */
@@ -495,6 +515,7 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
 {
     grfi_offsets o;
     uint32_t total = grfi_file_size(s);
+    int i;
     if (!out || cap < total) return 0;
     if (payload_len > s->pixels) return 0;
     memset(out, 0, total);
@@ -507,58 +528,115 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
         grfi_fill_preview_b(out + o.b, s->b, kind, canvas565);
     }
     if (payload_len) memcpy(out + o.pixels, payload, payload_len);
-    memcpy(out + o.tag, out + o.header, GRFI_HEADER_BYTES);
+    /* The layer record: fifteen stamp parts of 0x30, every id -1 --
+     * an import has no stamps. The rest of each part stays zero
+     * from the memset. */
+    for (i = 0; i < 15; i++) {
+        uint32_t minus_one = 0xFFFFFFFFu;
+        memcpy(out + o.records + (size_t)i * 0x30u, &minus_one, 4);
+    }
+    /* The pen record: {angleX, angleY, angleZ, size} = {0, 0, 0, 3};
+     * only the size needs writing over the memset's zeros. */
+    {
+        uint32_t pen_size = 3;
+        memcpy(out + o.pen + 12, &pen_size, 4);
+    }
     sig_off[0] = o.header;  sig_len[0] = GRFI_HEADER_BYTES;
     sig_off[1] = o.a;       sig_len[1] = s->a;
     sig_off[2] = o.c;       sig_len[2] = s->c;
     sig_off[3] = o.b;       sig_len[3] = s->b;
     sig_off[4] = o.pixels;  sig_len[4] = s->pixels;
     sig_off[5] = o.records; sig_len[5] = GRFI_RECORDS_BYTES;
-    sig_off[6] = o.tag;     sig_len[6] = GRFI_HEADER_BYTES;
+    sig_off[6] = o.pen;     sig_len[6] = GRFI_HEADER_BYTES;
     return total;
 }
 
 /* ---- the preview repair pass ------------------------------------------
- * Saves imported before the B fill existed carry a zero B block and
- * preview as a bare wall. The repair derives B from the save's own
- * C block -- which the importer wrote truthfully, linearly at the
- * canvas's width -- with the same conversion and stride placement
- * as a fresh import, and leaves every other byte alone. Only the
- * signature over B (digest 3) changes; the game's signature itself
- * is the caller's machinery (grfi_sign_ops), because the digest is
- * the game's XCalculateSignature, not a hash this header owns. */
+ * Saves imported before the seven-part fix carry one or more of
+ * its faults: a zero B block (pre-0.2.20 imports: the spray was
+ * perfect and the garage preview a bare wall), a layer record of
+ * fifteen part-0 ids, and a pen record that is a copy of the
+ * header. The repair derives B from the save's own C block --
+ * which the importer wrote truthfully, linearly at the canvas's
+ * width -- with the same conversion and stride placement as a
+ * fresh import, and normalises the layer and pen records to the
+ * values a fresh import writes. It only ever touches the exact
+ * shapes the old builder produced: a layer with anything in it,
+ * or a pen that is not the header copy, belongs to the game's
+ * editor and is left exactly as it is -- and the pass only walks
+ * ledger-listed saves, which are imports by construction. All
+ * seven digests are then recomputed, last, in file order, because
+ * an old import can carry records that are zero or stale for the
+ * parts the old passes never re-signed; the game's signature
+ * itself is the caller's machinery (grfi_sign_ops), because the
+ * digest is the game's XCalculateSignature, not a hash this
+ * header owns. */
 
 struct grfi_sign_ops {
     int (*sign)(void *ctx, const uint8_t *data, uint32_t len,
                 uint8_t out[0x14]);   /* 1 = the digest is in out */
+    void (*log)(void *ctx, const char *line);   /* may be NULL */
     void *ctx;
 };
 
-/* Repair one save image in memory. Returns 1 when B was filled,
- * 0 when no repair was needed (B is not all zero -- an editor save,
- * or one already repaired), -1 when the image is not a graffiti
- * save of the sizes given. */
-static int grfi_repair_preview_in_image(uint8_t *img, size_t len,
-                                        const grfi_block_sizes *s)
+/* Repair one save image in memory: fix each of the old builder's
+ * three fault shapes that is present, and no other byte. Returns 1
+ * when anything changed, 0 when no repair was needed (no fault
+ * shape present -- an editor save, or one already repaired), -1
+ * when the image is not a graffiti save of the sizes given. */
+static int grfi_repair_save_in_image(uint8_t *img, size_t len,
+                                     const grfi_block_sizes *s)
 {
     grfi_offsets o;
     uint32_t i;
-    int kind;
+    int kind, changed = 0;
     if (!img || !s || len != grfi_file_size(s)) return -1;
     kind = img[0] & 7;
     if (kind >= GRFI_KIND_COUNT) return -1;
     if (memcmp(img + 4, "JSRF", 4) != 0) return -1;
     grfi_offsets_of(s, &o);
-    for (i = 0; i < s->b; i++)
-        if (img[o.b + i]) return 0;   /* B carries something: leave it */
+    /* B all zero -- a pre-0.2.20 import: rebuild it from C, which
+     * the importer wrote truthfully (canvas-width rows, linear). */
     {
-        /* C as the importer wrote it: canvas-width rows, linear. */
-        uint32_t count = (uint32_t)grfi_canvas_w[kind] * grfi_canvas_h[kind];
-        const uint16_t *canvas = (const uint16_t *)(img + o.c);
-        if (count * 2u > s->c) return -1;
-        if (!grfi_fill_preview_b(img + o.b, s->b, kind, canvas)) return -1;
+        int b_zero = 1;
+        for (i = 0; i < s->b; i++)
+            if (img[o.b + i]) { b_zero = 0; break; }
+        if (b_zero) {
+            uint32_t count = (uint32_t)grfi_canvas_w[kind] *
+                             grfi_canvas_h[kind];
+            const uint16_t *canvas = (const uint16_t *)(img + o.c);
+            if (count * 2u > s->c) return -1;
+            if (!grfi_fill_preview_b(img + o.b, s->b, kind, canvas))
+                return -1;
+            changed = 1;
+        }
     }
-    return 1;
+    /* The layer record all zero -- every import the old builder
+     * wrote: fifteen parts with id 0. Give the parts the import's
+     * own id, -1. A layer with anything in it is not this shape. */
+    {
+        int layer_zero = 1;
+        for (i = 0; i < GRFI_RECORDS_BYTES; i++)
+            if (img[o.records + i]) { layer_zero = 0; break; }
+        if (layer_zero) {
+            for (i = 0; i < 15; i++) {
+                uint32_t minus_one = 0xFFFFFFFFu;
+                memcpy(img + o.records + (size_t)i * 0x30u,
+                       &minus_one, 4);
+            }
+            changed = 1;
+        }
+    }
+    /* The pen record still the old builder's copy of the header:
+     * write the pen an import carries, {0, 0, 0, 3}. Any other
+     * pen is not this shape. */
+    if (memcmp(img + o.pen, img + o.header, GRFI_HEADER_BYTES) == 0) {
+        uint32_t pen_size = 3;
+        memset(img + o.pen, 0, GRFI_HEADER_BYTES);
+        memcpy(img + o.pen + 12, &pen_size, 4);
+        changed = 1;
+    }
+    return changed;
 }
 
 static int grfi_read_whole(const char *path, uint8_t **out, size_t *len)
@@ -623,16 +701,46 @@ static int grfi_repair_save_file(const char *path,
     if (kind >= GRFI_KIND_COUNT) { free(img); return -1; }
     s = &sizes[kind];
     if (!grfi_write_whole(bak, img, len)) { free(img); return -1; }
-    rc = grfi_repair_preview_in_image(img, len, s);
+    rc = grfi_repair_save_in_image(img, len, s);
     if (rc <= 0) {          /* 0: nothing to do; -1: not a save we know */
         remove(bak);
         free(img);
         return rc;
     }
     grfi_offsets_of(s, &o);
-    /* digest 3 is B's record; the other six are untouched. */
-    if (!ops->sign(ops->ctx, img + o.b, s->b, digest)) { free(img); return -1; }
-    memcpy(img + o.sig + 3u * 0x14u, digest, 0x14);
+    /* Every digest is recomputed, last, in file order (row 797):
+     * the full reader checks all seven, and an old import can
+     * carry records that are zero or stale for parts the old
+     * passes never re-signed. The part names are the reader's:
+     * header, palette, canvas, preview, tiles, layer, pen. */
+    {
+        static const char *names[7] = {
+            "header", "palette", "canvas", "preview",
+            "tiles", "layer", "pen"
+        };
+        uint32_t soff[7], slen[7];
+        soff[0] = o.header;  slen[0] = GRFI_HEADER_BYTES;
+        soff[1] = o.a;       slen[1] = s->a;
+        soff[2] = o.c;       slen[2] = s->c;
+        soff[3] = o.b;       slen[3] = s->b;
+        soff[4] = o.pixels;  slen[4] = s->pixels;
+        soff[5] = o.records; slen[5] = GRFI_RECORDS_BYTES;
+        soff[6] = o.pen;     slen[6] = GRFI_HEADER_BYTES;
+        for (i = 0; i < 7; i++) {
+            char line[96];
+            if (!ops->sign(ops->ctx, img + soff[i], slen[i], digest)) {
+                free(img);
+                return -1;
+            }
+            memcpy(img + o.sig + (size_t)i * 0x14u, digest, 0x14);
+            if (ops->log) {
+                snprintf(line, sizeof line,
+                         "[GRFI] repair: re-signed %s (part %d of 7)",
+                         names[i], i + 1);
+                ops->log(ops->ctx, line);
+            }
+        }
+    }
     if (!grfi_write_whole(tmp, img, len)) { free(img); return -1; }
     free(img);
     img = NULL;
@@ -651,7 +759,7 @@ static int grfi_repair_save_file(const char *path,
         soff[3] = oo.b;       slen[3] = s->b;
         soff[4] = oo.pixels;  slen[4] = s->pixels;
         soff[5] = oo.records; slen[5] = GRFI_RECORDS_BYTES;
-        soff[6] = oo.tag;     slen[6] = GRFI_HEADER_BYTES;
+        soff[6] = oo.pen;     slen[6] = GRFI_HEADER_BYTES;
         for (i = 0; i < 7; i++) {
             if (!ops->sign(ops->ctx, chk + soff[i], slen[i], digest) ||
                 memcmp(digest, chk + oo.sig + (size_t)i * 0x14u, 0x14) != 0) {
@@ -665,6 +773,94 @@ static int grfi_repair_save_file(const char *path,
     if (rename(tmp, path) != 0) { remove(tmp); return -1; }
     remove(bak);   /* the repaired save passed the game's own check */
     return 1;
+}
+
+/* ---- the full-reader validator ----------------------------------------
+ * What the game's full save reader (func_0012D6C0) checks before a
+ * graffiti save is used -- the exact file size for the header's
+ * kind, the JSRF magic, and all seven digests -- plus the content
+ * the garage preview's composite needs beyond the reader's own
+ * checks (decomps.md A.3): the layer's fifteen ids all -1, the pen
+ * {0, 0, 0, 3}, B's picture words carrying only the paint surface's
+ * alphas (0 or 0xFF) and its stride gaps zero. Returns a bitmask of
+ * GRFI_V_* faults; 0 is a save the reader accepts and the preview
+ * can draw. The host suite holds the old builder's shapes against
+ * it: a save signed only in parts 0, 3 and 4 fails on the other
+ * four digests, and the fully-signed 0.2.20 shape fails on the
+ * layer and pen bits. */
+
+#define GRFI_V_SIZE   0x001u
+#define GRFI_V_MAGIC  0x002u
+#define GRFI_V_DIGEST0 0x004u   /* bits 2..8: digests 0..6 */
+#define GRFI_V_LAYER  0x200u
+#define GRFI_V_PEN    0x400u
+#define GRFI_V_BALPHA 0x800u
+#define GRFI_V_BGAP   0x1000u
+
+static uint32_t grfi_validate_save(const uint8_t *img, size_t len,
+                                   const grfi_block_sizes sizes[GRFI_KIND_COUNT],
+                                   const struct grfi_sign_ops *ops)
+{
+    grfi_offsets o;
+    const grfi_block_sizes *s;
+    uint32_t faults = 0;
+    int kind, i;
+    if (!img || !sizes || !ops || !ops->sign) return GRFI_V_SIZE;
+    if (len < GRFI_HEADER_BYTES) return GRFI_V_SIZE;
+    kind = img[0] & 7;
+    if (kind >= GRFI_KIND_COUNT) return GRFI_V_SIZE | GRFI_V_MAGIC;
+    s = &sizes[kind];
+    if (len != grfi_file_size(s)) return GRFI_V_SIZE;
+    if (memcmp(img + 4, "JSRF", 4) != 0) faults |= GRFI_V_MAGIC;
+    grfi_offsets_of(s, &o);
+    {
+        uint32_t soff[7], slen[7];
+        uint8_t digest[0x14];
+        soff[0] = o.header;  slen[0] = GRFI_HEADER_BYTES;
+        soff[1] = o.a;       slen[1] = s->a;
+        soff[2] = o.c;       slen[2] = s->c;
+        soff[3] = o.b;       slen[3] = s->b;
+        soff[4] = o.pixels;  slen[4] = s->pixels;
+        soff[5] = o.records; slen[5] = GRFI_RECORDS_BYTES;
+        soff[6] = o.pen;     slen[6] = GRFI_HEADER_BYTES;
+        for (i = 0; i < 7; i++) {
+            if (!ops->sign(ops->ctx, img + soff[i], slen[i], digest) ||
+                memcmp(digest, img + o.sig + (size_t)i * 0x14u, 0x14) != 0)
+                faults |= GRFI_V_DIGEST0 << i;
+        }
+    }
+    for (i = 0; i < 15; i++) {
+        uint32_t id;
+        memcpy(&id, img + o.records + (size_t)i * 0x30u, 4);
+        if (id != 0xFFFFFFFFu) { faults |= GRFI_V_LAYER; break; }
+    }
+    {
+        uint32_t pen[4];
+        memcpy(pen, img + o.pen, sizeof pen);
+        if (pen[0] || pen[1] || pen[2] || pen[3] != 3u)
+            faults |= GRFI_V_PEN;
+    }
+    {
+        uint32_t stride = grfi_preview_stride[kind];
+        uint32_t cols = grfi_canvas_w[kind], rows = grfi_canvas_h[kind];
+        uint32_t r, c;
+        if (s->b < stride * rows * 4u) {
+            faults |= GRFI_V_SIZE;
+        } else {
+            for (r = 0; r < rows; r++)
+                for (c = 0; c < stride; c++) {
+                    uint32_t w;
+                    memcpy(&w, img + o.b + ((size_t)stride * r + c) * 4u, 4);
+                    if (c < cols) {
+                        uint32_t a = w >> 24;
+                        if (a != 0 && a != 0xFFu) faults |= GRFI_V_BALPHA;
+                    } else if (w) {
+                        faults |= GRFI_V_BGAP;
+                    }
+                }
+        }
+    }
+    return faults;
 }
 
 /* ---- the ledger -------------------------------------------------------

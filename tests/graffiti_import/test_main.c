@@ -3,9 +3,11 @@
  * Everything here is synthetic: the payloads are byte patterns and
  * hand-built DXT3 blocks, never game data. Covers the SHA-256, the
  * EGT1 container (build, parse, every refusal), the save layout
- * (offsets, header, signature ranges, the zero tail on M), the DXT3
- * decode into the editor's canvas, the slot-cap helper and the
- * ledger.
+ * (offsets, header, signature ranges, the layer ids and the pen
+ * record, the zero tail on M), the DXT3 decode into the editor's
+ * canvas, the preview repair (in memory and on disk, including
+ * the old builder's shapes end to end), the full-reader validator
+ * the repair is held to, the slot-cap helper and the ledger.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,8 +130,8 @@ static void test_layout(void)
     grfi_offsets_of(&s, &o);
     CHECK(o.header == 0 && o.sig == 0x10 && o.a == 0x10 + 0x8C);
     CHECK(o.c == o.a + s.a && o.b == o.c + s.c && o.pixels == o.b + s.b);
-    CHECK(o.records == o.pixels + s.pixels && o.tag == o.records + 0x2D0);
-    CHECK(o.tag + 0x10 == 921468u);
+    CHECK(o.records == o.pixels + s.pixels && o.pen == o.records + 0x2D0);
+    CHECK(o.pen + 0x10 == 921468u);
 
     total = grfi_build_save(img, sizeof img, 2, 137, &s, NULL,
                             payload, sizeof payload, soff, slen);
@@ -138,8 +140,25 @@ static void test_layout(void)
     CHECK(img[0] == 2 && img[1] == 137);
     CHECK(memcmp(img + 4, "JSRF", 4) == 0);
     CHECK(img[2] == 0 && img[3] == 0 && img[8] == 0 && img[15] == 0);
-    /* the tag is a copy of the header */
-    CHECK(memcmp(img + o.tag, img, 16) == 0);
+    /* the pen record: {0, 0, 0, 3} -- not a copy of the header,
+     * which is what this builder wrote there up to 0.2.20 */
+    {
+        uint32_t pen[4];
+        memcpy(pen, img + o.pen, sizeof pen);
+        CHECK(pen[0] == 0 && pen[1] == 0 && pen[2] == 0 && pen[3] == 3);
+        CHECK(memcmp(img + o.pen, img, 16) != 0);
+    }
+    /* the layer record: fifteen parts, every id -1, the rest zero */
+    {
+        int p;
+        for (p = 0; p < 15; p++) {
+            uint32_t id;
+            memcpy(&id, img + o.records + (size_t)p * 0x30u, 4);
+            CHECK(id == 0xFFFFFFFFu);
+            CHECK(img[o.records + (size_t)p * 0x30u + 4] == 0);
+            CHECK(img[o.records + (size_t)p * 0x30u + 0x2F] == 0);
+        }
+    }
     /* the payload sits at the head of the pixels block, zero after */
     CHECK(memcmp(img + o.pixels, payload, sizeof payload) == 0);
     CHECK(img[o.pixels + sizeof payload] == 0);
@@ -151,7 +170,7 @@ static void test_layout(void)
     CHECK(soff[3] == o.b && slen[3] == s.b);
     CHECK(soff[4] == o.pixels && slen[4] == s.pixels);
     CHECK(soff[5] == o.records && slen[5] == 0x2D0);
-    CHECK(soff[6] == o.tag && slen[6] == 0x10);
+    CHECK(soff[6] == o.pen && slen[6] == 0x10);
     /* A, B and the records are zero */
     CHECK(img[o.a] == 0 && img[o.a + s.a - 1] == 0);
     CHECK(img[o.b + 12345] == 0 && img[o.records + 100] == 0);
@@ -237,8 +256,9 @@ static void test_preview_b(void)
     grfi_offsets_of(&sm, &o);
     /* the game's own expansion: full red is 0xF8, not 0xFF */
     CHECK(b_word(img, &o, 0) == 0xFFF80000u);
-    /* the key colour: alpha 0, the game's RGB bytes still written */
-    CHECK(b_word(img, &o, 1) == 0x00C0C0C0u);
+    /* the key colour: all zero -- B is the paint surface, which
+     * the game clears to 0, not the tiles path's coloured key */
+    CHECK(b_word(img, &o, 1) == 0u);
     CHECK(b_word(img, &o, 383) == 0xFFF8FCF8u);                /* white */
     /* row 1 sits at the 512 stride, not at the 384 canvas width */
     CHECK(b_word(img, &o, 512) == 0xFF00FC00u);                /* green */
@@ -277,14 +297,32 @@ static void test_repair_core(void)
     grfi_offsets_of(&sm, &o);
     memcpy(before, img + o.b, sm.b);
     memset(img + o.b, 0, sm.b);            /* the pre-0.2.20 shape */
-    CHECK(grfi_repair_preview_in_image(img, 921468, &sm) == 1);
+    CHECK(grfi_repair_save_in_image(img, 921468, &sm) == 1);
     CHECK(memcmp(img + o.b, before, sm.b) == 0);   /* B rebuilt from C */
-    CHECK(grfi_repair_preview_in_image(img, 921468, &sm) == 0);
+    CHECK(grfi_repair_save_in_image(img, 921468, &sm) == 0);
+    /* the 0.2.20 shapes: a zeroed layer and the header copy as pen */
+    memset(img + o.records, 0, GRFI_RECORDS_BYTES);
+    memcpy(img + o.pen, img + o.header, GRFI_HEADER_BYTES);
+    CHECK(grfi_repair_save_in_image(img, 921468, &sm) == 1);
+    {
+        uint32_t id, pen[4];
+        memcpy(&id, img + o.records, 4);
+        CHECK(id == 0xFFFFFFFFu);
+        memcpy(pen, img + o.pen, sizeof pen);
+        CHECK(pen[0] == 0 && pen[1] == 0 && pen[2] == 0 && pen[3] == 3);
+        CHECK(memcmp(img + o.b, before, sm.b) == 0);   /* B untouched */
+    }
+    CHECK(grfi_repair_save_in_image(img, 921468, &sm) == 0);
+    /* a layer with anything in it is the editor's: left alone */
+    img[o.records + 3u * 0x30u] = 5;
+    CHECK(grfi_repair_save_in_image(img, 921468, &sm) == 0);
+    CHECK(img[o.records + 3u * 0x30u] == 5);
+    img[o.records + 3u * 0x30u] = 0;
     img[4] = 'X';                          /* not a JSRF save */
     memset(img + o.b, 0, sm.b);
-    CHECK(grfi_repair_preview_in_image(img, 921468, &sm) == -1);
+    CHECK(grfi_repair_save_in_image(img, 921468, &sm) == -1);
     img[4] = 'J';
-    CHECK(grfi_repair_preview_in_image(img, 100, &sm) == -1);
+    CHECK(grfi_repair_save_in_image(img, 100, &sm) == -1);
 }
 
 /* A stand-in for the game's signature: the first 20 bytes of the
@@ -322,7 +360,7 @@ static void sign_all_mock(uint8_t *img, const grfi_block_sizes *s,
     soff[3] = o.b;       slen[3] = s->b;
     soff[4] = o.pixels;  slen[4] = s->pixels;
     soff[5] = o.records; slen[5] = 0x2D0;
-    soff[6] = o.tag;     slen[6] = 0x10;
+    soff[6] = o.pen;     slen[6] = 0x10;
     for (i = 0; i < 7; i++) {
         uint8_t d[0x14];
         CHECK(mock_sign(m, img + soff[i], slen[i], d) == 1);
@@ -346,7 +384,7 @@ static void test_repair_file(void)
     uint32_t soff[7], slen[7];
     uint32_t total;
     struct mock_sign m = { 0, 0 };
-    struct grfi_sign_ops ops = { mock_sign, &m };
+    struct grfi_sign_ops ops = { mock_sign, NULL, &m };
     size_t i;
     CHECK(root != NULL);
     snprintf(path, sizeof path, "%s/repair.dat", root);
@@ -373,7 +411,7 @@ static void test_repair_file(void)
         CHECK(grfi_read_whole(path, &back, &blen) == 1 && blen == total);
         CHECK(memcmp(back + o.b, orig + o.b, all[1].b) != 0); /* B changed */
         CHECK(b_word(back, &o, 0) == grfi_565_to_bgra(canvas[0]));
-        CHECK(b_word(back, &o, 3) == grfi_565_to_bgra(GRFI_TRANSPARENT_KEY));
+        CHECK(b_word(back, &o, 3) == 0u);   /* the key lands as zero */
         /* everything but B and its one record is byte-identical */
         CHECK(memcmp(back, orig, o.sig + 3u * 0x14u) == 0);
         CHECK(memcmp(back + o.sig + 4u * 0x14u, orig + o.sig + 4u * 0x14u,
@@ -386,11 +424,13 @@ static void test_repair_file(void)
     CHECK(grfi_repair_save_file(path, all, &ops) == 0);
     CHECK(!file_exists(bak));
 
-    /* the failing pass: the signer dies on the digest-3 verify call
-     * (call 1 writes the record; calls 2..5 verify digests 0..3) --
-     * the original file must stand untouched and the backup stays */
+    /* the failing pass: the signer dies on the preview's verify
+     * call (calls 1..7 re-sign the seven parts into their records;
+     * calls 8..14 verify them over the written file, so call 11 is
+     * the preview's) -- the original file must stand untouched and
+     * the backup stays */
     CHECK(grfi_write_whole(path, orig, total) == 1);
-    m.calls = 0; m.fail_on = 5;
+    m.calls = 0; m.fail_on = 11;
     CHECK(grfi_repair_save_file(path, all, &ops) == -1);
     CHECK(file_exists(bak) && !file_exists(tmp));
     {
@@ -405,8 +445,101 @@ static void test_repair_file(void)
         free(back);
     }
     remove(bak);
+
+    /* the whole 0.2.20 story in one file: B zero, the layer zero,
+     * the header copy as pen, and only digests 0, 3 and 4 signed.
+     * The full-reader validator refuses it on the four unsigned
+     * digests and on the layer and pen bits; the repair pass then
+     * brings it to a save the validator accepts whole. */
+    total = grfi_build_save(img, sizeof img, 1, 4, &all[1], canvas,
+                            NULL, 0, soff, slen);
+    CHECK(total == grfi_file_size(&all[1]));
+    memset(img + o.b, 0, all[1].b);
+    memset(img + o.records, 0, GRFI_RECORDS_BYTES);
+    memcpy(img + o.pen, img + o.header, GRFI_HEADER_BYTES);
+    sign_all_mock(img, &all[1], &m);
+    memset(img + o.sig + 1u * 0x14u, 0, 0x14);   /* parts 1, 2, 5, 6 */
+    memset(img + o.sig + 2u * 0x14u, 0, 0x14);   /* were never signed */
+    memset(img + o.sig + 5u * 0x14u, 0, 0x14);
+    memset(img + o.sig + 6u * 0x14u, 0, 0x14);
+    {
+        uint32_t f = grfi_validate_save(img, total, all, &ops);
+        CHECK(f != 0);
+        CHECK((f & (GRFI_V_DIGEST0 << 1)) != 0);
+        CHECK((f & (GRFI_V_DIGEST0 << 2)) != 0);
+        CHECK((f & (GRFI_V_DIGEST0 << 5)) != 0);
+        CHECK((f & (GRFI_V_DIGEST0 << 6)) != 0);
+        CHECK((f & GRFI_V_LAYER) != 0 && (f & GRFI_V_PEN) != 0);
+        CHECK((f & (GRFI_V_DIGEST0 << 0)) == 0);   /* 0, 3, 4 signed */
+        CHECK((f & (GRFI_V_DIGEST0 << 3)) == 0);
+        CHECK((f & (GRFI_V_DIGEST0 << 4)) == 0);
+    }
+    CHECK(grfi_write_whole(path, img, total) == 1);
+    m.calls = 0; m.fail_on = 0;
+    CHECK(grfi_repair_save_file(path, all, &ops) == 1);
+    CHECK(!file_exists(bak) && !file_exists(tmp));
+    {
+        uint8_t *back = NULL;
+        size_t blen = 0;
+        CHECK(grfi_read_whole(path, &back, &blen) == 1 && blen == total);
+        CHECK(grfi_validate_save(back, blen, all, &ops) == 0);
+        free(back);
+    }
     /* a missing file is its own answer, and makes no backup */
     CHECK(grfi_repair_save_file("/nonexistent-dir-xyz/save.dat", all, &ops) == -2);
+}
+
+static void test_validate(void)
+{
+    static const grfi_block_sizes all[GRFI_KIND_COUNT] = {
+        { 2048, 65536, 32768, 16384 }, { 2048, 65536, 32768, 16384 },
+        { 3072, 524288, 262144, 131072 }, { 4096, 524288, 262144, 131072 },
+        { 8192, 1048576, 524288, 262144 }
+    };
+    static uint8_t img[921468 + 16];
+    static uint16_t canvas[384 * 256];
+    grfi_offsets o;
+    uint32_t soff[7], slen[7];
+    uint32_t total, f;
+    struct mock_sign m = { 0, 0 };
+    struct grfi_sign_ops ops = { mock_sign, NULL, &m };
+    size_t i;
+    for (i = 0; i < 384u * 256u; i++)
+        canvas[i] = (i % 7 == 0) ? GRFI_TRANSPARENT_KEY
+                                 : (uint16_t)(i * 13 + 5);
+    total = grfi_build_save(img, sizeof img, 2, 42, &all[2], canvas,
+                            NULL, 0, soff, slen);
+    CHECK(total == 921468u);
+    grfi_offsets_of(&all[2], &o);
+    sign_all_mock(img, &all[2], &m);
+    /* a fresh import passes the full reader whole */
+    CHECK(grfi_validate_save(img, total, all, &ops) == 0);
+    /* a wrong size is refused before anything else is read */
+    CHECK((grfi_validate_save(img, total - 4, all, &ops) & GRFI_V_SIZE) != 0);
+    /* a broken magic is named */
+    img[4] = 'X';
+    f = grfi_validate_save(img, total, all, &ops);
+    CHECK((f & GRFI_V_MAGIC) != 0);
+    img[4] = 'J';
+    /* one stale digest is named, by its part alone */
+    img[o.sig + 2u * 0x14u] ^= 0xFF;
+    f = grfi_validate_save(img, total, all, &ops);
+    CHECK(f == (GRFI_V_DIGEST0 << 2));
+    img[o.sig + 2u * 0x14u] ^= 0xFF;
+    /* a half-alpha word in B is not the paint surface's */
+    {
+        uint32_t w = 0x80102030u;
+        memcpy(img + o.b, &w, 4);
+        f = grfi_validate_save(img, total, all, &ops);
+        CHECK((f & GRFI_V_BALPHA) != 0);
+    }
+    /* a word in M's stride gap is named too */
+    {
+        uint32_t w = 0xFF102030u;
+        memcpy(img + o.b + 384u * 4u, &w, 4);
+        f = grfi_validate_save(img, total, all, &ops);
+        CHECK((f & GRFI_V_BGAP) != 0);
+    }
 }
 
 static void test_ledger_and_cap(void)
@@ -470,6 +603,7 @@ int main(void)
     test_preview_b();
     test_repair_core();
     test_repair_file();
+    test_validate();
     test_ledger_and_cap();
     if (failures) {
         fprintf(stderr, "graffiti_import: %d failure(s)\n", failures);

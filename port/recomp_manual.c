@@ -4068,13 +4068,15 @@ fail:
     return -1;
 }
 
-/* ---- the preview repair pass (0.2.20) ----
- * Saves imported before the B fill existed preview as a bare wall.
+/* ---- the preview repair pass (0.2.20, completed 0.2.21) ----
+ * Saves imported before the seven-part fix preview as a bare wall.
  * At boot import time, under the same gates as an import run, each
  * ledger-listed save gets the header's repair: B rebuilt from the
- * save's own C block, digest 3 re-signed with the game's own
- * signature trio (grfi_sign_block), the original kept as a .grfibak
- * copy until the repaired file passes the full seven-digest check.
+ * save's own C block where it is empty, the layer and pen records
+ * normalised where they still carry the old builder's shapes, and
+ * every digest re-signed with the game's own signature trio
+ * (grfi_sign_block), the original kept as a .grfibak copy until
+ * the repaired file passes the full seven-digest check.
  * The saves live where the kernel maps U:\ -- <JSRF_SAVE_DIR>/
  * UserData/<ledger folder>/save.dat. A save that cannot be read
  * there is skipped quietly (rc -2); a real failure keeps its
@@ -4086,9 +4088,17 @@ static int grfi_repair_sign(void *ctx, const uint8_t *data, uint32_t len,
     return grfi_sign_block(data, len, out);
 }
 
+static void grfi_repair_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    fprintf(stderr, "%s\n", line);
+}
+
 static void grfi_repair_pass(const grfi_block_sizes *sizes)
 {
-    static const struct grfi_sign_ops ops = { grfi_repair_sign, NULL };
+    static const struct grfi_sign_ops ops = {
+        grfi_repair_sign, grfi_repair_log, NULL
+    };
     static grfi_ledger_entry entries[GRFI_SLOTS];
     const char *save_dir = getenv("JSRF_SAVE_DIR");
     int n, i, repaired = 0, failed = 0;
@@ -4103,7 +4113,7 @@ static void grfi_repair_pass(const grfi_block_sizes *sizes)
         rc = grfi_repair_save_file(path, sizes, &ops);
         if (rc > 0) {
             repaired++;
-            fprintf(stderr, "[GRFI] preview repair: slot %d rebuilt its preview block\n",
+            fprintf(stderr, "[GRFI] preview repair: slot %d repaired its preview records\n",
                     entries[i].slot);
         } else if (rc == -1) {
             failed++;
