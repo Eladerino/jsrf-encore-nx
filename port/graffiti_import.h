@@ -44,6 +44,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- the five sizes ------------------------------------------------ */
@@ -348,6 +349,51 @@ static void grfi_dxt3_decode(const uint8_t *src, uint32_t w, uint32_t h,
  * them (the canvas is RGB565 and 0xC618 is its transparent key). */
 #define GRFI_TRANSPARENT_KEY 0xC618u
 
+/* The game's own RGB565 -> BGRA expansion (func_0012DFC0): the key
+ * colour gets alpha 0, everything else alpha 0xFF, and the channels
+ * are shifted up, not bit-replicated -- red is (px >> 8) & 0xF8,
+ * green (px >> 3) & 0xFC, blue (px << 3) & 0xFF, so full red lands
+ * at 0xF8, not 0xFF. The word is 0xAARRGGBB, the byte order the
+ * preview texture is filled with. */
+static uint32_t grfi_565_to_bgra(uint16_t px)
+{
+    uint32_t a = (px == GRFI_TRANSPARENT_KEY) ? 0u : 0xFFu;
+    uint32_t r = ((uint32_t)px >> 8) & 0xF8u;
+    uint32_t g = ((uint32_t)px >> 3) & 0xFCu;
+    uint32_t b = ((uint32_t)px << 3) & 0xFFu;
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+/* The preview layout (data_0022855C), one entry per kind: the
+ * picture's columns and rows are the canvas's, placed in the B
+ * block at this stride, in words. M is the case that matters: its
+ * canvas is 384 wide inside a 512 stride, so the fill goes by
+ * rows, never as one linear copy. B's size in the game's table is
+ * exactly stride * rows * 4 for every kind. */
+static const uint16_t grfi_preview_stride[GRFI_KIND_COUNT] = {
+    128, 128, 512, 512, 1024
+};
+
+/* Fill a B block from a canvas, by rows at the layout stride.
+ * Words outside the picture's columns stay as they are. Returns 1
+ * when the block is large enough for the layout, 0 otherwise. */
+static int grfi_fill_preview_b(uint8_t *b, uint32_t b_bytes, int kind,
+                               const uint16_t *canvas565)
+{
+    uint32_t stride, cols, rows, r, c;
+    if (!b || !canvas565 || kind < 0 || kind >= GRFI_KIND_COUNT) return 0;
+    stride = grfi_preview_stride[kind];
+    cols = grfi_canvas_w[kind];
+    rows = grfi_canvas_h[kind];
+    if (b_bytes < (stride * (rows - 1) + cols) * 4u) return 0;
+    for (r = 0; r < rows; r++)
+        for (c = 0; c < cols; c++) {
+            uint32_t word = grfi_565_to_bgra(canvas565[r * cols + c]);
+            memcpy(b + (stride * r + c) * 4u, &word, 4);
+        }
+    return 1;
+}
+
 static void grfi_argb_to_canvas565(const uint32_t *argb, uint32_t count,
                                    uint16_t *out)
 {
@@ -421,12 +467,18 @@ static void grfi_save_header(uint8_t hdr[16], int kind, int slot)
  * the block is zero (for M the game's table size is larger than the
  * canvas's DXT3 -- the game's own writer leaves the tail as whatever
  * its buffer held, and zero is the honest fill). canvas565, when not
- * NULL, fills the C block up to the canvas's pixel count; the rest
- * of C, all of A and B and the records block are zero: those blocks
- * carry the editor's working state, an imported tag has none, and
- * zero is what a reader that checks only signatures and the header
- * (the spray path) and a loader that verifies all seven signatures
- * (the editor path) both accept on the evidence gathered.
+ * NULL, fills the C block up to the canvas's pixel count, and fills
+ * the B block with the picture expanded to BGRA at the preview
+ * layout's stride (grfi_fill_preview_b): B is what the garage list's
+ * preview and the editor's texture read (func_0012EDC0), and leaving
+ * it zero -- as this builder did up to 0.2.19 -- shows a bare wall
+ * there while the spray, which reads only the pixels block, is
+ * perfect. The rest of C, all of A and the records block are zero:
+ * those blocks carry the editor's working state, an imported tag
+ * has none, and zero is what a reader that checks only signatures
+ * and the header (the spray path) and a loader that verifies all
+ * seven signatures (the editor path) both accept on the evidence
+ * gathered.
  *
  * sig_off/sig_len receive the seven ranges to sign, in the writer's
  * order: header, A, C, B, pixels, records, tag. The signature records
@@ -452,6 +504,7 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
         uint32_t count = (uint32_t)grfi_canvas_w[kind] * grfi_canvas_h[kind];
         if (count * 2u > s->c) count = s->c / 2u;
         memcpy(out + o.c, canvas565, count * 2u);
+        grfi_fill_preview_b(out + o.b, s->b, kind, canvas565);
     }
     if (payload_len) memcpy(out + o.pixels, payload, payload_len);
     memcpy(out + o.tag, out + o.header, GRFI_HEADER_BYTES);
@@ -463,6 +516,155 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
     sig_off[5] = o.records; sig_len[5] = GRFI_RECORDS_BYTES;
     sig_off[6] = o.tag;     sig_len[6] = GRFI_HEADER_BYTES;
     return total;
+}
+
+/* ---- the preview repair pass ------------------------------------------
+ * Saves imported before the B fill existed carry a zero B block and
+ * preview as a bare wall. The repair derives B from the save's own
+ * C block -- which the importer wrote truthfully, linearly at the
+ * canvas's width -- with the same conversion and stride placement
+ * as a fresh import, and leaves every other byte alone. Only the
+ * signature over B (digest 3) changes; the game's signature itself
+ * is the caller's machinery (grfi_sign_ops), because the digest is
+ * the game's XCalculateSignature, not a hash this header owns. */
+
+struct grfi_sign_ops {
+    int (*sign)(void *ctx, const uint8_t *data, uint32_t len,
+                uint8_t out[0x14]);   /* 1 = the digest is in out */
+    void *ctx;
+};
+
+/* Repair one save image in memory. Returns 1 when B was filled,
+ * 0 when no repair was needed (B is not all zero -- an editor save,
+ * or one already repaired), -1 when the image is not a graffiti
+ * save of the sizes given. */
+static int grfi_repair_preview_in_image(uint8_t *img, size_t len,
+                                        const grfi_block_sizes *s)
+{
+    grfi_offsets o;
+    uint32_t i;
+    int kind;
+    if (!img || !s || len != grfi_file_size(s)) return -1;
+    kind = img[0] & 7;
+    if (kind >= GRFI_KIND_COUNT) return -1;
+    if (memcmp(img + 4, "JSRF", 4) != 0) return -1;
+    grfi_offsets_of(s, &o);
+    for (i = 0; i < s->b; i++)
+        if (img[o.b + i]) return 0;   /* B carries something: leave it */
+    {
+        /* C as the importer wrote it: canvas-width rows, linear. */
+        uint32_t count = (uint32_t)grfi_canvas_w[kind] * grfi_canvas_h[kind];
+        const uint16_t *canvas = (const uint16_t *)(img + o.c);
+        if (count * 2u > s->c) return -1;
+        if (!grfi_fill_preview_b(img + o.b, s->b, kind, canvas)) return -1;
+    }
+    return 1;
+}
+
+static int grfi_read_whole(const char *path, uint8_t **out, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    long n;
+    uint8_t *buf;
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    n = ftell(f);
+    if (n <= 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return 0; }
+    buf = (uint8_t *)malloc((size_t)n);
+    if (!buf) { fclose(f); return 0; }
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        free(buf);
+        fclose(f);
+        return 0;
+    }
+    fclose(f);
+    *out = buf;
+    *len = (size_t)n;
+    return 1;
+}
+
+static int grfi_write_whole(const char *path, const uint8_t *data, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return 0;
+    if (len && fwrite(data, 1, len, f) != len) { fclose(f); return 0; }
+    return fclose(f) == 0;
+}
+
+/* Repair one save file on disk, keeping the player safe at every
+ * step: a copy of the original is written to "<path>.grfibak"
+ * before anything else happens and is kept until the repaired
+ * image has passed the game's own signature check -- every one of
+ * the seven digests recomputed over the written file's blocks and
+ * compared with its records, which is what the game's loaders do.
+ * The repaired image is written to "<path>.grfitmp" and renamed
+ * over the original only after that check passes, so the file at
+ * path is never a half-repaired save. On success the backup copy
+ * is removed. Returns 1 repaired, 0 no repair needed, -1 failed
+ * (the original is untouched and the backup, if one was made,
+ * stays), -2 the file could not be read at all. */
+static int grfi_repair_save_file(const char *path,
+                                 const grfi_block_sizes sizes[GRFI_KIND_COUNT],
+                                 const struct grfi_sign_ops *ops)
+{
+    char bak[1024], tmp[1024];
+    uint8_t *img = NULL, *chk = NULL;
+    size_t len = 0, chk_len = 0;
+    grfi_offsets o;
+    const grfi_block_sizes *s;
+    uint8_t digest[0x14];
+    int kind, rc, i;
+    if (!path || !sizes || !ops || !ops->sign) return -1;
+    if (snprintf(bak, sizeof bak, "%s.grfibak", path) >= (int)sizeof bak ||
+        snprintf(tmp, sizeof tmp, "%s.grfitmp", path) >= (int)sizeof tmp)
+        return -1;
+    if (!grfi_read_whole(path, &img, &len)) return -2;
+    kind = img[0] & 7;
+    if (kind >= GRFI_KIND_COUNT) { free(img); return -1; }
+    s = &sizes[kind];
+    if (!grfi_write_whole(bak, img, len)) { free(img); return -1; }
+    rc = grfi_repair_preview_in_image(img, len, s);
+    if (rc <= 0) {          /* 0: nothing to do; -1: not a save we know */
+        remove(bak);
+        free(img);
+        return rc;
+    }
+    grfi_offsets_of(s, &o);
+    /* digest 3 is B's record; the other six are untouched. */
+    if (!ops->sign(ops->ctx, img + o.b, s->b, digest)) { free(img); return -1; }
+    memcpy(img + o.sig + 3u * 0x14u, digest, 0x14);
+    if (!grfi_write_whole(tmp, img, len)) { free(img); return -1; }
+    free(img);
+    img = NULL;
+    if (!grfi_read_whole(tmp, &chk, &chk_len) || chk_len != len) {
+        remove(tmp);
+        free(chk);
+        return -1;
+    }
+    {
+        uint32_t soff[7], slen[7];
+        grfi_offsets oo;
+        grfi_offsets_of(s, &oo);
+        soff[0] = oo.header;  slen[0] = GRFI_HEADER_BYTES;
+        soff[1] = oo.a;       slen[1] = s->a;
+        soff[2] = oo.c;       slen[2] = s->c;
+        soff[3] = oo.b;       slen[3] = s->b;
+        soff[4] = oo.pixels;  slen[4] = s->pixels;
+        soff[5] = oo.records; slen[5] = GRFI_RECORDS_BYTES;
+        soff[6] = oo.tag;     slen[6] = GRFI_HEADER_BYTES;
+        for (i = 0; i < 7; i++) {
+            if (!ops->sign(ops->ctx, chk + soff[i], slen[i], digest) ||
+                memcmp(digest, chk + oo.sig + (size_t)i * 0x14u, 0x14) != 0) {
+                remove(tmp);
+                free(chk);
+                return -1;
+            }
+        }
+    }
+    free(chk);
+    if (rename(tmp, path) != 0) { remove(tmp); return -1; }
+    remove(bak);   /* the repaired save passed the game's own check */
+    return 1;
 }
 
 /* ---- the ledger -------------------------------------------------------
@@ -518,6 +720,66 @@ static int grfi_ledger_add(const char *path, const char *hash_hex, int slot,
     fprintf(f, "%s %d %s\n", hash_hex, slot, folder ? folder : "");
     if (fclose(f) != 0) return 0;
     return grfi_ledger_contains(path, hash_hex);
+}
+
+typedef struct {
+    char hash[65];
+    int slot;
+    char folder[64];
+} grfi_ledger_entry;
+
+/* Read every entry, in file order. Returns the number stored in
+ * out (at most max), 0 when the ledger is missing or unreadable. */
+static int grfi_ledger_read(const char *path, grfi_ledger_entry *out, int max)
+{
+    FILE *f;
+    char line[256];
+    int n = 0;
+    if (!path || !out || max <= 0) return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
+    while (n < max && fgets(line, sizeof line, f)) {
+        char hex[65], folder[64];
+        int slot;
+        folder[0] = 0;
+        if (sscanf(line, "%64s %d %63s", hex, &slot, folder) >= 2 &&
+            strlen(hex) == 64) {
+            memcpy(out[n].hash, hex, 65);
+            out[n].slot = slot;
+            memcpy(out[n].folder, folder, strlen(folder) + 1);
+            n++;
+        }
+    }
+    fclose(f);
+    return n;
+}
+
+/* Drop one entry by hash: the file is rewritten without it (via a
+ * temp file renamed over the ledger, so a failure mid-rewrite
+ * leaves the ledger as it was). Returns 1 when the entry is gone
+ * afterwards (including when it was never there), 0 on failure. */
+static int grfi_ledger_remove(const char *path, const char *hash_hex)
+{
+    FILE *f, *t;
+    char tmp[1024], line[256];
+    if (!path || !hash_hex) return 0;
+    if (!grfi_ledger_contains(path, hash_hex)) return 1;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return 0;
+    f = fopen(path, "r");
+    if (!f) return 0;
+    t = fopen(tmp, "w");
+    if (!t) { fclose(f); return 0; }
+    while (fgets(line, sizeof line, f)) {
+        char hex[65];
+        if (sscanf(line, "%64s", hex) == 1 && strcmp(hex, hash_hex) == 0)
+            continue;
+        fputs(line, t);
+    }
+    fclose(f);
+    if (fclose(t) != 0) { remove(tmp); return 0; }
+    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
+    return !grfi_ledger_contains(path, hash_hex);
 }
 
 /* ---- the guest buffer contract --------------------------------------
