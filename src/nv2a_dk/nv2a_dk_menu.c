@@ -2274,6 +2274,28 @@ static void voice_fix_seed(void)
 {
     if (encore_voice_fix_set_enabled) encore_voice_fix_set_enabled(vfix_get(0));
 }
+/* ── Headphones 3D sound (D9) ────────────────────────────────────
+ * One row in the AUDIO section at the foot of the Music page. Off
+ * by default. The settings file's hrtf_3d key is the store; the
+ * value is pushed live into the APU's HRTF gate (apu_vp.c) by its
+ * setter, and RECOMP_APU_HRTF is written too -- that variable is
+ * the gate's seed, so the row and the variable agree, and either
+ * one alone at a start gives the same answer. */
+__attribute__((weak)) void encore_hrtf_set_enabled(int on);
+__attribute__((weak)) int  encore_hrtf_enabled(void);
+static int s_hrtf_cache = -1;
+static int  hrtf_get(intptr_t a)
+{ (void)a; if (s_hrtf_cache < 0) { const char *e = getenv("RECOMP_APU_HRTF");
+    s_hrtf_cache = e ? atoi(e) != 0 : cfg_get("hrtf_3d", 0) != 0; } return s_hrtf_cache; }
+static void hrtf_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_hrtf_cache = on; cfg_set("hrtf_3d", on);
+  setenv("RECOMP_APU_HRTF", on ? "1" : "0", 1);
+  if (encore_hrtf_set_enabled) encore_hrtf_set_enabled(on); }
+/* Push the stored value at menu open, like the audio rows. */
+static void hrtf_seed(void)
+{
+    if (encore_hrtf_set_enabled) encore_hrtf_set_enabled(hrtf_get(0));
+}
 static const DkRow k_music_rows[] = {
     SECTION("MUSIC"),
     CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
@@ -2330,6 +2352,7 @@ static const DkRow k_music_rows[] = {
     CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open. FULL keeps it as it is; HALF turns it down under the menu; OFF silences it until the menu closes. Applies at once. Kept in the settings file.", duck_get, duck_set, k_duck_choices),
     CHECK("MUTE", "Silence ALL of the game's audio, music and sound effects alike. Applies at once: the gain glides to silence, and back when you turn it off. Kept in the settings file and in options.txt, where it seeds the next start.", mute_get, mute_set),
     CHECK("MUTE IN BACKGROUND", "On phones and computers: when the app is in the background -- another app in front, the game minimised -- the sound stops, and comes back when you return. On the Switch the game is never in the background, so the row changes nothing there. Applies at once; kept in the settings file.", mbg_get, mbg_set),
+    CHECK("HEADPHONES 3D SOUND", "For headphones: the game's 3D voices are placed around you with the Xbox's own head-related filters, so a sound circling you sounds left, then behind, then right. Off: 3D voices play as plain stereo, as they always have. The filters cost the audio thread some of its time; how much on the Switch is not measured yet. Applies at once; kept in the settings file.", hrtf_get, hrtf_set),
     CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 is Yoyo's twin, and the game gives him Yoyo's voice bank to speak with -- then takes the bank away when he leaves after the chapter 7 garage, and Yoyo is silent for the rest of the game. On: NT 3000 speaks with his own bank, pv_yoyob.dat, which every disc carries unused, and Yoyo keeps his voice to the end. If your disc has no pv_yoyob.dat, nothing changes and the game says so in its log. Applies from the next start; kept in the settings file.", vfix_get, vfix_set),
 };
 
@@ -2838,6 +2861,7 @@ void xbox_MenuSetOpen(int on)
         audio_seed();                           /* D5: the gain stage acts on the stored values */
         voice_fix_seed();                       /* D3: the boot check acts on the stored value */
         brightness_seed();                      /* D4: the post passes act on the stored value */
+        hrtf_seed();                            /* D9: the HRTF gate acts on the stored value */
         stick_seed();                           /* D2: the pad bridge acts on the stored values */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
@@ -2929,6 +2953,7 @@ static void reset_apply(void)
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
     vfix_set(0, 1);         /* D3: FIX YOYO AND NT 3000 VOICES on */
     bright_set(0, 6);       /* D4: BRIGHTNESS 1.00 */
+    hrtf_set(0, 0);         /* D9: HEADPHONES 3D SOUND off */
     /* Stick feel (D2): the rows' own defaults, through their setters. */
     dz_set(0, STICK_DZ_DEFAULT + 1);   /* STICK DEAD ZONE: the platform default, not ORIGINAL */
     cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */
