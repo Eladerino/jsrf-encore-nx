@@ -209,6 +209,10 @@ static void ach_probe_spot(uint32_t id)
     fflush(stderr);
 }
 
+/* The most recent spray's ledger-match result, for the stage 3
+ * runtime's D2 feed (same candidate mapping, same caveat). */
+int g_achp_last_imported;
+
 /* Called by the sub_0008D280 wrap after the generated body ran, with
  * the player object the call ran on. Logs the spray team/colour words
  * on change and the import ledger's view of them. */
@@ -232,6 +236,7 @@ static void ach_probe_spray(uint32_t player)
             fprintf(stderr, " %d", entries[i].slot);
             if ((uint32_t)entries[i].slot == team) match = 1;
         }
+        g_achp_last_imported = match;
         fprintf(stderr, " slot==team match %d (candidate mapping only, unproven) (t=%.2f)\n",
                 match, jsrf_now());
         fflush(stderr);

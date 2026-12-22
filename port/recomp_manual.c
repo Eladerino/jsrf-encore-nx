@@ -79,9 +79,16 @@ typedef void (*recomp_func_t)(void);
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
 #include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
+#include "achievements.h"         /* Achievements stage 2: the rules and storage (pure; guest wiring in ach_runtime.c, included at the end) */
 static void ach_probe_tick(void);
 static void ach_probe_spot(uint32_t id);
 static void ach_probe_spray(uint32_t player);
+/* Achievements stage 3 runtime (ach_runtime.c, at the end): inert
+ * unless RECOMP_ACHIEVEMENTS=1. */
+void ach_on_map_jump(void);
+void ach_runtime_tick(void);
+void ach_runtime_spot(int id);
+void ach_runtime_song(int id);
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -1716,6 +1723,7 @@ int recomp_map_jump_available(void)
 void recomp_map_jump_request(uint32_t mission)
 {
     if (mission) __atomic_store_n(&s_menu_map_request, mission, __ATOMIC_RELEASE);
+    if (mission) ach_on_map_jump();   /* Achievements: a map jump latches the story-track block */
 }
 
 /* Change skater anywhere (skater_swap.h): the menu's row and, where the
@@ -3470,6 +3478,7 @@ void sub_00051FC0(void)
           } }
     }
     ach_probe_tick();   /* Achievements probe: read-only, off unless RECOMP_ACH_PROBE=1 */
+    ach_runtime_tick(); /* Achievements runtime: inert unless RECOMP_ACHIEVEMENTS=1 */
     sub_00051FC0_gen();
     { uint32_t menu = skater_swap_after(m, flow), was = g_ecx;
       if (menu) {
@@ -3964,6 +3973,7 @@ static void npw_publish_cb(uint32_t id, void *ctx)
 {
     (void)ctx;
     xbox_now_playing_notify_id(id);
+    ach_runtime_song((int)id);   /* Achievements runtime: inert unless on */
 }
 
 static NpwWatch s_npw;
@@ -11921,6 +11931,7 @@ void sub_00106D90(void)
     sub_00106D90_gen();
     if (have && kind == 0) hud_left_completion(id);
     if (have && kind == 0) ach_probe_spot(id);   /* Achievements probe: log only */
+    if (have && kind == 0) ach_runtime_spot((int)id);   /* Achievements runtime: inert unless on */
 }
 
 /* The player's graffiti-region update, wrapped for the Achievements
@@ -12167,3 +12178,6 @@ void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
 
 /* ---- Achievements stage 1 probe: guest wiring (logging only) ------ */
 #include "ach_probe.c"
+
+/* ---- Achievements stage 3: guest runtime (reader, gate, banners) -- */
+#include "ach_runtime.c"
