@@ -15,7 +15,8 @@
  *
  * Three rules, kept by every function here, are what make a map safe
  * without a warning or an unlock combination:
- *   - every job has at least one button, so nothing can be lost;
+ *   - every job the game has keeps at least one button, so nothing can be
+ *     lost (Encore's own, CHANGE SKATER, starts with none and may have none);
  *   - a button does one job, so confirm (JUMP) and back (DASH) can never
  *     be the same press;
  *   - the d-pad, the sticks and the menu's own button are not in the map,
@@ -38,7 +39,10 @@ enum { PAD_SRC_NONE, PAD_SRC_SOUTH, PAD_SRC_EAST, PAD_SRC_WEST, PAD_SRC_NORTH,
 /* The jobs, in the menu's order. SEGA's manual gives each one's button and
  * says Black and White are not used, so L and R start out free. */
 enum { PAD_ACT_JUMP, PAD_ACT_DASH, PAD_ACT_TRICK, PAD_ACT_TURN,
-       PAD_ACT_CAMERA, PAD_ACT_SPRAY, PAD_ACT_PAUSE, PAD_ACT_COUNT };
+       PAD_ACT_CAMERA, PAD_ACT_SPRAY, PAD_ACT_PAUSE,
+       PAD_ACT_SKATER,      /* Encore's own: the Xbox pad has no input for it */
+       PAD_ACT_COUNT };
+static inline int pad_act_optional(int a) { return a == PAD_ACT_SKATER; }
 
 #define PAD_SLOTS 2
 
@@ -48,7 +52,7 @@ typedef struct { uint8_t src[PAD_ACT_COUNT][PAD_SLOTS]; } PadMap;
  * one, in xinput_xbox.h's order (A B X Y Black White LT RT). */
 enum { PAD_TO_NONE = 0, PAD_TO_A = 1, PAD_TO_B, PAD_TO_X, PAD_TO_Y,
        PAD_TO_BLACK, PAD_TO_WHITE, PAD_TO_LT, PAD_TO_RT,
-       PAD_TO_START, PAD_TO_L3, PAD_TO_R3 };
+       PAD_TO_START, PAD_TO_L3, PAD_TO_R3, PAD_TO_SKATER };
 
 /* Four bits a button, so the whole route is one 64-bit word: the menu
  * publishes it from the renderer's thread and the game's thread reads it
@@ -68,14 +72,14 @@ static inline const char *pad_src_key(int s)
 static inline const char *pad_act_key(int a)
 {
     static const char *const k[PAD_ACT_COUNT] = {
-        "jump", "dash", "trick", "turn", "camera", "spray", "pause" };
+        "jump", "dash", "trick", "turn", "camera", "spray", "pause", "skater" };
     return a >= 0 && a < PAD_ACT_COUNT ? k[a] : "";
 }
 static inline int pad_act_default(int a)
 {
     static const uint8_t d[PAD_ACT_COUNT] = {
         PAD_SRC_SOUTH, PAD_SRC_EAST, PAD_SRC_WEST, PAD_SRC_NORTH,
-        PAD_SRC_L2, PAD_SRC_R2, PAD_SRC_START };
+        PAD_SRC_L2, PAD_SRC_R2, PAD_SRC_START, PAD_SRC_NONE };
     return d[a];
 }
 
@@ -105,7 +109,7 @@ static inline int pad_map_find(const PadMap *m, int src, int *slot)
 /* What a bind did, so the menu can say it. */
 enum { PAD_BIND_SET,      /* the button took the place */
        PAD_BIND_SWAPPED,  /* and the job it came from got the old button */
-       PAD_BIND_TAKEN,    /* and the job it came from is down to one */
+       PAD_BIND_TAKEN,    /* and the job it came from has one fewer */
        PAD_BIND_CLEARED,  /* pressed its own button: the place is empty */
        PAD_BIND_KEPT,     /* the job's only button: nothing changed */
        PAD_BIND_REFUSED   /* another job's only button: nothing changed */ };
@@ -123,21 +127,23 @@ static inline int pad_map_bind(PadMap *m, int act, int slot, int src, int *other
     old = m->src[act][slot];
     a = pad_map_find(m, src, &k);
     if (a == act && k == slot) {
-        if (!m->src[act][1]) return PAD_BIND_KEPT;
+        if (!m->src[act][1] && !pad_act_optional(act)) return PAD_BIND_KEPT;
         if (slot == 0) m->src[act][0] = m->src[act][1];
         m->src[act][1] = 0;
         return PAD_BIND_CLEARED;
     }
     if (a < 0) { m->src[act][slot] = (uint8_t)src; return PAD_BIND_SET; }
     if (other && a != act) *other = a;
-    if (old) {
+    /* A job that can do without gives its button up and gets none back: a
+     * player who moves JUMP to it did not ask for A to change skaters. */
+    if (old && !(a != act && pad_act_optional(a))) {
         m->src[a][k] = (uint8_t)old;
         m->src[act][slot] = (uint8_t)src;
         return a == act ? PAD_BIND_SET : PAD_BIND_SWAPPED;
     }
     /* An empty second place has nothing to trade. */
     if (a == act) return PAD_BIND_KEPT;
-    if (!m->src[a][1]) return PAD_BIND_REFUSED;
+    if (!m->src[a][1] && !pad_act_optional(a)) return PAD_BIND_REFUSED;
     if (k == 0) m->src[a][0] = m->src[a][1];
     m->src[a][1] = 0;
     m->src[act][slot] = (uint8_t)src;
@@ -159,7 +165,7 @@ static inline void pad_map_repair(PadMap *m)
         if (!m->src[a][0]) { m->src[a][0] = m->src[a][1]; m->src[a][1] = 0; }
     }
     for (a = 0; a < PAD_ACT_COUNT; a++) {
-        if (m->src[a][0]) continue;
+        if (m->src[a][0] || pad_act_optional(a)) continue;
         s = pad_act_default(a);
         if (used & (1u << s))
             for (s = 1; s < PAD_SRC_COUNT && (used & (1u << s)); s++) {}
@@ -178,7 +184,7 @@ static inline void pad_map_format(const PadMap *m, char *out, size_t n)
     int a;
     if (n) out[0] = 0;
     for (a = 0; a < PAD_ACT_COUNT && off < n; a++)
-        off += (size_t)snprintf(out + off, n - off, "%s%s:%s%s%s", a ? "," : "",
+        if (m->src[a][0]) off += (size_t)snprintf(out + off, n - off, "%s%s:%s%s%s", a ? "," : "",
                                 pad_act_key(a), pad_src_key(m->src[a][0]),
                                 m->src[a][1] ? "+" : "", pad_src_key(m->src[a][1]));
 }
@@ -214,7 +220,7 @@ static inline PadRoute pad_route_put(PadRoute r, int src, int to)
 static inline PadRoute pad_route_from_map(const PadMap *m)
 {
     static const uint8_t to[PAD_ACT_COUNT] = {
-        PAD_TO_A, PAD_TO_B, PAD_TO_X, PAD_TO_Y, PAD_TO_LT, PAD_TO_RT, PAD_TO_START };
+        PAD_TO_A, PAD_TO_B, PAD_TO_X, PAD_TO_Y, PAD_TO_LT, PAD_TO_RT, PAD_TO_START, PAD_TO_SKATER };
     PadRoute r = 0;
     int a, k;
     r = pad_route_put(r, PAD_SRC_L1, PAD_TO_BLACK);
@@ -251,20 +257,23 @@ static inline int pad_src_nintendo(int s)
 /* One poll: val[] is how far each button is down (0..255, a plain button is
  * 0 or 255), added to what buttons and analog already hold, so a second
  * source merges instead of replacing. A trigger keeps its travel only on
- * its own kind of input; anywhere else it is up or down. */
-static inline void pad_route_apply(PadRoute r, int nintendo, const uint8_t val[PAD_SRC_COUNT],
+ * its own kind of input; anywhere else it is up or down. Returns 1 while a
+ * CHANGE SKATER button is down, which the game itself is never told. */
+static inline int pad_route_apply(PadRoute r, int nintendo, const uint8_t val[PAD_SRC_COUNT],
                                    uint16_t *buttons, uint8_t analog[8])
 {
-    int s;
+    int s, skater = 0;
     for (s = 1; s < PAD_SRC_COUNT; s++) {
         int to = (int)((r >> (4 * (nintendo ? pad_src_nintendo(s) : s))) & 15);
         uint8_t v = val[s];
         if (!v || !to) continue;
         if (to != PAD_TO_LT && to != PAD_TO_RT) v = v > PAD_PRESS_LEVEL ? 255 : 0;
         if (!v) continue;
-        if (to <= PAD_TO_RT) { if (v > analog[to - 1]) analog[to - 1] = v; }
+        if (to == PAD_TO_SKATER) skater = 1;
+        else if (to <= PAD_TO_RT) { if (v > analog[to - 1]) analog[to - 1] = v; }
         else *buttons |= to == PAD_TO_START ? 0x0010 : to == PAD_TO_L3 ? 0x0040 : 0x0080;
     }
+    return skater;
 }
 
 /* ---- Press to bind ---------------------------------------------------------

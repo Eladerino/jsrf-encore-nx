@@ -68,7 +68,8 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   and pause) to one or two buttons: pick a row, press the button. A button
   that is already busy trades places, so nothing can be left without one,
   and RESET BUTTONS puts them all back. L and R do nothing in the original
-  game, so they are free to use. The game's own prompts are pictures of an
+  game, so they are free to use. CHANGE SKATER, which is Encore's own, can have
+  a button too and starts with none. The game's own prompts are pictures of an
   Xbox pad and do not change; each row says which Xbox button it is. Not
   yet tried on a console.
 - **Quick Start.** An option on the Controller page, off by default: Start

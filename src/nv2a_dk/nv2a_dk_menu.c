@@ -407,6 +407,8 @@ PadRoute nv_window_pref_pad_route(void)
     return __atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE);
 }
 
+void nv_window_skater_button(void) { recomp_skater_change_request(); }
+
 static void padmap_note_clear(void);
 static void padmap_reset(void)
 {
@@ -982,9 +984,10 @@ static const char *const k_bind_what[PAD_ACT_COUNT] = {
     "Put the camera straight behind you; in a fight, look at your rivals. The game's prompts show it as the Xbox L trigger.",
     "Spray graffiti, and talk to people. The game's prompts show it as the Xbox R trigger.",
     "Pause. The game's prompts show it as the Xbox Start button.",
+    "Opens the game's Change Player page where you stand, as CHANGE SKATER below does. This one is Encore's own, so no prompt shows it, and it has no button until you give it one: L and R are free.",
 };
 static const char *const k_bind_job[PAD_ACT_COUNT] = {
-    "JUMP", "BOOST DASH", "TRICK", "TURN ROUND", "CAMERA BEHIND", "SPRAY / TALK", "PAUSE" };
+    "JUMP", "BOOST DASH", "TRICK", "TURN ROUND", "CAMERA BEHIND", "SPRAY / TALK", "PAUSE", "CHANGE SKATER" };
 
 const char *dk_menu_bind_name(int src)
 {
@@ -1070,7 +1073,7 @@ void dk_menu_bind_start(const DkRow *r, int slot)
     if (act < 0 || act >= PAD_ACT_COUNT) return;
     s_bind_act = act;
     s_bind_slot = slot;
-    if (cur && dk_menu_bind_src(act, 1))
+    if (cur && (dk_menu_bind_src(act, 1) || pad_act_optional(act)))
         snprintf(body, sizeof body, "Press the button to use. Pressing %s again takes it off this job.",
                  dk_menu_bind_name(cur));
     else
@@ -1101,8 +1104,8 @@ int dk_menu_bind_poll(void)
                  k_bind_job[other], dk_menu_bind_name(dk_menu_bind_src(other, had)));
         break;
     case PAD_BIND_TAKEN:
-        snprintf(note, sizeof note, "%s is now on %s. %s keeps its other button.", nm, k_bind_job[act],
-                 k_bind_job[other]);
+        snprintf(note, sizeof note, "%s is now on %s. %s %s.", nm, k_bind_job[act], k_bind_job[other],
+                 dk_menu_bind_src(other, 0) ? "keeps its other button" : "has no button now");
         break;
     case PAD_BIND_CLEARED:
         snprintf(note, sizeof note, "%s is off this job.", nm);
@@ -1154,6 +1157,7 @@ static const DkRow k_controller_rows[] = {
     BIND("CAMERA BEHIND (XBOX L)", PAD_ACT_CAMERA),
     BIND("SPRAY / TALK (XBOX R)", PAD_ACT_SPRAY),
     BIND("PAUSE (XBOX START)", PAD_ACT_PAUSE),
+    BIND("CHANGE SKATER (ENCORE)", PAD_ACT_SKATER),
     BUTTON("RESET BUTTONS", "Put every button above back on the job it starts with. A confirmation is asked first. NINTENDO LAYOUT stays as it is: it swaps A with B and X with Y whatever they are set to.", buttons_reset_run, NULL),
     SECTION("SKATER"),
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),

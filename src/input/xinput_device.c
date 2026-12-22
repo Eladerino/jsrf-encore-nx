@@ -138,6 +138,9 @@ __attribute__((weak)) int nv_window_pref_nintendo_layout(void) { return 0; }
 #include "pad_remap.h"
 __attribute__((weak)) PadRoute nv_window_pref_pad_route(void);
 __attribute__((weak)) PadRoute nv_window_pref_pad_route(void) { return pad_route_default(); }
+/* A CHANGE SKATER button went down. */
+__attribute__((weak)) void nv_window_skater_button(void);
+__attribute__((weak)) void nv_window_skater_button(void) {}
 
 static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes[4])
 {
@@ -608,7 +611,8 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     WORD out = 0;
     unsigned char analog[8];
     short axes[4];
-    int have_pad = 0;
+    int have_pad = 0, skater = 0;
+    static int skater_was[XBOX_MAX_CONTROLLERS];
 
     if (pState && input_script(dwPort, pState)) return ERROR_SUCCESS;
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
@@ -701,7 +705,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
              * Nintendo layout on, both pairs trade places so the printed
              * name is the one that reaches the game. */
             read_buttons(c, val);
-            pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
+            skater |= pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
             /* SDL Y axes point down; the Xbox's up -- invert, as (-1 - v) so
              * v = -32768 does not overflow. */
             axes[0] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
@@ -740,7 +744,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
                 unsigned char val[PAD_SRC_COUNT] = { 0 };
                 int i;
                 for (i = 0; i < 11; i++) if (inj & (1ull << i)) val[seat[i]] = 255;
-                pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
+                skater |= pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
             }
             axes[0] = (short)ist[0]; axes[1] = (short)ist[1];
             axes[2] = (short)ist[2]; axes[3] = (short)ist[3];
@@ -755,6 +759,8 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (!g_controller_connected[dwPort])
         fprintf(stderr, "[PAD] controller %u connected\n", (unsigned)dwPort);
     g_controller_connected[dwPort] = TRUE;
+    if (skater && !skater_was[dwPort]) nv_window_skater_button();
+    skater_was[dwPort] = skater;
     pState->dwPacketNumber = ++g_packet[dwPort];
     pState->Gamepad.wButtons = out;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_A]        = analog[0];

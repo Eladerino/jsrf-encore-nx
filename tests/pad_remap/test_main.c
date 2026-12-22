@@ -188,7 +188,7 @@ static void check_rules(const PadMap *m)
     uint32_t used = 0;
     int a, k;
     for (a = 0; a < PAD_ACT_COUNT; a++) {
-        CHECK(m->src[a][0]);
+        CHECK(m->src[a][0] || (pad_act_optional(a) && !m->src[a][1]));
         for (k = 0; k < 2; k++) {
             int s = m->src[a][k];
             CHECK(s < PAD_SRC_COUNT);
@@ -213,7 +213,7 @@ static void t_rules(void)
         seen[did]++;
         check_rules(&m);
         if (did == PAD_BIND_KEPT || did == PAD_BIND_REFUSED) CHECK(!memcmp(&m, &was, sizeof m));
-        else if (did == PAD_BIND_CLEARED) CHECK(had2 && pad_map_find(&m, src, NULL) < 0);
+        else if (did == PAD_BIND_CLEARED) CHECK((had2 || pad_act_optional(act)) && pad_map_find(&m, src, NULL) < 0);
         else CHECK(pad_map_find(&m, src, NULL) == act);
         if (did == PAD_BIND_SWAPPED) {
             /* the other job kept as many buttons as it had */
@@ -344,6 +344,49 @@ static void t_restart(void)
     fprintf(stderr, "restart: the map is read back, turned by the layout, and reset\n");
 }
 
+/* Encore's own job: no button until it is given one, one press one ask, and
+ * the game never told. */
+extern int g_skater_asked;
+static void skater_press(int src, int asks)
+{
+    int i, was = g_skater_asked;
+    set(src, 32767);
+    for (i = 0; i < 20; i++) {
+        poll();
+        CHECK(!g_st.Gamepad.wButtons);
+        CHECK(!asks || !memcmp(g_st.Gamepad.bAnalogButtons, "\0\0\0\0\0\0\0", 8));
+    }
+    set(src, 0); poll();
+    CHECK(g_skater_asked == was + asks);
+}
+static void t_skater(void)
+{
+    skater_press(PAD_SRC_L1, 0);
+    minus();
+    answer(PAD_ACT_SKATER, 1, PAD_SRC_L1);        /* the first place fills first */
+    CHECK(dk_menu_bind_src(PAD_ACT_SKATER, 0) == PAD_SRC_L1 && !dk_menu_bind_src(PAD_ACT_SKATER, 1));
+    CHECK(!strcmp(saved(), "jump:south,dash:east,trick:west,turn:north,camera:l2,spray:r2,pause:start,skater:l1"));
+    press_release(PAD_SRC_L1);
+    CHECK(!g_skater_asked);                       /* L turns the menu's pages there */
+    minus();
+    skater_press(PAD_SRC_L1, 1);
+    skater_press(PAD_SRC_L1, 1);
+    minus();
+    answer(PAD_ACT_JUMP, 0, PAD_SRC_L1);          /* taken, and A isn't handed over for it */
+    CHECK(strstr(bind_row(PAD_ACT_JUMP)->tip, "L is now on JUMP. CHANGE SKATER has no button now."));
+    CHECK(!dk_menu_bind_src(PAD_ACT_SKATER, 0));
+    CHECK(!strcmp(saved(), "jump:l1,dash:east,trick:west,turn:north,camera:l2,spray:r2,pause:start"));
+    answer(PAD_ACT_SKATER, 0, PAD_SRC_START);     /* pause's only one stays */
+    CHECK(!dk_menu_bind_src(PAD_ACT_SKATER, 0) && dk_menu_bind_src(PAD_ACT_PAUSE, 0) == PAD_SRC_START);
+    answer(PAD_ACT_SKATER, 0, PAD_SRC_R1);
+    answer(PAD_ACT_SKATER, 0, PAD_SRC_R1);        /* its own again: off */
+    CHECK(!dk_menu_bind_src(PAD_ACT_SKATER, 0));
+    minus();
+    skater_press(PAD_SRC_R1, 0);
+    CHECK(g_skater_asked == 2);
+    fprintf(stderr, "skater: no button at first, one ask a press, off again\n");
+}
+
 /* Whatever is bound, Minus opens the menu, the pad moves it, and RESET
  * BUTTONS can be reached. */
 static void t_escape(void)
@@ -380,7 +423,7 @@ int main(int argc, char **argv)
 {
     static const struct { const char *name; void (*run)(void); } k[] = {
         { "plain", t_plain }, { "rules", t_rules }, { "menu", t_menu }, { "restart", t_restart },
-        { "escape", t_escape } };
+        { "skater", t_skater }, { "escape", t_escape } };
     size_t i;
     xbox_InputInit();
     for (i = 0; argc > 1 && i < sizeof k / sizeof k[0]; i++)

@@ -8,7 +8,9 @@ random settings lines never leave a job without a button or a button with
 two jobs. menu: a press-to-bind prompt ignores the press that opened it,
 keeps its answer from the menu, trades a busy button, and ends on Minus or
 after ten seconds. restart: the saved line is read back by a new process,
-follows the layout, and both resets drop it. escape: 400 random maps, and
+follows the layout, and both resets drop it. skater: CHANGE SKATER
+starts with no button, asks once a press, gives its button up when another
+job takes it, and can be cleared. escape: 400 random maps, and
 Encore's menu and the game's own can still be moved through.
 
 Also checks that src/nv2a_dk/dk_button_icons.h is what its SVGs make.
@@ -49,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix="pad_remap-") as directory:
 
     # case: the settings file it starts from
     for case, file in [("plain", "plain"), ("rules", "rules"), ("menu", "played"),
-                       ("restart", "played"), ("escape", "escape")]:
+                       ("restart", "played"), ("skater", "skater"), ("escape", "escape")]:
         env = {**os.environ, "JSRF_SETTINGS_FILE": str(work / file)}
         env.pop("RECOMP_NINTENDO_LAYOUT", None)
         run = subprocess.run([exe, case], env=env, capture_output=True, text=True, timeout=60)
@@ -59,4 +61,4 @@ with tempfile.TemporaryDirectory(prefix="pad_remap-") as directory:
         print(lines[-1])
 
 subprocess.run([sys.executable, "tools/button_icons/make_header.py", "--check"], cwd=root, check=True)
-print("pad_remap: all 5 cases pass")
+print("pad_remap: all 6 cases pass")
