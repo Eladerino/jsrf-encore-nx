@@ -341,6 +341,9 @@ endforeach()
 # them, appended last so a gen object's recorded options read
 # ..., -O3, -include ..., -DJSRF_GUEST_REGS. The runtime TUs under
 # src/ carry the same block in their own CMakeLists.
+# A file that is called from guest code and calls back into it belongs
+# here too, even if it names no guest register: camera_walls.c does, and
+# without this the callback overwrites the registers it is using.
 if(JSRF_GUEST_REGS)
     set(JSRF_GUEST_REGS_HDR "${JSRF_REPO}/templates/runtime/recomp_guest_regs.h")
     foreach(_src IN LISTS JSRF_GEN_SOURCES)
@@ -350,6 +353,7 @@ if(JSRF_GUEST_REGS)
     set_property(SOURCE
         "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/draw_behind.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/camera_walls.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_switch.c"
         APPEND PROPERTY

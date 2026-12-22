@@ -60,9 +60,12 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Camera.** The right-stick camera eases back when you let go, with an
   option to hold its view, an experimental option (off by default, not yet
   tried on a console) that turns the game's own camera instead of the
-  picture so the game's wall test applies to every turn, an option to keep
-  the follow camera out of walls, and the Xbox's graffiti camera cuts on by
-  default.
+  picture so the game's wall test applies to every turn, and the Xbox's
+  graffiti camera cuts on by default. **View Kept Out of Walls**
+  (experimental, off by default, not yet played) shifts or brings in the
+  camera when a wall would cut into the edge of the picture, for the game's
+  own camera and right-stick turns alike. Half pipe, scene and graffiti
+  cameras are left as they are.
 - **Quick Start.** An option on the Controller page, off by default: Start
   or A hurries the graffiti warning before the title instead of waiting it
   out (from the next start).
