@@ -390,6 +390,11 @@ typedef struct MCPXAPUVoiceFilter {
     float rs_prev[2], rs_cur[2];
     float rs_phase;
     int   rs_primed;
+    /* One-shot end handling (see voice_get_samples): rs_end latches when
+     * the play cursor passes the buffer end; the resampler then holds the
+     * final frame for its whole period (rs_last) and reports completion
+     * (rs_done) so the frame switches the voice off only after mixing. */
+    bool  rs_end, rs_last, rs_done;
 } MCPXAPUVoiceFilter;
 
 typedef struct VoiceWorkItem {

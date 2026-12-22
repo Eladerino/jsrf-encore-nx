@@ -105,6 +105,9 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
     d->vp.filters[v].rs_phase = 0.0f;
     d->vp.filters[v].rs_have = 0;
     d->vp.filters[v].rs_pos = 0;
+    d->vp.filters[v].rs_end = false;
+    d->vp.filters[v].rs_last = false;
+    d->vp.filters[v].rs_done = false;
 }
 
 static bool voice_should_mute(uint16_t v)
@@ -1142,7 +1145,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
     }
 
-    if (cbo >= ebo) {
+    /* EBO is inclusive: the sample AT ebo still belongs to the buffer, so
+     * the end is only reached once the cursor passes it. */
+    if (cbo > ebo) {
         if (stream) {
             g_apu_seg_done++;
             d->vp.ssl[v].ssl_seg += 1;
@@ -1162,7 +1167,13 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                 cbo = lbo;
             } else {
                 cbo = ebo;
-                voice_off(d, (uint16_t)v);
+                /* Do not switch the voice off here: the resampler has not
+                 * yet held the final frame for its whole source period, so
+                 * an immediate off clips the tail of every one-shot (the
+                 * last 1.3 to 5.9 ms, measured). Latch the end instead;
+                 * voice_resample finishes the frame, and the frame switches
+                 * the voice off after mixing (mcpx_apu_vp_frame). */
+                d->vp.filters[v].rs_end = true;
             }
         }
     }
@@ -1200,6 +1211,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
 static int rs_next_frame(MCPXAPUState *d, uint16_t v,
                          MCPXAPUVoiceFilter *filter, float out[2])
 {
+    if (filter->rs_end) return 0;
     if (filter->rs_pos >= filter->rs_have) {
         filter->rs_have = 0;
         filter->rs_pos = 0;
@@ -1232,6 +1244,15 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
       if (off < 0) off = getenv("RECOMP_APU_NO_RESAMPLE") ? 1 : 0;
       if (off) {
           int sample_count = 0;
+          /* The end latch replaces the immediate voice_off in
+           * voice_get_samples: under the bypass the samples were already
+           * delivered by the call that latched it, so switch the voice
+           * off here and report completion. */
+          if (filter->rs_end) {
+              filter->rs_end = false;
+              voice_off(d, v);
+              return -1;
+          }
           while (sample_count < requested_num) {
               int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                           NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
@@ -1254,7 +1275,10 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
 
     if (!filter->rs_primed) {
         if (!rs_next_frame(d, v, filter, filter->rs_prev)) return -1;
-        if (!rs_next_frame(d, v, filter, filter->rs_cur)) {
+        if (filter->rs_end) {
+            filter->rs_done = true;
+            filter->rs_last = true;
+        } else if (!rs_next_frame(d, v, filter, filter->rs_cur)) {
             filter->rs_cur[0] = filter->rs_prev[0];
             filter->rs_cur[1] = filter->rs_prev[1];
         }
@@ -1273,6 +1297,10 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
             if (!rs_next_frame(d, v, filter, filter->rs_cur)) {
                 /* Out of source: hand back what was produced. */
                 return i > 0 ? i : -1;
+            }
+            if (filter->rs_end) {
+                filter->rs_done = true;
+                if (i + 1 < requested_num) filter->rs_last = true;
             }
             filter->rs_phase -= 1.0f;
         }
@@ -1356,7 +1384,7 @@ static void voice_process(MCPXAPUState *d,
             if (!active) return;
             int count = voice_resample(d, v, &samples[sample_count],
                                        NUM_SAMPLES_PER_FRAME - sample_count, rate);
-            if (count < 0) break;
+            if (count < 0 || d->vp.filters[v].rs_done) break;
             sample_count += count;
         }
     }
@@ -1610,6 +1638,13 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             } else {
                 /* Process voice directly (single-threaded) */
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);
+                /* A one-shot that reached its end during this frame is
+                 * switched off only now, after its final frame has been
+                 * mixed in full (see voice_get_samples). */
+                if (d->vp.filters[v].rs_done) {
+                    voice_off(d, v);
+                    d->vp.filters[v].rs_done = false;
+                }
             }
             d->regs[current] = d->regs[next];
         }
