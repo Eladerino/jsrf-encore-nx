@@ -2196,3 +2196,15 @@ int xbox_delete_path(const char *xbox_path)
     oa.ObjectName = &name;
     return NT_SUCCESS(xbox_NtDeleteFile(&oa));
 }
+
+/* Where a guest path lives on the host, for the port's own file work. */
+int xbox_host_path(const char *xbox_path, char *out, size_t cap)
+{
+#if defined(_WIN32)
+    WCHAR host[MAX_PATH];
+    return xbox_translate_path(xbox_path, host, MAX_PATH) &&
+           WideCharToMultiByte(CP_ACP, 0, host, -1, out, (int)cap, NULL, NULL) > 0;
+#else
+    return xbox_translate_path(xbox_path, out, (DWORD)cap);
+#endif
+}
