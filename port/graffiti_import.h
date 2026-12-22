@@ -554,7 +554,8 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
 /* ---- the preview repair pass ------------------------------------------
  * Saves imported before the seven-part fix carry one or more of
  * its faults: a zero B block (pre-0.2.20 imports: the spray was
- * perfect and the garage preview a bare wall), a layer record of
+ * perfect and the garage preview a bare wall), a B whose see-through
+ * words still carry the key's grey (0.2.20's own fill), a layer record of
  * fifteen part-0 ids, and a pen record that is a copy of the
  * header. The repair derives B from the save's own C block --
  * which the importer wrote truthfully, linearly at the canvas's
@@ -579,8 +580,8 @@ struct grfi_sign_ops {
     void *ctx;
 };
 
-/* Repair one save image in memory: fix each of the old builder's
- * three fault shapes that is present, and no other byte. Returns 1
+/* Repair one save image in memory: fix each of the old builders'
+ * fault shapes that is present, and no other byte. Returns 1
  * when anything changed, 0 when no repair was needed (no fault
  * shape present -- an editor save, or one already repaired), -1
  * when the image is not a graffiti save of the sizes given. */
@@ -609,6 +610,28 @@ static int grfi_repair_save_in_image(uint8_t *img, size_t len,
             if (!grfi_fill_preview_b(img + o.b, s->b, kind, canvas))
                 return -1;
             changed = 1;
+        } else {
+            /* 0.2.20 filled B but left the key's grey under alpha 0,
+             * which filtering can pull into the picture's edge. C says
+             * which pixels are the key; a real save's are already 0. */
+            const uint32_t grey = grfi_565_to_bgra(GRFI_TRANSPARENT_KEY);
+            const uint32_t stride = grfi_preview_stride[kind];
+            const uint32_t cols = grfi_canvas_w[kind];
+            const uint32_t rows = grfi_canvas_h[kind];
+            uint32_t r, c;
+            if (cols * rows * 2u > s->c || stride * rows * 4u > s->b)
+                return -1;
+            for (r = 0; r < rows; r++)
+                for (c = 0; c < cols; c++) {
+                    uint8_t *at = img + o.b + ((size_t)stride * r + c) * 4u;
+                    uint32_t word;
+                    uint16_t px;
+                    memcpy(&word, at, 4);
+                    memcpy(&px, img + o.c + ((size_t)cols * r + c) * 2u, 2);
+                    if (word != grey || px != GRFI_TRANSPARENT_KEY) continue;
+                    memset(at, 0, 4);
+                    changed = 1;
+                }
         }
     }
     /* The layer record all zero -- every import the old builder
@@ -781,8 +804,8 @@ static int grfi_repair_save_file(const char *path,
  * kind, the JSRF magic, and all seven digests -- plus the content
  * the garage preview's composite needs beyond the reader's own
  * checks (decomps.md A.3): the layer's fifteen ids all -1, the pen
- * {0, 0, 0, 3}, B's picture words carrying only the paint surface's
- * alphas (0 or 0xFF) and its stride gaps zero. Returns a bitmask of
+ * {0, 0, 0, 3}, B's picture words solid (alpha 0xFF) or all zero, as
+ * the paint surface is cleared, and its stride gaps zero. Returns a bitmask of
  * GRFI_V_* faults; 0 is a save the reader accepts and the preview
  * can draw. The host suite holds the old builder's shapes against
  * it: a save signed only in parts 0, 3 and 4 fails on the other
@@ -853,7 +876,7 @@ static uint32_t grfi_validate_save(const uint8_t *img, size_t len,
                     memcpy(&w, img + o.b + ((size_t)stride * r + c) * 4u, 4);
                     if (c < cols) {
                         uint32_t a = w >> 24;
-                        if (a != 0 && a != 0xFFu) faults |= GRFI_V_BALPHA;
+                        if (a != 0xFFu && w) faults |= GRFI_V_BALPHA;
                     } else if (w) {
                         faults |= GRFI_V_BGAP;
                     }
