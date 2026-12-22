@@ -498,9 +498,9 @@ void hk_shape(ImDrawList *dl, const ImVec2 *p, int n, float k, ImVec4 ct, ImVec4
 
 /* The black strip every HUD label sits on (the area name's), drawn
  * as a shape. It carried three white bar marks at its head until
- * Brandon's pick (Dec 21, 2026, sheet rows 511/513): the slashes
- * live on the Deck tape tab only, so the strip is bare and the
- * caller closes up the space. Returns where the text starts. */
+ * the owner's pick (Dec 21, 2026, sheet rows 511/513): the slashes
+ * stayed on the Deck tape tab only (and left that too on Dec 22), so
+ * the strip is bare and the caller closes up the space. Returns where the text starts. */
 float hk_strip(ImDrawList *dl, float x, float y, float w, float h, float u)
 {
     ImVec2 p[4], s[4];
@@ -1073,7 +1073,7 @@ void build_menu(int fb_w, int fb_h)
      * sits over the panel corner and the spray band the way the
      * approved mock has it. Its size is the mock's shape at a
      * touch under the mock's size (88x71.5 at the 720p scale
-     * step; Brandon, Dec 21, 2026: a touch smaller). */
+     * step; the owner, Dec 21, 2026: a touch smaller). */
     if (dk_menu_skin_ok()) {
         ImVec2 uv0, uv1;
         dk_menu_skin_sprite_uv(DK_SPR_BADGE, uv0, uv1);
@@ -1326,7 +1326,7 @@ void build_menu(int fb_w, int fb_h)
                      * shipped "//" prefix (build H): the slashes
                      * are a code-comment tell, and a game's menu
                      * does not comment on itself. The fallback
-                     * below dropped its own "//" with Brandon's
+                     * below dropped its own "//" with the owner's
                      * option 6 pick (Dec 21, 2026), so the two
                      * paths agree. Coverage is checked on the
                      * label alone, which can only widen it. The
@@ -2302,12 +2302,12 @@ void build_menu(int fb_w, int fb_h)
 }  // namespace
 
 /* ── NOW PLAYING: the track-name banner was REMOVED (Dec 21, 2026,
- * Brandon's word: lose the old blue now-playing popup, on all
+ * the owner's word: lose the old blue now-playing popup, on all
  * versions). The kernel still publishes each chosen track's artist
  * and title (kernel_file.c), and dk_menu_nowplaying_poll still
  * feeds the DECK HUD's tape label in hud_style_draw below; only
  * this panel's presentation is gone.
- * ── THE AREA NAME BANNER: REMOVED the same day, also on Brandon's
+ * ── THE AREA NAME BANNER: REMOVED the same day, also on the owner's
  * word (lose the blue banner on entering an area, on all versions).
  * It showed the published area name in the same panel dress,
  * centred at the top, for three seconds on each entry into play.

@@ -1477,7 +1477,7 @@ int xbox_current_stage(void) { return s_stage; }
  * numbering is ReJet's finding on the PAL disc (each one confirmed there
  * with its area jump): 00 the garage, 10-13 Shibuya-cho, 20-24 Kogane-cho,
  * 30-34 Benten-cho, in the same order as jsrf_maps.h's free-skate list, and
- * 50-52 the three parks. Brandon's run 9 route saw 00, 10, 11, 12 and 30 on
+ * 50-52 the three parks. The owner's run 9 route saw 00, 10, 11, 12 and 30 on
  * this (US) disc under these names; the others are unconfirmed here. The
  * spellings are jsrf_maps.h's, so the strip says what the map jump and
  * district rows say. 34 also holds Pharaoh Park, which the stage number
@@ -2116,7 +2116,7 @@ int xbox_now_playing_poll(char *artist, size_t an,
  * The flow step below keeps s_hud_area_stage current -- the stage
  * being played, or -1 outside play -- and xbox_hud_area names it for
  * the Deck HUD's location strip. (The area entry banner that once
- * published through here was removed Dec 21, 2026, on Brandon's word;
+ * published through here was removed Dec 21, 2026, on the owner's word;
  * its area_names setting, publish word and poll went with it, and
  * nothing else read them.) */
 

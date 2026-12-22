@@ -100,7 +100,7 @@ static void plate(HkBuf *b, float x, float y, float w, float h, float lean, floa
 }
 
 /* The black strip every label sits on, drawn as a shape. It carried
- * three white bar marks at its head until Brandon's pick (Dec 21,
+ * three white bar marks at its head until the owner's pick (Dec 21,
  * 2026, sheet rows 511/513), so the strip is bare and its callers
  * close up the space. The Deck tape's slash tab went too on Dec 22. */
 static void strip(HkBuf *b, float x, float y, float w, float h, float u)
@@ -1740,7 +1740,7 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
  * of tape filling as the tags are done, on a small plate of the
  * deck's own. A tag done kicks the count (tags_pulse, stamped by the
  * game thread at the completion); with all done the count turns
- * cyan. Brandon's call (Dec 21): the fraction is the tile's face --
+ * cyan. The owner's call (Dec 21): the fraction is the tile's face --
  * the LEFT headline that stood beside it is not drawn. LEFT still
  * gates whether the tile shows (hud_left); it is not drawn on it. */
 static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
