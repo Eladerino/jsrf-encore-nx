@@ -1,0 +1,29 @@
+/* The engine as the menu core sees it, switched off: every piece answers
+ * "nothing going on", so nv2a_dk_menu.c links and its rows can be driven.
+ * No shared header here, so each stub can be a bare name. */
+#include <stdint.h>
+#include <stddef.h>
+#define Z(name) int name(void) { return 0; }
+Z(dk_ui_aniso_index) Z(dk_ui_at_prove) Z(dk_ui_draws) Z(dk_ui_ez_test) Z(dk_ui_fps_drw_state)
+Z(dk_ui_fps_ms_state) Z(dk_ui_fps_state) Z(dk_ui_frames) Z(dk_ui_gpu_slow_ms) Z(dk_ui_hitch_ms)
+Z(dk_ui_nodraw) Z(dk_ui_post_aa) Z(dk_ui_post_crt) Z(dk_ui_post_sharp) Z(dk_ui_post_vig)
+Z(dk_ui_request_at_prove) Z(dk_ui_request_ez_test) Z(dk_ui_request_fps) Z(dk_ui_request_fps_cap)
+Z(dk_ui_request_fps_drw) Z(dk_ui_request_fps_ms) Z(dk_ui_request_gpu_slow_ms) Z(dk_ui_request_hitch_ms)
+Z(dk_ui_request_music) Z(dk_ui_request_nodraw) Z(dk_ui_request_scale) Z(dk_ui_request_tex_every)
+Z(dk_ui_request_trace) Z(dk_ui_scale_choice) Z(dk_ui_set_post_aa) Z(dk_ui_set_post_crt)
+Z(dk_ui_set_post_sharp) Z(dk_ui_set_post_vig) Z(dk_ui_tex_every) Z(dk_ui_trace)
+Z(nv2a_set_wide_stretch) Z(nv2a_set_widescreen) Z(nv2a_wide_stretch) Z(nv2a_widescreen)
+Z(recomp_cheat_infinite_cans_state) Z(recomp_cheat_infinite_cans_toggle) Z(recomp_cheat_refill_cans)
+Z(recomp_cheat_teleport_position) Z(recomp_cheat_teleport_ready) Z(recomp_cheat_teleport_request)
+Z(recomp_custom_track_request) Z(recomp_custom_track_state) Z(recomp_district_music_get)
+Z(recomp_district_music_set) Z(recomp_map_jump_available) Z(recomp_map_jump_request)
+Z(recomp_mission_redirect_state) Z(recomp_mission_redirect_toggle) Z(recomp_music_now_id)
+Z(recomp_music_track_cancel) Z(recomp_music_track_pending) Z(recomp_music_track_request)
+Z(xbox_music_mix_override) Z(xbox_now_playing_enable) Z(xbox_now_playing_poll)
+float dk_ui_scale_fixed(void) { return -1.0f; }
+const char *dk_ui_scale_name(void) { return "1X"; }
+const char *dk_ui_data_dir(void) { return "."; }
+const char *recomp_version(void) { return "test"; }
+const char *recomp_custom_track_name(void) { return ""; }
+int dk_ui_fb_w(void) { return 1280; }
+int dk_ui_fb_h(void) { return 720; }

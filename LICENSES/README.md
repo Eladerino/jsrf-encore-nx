@@ -55,3 +55,8 @@ It applies to `port/sse_p3.h`, taken from that project (see NOTICE).
 `OFL-SedgwickAveDisplay.txt` is the SIL Open Font License, Version 1.1,
 for Sedgwick Ave Display (Copyright 2017 The Sedgwick Ave Project
 Authors), used in the JSRF Encore banner and `.nro` icon lettering.
+
+`CC0-Kenney-Input-Prompts.txt` is the licence file that comes with
+Kenney's Input Prompts (www.kenney.nl), Creative Commons Zero. It covers
+the button pictures in `tools/button_icons/` and the header made from
+them, `src/nv2a_dk/dk_button_icons.h`.

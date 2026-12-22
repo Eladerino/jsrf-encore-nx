@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 /* Row kinds. */
-enum { DK_R_SECTION, DK_R_INFO, DK_R_CHECK, DK_R_CHOICE, DK_R_BUTTON, DK_R_SLIDER };
+enum { DK_R_SECTION, DK_R_INFO, DK_R_CHECK, DK_R_CHOICE, DK_R_BUTTON, DK_R_SLIDER, DK_R_BIND };
 
 typedef struct {
     const char *label;
@@ -45,7 +45,7 @@ typedef struct { const char *name; const DkRow *rows; int nrows; } DkPage;
 /* Modal actions. */
 enum { DK_ACT_NONE, DK_ACT_CHEAT_WARNING, DK_ACT_MAP_JUMP, DK_ACT_REDIRECT,
        DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL,
-       DK_ACT_RESTART_TITLE, DK_ACT_NOTICE };
+       DK_ACT_RESTART_TITLE, DK_ACT_NOTICE, DK_ACT_RESET_BUTTONS, DK_ACT_BIND };
 
 /* Row flavour flags (dk_menu_row_flags). */
 enum {
@@ -81,6 +81,16 @@ unsigned dk_menu_nowplaying_poll(char *artist, size_t an, char *title, size_t tn
 int dk_menu_tape_track(void);
 /* 1 when the Deck HUD shows where you are, bottom left (LOCATION row) */
 int dk_menu_hud_location(void);
+/* The BUTTONS rows (DK_R_BIND; arg is the job, slot 0 or 1). src is a
+ * PAD_SRC_* seat, already turned for the Nintendo layout, so it is the
+ * button to show. start opens the DK_ACT_BIND prompt; the front-end calls
+ * poll once a frame while it is up, and poll puts the answer in the map and
+ * shuts it, returning 1. left is the whole seconds until it gives up. */
+int  dk_menu_bind_src(intptr_t act, int slot);
+const char *dk_menu_bind_name(int src);
+void dk_menu_bind_start(const DkRow *r, int slot);
+int  dk_menu_bind_poll(void);
+int  dk_menu_bind_left(void);
 int  dk_menu_modal_action(void);
 const char *dk_menu_modal_title(void);
 const char *dk_menu_modal_body(void);
