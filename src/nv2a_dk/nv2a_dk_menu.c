@@ -39,6 +39,7 @@
 #include "../jsrf_maps.h"
 #include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
 #include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
+#include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
@@ -192,6 +193,7 @@ static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
 static int s_loc_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
+static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
 
 static void cfg_set(const char *key, int val)
 {
@@ -205,6 +207,10 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "tape_label")) s_tape_cache = -1;
     if (!strcmp(key, "hud_location")) s_loc_cache = -1;
     if (!strcmp(key, "menu_pause")) s_pause_cache = -1;
+    if (!strcmp(key, "volume")) s_vol_cache = -1;
+    if (!strcmp(key, "menu_duck")) s_duck_cache = -1;
+    if (!strcmp(key, "mute_background")) s_mbg_cache = -1;
+    if (!strcmp(key, "muted")) s_mute_cache = -1;
 }
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -2108,6 +2114,53 @@ static void np_set(intptr_t a, int on)
 #endif
 static const char *np_about(intptr_t a, char *buf, size_t n)
 { (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- " NP_CASES " -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS ITS FILE NAME, WITH UNDERSCORES AS SPACES, SO NAME THE FILE WHAT YOU WANT SHOWN. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
+/* ── Audio (D5) ────────────────────────────────────────────────────
+ * The AUDIO section at the foot of the Music page. The pre-check the
+ * plan asked for -- does the game's own Options screen already have
+ * music and effects levels? -- is inconclusive from this tree: no
+ * code, doc or comment here names guest-side levels, so all three
+ * rows are built as planned. VOLUME, MUSIC WHILE MENU OPEN and MUTE
+ * IN BACKGROUND live in the settings file and are pushed live into
+ * the APU's gain stage (apu_core.c) by their setters; MUTE keeps its
+ * options.txt line as the next start's seed, but is a live gain of 0
+ * now, not a restart switch. */
+__attribute__((weak)) void encore_audio_set_volume(int pct);
+__attribute__((weak)) void encore_audio_set_duck(int duck);
+__attribute__((weak)) void encore_audio_set_mute_background(int on);
+__attribute__((weak)) void encore_audio_set_muted(int on);
+static const char *k_vol_choices[] = { "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" };
+static int s_vol_cache = -1, s_duck_cache = -1, s_mbg_cache = -1, s_mute_cache = -1;
+static int  vol_value(void) { if (s_vol_cache < 0) s_vol_cache = cfg_get("volume", 100); return s_vol_cache < 0 ? 0 : s_vol_cache > 100 ? 100 : s_vol_cache; }
+static int  vol_get(intptr_t a) { (void)a; return (vol_value() + 2) / 5; }
+static void vol_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 20) i = 20; s_vol_cache = i * 5; cfg_set("volume", s_vol_cache);
+  if (encore_audio_set_volume) encore_audio_set_volume(s_vol_cache); }
+static const char *k_duck_choices[] = { "FULL", "HALF", "OFF" };
+static int  duck_get(intptr_t a) { (void)a; if (s_duck_cache < 0) s_duck_cache = cfg_get("menu_duck", 1); return s_duck_cache < 0 ? 0 : s_duck_cache > 2 ? 2 : s_duck_cache; }
+static void duck_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 2) i = 2; s_duck_cache = i; cfg_set("menu_duck", i);
+  if (encore_audio_set_duck) encore_audio_set_duck(i); }
+static int  mbg_get(intptr_t a) { (void)a; if (s_mbg_cache < 0) s_mbg_cache = cfg_get("mute_background", 1) != 0; return s_mbg_cache; }
+static void mbg_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_mbg_cache = on; cfg_set("mute_background", on);
+  if (encore_audio_set_mute_background) encore_audio_set_mute_background(on); }
+static int  mute_get(intptr_t a)
+{ (void)a; if (s_mute_cache < 0) { const char *e = getenv("RECOMP_MUTE");
+    s_mute_cache = e ? atoi(e) != 0 : cfg_get("muted", 0) != 0; } return s_mute_cache; }
+static void mute_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_mute_cache = on; cfg_set("muted", on);
+  setenv("RECOMP_MUTE", on ? "1" : "0", 1); options_set_int("mute", on);
+  if (encore_audio_set_muted) encore_audio_set_muted(on); }
+/* Push the stored audio values into the gain stage: called when the
+ * menu opens, so a session starts from the file even if no row is
+ * touched (the APU's own defaults match, but the file may not). */
+static void audio_seed(void)
+{
+    if (encore_audio_set_volume) encore_audio_set_volume(vol_value());
+    if (encore_audio_set_duck) encore_audio_set_duck(duck_get(0));
+    if (encore_audio_set_mute_background) encore_audio_set_mute_background(mbg_get(0));
+    if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
+}
 static const DkRow k_music_rows[] = {
     SECTION("MUSIC"),
     CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
@@ -2160,7 +2213,10 @@ static const DkRow k_music_rows[] = {
     CHOICEA("HIGHWAY ZERO", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 12, NULL),
     CHOICEA("SKYSCRAPER DISTRICT", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 13, NULL),
     SECTION("AUDIO"),
-    CHECKA_NS("MUTE (RESTART)", "Silence ALL of the game's audio, music and sound effects alike. It applies from the next start: flipping it now changes nothing you hear this session, and the state shown is the one the next start will use. Kept in options.txt.", sw_get, sw_set, SW_MUTE),
+    CHOICE("VOLUME", "How loud the game is, music and sound effects together: one gain at the output, from silence at 0 to full at 100. Applies at once -- the gain glides over a fraction of a second, so it never clicks. Kept in the settings file.", vol_get, vol_set, k_vol_choices),
+    CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open. FULL keeps it as it is; HALF turns it down under the menu; OFF silences it until the menu closes. Applies at once. Kept in the settings file.", duck_get, duck_set, k_duck_choices),
+    CHECK("MUTE", "Silence ALL of the game's audio, music and sound effects alike. Applies at once: the gain glides to silence, and back when you turn it off. Kept in the settings file and in options.txt, where it seeds the next start.", mute_get, mute_set),
+    CHECK("MUTE IN BACKGROUND", "On phones and computers: when the app is in the background -- another app in front, the game minimised -- the sound stops, and comes back when you return. On the Switch the game is never in the background, so the row changes nothing there. Applies at once; kept in the settings file.", mbg_get, mbg_set),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -2665,6 +2721,7 @@ void xbox_MenuSetOpen(int on)
         modal_close();
         snap_focus();
         menu_pause_set_enabled(pause_get(0));   /* D1: the hold acts on the row's stored value */
+        audio_seed();                           /* D5: the gain stage acts on the stored values */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
         if (s_page == PG_CHEATS) cheat_gate();
@@ -2748,7 +2805,11 @@ static void reset_apply(void)
     np_set(0, 1);           /* now_playing back on */
     /* Developer: game */
     if (recomp_mission_redirect_state()) recomp_mission_redirect_toggle();
-    switch_reset(&k_sw[SW_MUTE], 0);
+    /* Audio (D5): the rows' own defaults, through their setters. */
+    vol_set(0, 20);         /* VOLUME 100 */
+    duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
+    mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
+    mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
     /* Developer: engine (the shipped options.txt values) */
     switch_reset(&k_sw[SW_LOG], 0);
     switch_reset(&k_sw[SW_LOGDIR], 0);

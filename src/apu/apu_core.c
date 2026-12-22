@@ -25,6 +25,7 @@
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "fpconv.h"
+#include "../../port/audio_gain.h"  /* D5: the output gain stage */
 
 /* ============================================================
  * Globals
@@ -52,6 +53,51 @@ uint64_t g_dbg_muted_voices[4] = { 0 };
 
 /* Global audio mute — disables all AWD/mixer sound playback */
 volatile int g_audio_muted = 0;  /* 0 = audio enabled */
+
+/* ── D5: the output gain stage (port/audio_gain.h) ─────────────────
+ * One stage at the output, applied in mcpx_apu_monitor_frame just
+ * before the samples reach the sink (xa2_submit_samples on the
+ * SDL/CoreAudio/XAudio2 path, the waveOut copy on the legacy path),
+ * ramped over 10 ms so a change never clicks. The AUDIO rows push
+ * their values through the setters below; the window layer pushes
+ * focus through encore_audio_set_background. MUTE is a live gain of
+ * 0 through this stage -- the RECOMP_MUTE variable only seeds it. */
+extern int xbox_MenuIsOpen(void) __attribute__((weak));
+static volatile int s_gain_volume = -1;      /* 0..100; -1 = unpushed (100) */
+static volatile int s_gain_duck = -1;        /* AUDIO_DUCK_*; -1 = half */
+static volatile int s_gain_mute_bg = -1;     /* -1 = on */
+static volatile int s_gain_muted = -1;       /* -1 = seed from RECOMP_MUTE */
+static volatile int s_gain_background;
+static AudioGain s_gain;                     /* the monitor frame's alone */
+
+void encore_audio_set_volume(int pct) { __atomic_store_n(&s_gain_volume, pct < 0 ? 0 : pct > 100 ? 100 : pct, __ATOMIC_RELEASE); }
+void encore_audio_set_duck(int duck)  { __atomic_store_n(&s_gain_duck, duck, __ATOMIC_RELEASE); }
+void encore_audio_set_mute_background(int on) { __atomic_store_n(&s_gain_mute_bg, on ? 1 : 0, __ATOMIC_RELEASE); }
+void encore_audio_set_muted(int on)   { __atomic_store_n(&s_gain_muted, on ? 1 : 0, __ATOMIC_RELEASE); }
+void encore_audio_set_background(int on) { __atomic_store_n(&s_gain_background, on ? 1 : 0, __ATOMIC_RELEASE); }
+
+static int encore_audio_muted(void)
+{
+    int m = __atomic_load_n(&s_gain_muted, __ATOMIC_ACQUIRE);
+    if (m < 0) {
+        const char *v = getenv("RECOMP_MUTE");
+        m = v ? atoi(v) != 0 : 0;
+        __atomic_store_n(&s_gain_muted, m, __ATOMIC_RELEASE);
+    }
+    return m;
+}
+static float encore_audio_target(void)
+{
+    int vol = __atomic_load_n(&s_gain_volume, __ATOMIC_ACQUIRE);
+    int duck = __atomic_load_n(&s_gain_duck, __ATOMIC_ACQUIRE);
+    int mbg = __atomic_load_n(&s_gain_mute_bg, __ATOMIC_ACQUIRE);
+    return audio_gain_target(vol < 0 ? 100 : vol,
+                             encore_audio_muted(),
+                             xbox_MenuIsOpen ? xbox_MenuIsOpen() > 0 : 0,
+                             duck < 0 ? AUDIO_DUCK_HALF : duck,
+                             __atomic_load_n(&s_gain_background, __ATOMIC_ACQUIRE),
+                             mbg < 0 ? 1 : mbg);
+}
 
 /* ============================================================
  * Debug frame markers (minimal stubs)
@@ -422,21 +468,14 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
          * the sound is worse than no sound. The APU keeps running: muting here
          * rather than at the source keeps the timing the title sees identical,
          * so this changes nothing except what reaches the speakers. */
-        { static int mute = -1;
-          /* The VALUE, not merely the presence of the variable.
-           *
-           * This used to mute whenever RECOMP_MUTE was set at all, so the
-           * documented way to turn sound on -- RECOMP_MUTE=0 -- muted exactly
-           * as hard as RECOMP_MUTE=1 did, and every measurement taken while
-           * "unmuted" was taken on a silenced output. */
-          if (mute < 0) { const char *v = getenv("RECOMP_MUTE");
-                          mute = v ? atoi(v) : 0; }
-          g_audio_muted = mute; }
-
-        if (g_audio_muted)
-            memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
-        else
-            mixer_render(d->monitor.frame_buf, chunk);
+        /* D5: MUTE is a live gain of 0 at the output stage below, not
+         * a silence applied here -- so the mix is always rendered, and
+         * g_audio_muted (which the rest of this file reads) simply
+         * follows the live value. The variable only seeds it: the
+         * VALUE, not merely its presence -- RECOMP_MUTE=0 once muted
+         * exactly as hard as RECOMP_MUTE=1 did here. */
+        g_audio_muted = encore_audio_muted();
+        mixer_render(d->monitor.frame_buf, chunk);
 
         /* RECOMP_APU_STATS says whether anything is actually in it. "The
          * audio device opened" and "the audio device is playing sound" are
@@ -460,6 +499,9 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
               }
           } }
 
+        /* D5: the one gain stage, before the sink. */
+        audio_gain_apply(&s_gain, (int16_t *)d->monitor.frame_buf, chunk,
+                         encore_audio_target());
         xa2_submit_samples((const int16_t *)d->monitor.frame_buf, chunk);
         return;
     }
