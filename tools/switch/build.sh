@@ -440,10 +440,11 @@ write_default_options() {
         "# the next start (the Display page's VSYNC row)." \
         "RECOMP_VSYNC=0" \
         "" \
-        "# Camera walls: 1 keeps the follow camera's view out of walls" \
-        "# (the game's own wall test covers only the centre line, so" \
-        "# the picture's edges can clip through a wall, more so in" \
-        "# widescreen). 0 = the game's behaviour exactly." \
+        "# View kept out of walls (experimental): 1 = the camera shifts or" \
+        "# comes in when a wall would cut into the edge of the picture," \
+        "# for the game's own camera and right-stick turns alike. 0 = the" \
+        "# game's behaviour exactly. Also the VIEW KEPT OUT OF WALLS row" \
+        "# (Controller > Camera)." \
         "RECOMP_CAM_WALLS=0" \
         "" \
         "# Graffiti camera: 1 = spraying cuts the camera to the spot and" \

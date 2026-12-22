@@ -1009,15 +1009,18 @@ static int  grafcam_get(intptr_t a)
 static void grafcam_set(intptr_t a, int on)
 { (void)a; setenv("RECOMP_CAM_GRAFFITI", on ? "1" : "0", 1);
   options_set_int("RECOMP_CAM_GRAFFITI", on); }
-/* The camera wall fix (port/recomp_manual.c): it reads
- * RECOMP_CAM_WALLS once and latches the answer, so unlike the
- * graffiti row this one cannot apply live -- the setter writes
- * options.txt for the next start, and the label says so. Off unless
- * the key is 1: the game's behaviour is the default. */
-static int  camwalls_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_CAM_WALLS"); return (e && e[0] == '1'); }
+/* The camera walls (port/recomp_manual.c): RECOMP_CAM_WALLS, set live and
+ * kept in options.txt. Off unless the key is 1: the game's own camera is
+ * the default. */
+__attribute__((weak)) int  xbox_cam_walls(void);
+__attribute__((weak)) int  xbox_cam_walls(void)
+{ const char *e = getenv("RECOMP_CAM_WALLS"); return e && e[0] == '1'; }
+__attribute__((weak)) void xbox_cam_walls_set(int on);
+__attribute__((weak)) void xbox_cam_walls_set(int on) { (void)on; }
+static int  camwalls_get(intptr_t a) { (void)a; return xbox_cam_walls(); }
 static void camwalls_set(intptr_t a, int on)
-{ (void)a; options_set_int("RECOMP_CAM_WALLS", on); }
+{ (void)a; xbox_cam_walls_set(on); setenv("RECOMP_CAM_WALLS", on ? "1" : "0", 1);
+  options_set_int("RECOMP_CAM_WALLS", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
@@ -1025,12 +1028,7 @@ static const DkRow k_controller_rows[] = {
     CHECK("CAMERA EASES BACK WHEN RELEASED", "After you let go of the right stick, the view drifts back behind the skater. On by default; turn it off to keep the view where you put it, and the L trigger already resets the turn. Kept in the settings file.", ease_get, ease_set),
     { "CAMERA HOLDS ITS VIEW", R_CHECK, "With the ease back on, it only drifts home while the movement stick is also untouched: pan, let go of the right stick and keep skating, and the view stays where you put it. Off by default; turn it on to hold the view while you skate. Dimmed while the ease back is off, since there is nothing to hold back. Kept in the settings file.", 0, ease_on, hold_get, hold_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     CHECK("GRAFFITI CAMERA", "On, as on the Xbox: spraying graffiti cuts the camera to frame the spot, then snaps it back behind you. Off: spraying graffiti no longer cuts the camera to the spot; enemy target locking still works, and talking is unchanged. Applies at once; kept in options.txt.", grafcam_get, grafcam_set),
-    /* CAMERA WALLS row hidden for this release (Nov 11): with
-     * RECOMP_CAM_WALLS=1 the game crashes in gameplay (data abort in
-     * view_corner); the row returns once that is diagnosed. The feature
-     * and its key stay in the build, default off.
-    CHECK_NS("CAMERA WALLS (RESTART)", "On: the game's camera is kept out of walls, so at a glancing angle scenery never swallows the view at the screen edges. Off: the game's own camera exactly, blind spots included. The fix reads this once at start, so a change here applies from the next start; kept in options.txt.", camwalls_get, camwalls_set),
-    */
+    CHECK("VIEW KEPT OUT OF WALLS (EXPERIMENTAL)", "Experimental, off by default. On: when a wall, a slope or the ground would cut into the edge of the picture, the camera shifts a little to the side, or comes in toward your skater if that is not enough, then eases back once it is clear. It covers the game's own camera and your right-stick turns, and matters most in widescreen. Close in, the game fades your skater, as it always has. Half pipe and scene cameras, and the graffiti camera, are left as they are. Off: the game's own camera exactly. Applies at once; kept in options.txt.", camwalls_get, camwalls_set),
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
@@ -2723,9 +2721,7 @@ static void reset_apply(void)
     rcam_set_ease(1);
     rcam_set_hold(0);
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
-    /* The hidden CAMERA WALLS row: the shipped =0, and the only safe
-     * value while =1 crashes in gameplay. */
-    camwalls_set(0, 0);
+    camwalls_set(0, 0);     /* the shipped RECOMP_CAM_WALLS=0 */
     layout_set(0);          /* nintendo_layout=0 */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
     /* Cheats */

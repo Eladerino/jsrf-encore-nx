@@ -11,8 +11,8 @@
  * tests as well; for the game's, the eye's line counts only when what it
  * meets is wider than the view, as a wall or a half pipe's curve the eye
  * has gone behind is, where the game's test runs only when the eye's move
- * crosses a surface. The hooks are in recomp_manual.c: sub_000A6100, the
- * follow camera's post-update. */
+ * crosses a surface. The hooks are in recomp_manual.c, round the camera's
+ * publication (sub_000A28B0); the game's memory is camera_walls_guest.h's. */
 #ifndef JSRF_CAMERA_WALLS_H
 #define JSRF_CAMERA_WALLS_H
 
@@ -105,5 +105,19 @@ double camwall_share(struct camwall *w, double open);
 void camwall_across(struct camwall *w, const float tgt[3], const float eye[3], double s,
                     const double need[3], double ahead, double half_w, double half_h,
                     camwall_line_fn line, void *ctx, double out[3]);
+
+/* One frame of one camera, start to finish: camwall_clear, camwall_share,
+ * the view tested again where the share has the eye when that is short of
+ * what is clear, and camwall_across. The eye to draw from in out; 1 when it
+ * is not eye. Asks at most CAMWALL_LINES_MOST lines, and five when nothing
+ * is near. */
+#define CAMWALL_LINES_MOST 77
+struct camwall_did {
+    double share, across;   /* where the eye is, and how far across it moved */
+    int by;                 /* what set it, or CAMWALL_CLEAR while it eases back */
+};
+int camwall_eye(struct camwall *w, const float tgt[3], const float eye[3], int eye_line,
+                double ahead, double half_w, double half_h, camwall_line_fn line, void *ctx,
+                float out[3], struct camwall_did *did);
 
 #endif

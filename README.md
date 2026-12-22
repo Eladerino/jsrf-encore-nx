@@ -55,8 +55,11 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   area's name at the top of the screen for a few seconds as you start
   skating in it (on by default; off is the game as it shipped).
 - **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, an option to keep the follow camera out of walls,
-  and the Xbox's graffiti camera cuts on by default.
+  option to hold its view, and the Xbox's graffiti camera cuts on by
+  default. **View Kept Out of Walls** (experimental, off by default, not
+  yet played) shifts or brings in the camera when a wall would cut into the
+  edge of the picture, for the game's own camera and right-stick turns
+  alike. Half pipe, scene and graffiti cameras are left as they are.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
