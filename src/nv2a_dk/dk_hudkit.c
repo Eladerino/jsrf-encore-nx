@@ -100,9 +100,9 @@ static void plate(HkBuf *b, float x, float y, float w, float h, float lean, floa
 }
 
 /* The black strip every label sits on, drawn as a shape. It carried
- * three white bar marks at its head until Brandon's pick (Dec 21,
- * 2026, sheet rows 511/513): the slashes live on the Deck tape tab
- * only, so the strip is bare and its callers close up the space. */
+ * three white bar marks at its head until the owner's pick (Dec 21,
+ * 2026, sheet rows 511/513), so the strip is bare and its callers
+ * close up the space. The Deck tape's slash tab went too on Dec 22. */
 static void strip(HkBuf *b, float x, float y, float w, float h, float u)
 {
     float p[8], s[8];
@@ -1541,23 +1541,18 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
     disc(b, R - 6 * u, T + 6 * u, 1.4f * u, 1.4f * u, C_DIM, C_DIM);
     disc(b, L + 6 * u, T + PH - 6 * u, 1.4f * u, 1.4f * u, C_DIM, C_DIM);
     disc(b, R - 6 * u, T + PH - 6 * u, 1.4f * u, 1.4f * u, C_DIM, C_DIM);
-    /* the label: yellow, a black tab with three cyan slashes, the rider */
+    /* the label: yellow, with the song or the rider across it. Its
+     * black tab of three cyan slashes is gone (the owner's call, Dec
+     * 22, 2026), so the name starts 5 units in, the same inset it keeps
+     * from the label's right end, and scrolls through the width the tab
+     * took. BOOST! keeps its place at the right end. */
     rect(b, L + 9 * u, T + 5 * u, R - 9 * u, T + 27 * u, C_YEL_T, C_YEL_B);
     {
-        float p[8];
-        int k;
-        para(p, L + 13 * u, T + 8.5f * u, 25 * u, 15 * u, 3.3f * u);
-        quad(b, p, C_INK, C_INK);
-        for (k = 0; k < 3; k++) {
-            para(p, L + 19 * u + k * 5.4f * u, T + 11 * u, 2.6f * u, 10 * u, 2.4f * u);
-            quad(b, p, C_CYAN_T, C_CYAN_B);
-        }
+        const float nx = L + 14 * u, nr = ready ? R - 66 * u : R - 14 * u;
         if (s->tape[0])
-            tape_name(b, s->tape, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
-                      10 * u, an ? an->clock : 0);
+            tape_name(b, s->tape, nx, T + 16 * u, nr - nx, 10 * u, an ? an->clock : 0);
         else
-            rider_name(b, s->rider, L + 44 * u, T + 16 * u, (ready ? R - 66 * u : R - 14 * u) - (L + 44 * u),
-                       12 * u, u);
+            rider_name(b, s->rider, nx, T + 16 * u, nr - nx, 12 * u, u);
     }
     /* the tape window, its reels and the health sprayed along the tape */
     {
@@ -1745,7 +1740,7 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
  * of tape filling as the tags are done, on a small plate of the
  * deck's own. A tag done kicks the count (tags_pulse, stamped by the
  * game thread at the completion); with all done the count turns
- * cyan. Brandon's call (Dec 21): the fraction is the tile's face --
+ * cyan. The owner's call (Dec 21): the fraction is the tile's face --
  * the LEFT headline that stood beside it is not drawn. LEFT still
  * gates whether the tile shows (hud_left); it is not drawn on it. */
 static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
