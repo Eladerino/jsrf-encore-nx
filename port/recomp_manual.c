@@ -73,6 +73,7 @@ typedef void (*recomp_func_t)(void);
 
 #include "recomp/gen/recomp_types.h"
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
+#include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -3539,6 +3540,38 @@ void sub_0018E584(void)
         }
     }
     sub_0018E584_gen();
+}
+
+/* ---- sub_001678F0: the input device's SetProperty (D2) ---------------
+ *
+ * The game's input setup (sub_001638D0) sets the axis dead zone by
+ * calling this, slot 6 of the device wrapper, with the property
+ * passed as the value 5 and a 0x14-byte block: size 0x14, header
+ * size 0x10, object 0, how 0 (by device, every axis), and the value
+ * 2500 -- 25% of the 10000 scale. The poll (sub_00167180) then
+ * zeroes each axis separately below 2500 * 32767 / 10000 counts: a
+ * square dead zone a quarter of the stick's travel deep.
+ *
+ * D2 does the dead zone on the host instead, round and rescaled
+ * (port/stick_feel.h, in the pad bridge), so the property the game
+ * is handed is 0 -- no guest dead zone at all. ORIGINAL STICK
+ * hands it the stock 2500 again and turns the host shaping off, so
+ * the game plays exactly as it always did. Any other property, and
+ * any block that is not the dead zone's shape, passes untouched.
+ * (encore_stick_original is declared by stick_feel.h, above.) */
+extern void sub_001678F0_gen(void);
+void sub_001678F0(void)
+{
+    if (GARG(1) == 5u) {                    /* the dead zone property */
+        uint32_t hdr = GARG(2);
+        if (xbox_guest_span(hdr, 0x14u)) {
+            uint32_t *f = (uint32_t *)((uint8_t *)g_xbox_mem_offset + hdr);
+            if (f[0] == 0x14u && f[1] == 0x10u)
+                f[4] = (uint32_t)stick_guest_deadzone(
+                    encore_stick_original ? encore_stick_original() : 0);
+        }
+    }
+    sub_001678F0_gen();
 }
 
 /* ---- the player spawner (test only) --------------------------------------
@@ -7909,6 +7942,8 @@ __attribute__((weak)) int nv_window_pref_rstick_ease(void);
 __attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: upstream's ease back */
 __attribute__((weak)) int nv_window_pref_rstick_holdview(void);
 __attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /* no switch: the ease back runs as it always has */
+/* D2: CAMERA STICK SPEED and the INVERT CAMERA rows read the pad
+ * bridge's runtime (declared by stick_feel.h, above). */
 
 #define RCAM_DEAD   0.20f      /* of full deflection: a resting stick drifts */
 /* The speed: what is past the dead zone, to the power 1.5 -- fine near the
@@ -7970,6 +8005,14 @@ static void rcam_note_pad(XBOX_INPUT_STATE *s)
         float k = ((mag > 1.0f ? 1.0f : mag) - RCAM_DEAD) / (1.0f - RCAM_DEAD) / mag;
         x *= k; y *= k;
     }
+    /* D2: the speed scales, and the inverts flip, what the dead
+     * zone above leaves -- at 100% with neither invert this is
+     * exactly the shape the camera has always had. */
+    stick_cam_shape(x, y,
+                    encore_stick_cam_speed ? encore_stick_cam_speed() : 100,
+                    encore_stick_cam_invert_x ? encore_stick_cam_invert_x() : 0,
+                    encore_stick_cam_invert_y ? encore_stick_cam_invert_y() : 0,
+                    &x, &y);
     s_rcam.rx = x;
     s_rcam.ry = y;
     {   /* Whether the skater is being steered, for the hold-the-view

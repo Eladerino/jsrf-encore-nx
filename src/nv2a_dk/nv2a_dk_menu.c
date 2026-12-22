@@ -40,6 +40,7 @@
 #include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
 #include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
 #include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
+#include "../../port/stick_feel.h" /* D2: the stick shaping's runtime (xinput_device.c) */
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
@@ -196,6 +197,7 @@ static int s_loc_cache = -1;
 static int s_quick_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
 static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
+static int s_dz_cache, s_orig_cache, s_cspd_cache, s_cix_cache, s_ciy_cache;   /* D2: defined with the stick rows, below */
 
 static void cfg_set(const char *key, int val)
 {
@@ -214,6 +216,11 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "menu_duck")) s_duck_cache = -1;
     if (!strcmp(key, "mute_background")) s_mbg_cache = -1;
     if (!strcmp(key, "muted")) s_mute_cache = -1;
+    if (!strcmp(key, "stick_deadzone")) s_dz_cache = -1;
+    if (!strcmp(key, "stick_original")) s_orig_cache = -1;
+    if (!strcmp(key, "cam_speed")) s_cspd_cache = -1;
+    if (!strcmp(key, "cam_invert_x")) s_cix_cache = -1;
+    if (!strcmp(key, "cam_invert_y")) s_ciy_cache = -1;
 }
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -1089,6 +1096,60 @@ static int  camwalls_get(intptr_t a)
 static void camwalls_set(intptr_t a, int on)
 { (void)a; options_set_int("RECOMP_CAM_WALLS", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
+/* ── Stick feel (D2) ───────────────────────────────────────────────
+ * The STICKS section at the foot of the Controller page (below the
+ * PAD section; PR #59's BUTTONS section is not in this tree's
+ * lineage, so the stick rows close the page). STICK DEAD ZONE is
+ * one round host dead zone with rescale (port/stick_feel.h), its
+ * first choice ORIGINAL restoring the game's own 2500 property and
+ * turning the host shaping off. CAMERA STICK SPEED and the INVERT
+ * CAMERA rows act on Encore's own right-stick camera. All five live
+ * in the settings file and are pushed live into the pad bridge by
+ * their setters. Defaults: dead zone 12% (10% for Android pads),
+ * speed 100%, inverts off. */
+__attribute__((weak)) void encore_stick_set_deadzone(int pct);
+__attribute__((weak)) void encore_stick_set_original(int on);
+__attribute__((weak)) void encore_stick_set_cam_speed(int pct);
+__attribute__((weak)) void encore_stick_set_cam_invert(int x, int y);
+static const char *k_dz_choices[] = { "ORIGINAL", "0%", "1%", "2%", "3%", "4%", "5%", "6%", "7%", "8%", "9%", "10%", "11%", "12%", "13%", "14%", "15%", "16%", "17%", "18%", "19%", "20%", "21%", "22%", "23%", "24%", "25%", "26%", "27%", "28%", "29%", "30%", "31%", "32%", "33%", "34%", "35%", "36%", "37%", "38%", "39%", "40%" };
+static const char *k_cspd_choices[] = { "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%", "145%", "150%", "155%", "160%", "165%", "170%", "175%", "180%", "185%", "190%", "195%", "200%" };
+static int s_dz_cache = -1, s_orig_cache = -1, s_cspd_cache = -1, s_cix_cache = -1, s_ciy_cache = -1;
+#if defined(__ANDROID__)
+#define STICK_DZ_DEFAULT 10   /* Android pads (the plan's default) */
+#else
+#define STICK_DZ_DEFAULT 12   /* the Switch (the plan's default) */
+#endif
+static int  dz_value(void) { if (s_dz_cache < 0) s_dz_cache = cfg_get("stick_deadzone", STICK_DZ_DEFAULT); return s_dz_cache < 0 ? 0 : s_dz_cache > 40 ? 40 : s_dz_cache; }
+static int  orig_value(void) { if (s_orig_cache < 0) s_orig_cache = cfg_get("stick_original", 0) != 0; return s_orig_cache; }
+static int  dz_get(intptr_t a) { (void)a; return orig_value() ? 0 : dz_value() + 1; }
+static void dz_set(intptr_t a, int i)
+{ (void)a; if (i <= 0) { s_orig_cache = 1; cfg_set("stick_original", 1); }
+  else { s_orig_cache = 0; cfg_set("stick_original", 0);
+         if (i > 41) i = 41; s_dz_cache = i - 1; cfg_set("stick_deadzone", s_dz_cache); }
+  if (encore_stick_set_original) encore_stick_set_original(orig_value());
+  if (encore_stick_set_deadzone) encore_stick_set_deadzone(dz_value()); }
+static int  cspd_value(void) { if (s_cspd_cache < 0) s_cspd_cache = cfg_get("cam_speed", 100); return s_cspd_cache < 50 ? 50 : s_cspd_cache > 200 ? 200 : s_cspd_cache; }
+static int  cspd_get(intptr_t a) { (void)a; return (cspd_value() - 50) / 5; }
+static void cspd_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 30) i = 30; s_cspd_cache = 50 + 5 * i; cfg_set("cam_speed", s_cspd_cache);
+  if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(s_cspd_cache); }
+static int  cix_value(void) { if (s_cix_cache < 0) s_cix_cache = cfg_get("cam_invert_x", 0) != 0; return s_cix_cache; }
+static int  ciy_value(void) { if (s_ciy_cache < 0) s_ciy_cache = cfg_get("cam_invert_y", 0) != 0; return s_ciy_cache; }
+static void cinv_push(void) { if (encore_stick_set_cam_invert) encore_stick_set_cam_invert(cix_value(), ciy_value()); }
+static int  cix_get(intptr_t a) { (void)a; return cix_value(); }
+static void cix_set(intptr_t a, int on) { (void)a; s_cix_cache = !!on; cfg_set("cam_invert_x", s_cix_cache); cinv_push(); }
+static int  ciy_get(intptr_t a) { (void)a; return ciy_value(); }
+static void ciy_set(intptr_t a, int on) { (void)a; s_ciy_cache = !!on; cfg_set("cam_invert_y", s_ciy_cache); cinv_push(); }
+/* Push the stored stick values into the pad bridge: called when
+ * the menu opens, so a session starts from the file even if no row
+ * is touched. */
+static void stick_seed(void)
+{
+    if (encore_stick_set_original) encore_stick_set_original(orig_value());
+    if (encore_stick_set_deadzone) encore_stick_set_deadzone(dz_value());
+    if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(cspd_value());
+    cinv_push();
+}
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
@@ -1106,6 +1167,11 @@ static const DkRow k_controller_rows[] = {
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+    SECTION("STICKS"),
+    CHOICE("STICK DEAD ZONE", "How far a stick moves before the skater answers. On the Xbox the game itself deadened a square quarter of every stick, each axis on its own, so slow diagonals snapped to the axes. Here the zone is round and the travel beyond it is stretched over what is left, so the skater starts moving the moment the zone ends and full push is still full push. ORIGINAL is the game's own feel exactly, square zone and all. Applies at once; kept in the settings file.", dz_get, dz_set, k_dz_choices),
+    CHOICE("CAMERA STICK SPEED", "How fast Encore's right-stick camera turns (RIGHT-STICK CAMERA, above): 100% is the speed it has always had, 50% half as fast, 200% twice. The camera's own dead zone and curve do not change. Applies at once; kept in the settings file.", cspd_get, cspd_set, k_cspd_choices),
+    CHECK("INVERT CAMERA X", "The right-stick camera turns the other way left and right: push right to look left. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", cix_get, cix_set),
+    CHECK("INVERT CAMERA Y", "The right-stick camera tilts the other way up and down: push up to look down. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", ciy_get, ciy_set),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -2770,6 +2836,7 @@ void xbox_MenuSetOpen(int on)
         snap_focus();
         menu_pause_set_enabled(pause_get(0));   /* D1: the hold acts on the row's stored value */
         audio_seed();                           /* D5: the gain stage acts on the stored values */
+        stick_seed();                           /* D2: the pad bridge acts on the stored values */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
         if (s_page == PG_CHEATS) cheat_gate();
@@ -2864,6 +2931,11 @@ static void reset_apply(void)
     duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
     mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
+    /* Stick feel (D2): the rows' own defaults, through their setters. */
+    dz_set(0, STICK_DZ_DEFAULT + 1);   /* STICK DEAD ZONE: the platform default, not ORIGINAL */
+    cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */
+    cix_set(0, 0);          /* INVERT CAMERA X off */
+    ciy_set(0, 0);          /* INVERT CAMERA Y off */
     /* Developer: engine (the shipped options.txt values) */
     switch_reset(&k_sw[SW_LOG], 0);
     switch_reset(&k_sw[SW_LOGDIR], 0);

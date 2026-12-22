@@ -105,6 +105,87 @@ static int input_script(DWORD port, XBOX_INPUT_STATE *pState)
     return 0;
 }
 
+/* ── D2: stick feel (port/stick_feel.h) ─────────────────────────────
+ * The runtime the CONTROLLER rows push, and the shaping itself.
+ * Each backend shapes the physical pad's axes as it reads them --
+ * before kb_merge (whose keyboard and on-screen sticks replace the
+ * pad's wholesale when they are used, and so keep their own feel)
+ * and before the state reaches the game. The game's own dead zone
+ * is zeroed at its source by the SetProperty wrap in
+ * port/recomp_manual.c; ORIGINAL STICK turns both halves off. */
+#include "../../port/stick_feel.h"
+static volatile int s_stick_dz = -1;       /* percent; -1 = unpushed */
+static volatile int s_stick_orig = -1;     /* -1 = unpushed */
+static volatile int s_cam_speed = -1;      /* percent; -1 = unpushed */
+static volatile int s_cam_inv = -1;        /* bit0 X, bit1 Y; -1 = unpushed */
+
+void encore_stick_set_deadzone(int pct)
+{ __atomic_store_n(&s_stick_dz, pct < 0 ? 0 : pct > 40 ? 40 : pct, __ATOMIC_RELEASE); }
+void encore_stick_set_original(int on)
+{ __atomic_store_n(&s_stick_orig, on ? 1 : 0, __ATOMIC_RELEASE); }
+void encore_stick_set_cam_speed(int pct)
+{ __atomic_store_n(&s_cam_speed, pct < 50 ? 50 : pct > 200 ? 200 : pct, __ATOMIC_RELEASE); }
+void encore_stick_set_cam_invert(int x, int y)
+{ __atomic_store_n(&s_cam_inv, (x ? 1 : 0) | (y ? 2 : 0), __ATOMIC_RELEASE); }
+
+int encore_stick_deadzone(void)
+{
+    int v = __atomic_load_n(&s_stick_dz, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_STICK_DEADZONE");
+#if defined(__ANDROID__)
+        v = e ? atoi(e) : 10;   /* Android pads: the plan's default */
+#else
+        v = e ? atoi(e) : 12;   /* the Switch (and elsewhere): 12 */
+#endif
+        if (v < 0) v = 0;
+        if (v > 40) v = 40;
+        __atomic_store_n(&s_stick_dz, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int encore_stick_original(void)
+{
+    int v = __atomic_load_n(&s_stick_orig, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_STICK_ORIGINAL");
+        v = e ? atoi(e) != 0 : 0;
+        __atomic_store_n(&s_stick_orig, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int encore_stick_cam_speed(void)
+{
+    int v = __atomic_load_n(&s_cam_speed, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_CAM_SPEED");
+        v = e ? atoi(e) : 100;
+        if (v < 50) v = 50;
+        if (v > 200) v = 200;
+        __atomic_store_n(&s_cam_speed, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+static int encore_stick_cam_inv(void)
+{
+    int v = __atomic_load_n(&s_cam_inv, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *x = getenv("RECOMP_CAM_INVERT_X");
+        const char *y = getenv("RECOMP_CAM_INVERT_Y");
+        v = (x && atoi(x) ? 1 : 0) | (y && atoi(y) ? 2 : 0);
+        __atomic_store_n(&s_cam_inv, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int encore_stick_cam_invert_x(void) { return encore_stick_cam_inv() & 1; }
+int encore_stick_cam_invert_y(void) { return encore_stick_cam_inv() & 2; }
+
+/* Shape one pad's four axes (LX LY RX RY) with the rows' values. */
+static void stick_shape_pad_axes(short axes[4])
+{
+    stick_shape_axes(axes, encore_stick_deadzone(), encore_stick_original());
+}
+
 #if !defined(_WIN32) || defined(XBOXRECOMP_WIN_GL)
 /* The window's keyboard, merged in rather than instead.
  *
@@ -257,10 +338,15 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi_state.Gamepad.bLeftTrigger;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi_state.Gamepad.bRightTrigger;
 
-    pState->Gamepad.sThumbLX = xi_state.Gamepad.sThumbLX;
-    pState->Gamepad.sThumbLY = xi_state.Gamepad.sThumbLY;
-    pState->Gamepad.sThumbRX = xi_state.Gamepad.sThumbRX;
-    pState->Gamepad.sThumbRY = xi_state.Gamepad.sThumbRY;
+    {   /* D2: the round dead zone, on the physical pad's axes. */
+        short ax[4] = { xi_state.Gamepad.sThumbLX, xi_state.Gamepad.sThumbLY,
+                        xi_state.Gamepad.sThumbRX, xi_state.Gamepad.sThumbRY };
+        stick_shape_pad_axes(ax);
+        pState->Gamepad.sThumbLX = ax[0];
+        pState->Gamepad.sThumbLY = ax[1];
+        pState->Gamepad.sThumbRX = ax[2];
+        pState->Gamepad.sThumbRY = ax[3];
+    }
 
     return ERROR_SUCCESS;
 }
@@ -358,6 +444,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
 
     int have_pad = host_pad_off() ? 0
                  : nv_gc_poll((unsigned)dwPort, &btn, analog, axes);
+    if (have_pad) stick_shape_pad_axes(axes);   /* D2 */
 
     /* The window's keyboard (kb_merge, above). */
     if (kb_merge(dwPort, &out, analog, axes)) have_pad = 1;
@@ -699,6 +786,11 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             axes[1] = (short)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY));
             axes[2] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX);
             axes[3] = (short)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
+            /* D2: the round dead zone, on the physical pad's axes --
+             * before kb_merge, whose keyboard and on-screen sticks
+             * replace them wholesale when used and keep their own
+             * feel. */
+            stick_shape_pad_axes(axes);
         }
     }
 
