@@ -39,6 +39,8 @@
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
+extern int  recomp_skater_change_ready(void);
+extern void recomp_skater_change_request(void);
 extern void recomp_cheat_infinite_cans_toggle(void);
 extern void recomp_cheat_refill_cans(void);
 extern int  recomp_cheat_teleport_ready(void);
@@ -913,6 +915,8 @@ static int  camwalls_get(intptr_t a)
 static void camwalls_set(intptr_t a, int on)
 { (void)a; options_set_int("RECOMP_CAM_WALLS", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
+static int  skater_ready(intptr_t a) { (void)a; return recomp_skater_change_ready(); }
+static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xbox_MenuSetOpen(0); }
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
@@ -930,6 +934,8 @@ static const DkRow k_controller_rows[] = {
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+    SECTION("SKATER"),
+    BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
 };
 
 /* Cheats */

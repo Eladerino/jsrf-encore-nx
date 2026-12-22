@@ -411,6 +411,7 @@ if(ANDROID)
         resource_load.c
         xbe_check.c
         rcam_turn.c
+        skater_swap.c
         android/jsrf_android.c
         ios/xiso.c
         ${JSRF_GEN_SOURCES}
@@ -425,6 +426,7 @@ else()
         resource_load.c
         xbe_check.c
         rcam_turn.c
+        skater_swap.c
         ios/xiso.c
         ${JSRF_GEN_SOURCES}
     )

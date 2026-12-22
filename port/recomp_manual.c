@@ -72,6 +72,7 @@ typedef void (*recomp_func_t)(void);
 /* ── Register state (defined in xbox_memory_layout.c) ──────── */
 
 #include "recomp/gen/recomp_types.h"
+#include "skater_swap.h"
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
 extern ptrdiff_t g_xbox_mem_offset;
 
@@ -1709,6 +1710,12 @@ void recomp_map_jump_request(uint32_t mission)
     if (mission) __atomic_store_n(&s_menu_map_request, mission, __ATOMIC_RELEASE);
 }
 
+/* Change skater anywhere (skater_swap.h): the menu's row and, where the
+ * button map has one, its button. */
+int  recomp_skater_change_ready(void)   { return skater_swap_ready(); }
+void recomp_skater_change_request(void) { skater_swap_request(); }
+static int s_pad_down;   /* bit n: the pad on port n has a button down, as the game was last told */
+
 /* ---- on-demand BGM: the menu's track pick --------------------------------
  *
  * The Music page's Tracks row latches a BGM *table id* here (the master
@@ -3008,6 +3015,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
     }
 }
 extern void sub_00051FC0_gen(void);
+extern void sub_00078CC0(void);
 void sub_00051FC0(void)
 {
     static int init = -1, log_on; static double t; static uint32_t id, last_state = 0xFFFFFFFFu;
@@ -3025,6 +3033,8 @@ void sub_00051FC0(void)
         uint32_t flow_mission = *(uint32_t *)(m + flow + 0x58u);
         uint32_t picked = __atomic_exchange_n(&s_menu_map_request, 0, __ATOMIC_ACQ_REL);
         double now = pad_now();
+        skater_swap_step(m, flow, now, s_pad_down);
+        flow_state = *(uint32_t *)(m + flow + 0x5Cu);   /* the step may have moved it on */
         __atomic_store_n(&s_menu_map_available, 1, __ATOMIC_RELEASE);
         if (picked) map_want = picked;
         if (flow != map_flow || flow_state != map_state) {
@@ -3153,6 +3163,12 @@ void sub_00051FC0(void)
         }
     }
     sub_00051FC0_gen();
+    { uint32_t menu = skater_swap_after(m, flow), was = g_ecx;
+      if (menu) {
+          g_ecx = menu;   /* the pause screen's own "select" */
+          guest_call_cdecl(sub_00078CC0, 0x00079740u, 0, NULL);
+          g_ecx = was;
+      } }
 }
 
 /* ---- Hold43: 4:3 screens ----------------------------------------------------
@@ -4578,6 +4594,9 @@ void sub_001C3E14(void)
     if (!pad_read(h & 3, &s)) { g_eax = 0x48F; g_esp += 12; return; }   /* ERROR_DEVICE_NOT_CONNECTED */
     if ((h & 3) == 0) rcam_note_pad(&s);
     boot_hurry_note_pad(h & 3, &s);
+    { int i, down = s.Gamepad.wButtons != 0;
+      for (i = 0; i < 8; i++) down |= s.Gamepad.bAnalogButtons[i] > 30;
+      s_pad_down = (s_pad_down & ~(1 << (h & 3))) | down << (h & 3); }
     *(uint32_t *)(m + st) = s.dwPacketNumber;
     *(uint16_t *)(m + st + 4) = s.Gamepad.wButtons;
     memcpy(m + st + 6, s.Gamepad.bAnalogButtons, 8);
