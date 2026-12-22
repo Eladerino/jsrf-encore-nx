@@ -22,6 +22,7 @@
 #include "apu_state.h"
 #include <string.h>
 #include "fpconv.h"
+#include "../../port/hrir_decode.h"  /* D9: the HRIR tap format, and the 3D sound switch */
 
 /* #define DEBUG_MCPX */
 
@@ -311,7 +312,39 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
                                int8_t value)
 {
     int entry = d->vp.hrtf.current_entry;
-    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = int8_to_float(value);
+    /* D9: a tap byte is the hardware's sign/exponent/mantissa
+     * format (port/hrir_decode.h), not a plain signed value --
+     * int8_to_float read every tap wrong. The helper stays; this
+     * was its only caller here. */
+    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] =
+        hrir_decode((uint8_t)value);
+}
+
+/* ── D9: HEADPHONES 3D SOUND ─────────────────────────────────────
+ * The gate below reads g_config.audio.hrtf, the xemu config stub
+ * in apu_shim.h -- a per-file static, so the switch has to live in
+ * this file, the one whose copy the gate reads. RECOMP_APU_HRTF
+ * seeds it (the value, not merely its presence); the AUDIO row
+ * pushes it live through the setter and writes the variable too,
+ * so the row and the variable agree. Off by default. */
+static volatile int s_hrtf_row = -1;   /* -1 = unpushed */
+
+void encore_hrtf_set_enabled(int on)
+{
+    __atomic_store_n(&s_hrtf_row, on ? 1 : 0, __ATOMIC_RELEASE);
+    g_config.audio.hrtf = on != 0;
+}
+
+int encore_hrtf_enabled(void)
+{
+    int v = __atomic_load_n(&s_hrtf_row, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_APU_HRTF");
+        v = e ? atoi(e) != 0 : 0;           /* off by default */
+        __atomic_store_n(&s_hrtf_row, v, __ATOMIC_RELEASE);
+        g_config.audio.hrtf = v != 0;
+    }
+    return v;
 }
 
 /* ============================================================
@@ -1629,7 +1662,7 @@ static void voice_process(MCPXAPUState *d,
 
     /* HRTF processing for 3D voices */
     int hrtf_ran = 0;
-    if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf) {
+    if (v < MCPX_HW_MAX_3D_VOICES && encore_hrtf_enabled()) {
         uint16_t hrtf_handle =
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
