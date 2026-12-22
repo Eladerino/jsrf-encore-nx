@@ -3762,6 +3762,7 @@ void sub_00117060(void)
  */
 #include "graffiti_import.h"
 int xbox_delete_path(const char *xbox_path);   /* kernel_file.c */
+int xbox_host_path(const char *xbox_path, char *out, size_t cap);
 #if !defined(_WIN32)
 #include <dirent.h>
 #include <sys/stat.h>
@@ -4074,10 +4075,11 @@ fail:
  * every digest re-signed with the game's own signature trio
  * (grfi_sign_block), the original kept as a .grfibak copy until
  * the repaired file passes the full seven-digest check.
- * The saves live where the kernel maps U:\ -- <JSRF_SAVE_DIR>/
- * UserData/<ledger folder>/save.dat. A save that cannot be read
- * there is skipped quietly (rc -2); a real failure keeps its
- * backup copy and says so. */
+ * The kernel layer says where a save lives: the game links U:\ to a
+ * folder of its own at boot (UDATA beside the game's files), which is
+ * not where U:\ goes without that link. A save that cannot be read is
+ * skipped quietly (rc -2); a real failure keeps its backup copy and
+ * says so. */
 static int grfi_repair_sign(void *ctx, const uint8_t *data, uint32_t len,
                             uint8_t out[0x14])
 {
@@ -4097,16 +4099,14 @@ static void grfi_repair_pass(const grfi_block_sizes *sizes)
         grfi_repair_sign, grfi_repair_log, NULL
     };
     static grfi_ledger_entry entries[GRFI_SLOTS];
-    const char *save_dir = getenv("JSRF_SAVE_DIR");
     int n, i, repaired = 0, failed = 0;
-    if (!save_dir || !*save_dir) save_dir = "save";
     n = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
     for (i = 0; i < n; i++) {
-        char path[768];
+        char guest[96], path[768];
         int rc;
         if (!entries[i].folder[0]) continue;
-        snprintf(path, sizeof path, "%s/UserData/%s/save.dat",
-                 save_dir, entries[i].folder);
+        snprintf(guest, sizeof guest, "U:\\%s\\save.dat", entries[i].folder);
+        if (!xbox_host_path(guest, path, sizeof path)) continue;
         rc = grfi_repair_save_file(path, sizes, &ops);
         if (rc > 0) {
             repaired++;

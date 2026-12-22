@@ -40,6 +40,11 @@ int main(int argc, char **argv)
 
     put("UDATA/5345000a/BBBB/save.dat");
     put("UDATA/5345000a/BBBB/SaveMeta.xbx");
+    {   /* The repair pass must find a save where the game's link puts it. */
+        char path[768];
+        assert(xbox_host_path("U:\\BBBB\\save.dat", path, sizeof path));
+        assert(strstr(path, "/game/UDATA/5345000a/BBBB/save.dat") && there(path));
+    }
     assert(grfi_partial_remove("U:\\BBBB\\save.dat", xbox_delete_path) == 3);
     assert(!there("UDATA/5345000a/BBBB"));
     all_kept();
