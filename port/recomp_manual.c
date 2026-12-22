@@ -9094,35 +9094,28 @@ static void cheats_restart_step(uint32_t flow, uint32_t mission)
     fprintf(stderr, "[CHEAT] restart to title: game value 0x19B set at the flow step\n");
 }
 
-/* ---- sub_00050690: CharPreviewView's draw -- the 21:9 flag ----------
- * The character select's two preview panes both draw here: the
- * pass in the stack argument (thiscall, one parameter) is 0x13
- * for the left pane -- the 3D scene straight into the back
- * buffer -- and 0x14 for the top-right pane, which draws the
- * rider's render-target texture as one pretransformed quad (the
- * static vertices at 0x1FA080). While the 0x14 pass runs, this
- * flag is up: nv2a_gl's widescreen code reads it and keeps the
- * 2D squeeze for that quad instead of cancelling it under the
- * boost-blur rule (RECOMP_WIDE_FX_FULL), so the picture sits in
- * its frame at 21:9 (Handoffs row 798, decomps.md B.1). The flag
- * is keyed on the pass, never on the texture: the boost blur
- * samples the same render target and keeps its exemption. */
-volatile int recomp_charpreview_rt_pass;
+/* ---- sub_00050690: CharPreviewView's draw -- its frame at 21:9 -------
+ * Pass 0x14 draws the rider's render-target texture as one flat quad, the
+ * character select's top-right picture. The GL renderer leaves any flat
+ * draw of a rendered surface unsqueezed, for the boost blur's sake, so the
+ * picture spilled out of its squeezed frame. The blur samples the same
+ * texture, so the pass has to say which draw it is, and it says so in the
+ * push buffer: this function only queues the quad, and the GPU's thread
+ * draws it after the function has returned. The deko3d build shows this
+ * screen at 4:3 (Hold43) and needs no marker. */
+#define WS_TAG_FRAMED 2u     /* nv2a_gl.c has the same number */
 extern void sub_00050690_gen(void);
 #pragma weak sub_00050690_gen
 void sub_00050690(void)
 {
-    uint32_t pass;
+    int tagged = 0;
     if (!sub_00050690_gen) { g_esp += 4 + 4; return; }
-    pass = xbox_guest_span(g_esp, 8u) ? MEM32(g_esp + 4u) : 0;
-    if (pass == 0x14u) {
-        int prev = recomp_charpreview_rt_pass;
-        recomp_charpreview_rt_pass = 1;
-        sub_00050690_gen();
-        recomp_charpreview_rt_pass = prev;
-        return;
-    }
+#if !defined(JSRF_DEKO3D)
+    if (nv2a_wide_scene() && xbox_guest_span(g_esp, 8u) && MEM32(g_esp + 4u) == 0x14u)
+        tagged = ws_inject_tag(WS_TAG_FRAMED) > 0;
+#endif
     sub_00050690_gen();
+    if (tagged) ws_inject_tag(0);
 }
 
 /* ---- sub_00092FF0: the damage subtractor -- the no-damage gate --------
