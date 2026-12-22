@@ -76,6 +76,7 @@ typedef void (*recomp_func_t)(void);
 #include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
 #include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
+#include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -8564,6 +8565,87 @@ static void cam_walls_apply(uint8_t *m, uint32_t cam, int turned, int behind)
                            ahead * half * VIEW_TALL, &did);
     if (log) cam_walls_log(cam, mode, turned, &did, lines, jsrf_now() - t0);
 }
+/* ---- D8: FIELD OF VIEW --------------------------------------------------
+ * The row's value lives here (port/fov_scale.h has the maths); the
+ * menu pushes it through encore_fov_set, RECOMP_FOV seeds it. The
+ * scaling itself is done on the camera device the camera was last
+ * set on (s_cam_dev), at this hook, which already sees the published
+ * eye: after the game publishes, the device's angle (+0x48) and its
+ * tan (+0x54) are replaced by the chosen field of view's, so the
+ * projection build and the culling build draw and cull the wider
+ * (or narrower) view; before the game next runs, what it had is put
+ * back, the published eye's own discipline (camwall_take_off), so
+ * its camera work -- and anything else that reads the device -- sees
+ * its own stock values, and the preset constants at 0x2153AC and
+ * 0x2153D4 are never written at all. At 75 nothing is put on: the
+ * stock projection, bit for bit. Put on before cam_walls_apply, so
+ * the view kept out of walls is tested at the width actually drawn.
+ * Whether the lock-on and graffiti cameras frame correctly at 90 is
+ * a hardware check, owed while the console is down. */
+#define DEV_FOV_ANGLE      0x48u       /* the field of view itself, 0x10000 to a turn (SetCamera) */
+
+static volatile int s_fov_deg = -1;   /* -1 = unpushed */
+
+void encore_fov_set(int deg)
+{
+    __atomic_store_n(&s_fov_deg, jsrf_fov_clamp(deg), __ATOMIC_RELEASE);
+}
+
+int encore_fov_value(void)
+{
+    int d = __atomic_load_n(&s_fov_deg, __ATOMIC_ACQUIRE);
+    if (d < 0) {
+        const char *e = getenv("RECOMP_FOV");
+        d = jsrf_fov_clamp(e ? atoi(e) : FOV_STOCK);
+        __atomic_store_n(&s_fov_deg, d, __ATOMIC_RELEASE);
+    }
+    return d;
+}
+
+static struct {
+    uint32_t dev;
+    int on;
+    float game_tan, our_tan;
+    uint32_t game_angle, our_angle;
+} s_fov_put;
+
+/* The game's own angle and tan back on the device, unless something
+ * else has changed them since they were scaled. */
+static void fov_take_off(uint8_t *m)
+{
+    float *tanp;
+    uint32_t *angp;
+    if (!s_fov_put.on) return;
+    s_fov_put.on = 0;
+    if (!xbox_guest_span(s_fov_put.dev, DEV_TAN_HALF + sizeof(float))) return;
+    tanp = (float *)(m + s_fov_put.dev + DEV_TAN_HALF);
+    angp = (uint32_t *)(m + s_fov_put.dev + DEV_FOV_ANGLE);
+    if (*tanp == s_fov_put.our_tan) *tanp = s_fov_put.game_tan;
+    if (*angp == s_fov_put.our_angle) *angp = s_fov_put.game_angle;
+}
+
+/* The chosen field of view onto the device the camera was last set
+ * on, if that is the device it looks like. */
+static void fov_put_on(uint8_t *m)
+{
+    int deg = encore_fov_value();
+    float *tanp;
+    uint32_t *angp;
+    if (deg == FOV_STOCK) return;
+    if (!xbox_guest_span(s_cam_dev, DEV_TAN_HALF + sizeof(float))
+     || *(const uint32_t *)(m + s_cam_dev) != DEV_CLASS) return;
+    tanp = (float *)(m + s_cam_dev + DEV_TAN_HALF);
+    angp = (uint32_t *)(m + s_cam_dev + DEV_FOV_ANGLE);
+    s_fov_put.dev = s_cam_dev;
+    s_fov_put.game_tan = *tanp;
+    s_fov_put.game_angle = *angp;
+    *tanp = jsrf_fov_scaled_tan(*tanp, deg);
+    *angp = jsrf_fov_scaled_angle(*angp, deg);
+    s_fov_put.our_tan = *tanp;
+    s_fov_put.our_angle = *angp;
+    s_fov_put.on = 1;
+}
+
 /* A pass-through: generated code made while this was wrapped names the body
  * sub_000A6100_gen, so the wrapper stays. */
 extern void sub_000A6100_gen(void);
@@ -8582,12 +8664,14 @@ void sub_000A28B0(void)
     uint32_t cam = g_ecx, who = 0, asked = 0;
     jsrf_camcnt[0]++;
     camwall_take_off(m, cam);       /* last put on, first taken off */
+    fov_take_off(m);
     rcam_restore(m, cam);
     if (xbox_guest_span(cam, 0x240u)) {
         who = *(uint32_t *)(m + cam + CAM_FOLLOWS);
         if (xbox_guest_span(who, 0x1000u)) asked = *(uint32_t *)(m + who + CHR_CAM_BEHIND);
     }
     sub_000A28B0_gen();
+    fov_put_on(m);                  /* D8: the projection at the chosen field of view */
     rcam_apply(m, cam);
     cam_walls_apply(m, cam, rcam_turned(cam), asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND));
 }

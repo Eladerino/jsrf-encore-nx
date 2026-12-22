@@ -240,6 +240,7 @@ static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once r
 static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
 static int s_vfix_cache;   /* D3: defined with the voice row, below */
 static int s_dz_cache, s_orig_cache, s_cspd_cache, s_cix_cache, s_ciy_cache;   /* D2: defined with the stick rows, below */
+static int s_fov_cache;   /* D8: defined with the FOV row, below */
 
 static void cfg_set(const char *key, int val)
 {
@@ -263,6 +264,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "cam_speed")) s_cspd_cache = -1;
     if (!strcmp(key, "cam_invert_x")) s_cix_cache = -1;
     if (!strcmp(key, "cam_invert_y")) s_ciy_cache = -1;
+    if (!strcmp(key, "fov")) s_fov_cache = -1;
 }
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -1168,12 +1170,33 @@ static void stick_seed(void)
     if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(cspd_value());
     cinv_push();
 }
+/* ── Field of view (D8) ──────────────────────────────────────────
+ * FIELD OF VIEW on the Controller page's CAMERA section: 60 to 100
+ * degrees in steps of 1, default 75 (the game's own). The value is
+ * pushed live into port/recomp_manual.c, where the camera hook
+ * scales the projection by the tan-half-angle ratio
+ * (port/fov_scale.h); the game's preset constants are never
+ * written. Kept in the settings file. */
+__attribute__((weak)) void encore_fov_set(int deg);
+static const char *k_fov_choices[] = { "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100" };
+static int s_fov_cache = -1;
+static int  fov_value(void) { if (s_fov_cache < 0) s_fov_cache = cfg_get("fov", 75); return s_fov_cache < 60 ? 60 : s_fov_cache > 100 ? 100 : s_fov_cache; }
+static int  fov_get(intptr_t a) { (void)a; return fov_value() - 60; }
+static void fov_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 40) i = 40; s_fov_cache = 60 + i; cfg_set("fov", s_fov_cache);
+  if (encore_fov_set) encore_fov_set(s_fov_cache); }
+/* Push the stored value at menu open, like the stick rows. */
+static void fov_seed(void)
+{
+    if (encore_fov_set) encore_fov_set(fov_value());
+}
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
     CHECK("CAMERA EASES BACK WHEN RELEASED", "After you let go of the right stick, the view drifts back behind the skater. On by default; turn it off to keep the view where you put it, and the L trigger already resets the turn. Kept in the settings file.", ease_get, ease_set),
     { "CAMERA HOLDS ITS VIEW", R_CHECK, "With the ease back on, it only drifts home while the movement stick is also untouched: pan, let go of the right stick and keep skating, and the view stays where you put it. Off by default; turn it on to hold the view while you skate. Dimmed while the ease back is off, since there is nothing to hold back. Kept in the settings file.", 0, ease_on, hold_get, hold_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     CHECK("GRAFFITI CAMERA", "On, as on the Xbox: spraying graffiti cuts the camera to frame the spot, then snaps it back behind you. Off: spraying graffiti no longer cuts the camera to the spot; enemy target locking still works, and talking is unchanged. Applies at once; kept in options.txt.", grafcam_get, grafcam_set),
+    CHOICE("FIELD OF VIEW", "How wide the camera's view is, in degrees: 75 is the game's own view, higher shows more of the scene at the sides and top, lower zooms in. The projection is scaled at the camera; the game's own camera settings are never changed. Applies at once; kept in the settings file.", fov_get, fov_set, k_fov_choices),
     CHECK("VIEW KEPT OUT OF WALLS (EXPERIMENTAL)", "Experimental, off by default. On: when a wall, a slope or the ground would cut into the edge of the picture, the camera shifts a little to the side, or comes in toward your skater if that is not enough, then eases back once it is clear. It covers the game's own camera and your right-stick turns, and matters most in widescreen. Close in, the game fades your skater, as it always has. Half pipe and scene cameras, and the graffiti camera, are left as they are. Off: the game's own camera exactly. Applies at once; kept in options.txt.", camwalls_get, camwalls_set),
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
@@ -2905,6 +2928,7 @@ void xbox_MenuSetOpen(int on)
         brightness_seed();                      /* D4: the post passes act on the stored value */
         hrtf_seed();                            /* D9: the HRTF gate acts on the stored value */
         stick_seed();                           /* D2: the pad bridge acts on the stored values */
+        fov_seed();                             /* D8: the camera hook acts on the stored value */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
         if (s_page == PG_CHEATS) cheat_gate();
@@ -3001,6 +3025,7 @@ static void reset_apply(void)
     cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */
     cix_set(0, 0);          /* INVERT CAMERA X off */
     ciy_set(0, 0);          /* INVERT CAMERA Y off */
+    fov_set(0, 15);         /* D8: FIELD OF VIEW 75 */
     /* Developer: engine (the shipped options.txt values) */
     switch_reset(&k_sw[SW_LOG], 0);
     switch_reset(&k_sw[SW_LOGDIR], 0);
