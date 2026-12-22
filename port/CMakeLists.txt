@@ -408,6 +408,7 @@ if(ANDROID)
         recomp_manual.c
         draw_behind.c
         camera_walls.c
+        cutscene_skip.c
         resource_load.c
         xbe_check.c
         rcam_turn.c
@@ -422,6 +423,7 @@ else()
         recomp_manual.c
         draw_behind.c
         camera_walls.c
+        cutscene_skip.c
         resource_load.c
         xbe_check.c
         rcam_turn.c
