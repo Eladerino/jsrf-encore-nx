@@ -74,6 +74,7 @@ typedef void (*recomp_func_t)(void);
 #include "recomp/gen/recomp_types.h"
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
 #include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
+#include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -3480,6 +3481,127 @@ void sub_0018E584(void)
     sub_0018E584_gen();
 }
 
+/* ---- sub_00118650: the file path builder (D3) -------------------------
+ *
+ * The builder (decomp func_00118650) sprintf's "%s%s" -- the string
+ * its prefix pointer at 0x00224FE0 names, then entry `index` of a
+ * table of 57 names per set -- into the buffer at 0x002589F8 and
+ * returns that buffer. The player loaders hand it the sound bank
+ * id from the player sound map (0x001EE6B8), entry 7 (YoyoB:
+ * NT 3000) holding 0x13, Yoyo's own bank: NT 3000 speaks with
+ * Yoyo's voice, and the shared bank is freed when NT 3000 leaves
+ * after the chapter 7 garage, silencing Yoyo.
+ *
+ * D3 gives NT 3000 the bank his disc already carries: pv_yoyob.dat
+ * in Media/Sounds/SE, under the free bank id 57. The bank record
+ * table at 0x00224ED8 has 57 entries, so id 57's record pointer is
+ * the first word of the fallback table at 0x00224FBC -- a bank
+ * built with id 57 reads the fallback records and no table grows.
+ * (Checked against the decomp before shipping: the only readers of
+ * the sound map are the two player loaders, both feeding this
+ * builder and the bank loader; the only readers of the record
+ * table are the bank constructor and the play path, both of which
+ * take the fallback for an out-of-range id the same way; and the
+ * name table's only reader is this builder, which the wrap covers.
+ * No other per-bank array sized 57 is read with the id.)
+ *
+ * Two halves, one live flag:
+ *  - voice_fix_boot_check (called from the sound manager's update
+ *    below, once the game has settled) writes 57 into entry 7 --
+ *    but only with the row on AND pv_yoyob.dat really on the disc,
+ *    resolved through the file layer's own path translation. No
+ *    file: one log line, the map left alone, the flag stays down.
+ *  - The wrap: id 57 with the flag up is built here, the same
+ *    "%s%s" join into the same buffer, the name pv_yoyob.dat.
+ *    Every other call -- and every call with the flag down -- goes
+ *    to the generated body untouched, so the stock game is exact.
+ */
+static volatile int s_voice_fix_row = -1;   /* the row's value; -1 = unpushed */
+static volatile int s_voice_fix_live;       /* the boot check's verdict */
+
+void encore_voice_fix_set_enabled(int on)
+{ __atomic_store_n(&s_voice_fix_row, on ? 1 : 0, __ATOMIC_RELEASE); }
+
+int encore_voice_fix_enabled(void)
+{
+    int v = __atomic_load_n(&s_voice_fix_row, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_VOICE_FIX");
+        v = e ? atoi(e) != 0 : 1;           /* the row defaults ON */
+        __atomic_store_n(&s_voice_fix_row, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+
+/* Is pv_yoyob.dat on the disc? Through xbox_translate_path, the
+ * file layer's own translation (src/kernel/kernel_path.c), then a
+ * plain host open. The host path is wide on Windows, bytes else. */
+#if defined(_WIN32)
+extern int xbox_translate_path(const char *, wchar_t *, unsigned int);
+#else
+extern int xbox_translate_path(const char *, char *, unsigned int);
+#endif
+static int voice_fix_file_present(void)
+{
+#if defined(_WIN32)
+    wchar_t host[1024];
+    FILE *f;
+    if (!xbox_translate_path(VOICE_FIX_GUEST_PATH, host, 1024)) return 0;
+    f = _wfopen(host, L"rb");
+#else
+    char host[1024];
+    FILE *f;
+    if (!xbox_translate_path(VOICE_FIX_GUEST_PATH, host, 1024)) return 0;
+    f = fopen(host, "rb");
+#endif
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+/* Once, a few seconds in (the point the graffiti boot check proved
+ * the game answers): the write itself. With the row off the check
+ * stays armed, so turning the row on starts the fix from the next
+ * start of a character load -- the map is read when a player loads,
+ * not per frame. */
+static void voice_fix_boot_check(void)
+{
+    static int done;
+    if (done) return;
+    if (!encore_voice_fix_enabled()) return;    /* stays armed */
+    if (s_game_frames < 180) return;
+    done = 1;
+    if (!voice_fix_file_present()) {
+        fprintf(stderr, "[VOICEFIX] pv_yoyob.dat is not in Media/Sounds/SE "
+                        "on this disc; NT 3000 keeps Yoyo's bank and the "
+                        "sound map is left alone\n");
+        return;
+    }
+    if (!xbox_guest_span(VOICE_FIX_ENTRY_VA, 4u)) return;
+    *(uint32_t *)((uint8_t *)g_xbox_mem_offset + VOICE_FIX_ENTRY_VA) = VOICE_FIX_NEW_ID;
+    __atomic_store_n(&s_voice_fix_live, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "[VOICEFIX] NT 3000 speaks with his own bank "
+                    "(pv_yoyob.dat, bank 57)\n");
+}
+
+extern void sub_00118650_gen(void);
+void sub_00118650(void)
+{
+    if (voice_fix_route((int)GARG(1),
+                        __atomic_load_n(&s_voice_fix_live, __ATOMIC_ACQUIRE))) {
+        uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+        uint32_t prefix_va = MEM32(VOICE_FIX_PREFIX_PTR_VA);
+        const char *prefix = (prefix_va && xbox_guest_span(prefix_va, 1u))
+                             ? (const char *)(m + prefix_va) : "";
+        voice_fix_join((char *)(m + VOICE_FIX_PATH_BUF_VA), 0x100,
+                       prefix, VOICE_FIX_FILE);
+        g_eax = VOICE_FIX_PATH_BUF_VA;
+        g_esp += 4;   /* ret: pop the return address (cdecl: the caller cleans the argument) */
+        return;
+    }
+    sub_00118650_gen();
+}
+
 /* ---- sub_001678F0: the input device's SetProperty (D2) ---------------
  *
  * The game's input setup (sub_001638D0) sets the axis dead zone by
@@ -4486,6 +4608,7 @@ void sub_00116E30(void)
     npw_watch(o);
     grfi_boot_check();
     grfi_watchdog();
+    voice_fix_boot_check();   /* D3: the one boot write, once the game has settled */
     if (!voice_log_on() || !xbox_guest_span(o, 0x200u)) return;
     s_sndmgr = o;
     if (!init) { init = 1; memset(last, 0xFF, sizeof last); }
