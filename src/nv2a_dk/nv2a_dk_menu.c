@@ -569,6 +569,18 @@ static const char *legacy_value(intptr_t a, char *buf, size_t n)
         snprintf(buf, n, "env.txt SITS BESIDE options.txt AND IS READ AFTER IT, SO ITS LINES WIN OVER THE MENU'S. IF A CHANGE HERE SEEMS TO BE IGNORED, DELETE env.txt FROM THE jsrf-encore FOLDER.");
     return buf;
 }
+/* EXPORT LOGS (the FILE page) closes the menu and asks the app to
+ * share the two log files, in the same shape
+ * (encore_log_export_take, read as the menu closes). The row is
+ * Android-only -- there is no app side to answer it elsewhere --
+ * and the take simply never fires on other builds. */
+static volatile int s_log_export;
+static void log_export_run(intptr_t a)
+{
+    (void)a;
+    __atomic_store_n(&s_log_export, 1, __ATOMIC_RELEASE);
+    xbox_MenuSetOpen(0);
+}
 static const DkRow k_file_rows[] = {
     { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
     INFO("BUILD", "The build you are running. The letters after the version are the source revision it was made from.", file_build_value),
@@ -1861,19 +1873,8 @@ static void graffiti_import_run(intptr_t a)
 int encore_graffiti_import_take(void);
 int encore_graffiti_import_take(void) { return __atomic_exchange_n(&s_graffiti_import, 0, __ATOMIC_ACQ_REL); }
 
-/* EXPORT LOGS (the FILE page) closes the menu and asks the app to
- * share the two log files, in the same shape
- * (encore_log_export_take, read as the menu closes). The row is
- * Android-only -- there is no app side to answer it elsewhere --
- * and the take simply never fires on other builds. */
-static volatile int s_log_export;
-static void log_export_run(intptr_t a)
-{
-    (void)a;
-    __atomic_store_n(&s_log_export, 1, __ATOMIC_RELEASE);
-    xbox_MenuSetOpen(0);
-}
-/* The app's side: was EXPORT LOGS tapped (taken once). */
+/* The app's side: was EXPORT LOGS tapped (taken once). The state
+ * and the run function live with the FILE page rows, above. */
 int encore_log_export_take(void);
 int encore_log_export_take(void) { return __atomic_exchange_n(&s_log_export, 0, __ATOMIC_ACQ_REL); }
 
