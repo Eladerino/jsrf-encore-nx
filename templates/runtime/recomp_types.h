@@ -1554,6 +1554,32 @@ static inline uint32_t XMM_MOVEMASK(RecompXmm a) {
  * index vector is built from the immediate at run time -- b's lanes
  * offset by 4 in the joined vector -- so a runtime immediate works
  * exactly as a constant one does. */
+#if defined(__clang__)
+/* Clang has no __builtin_shuffle (GCC's, which takes a run-time index
+ * vector): shufps picks its lanes one by one, and the unpacks, whose
+ * lanes are fixed, use Clang's __builtin_shufflevector. Same results. */
+static inline RecompXmm XMM_SHUFFLE(RecompXmm a, RecompXmm b, uint32_t imm) {
+    RecompXmm r;
+    r.u[0] = a.u[(imm >> 0) & 3u];
+    r.u[1] = a.u[(imm >> 2) & 3u];
+    r.u[2] = b.u[(imm >> 4) & 3u];
+    r.u[3] = b.u[(imm >> 6) & 3u];
+    return r;
+}
+
+/** unpcklps / unpckhps: interleave the low or high halves. */
+static inline RecompXmm XMM_UNPACK_LOW(RecompXmm a, RecompXmm b) {
+    RecompXmm r;
+    r.vu = __builtin_shufflevector(a.vu, b.vu, 0, 4, 1, 5);
+    return r;
+}
+
+static inline RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b) {
+    RecompXmm r;
+    r.vu = __builtin_shufflevector(a.vu, b.vu, 2, 6, 3, 7);
+    return r;
+}
+#else
 static inline RecompXmm XMM_SHUFFLE(RecompXmm a, RecompXmm b, uint32_t imm) {
     RecompXmm r;
     recomp_v4su idx = { (imm >> 0) & 3u, (imm >> 2) & 3u,
@@ -1574,6 +1600,7 @@ static inline RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b) {
     r.vu = __builtin_shuffle(a.vu, b.vu, (recomp_v4su){ 2, 6, 3, 7 });
     return r;
 }
+#endif /* __clang__ */
 #else
 /** shufps: lanes 0-1 selected out of `a`, lanes 2-3 out of `b`. */
 static inline RecompXmm XMM_SHUFFLE(RecompXmm a, RecompXmm b, uint32_t imm) {
