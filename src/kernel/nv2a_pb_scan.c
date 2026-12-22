@@ -456,12 +456,15 @@ static int snap_take(uint32_t last_put, uint32_t put, uint32_t tag)
     }
 }
 
-void nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put);
-void nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put)
+/* 1 when the copy was taken whole. D10: the caller publishes GET from
+ * this, so a refused copy (the table or the buffer full) must say so
+ * instead of being silently dropped, as it was while GET moved anyway. */
+int nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put);
+int nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put)
 {
     s_snap_live = 1;
     s_nwin = 0;
-    (void)snap_take(last_put, put, 0);
+    return snap_take(last_put, put, 0);
 }
 
 /* RECOMP_PB_EAGER (xbox_memory_layout.c): copy [last_put, put) as copy

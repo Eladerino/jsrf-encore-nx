@@ -13,6 +13,7 @@
  */
 
 #include "xbox_memory_layout.h"
+#include "../../port/nv2a_get_publish.h"   /* D10: GET publish ordering (the ack thread below) */
 #include <stdlib.h>
 #include <unistd.h>
 #include "kernel.h"
@@ -141,6 +142,19 @@ static volatile LONG g_nv2a_ack_stop = 0;
  * ack loop copied up to, for walking a copy of the segment. */
 static int s_flush_ack = -1;
 static uint32_t s_pb_last_put, s_pb_snap_put;
+
+/* D10: every GET publish on a copied path goes through the publish
+ * unit (port/nv2a_get_publish.h): the copy completes first, then the
+ * commit stores GET and signals waiters under the publish lock. The
+ * unit is bound to the first GET word it is handed (the register word
+ * of the one NV2A aperture, stable for the run). */
+static Nv2aGetPublish s_get_pub;
+static int s_get_pub_ready;
+static uint32_t nv2a_publish_get(volatile uint32_t *get, uint32_t v, int copy_ok)
+{
+    if (!s_get_pub_ready) { nv2a_get_publish_init(&s_get_pub, get); s_get_pub_ready = 1; }
+    return nv2a_get_publish_commit(&s_get_pub, v, copy_ok);
+}
 
 /*
  * Waking the "GPU" when the title kicks it.
@@ -1067,7 +1081,7 @@ static void pb_eager_poll(void)
     uint32_t p = __atomic_load_n(put, __ATOMIC_ACQUIRE);
     if (p == s_pb_take_put || !pb_eager_take(p, 0)) return;
     s_exec_poll_hits++;   /* new commands seen while the walk was watching */
-    __atomic_store_n(get, p, __ATOMIC_RELEASE);
+    nv2a_publish_get(get, p, 1);   /* D10: the copy above completed first */
 }
 
 /* JSRF_FENCE_LOG (port/recomp_manual.c): how far the ring has been copied
@@ -1139,14 +1153,24 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 if (p != s_pb_take_put && !pb_eager_take(p, s_pb_rng_in == s_pb_rng_out))
                     p = s_pb_take_put;
                 if (*get != p)
-                    __atomic_store_n(get, p, __ATOMIC_RELEASE);
+                    nv2a_publish_get(get, p, 1);   /* D10: only as far as the copies reached */
             } else {
                 if (s_flush_ack > 0 && s_nv2a_trace) {
-                    extern void nv2a_pb_snapshot_take(uint32_t, uint32_t);
-                    nv2a_pb_snapshot_take(s_pb_last_put, p);
-                    s_pb_snap_put = p;
-                }
-                if (*get != p) {
+                    /* D10: publish GET only once the copy of the segment
+                     * it covers has completed, through the publish unit
+                     * (its store and waiter signal under one lock). A
+                     * refused copy leaves GET and the walk's bookmark
+                     * where they were: the segment is copied again next
+                     * lap instead of being freed for reuse unwalked --
+                     * the lost make-space wake of the Dec 22 logs. */
+                    extern int nv2a_pb_snapshot_take(uint32_t, uint32_t);
+                    if (nv2a_pb_snapshot_take(s_pb_last_put, p)) {
+                        s_pb_snap_put = p;
+                        if (*get != p) nv2a_publish_get(get, p, 1);
+                    } else if (*get != p) {
+                        nv2a_publish_get(get, p, 0);
+                    }
+                } else if (*get != p) {
                     *get = p;
                 }
             }

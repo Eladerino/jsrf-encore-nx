@@ -282,3 +282,25 @@ Design credit -- ReJet, by Rossybergg
   and shapes. Deck is drawn from scratch in this project's own code,
   with its own lettering. No ReJet code, art, fonts or sprites are
   included here. The design credit is Rossybergg's regardless.
+
+
+GET publish ordering -- JSRF-PC (spriteice)
+--------------------------------------------
+
+  port/nv2a_get_publish.h, and its use in src/kernel/xbox_memory_layout.c
+  and src/kernel/nv2a_pb_scan.c (D10)
+
+  The ordering -- DMA_GET reports how far the walk has actually read
+  rather than being set to DMA_PUT first, is published only after the
+  pushbuffer copy it covers completes, and the publish signals waiters
+  under the same lock -- is after spriteice's JSRF-PC
+  (https://github.com/spriteice/JSRF-PC, GPL version 2 or later;
+  compatible with this program's GPL-3.0-only as a whole): their
+  f62e007 (GET follows the walk) and d76ce9c (the NV2A queue and
+  interrupt registers modelled at MMIO access). The mechanism is
+  theirs; the code here is this project's own, written for its ack
+  thread and snapshot copies. The rest of d76ce9c (the full MMIO
+  register model) was not ported: this tree has no nv2a_device.c /
+  nv2a_intr.c split to receive it, its interrupt registers are plain
+  RAM with their own long-tested acknowledgement discipline, and the
+  stall counts named the GET ordering, which is what landed.
