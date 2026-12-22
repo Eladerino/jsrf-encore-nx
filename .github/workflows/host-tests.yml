@@ -4,7 +4,7 @@
 # nothing from a game: the host suites under tests/ use their own fixtures,
 # and pytest tools/ checks the recompiler on hand-written snippets.
 #
-# What it does not do: build the Switch or Android program. Those builds
+# What it does not do: make the Switch or Android program. Those builds
 # need code generated from the player's own copy of the game, which never
 # goes to GitHub, so they stay on the player's machine.
 name: Host tests
@@ -79,3 +79,15 @@ jobs:
           printf '#include "recomp_types.h"\nint main(void){return 0;}\n' > /tmp/probe.c
           gcc   -fsyntax-only -Wall -Itemplates/runtime /tmp/probe.c
           clang -fsyntax-only -Wall -Itemplates/runtime /tmp/probe.c
+
+  # The console's own compiler, without the game: the Switch build has code no
+  # desktop compiles (Deko3D, libnx, the pinned guest registers).
+  switch:
+    runs-on: ubuntu-24.04
+    container: devkitpro/devkita64
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Switch engine compile
+        run: bash tools/switch/check_compile.sh
