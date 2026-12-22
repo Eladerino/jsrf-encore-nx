@@ -1173,6 +1173,20 @@ static int  camwalls_get(intptr_t a)
 { (void)a; const char *e = getenv("RECOMP_CAM_WALLS"); return (e && e[0] == '1'); }
 static void camwalls_set(intptr_t a, int on)
 { (void)a; options_set_int("RECOMP_CAM_WALLS", on); }
+/* Hold + to skip a cutscene (port/recomp_manual.c). The port keeps the
+ * switch, read from RECOMP_CUTSCENE_SKIP at its first cutscene, and the
+ * row sets it live; options.txt carries it to the next start. Absent or
+ * 1 is on: without the hold it changes nothing the game does. Weak, so
+ * a build without the port's half links and reads the environment. */
+__attribute__((weak)) int  xbox_cutscene_skip(void);
+__attribute__((weak)) int  xbox_cutscene_skip(void)
+{ const char *e = getenv("RECOMP_CUTSCENE_SKIP"); return !(e && e[0] == '0'); }
+__attribute__((weak)) void xbox_cutscene_skip_set(int on);
+__attribute__((weak)) void xbox_cutscene_skip_set(int on) { (void)on; }
+static int  cskip_get(intptr_t a) { (void)a; return xbox_cutscene_skip(); }
+static void cskip_set(intptr_t a, int on)
+{ (void)a; xbox_cutscene_skip_set(on); setenv("RECOMP_CUTSCENE_SKIP", on ? "1" : "0", 1);
+  options_set_int("RECOMP_CUTSCENE_SKIP", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
 /* ── Stick feel (D2) ───────────────────────────────────────────────
  * The STICKS section at the foot of the Controller page (below the
@@ -1450,6 +1464,7 @@ static const DkRow k_controller_rows[] = {
     CHOICE("CAMERA STICK SPEED", "How fast Encore's right-stick camera turns (RIGHT-STICK CAMERA, above): 100% is the speed it has always had, 50% half as fast, 200% twice. The camera's own dead zone and curve do not change. Applies at once; kept in the settings file.", cspd_get, cspd_set, k_cspd_choices),
     CHECK("INVERT CAMERA X", "The right-stick camera turns the other way left and right: push right to look left. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", cix_get, cix_set),
     CHECK("INVERT CAMERA Y", "The right-stick camera tilts the other way up and down: push up to look down. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", ciy_get, ciy_set),
+    CHECK("CUTSCENE SKIP", "Hold + for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -3251,6 +3266,7 @@ static void reset_apply(void)
     quick_set(0, 0);        /* quick start off */
     padmap_reset();         /* no pad_map line: every button on its own job */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
+    cskip_set(0, 1);        /* the shipped RECOMP_CUTSCENE_SKIP=1 */
     /* Cheats */
     warn_set(0, 1);         /* cheat_warnings back on */
     /* Music: district assignments back to DEFAULT (their settings

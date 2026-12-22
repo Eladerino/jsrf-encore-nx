@@ -75,6 +75,10 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   Xbox pad and do not change; each row says which Xbox button it is. On a
   phone these rows are for a connected controller; the on-screen buttons
   keep their jobs. Not yet tried on a console or a phone.
+- **Cutscene skip.** Hold + during a cutscene to skip it, even one you have
+  not seen yet; a small prompt at the bottom right shows the hold filling.
+  A tap still does only what it did on the Xbox. On by default
+  (Controller > Pad).
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. The Deck HUD's tape names each new song.

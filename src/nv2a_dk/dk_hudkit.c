@@ -212,6 +212,7 @@ static const signed char *glyph(char c, float *adv)
     static const signed char comma[] = { 1,5, 0,7, -1, -2 };
     static const signed char colon[] = { 1,2, 1,2, -1, 1,5, 1,5, -1, -2 };
     static const signed char bang[]  = { 1,0, 1,4, -1, 1,6, 1,6, -1, -2 };
+    static const signed char plus[]  = { 0,3, 4,3, -1, 2,1, 2,5, -1, -2 };
     /* for song names on the Deck tape: "Rockin' the Mic (Remix)", "Grace & Glory" */
     static const signed char apos[]  = { 1,0, 1,2, -1, -2 };
     static const signed char lpar[]  = { 2,0, 1,1, 1,5, 2,6, -1, -2 };
@@ -231,6 +232,7 @@ static const signed char *glyph(char c, float *adv)
     case ',': *adv = 3.2f; return comma;
     case ':': *adv = 3.2f; return colon;
     case '!': *adv = 3.2f; return bang;
+    case '+': return plus;     /* the pad's Start button, for the skip prompt */
     case '\'': *adv = 3.2f; return apos;
     case '(': *adv = 4.0f; return lpar;
     case ')': *adv = 4.0f; return rpar;
@@ -1850,6 +1852,44 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);
+    return b->n - n0;
+}
+
+int hk_draw_skip(HkBuf *b, const char *key, const char *verb, float fill, int bar, float alpha,
+                 float w, float h)
+{
+    const float u = h / 480.0f, ks = 8 * u, ts = 8.5f * u, pad = 6 * u;
+    const float kh = 14 * u, ph = (bar ? 26.0f : 22.0f) * u, r = 6 * u, k = 1.6f * u;
+    /* The bottom right, where the deck's speed band sits in play: a
+     * cutscene shows no HUD, and its captions run along the bottom middle. */
+    const float x1 = w - EDGE * u, y1 = h - 19 * u, y0 = y1 - ph;
+    float kw = text_width(key, ks) + 7 * u, tw = text_width(verb, ts), x0, kx, ky;
+    const int n0 = b->n;
+    if (!(alpha > 0))
+        return 0;
+    if (kw < kh)
+        kw = kh;                    /* a one-glyph key gets a round cap */
+    /* the lettering leans right by a fifth of its height past its width */
+    x0 = x1 - (pad + kw + pad + tw + ts * LEAN + pad);
+    /* the plate, the deck's own: shadow, keyline, body */
+    round_rect(b, x0 - k + 3 * u, y0 - k + 3 * u, x1 + k + 3 * u, y1 + k + 3 * u, r + k, C_SHADOW);
+    round_rect(b, x0 - k, y0 - k, x1 + k, y1 + k, r + k, C_INK);
+    round_rect(b, x0, y0, x1, y1, r, C_PLATE);
+    /* the button as a cap with its name on it, then what holding it does */
+    kx = x0 + pad;
+    ky = y0 + (bar ? 4 * u : (ph - kh) / 2);
+    round_rect(b, kx, ky, kx + kw, ky + kh, kh / 2, C_SOFT);
+    label(b, key, kx + (kw - text_width(key, ks)) / 2, ky + (kh - ks) / 2, ks, C_INK);
+    label(b, verb, kx + kw + pad, ky + (kh - ts) / 2, ts, C_WHITE);
+    if (bar) {
+        /* the hold sprayed along a primer track, as the deck sprays speed:
+         * cyan, the kit's colour for progress */
+        const float bx0 = x0 + pad, bx1 = x1 - pad, bt = y1 - 7.5f * u, bb = y1 - 3.5f * u;
+        const float f = fill < 0 ? 0 : fill > 1 ? 1 : fill;
+        spray_fill(b, bx0, bx1, bt, bt, bb, bx1, u, 33, C_PRIMER, C_PRIMER, 0);
+        spray_fill(b, bx0, bx1, bt, bt, bb, bx0 + (bx1 - bx0) * f, u, 34, C_CYAN_T, C_CYAN_B, 0);
+    }
+    fade_since(b, n0, alpha);
     return b->n - n0;
 }
 

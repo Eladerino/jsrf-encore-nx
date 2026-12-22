@@ -2905,6 +2905,7 @@ __attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, 
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
+__attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
 }
 
 static int hud_pending(void)
@@ -3038,6 +3039,43 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     }
 }
 
+/* ---- The cutscene skip's prompt ---------------------------------------------
+ * Hold + during a cutscene to skip it (port/recomp_manual.c, which says
+ * when and how full the hold is): the kit's plate at the bottom right of
+ * the game's picture, on the foreground list, over anything else drawn.
+ * Drawn whatever the HUD style, since it is not part of the HUD. A
+ * cutscene seen before gets the tap's wording and no bar: the game's own
+ * skip already ends it on a press. */
+static int skip_pending(void)
+{
+    float fill = 0.0f;
+    int seen = 0;
+    return xbox_cutscene_prompt && xbox_cutscene_prompt(&fill, &seen) > 0.0f;
+}
+
+static void skip_prompt_draw(int fb_w, int fb_h)
+{
+    static HkVert verts[6144];
+    HkBuf b = { verts, 0, (int)(sizeof verts / sizeof verts[0]), 0 };
+    float fill = 0.0f, alpha;
+    int seen = 0, pic[4], i;
+    if (!xbox_cutscene_prompt || !((alpha = xbox_cutscene_prompt(&fill, &seen)) > 0.0f))
+        return;
+    dk_ui_pic_rect(pic);
+    if (pic[2] <= 0 || pic[3] <= 0) { pic[0] = pic[1] = 0; pic[2] = fb_w; pic[3] = fb_h; }
+    hk_draw_skip(&b, "+", seen ? "PRESS TO SKIP" : "HOLD TO SKIP", fill, !seen, alpha,
+                 float(pic[2]), float(pic[3]));
+    if (!b.n)
+        return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    dl->PrimReserve(b.n, b.n);
+    for (i = 0; i < b.n; i++) {
+        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+        dl->PrimWriteVtx(ImVec2(b.v[i].x + float(pic[0]), b.v[i].y + float(pic[1])), uv, b.v[i].col);
+    }
+}
+
 void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
 {
     if (g_broken) return;
@@ -3104,11 +3142,11 @@ void dk_imgui_menu_back(void)
 void dk_imgui_overlay_frame(int fb_w, int fb_h)
 {
     if (g_broken || !g_init) return;
-    /* Self-gate before any frame begins: a live HUD or corner text
-     * is the only reason to run one. */
+    /* Self-gate before any frame begins: a live HUD, corner text or
+     * the cutscene skip's prompt is the only reason to run one. */
     {
         char abuf[96];
-        if (!hud_pending()
+        if (!hud_pending() && !skip_pending()
          && !(dk_ui_corner_text && dk_ui_corner_text(abuf, sizeof abuf))) return;
     }
     ImGuiIO &io = ImGui::GetIO();
@@ -3128,6 +3166,7 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     }
     ImGui::NewFrame();
     hud_style_draw(fb_w, fb_h, io.DeltaTime);
+    skip_prompt_draw(fb_w, fb_h);
     {
         char cbuf[96];
         if (dk_ui_corner_text && dk_ui_corner_text(cbuf, sizeof cbuf)) {
