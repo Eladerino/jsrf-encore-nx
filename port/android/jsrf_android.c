@@ -107,7 +107,10 @@ static char g_jlog[4096];
 static int  g_log_open;
 
 /* Logs/last-run.log, the one before it kept as previous-run.log. Both
- * streams append to the same file, unbuffered. */
+ * streams append to the same file, unbuffered. The two paths are kept:
+ * the menu's EXPORT LOGS row shares exactly these files. */
+static char g_log_last[1100], g_log_prev[1100];
+
 static void open_log(const char *data)
 {
     char logs[1024], last[1100], prev[1100];
@@ -116,6 +119,8 @@ static void open_log(const char *data)
     mkdir_p(logs);
     snprintf(last, sizeof last, "%s/last-run.log", logs);
     snprintf(prev, sizeof prev, "%s/previous-run.log", logs);
+    snprintf(g_log_last, sizeof g_log_last, "%s", last);
+    snprintf(g_log_prev, sizeof g_log_prev, "%s", prev);
     rename(last, prev);
     if ((f = fopen(last, "w")) != NULL) fclose(f);
     if (!freopen(last, "a", stdout) || !freopen(last, "a", stderr))
@@ -607,6 +612,34 @@ Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeGraffitiImportDir(JNIEnv 
 {
     const char *d = recomp_graffiti_import_dir ? recomp_graffiti_import_dir() : "";
     (void)cls;
+    /* NewStringUTF takes Java's modified UTF-8, which has no four-byte
+     * characters: a path with one is left to the app's own default. */
+    for (const unsigned char *p = (const unsigned char *)d; *p; p++)
+        if (*p >= 0xF0) { d = ""; break; }
+    return (*env)->NewStringUTF(env, d);
+}
+
+/* The menu's FILE page: whether EXPORT LOGS was tapped (taken once),
+ * and the two log files it shares (open_log above keeps their paths).
+ * Its own flag, in ADD GRAFFITI's shape; the activity opens the share
+ * sheet for the paths when the menu closes. */
+int encore_log_export_take(void) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeLogExportTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_log_export_take && encore_log_export_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeLogExportPaths(JNIEnv *env, jclass cls)
+{
+    char both[2300];
+    const char *d;
+    (void)cls;
+    snprintf(both, sizeof both, "%s\n%s", g_log_last, g_log_prev);
+    d = both;
     /* NewStringUTF takes Java's modified UTF-8, which has no four-byte
      * characters: a path with one is left to the app's own default. */
     for (const unsigned char *p = (const unsigned char *)d; *p; p++)

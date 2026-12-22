@@ -65,6 +65,10 @@ public class JsrfActivity extends SDLActivity
     static native String nativeCustomTracksDir();
     static native boolean nativeGraffitiImportTake();
     static native String nativeGraffitiImportDir();
+    /* The menu's FILE page: whether EXPORT LOGS was tapped (taken once),
+     * and the two log files it shares. */
+    static native boolean nativeLogExportTake();
+    static native String nativeLogExportPaths();
 
     private static final int PICK_TRACKS = 0x4A53;
     private static final int PICK_GRAFFITI = 0x4752;
@@ -225,9 +229,47 @@ public class JsrfActivity extends SDLActivity
         boolean edit = nativeTouchEditTake();
         boolean tracks = nativeTracksImportTake();
         boolean graffiti = nativeGraffitiImportTake();
+        boolean logs = nativeLogExportTake();
         if (edit) mPad.startEditing();
         else if (tracks) pickTracks();
         else if (graffiti) pickGraffiti();
+        else if (logs) shareLogs();
+    }
+
+    /* ---- log export (the menu's EXPORT LOGS) ---- */
+
+    /** Share Logs/last-run.log and Logs/previous-run.log through the
+     *  phone's share sheet. The paths are the native side's (open_log
+     *  in jsrf_android.c keeps them); the content URIs come from
+     *  LogShareProvider, which serves those two names and nothing
+     *  else. */
+    private void shareLogs() {
+        ArrayList<Uri> uris = new ArrayList<>();
+        String paths = nativeLogExportPaths();
+        if (paths != null) {
+            for (String p : paths.split("\n")) {
+                File f = new File(p);
+                if (f.exists()) uris.add(LogShareProvider.uriFor(this, f));
+            }
+        }
+        if (uris.isEmpty()) {
+            Toast.makeText(this, "No log files yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Intent send = new Intent(Intent.ACTION_SEND_MULTIPLE);
+        send.setType("text/plain");
+        send.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        ClipData clip = ClipData.newUri(getContentResolver(), "logs", uris.get(0));
+        for (int i = 1; i < uris.size(); i++)
+            clip.addItem(new ClipData.Item(uris.get(i)));
+        send.setClipData(clip);
+        mPad.reset();
+        try {
+            startActivity(Intent.createChooser(send, "Share logs"));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "No app can take the logs", Toast.LENGTH_SHORT).show();
+        }
     }
 
     /* ---- custom tracks (the menu's ADD CUSTOM TRACKS) ---- */

@@ -561,6 +561,9 @@ static const DkRow k_file_rows[] = {
     INFO("RENDERER", "This build draws with the Switch's own GPU interface (Deko3D), the renderer every release ships. An OpenGL renderer can still be built from source (DEKO3D=OFF), with the desktop window menu in place of this one.", file_renderer_value),
     INFO("ABOUT", "Where this port comes from.", file_about_value),
     BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched.", reset_run, NULL),
+#if defined(__ANDROID__)
+    BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
+#endif
     BUTTON("CLOSE MENU", "Close the menu and go back to the game. The - button does the same.", close_run, NULL),
 };
 
@@ -1706,6 +1709,22 @@ static void graffiti_import_run(intptr_t a)
 /* The app's side: was the picture picker asked for (taken once). */
 int encore_graffiti_import_take(void);
 int encore_graffiti_import_take(void) { return __atomic_exchange_n(&s_graffiti_import, 0, __ATOMIC_ACQ_REL); }
+
+/* EXPORT LOGS (the FILE page) closes the menu and asks the app to
+ * share the two log files, in the same shape
+ * (encore_log_export_take, read as the menu closes). The row is
+ * Android-only -- there is no app side to answer it elsewhere --
+ * and the take simply never fires on other builds. */
+static volatile int s_log_export;
+static void log_export_run(intptr_t a)
+{
+    (void)a;
+    __atomic_store_n(&s_log_export, 1, __ATOMIC_RELEASE);
+    xbox_MenuSetOpen(0);
+}
+/* The app's side: was EXPORT LOGS tapped (taken once). */
+int encore_log_export_take(void);
+int encore_log_export_take(void) { return __atomic_exchange_n(&s_log_export, 0, __ATOMIC_ACQ_REL); }
 
 /* The importer's kill switch (0.2.18): the engine reads
  * RECOMP_GRAFFITI_IMPORT (or RECOMP_GRFI_IMPORT) on every import
