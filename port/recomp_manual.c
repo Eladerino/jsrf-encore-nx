@@ -4068,6 +4068,54 @@ fail:
     return -1;
 }
 
+/* ---- the preview repair pass (0.2.20) ----
+ * Saves imported before the B fill existed preview as a bare wall.
+ * At boot import time, under the same gates as an import run, each
+ * ledger-listed save gets the header's repair: B rebuilt from the
+ * save's own C block, digest 3 re-signed with the game's own
+ * signature trio (grfi_sign_block), the original kept as a .grfibak
+ * copy until the repaired file passes the full seven-digest check.
+ * The saves live where the kernel maps U:\ -- <JSRF_SAVE_DIR>/
+ * UserData/<ledger folder>/save.dat. A save that cannot be read
+ * there is skipped quietly (rc -2); a real failure keeps its
+ * backup copy and says so. */
+static int grfi_repair_sign(void *ctx, const uint8_t *data, uint32_t len,
+                            uint8_t out[0x14])
+{
+    (void)ctx;
+    return grfi_sign_block(data, len, out);
+}
+
+static void grfi_repair_pass(const grfi_block_sizes *sizes)
+{
+    static const struct grfi_sign_ops ops = { grfi_repair_sign, NULL };
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    const char *save_dir = getenv("JSRF_SAVE_DIR");
+    int n, i, repaired = 0, failed = 0;
+    if (!save_dir || !*save_dir) save_dir = "save";
+    n = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    for (i = 0; i < n; i++) {
+        char path[768];
+        int rc;
+        if (!entries[i].folder[0]) continue;
+        snprintf(path, sizeof path, "%s/UserData/%s/save.dat",
+                 save_dir, entries[i].folder);
+        rc = grfi_repair_save_file(path, sizes, &ops);
+        if (rc > 0) {
+            repaired++;
+            fprintf(stderr, "[GRFI] preview repair: slot %d rebuilt its preview block\n",
+                    entries[i].slot);
+        } else if (rc == -1) {
+            failed++;
+            fprintf(stderr, "[GRFI] preview repair: slot %d failed; the original save.dat copy was kept\n",
+                    entries[i].slot);
+        }
+    }
+    if (repaired || failed)
+        fprintf(stderr, "[GRFI] preview repair run: %d repaired, %d failed\n",
+                repaired, failed);
+}
+
 static int grfi_name_cmp(const void *a, const void *b)
 {
     return strcmp((const char *)a, (const char *)b);
@@ -4134,7 +4182,7 @@ static int grfi_import_run(void)
         }
     }
 #endif
-    if (count && grfi_guest_ready()) {
+    if ((count || grfi_ledger_count(grfi_ledger_path())) && grfi_guest_ready()) {
         grfi_block_sizes sizes[GRFI_KIND_COUNT];
         uint32_t maxblock = 0;
         int tables_ok = 1;
@@ -4162,6 +4210,7 @@ static int grfi_import_run(void)
                 fprintf(stderr, "[GRFI] import off: the game's size tables did not read back sane\n");
             }
         } else if (grfi_buffers_up(maxblock)) {
+            grfi_repair_pass(sizes);
             uint8_t used[GRFI_SLOTS];
             int existing = 0, imported = 0, dup = 0, invalid = 0, leftout = 0, failed = 0;
             const char *ledger = grfi_ledger_path();
