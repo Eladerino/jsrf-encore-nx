@@ -2183,3 +2183,16 @@ NTSTATUS __stdcall xbox_NtQuerySymbolicLinkObject(
         *ReturnedLength = (ULONG)strlen(target);
     return STATUS_SUCCESS;
 }
+
+/* NtDeleteFile for the port's own code: one file, or one empty folder. */
+int xbox_delete_path(const char *xbox_path)
+{
+    XBOX_ANSI_STRING name;
+    XBOX_OBJECT_ATTRIBUTES oa;
+    name.Buffer = (PCHAR)xbox_path;
+    name.Length = (USHORT)strlen(xbox_path);
+    name.MaximumLength = (USHORT)(name.Length + 1);
+    memset(&oa, 0, sizeof oa);
+    oa.ObjectName = &name;
+    return NT_SUCCESS(xbox_NtDeleteFile(&oa));
+}

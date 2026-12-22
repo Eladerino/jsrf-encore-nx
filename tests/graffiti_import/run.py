@@ -36,3 +36,18 @@ with tempfile.TemporaryDirectory(prefix="graffiti-import-") as directory:
                 "-o", exe2]
     subprocess.run(command2, cwd=root, check=True)
     subprocess.run([exe2], check=True, timeout=30, env=env)
+
+    # A failed import takes its own half-made save away and nothing else.
+    game = work / "files" / "game"
+    save = work / "files" / "save"
+    game.mkdir(parents=True)
+    save.mkdir()
+    exe3 = str(work / "test_partial.exe")
+    command3 = ["gcc", "-std=gnu11", "-Isrc", "-Isrc/platform", "-Iport",
+                "tests/graffiti_import/test_partial.c",
+                "src/kernel/kernel_path.c", "src/kernel/kernel_mods.c",
+                "src/kernel/kernel_file.c", "src/platform/win32_compat.c",
+                "-o", exe3, "-lm", "-lpthread"]
+    subprocess.run(command3, cwd=root, check=True)
+    subprocess.run([exe3, str(game), str(save)], check=True, timeout=30,
+                   stderr=subprocess.DEVNULL)

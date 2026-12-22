@@ -1107,4 +1107,35 @@ static void grfi_buffers_release(const struct grfi_alloc_ops *ops,
     }
 }
 
+/* Take a half-made save away again. path is the save's folder as the create
+ * returned it ("U:\85BE4CFBC301\"), with or without the file name after it.
+ * Its two files go, then the folder, each named in full through del.
+ *
+ * Not the game's own XDeleteSaveGame: that walks the folder and opens each
+ * entry by bare name against the folder's handle, which the kernel layer does
+ * not follow, so the names land in the game's folder and the player's game
+ * files are what goes. Anything that is not one folder on U: is refused.
+ * Returns how many of the three went. */
+static int grfi_partial_remove(const char *path, int (*del)(const char *xbox_path))
+{
+    char folder[96], full[128];
+    const char *f, *end;
+    size_t n;
+    int gone = 0;
+    if (!path || strncmp(path, "U:\\", 3) != 0) return 0;
+    f = path + 3;
+    end = strchr(f, '\\');
+    n = end ? (size_t)(end - f) : strlen(f);
+    if (!end || n == 0 || n >= sizeof folder || f[0] == '.') return 0;
+    memcpy(folder, f, n);
+    folder[n] = 0;
+    snprintf(full, sizeof full, "U:\\%s\\save.dat", folder);
+    gone += del(full) != 0;
+    snprintf(full, sizeof full, "U:\\%s\\SaveMeta.xbx", folder);
+    gone += del(full) != 0;
+    snprintf(full, sizeof full, "U:\\%s", folder);
+    gone += del(full) != 0;
+    return gone;
+}
+
 #endif /* GRAFFITI_IMPORT_H */
