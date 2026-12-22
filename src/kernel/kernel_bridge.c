@@ -4303,10 +4303,14 @@ static void bridge_build_oa(uint32_t obj_attrs_va,
                             XBOX_OBJECT_ATTRIBUTES* oa, XBOX_ANSI_STRING* name)
 {
     const char* path = bridge_get_xbox_path(obj_attrs_va);
+    uint32_t    root = obj_attrs_va ? BRIDGE_MEM32(obj_attrs_va) : 0;
     name->Buffer        = (PCHAR)path;
     name->Length        = path ? (USHORT)strlen(path) : 0;
     name->MaximumLength = (USHORT)(name->Length + 1);
-    oa->RootDirectory = NULL;
+    /* XAPI passes -3 (the DOS devices directory) with every drive-letter path
+     * and -4 with named objects. Those are namespaces, not open folders, and
+     * the path layer places their names without help. */
+    oa->RootDirectory = root < 0xFFFFFFFCu ? bridge_resolve_handle(root) : NULL;
     oa->ObjectName    = name;
     oa->Attributes    = 0;
 }
