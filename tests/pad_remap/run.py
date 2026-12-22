@@ -31,32 +31,35 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 defs = ["-DXBOXRECOMP_MENU=1", "-DXBOXRECOMP_DK_MENU=1"]
 incs = ["-Itests/pad_remap/fake", "-Isrc", "-Isrc/input", "-Isrc/nv2a_dk", "-Isrc/platform"]
 
-with tempfile.TemporaryDirectory(prefix="pad_remap-") as directory:
-    work = pathlib.Path(directory)
-    objects = []
-    # The Switch's paths in the input layer alone: the menu core needs no
-    # platform define, and the C library's headers should not see one.
-    for source, extra in [("src/input/xinput_device.c", ["-D__SWITCH__"]),
-                          ("src/nv2a_dk/nv2a_dk_menu.c", []),
-                          ("tests/pad_remap/stubs.c", []),
-                          ("tests/pad_remap/test_main.c", ["-Wextra"])]:
-        out = str(work / (pathlib.Path(source).stem + ".o"))
-        subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wno-unused-function"] + defs + extra + incs
-                       + ["-c", source, "-o", out], cwd=root, check=True)
-        objects.append(out)
-    exe = str(work / "test")
-    subprocess.run(cc + objects + ["-o", exe, "-lm"], cwd=root, check=True)
+# The Switch's paths in the input layer alone: the menu core needs no
+# platform define, and the C library's headers should not see one. The
+# phone's menu flag goes to all of it: rows and hand-overs hang on it.
+for target, everywhere, layer in [("switch", [], ["-D__SWITCH__"]),
+                                  ("android", ["-DXBOXRECOMP_ENCORE_MENU=1"], [])]:
+    with tempfile.TemporaryDirectory(prefix="pad_remap-") as directory:
+        work = pathlib.Path(directory)
+        objects = []
+        for source, extra in [("src/input/xinput_device.c", layer),
+                              ("src/nv2a_dk/nv2a_dk_menu.c", []),
+                              ("tests/pad_remap/stubs.c", []),
+                              ("tests/pad_remap/test_main.c", ["-Wextra"])]:
+            out = str(work / (pathlib.Path(source).stem + ".o"))
+            subprocess.run(cc + ["-std=gnu11", "-O1", "-Wall", "-Wno-unused-function"] + defs + everywhere + extra
+                           + incs + ["-c", source, "-o", out], cwd=root, check=True)
+            objects.append(out)
+        exe = str(work / "test")
+        subprocess.run(cc + objects + ["-o", exe, "-lm"], cwd=root, check=True)
 
-    # case: the settings file it starts from
-    for case, file in [("plain", "plain"), ("rules", "rules"), ("menu", "played"),
-                       ("restart", "played"), ("escape", "escape")]:
-        env = {**os.environ, "JSRF_SETTINGS_FILE": str(work / file)}
-        env.pop("RECOMP_NINTENDO_LAYOUT", None)
-        run = subprocess.run([exe, case], env=env, capture_output=True, text=True, timeout=60)
-        lines = run.stderr.strip().splitlines() or ["(no output)"]
-        if run.returncode != 0:
-            raise SystemExit(f"{case}: exit {run.returncode}\n" + "\n".join(lines[-12:]))
-        print(lines[-1])
+        # case: the settings file it starts from
+        for case, file in [("plain", "plain"), ("rules", "rules"), ("menu", "played"),
+                           ("restart", "played"), ("escape", "escape")]:
+            env = {**os.environ, "JSRF_SETTINGS_FILE": str(work / file)}
+            env.pop("RECOMP_NINTENDO_LAYOUT", None)
+            run = subprocess.run([exe, case], env=env, capture_output=True, text=True, timeout=60)
+            lines = run.stderr.strip().splitlines() or ["(no output)"]
+            if run.returncode != 0:
+                raise SystemExit(f"{target} {case}: exit {run.returncode}\n" + "\n".join(lines[-12:]))
+            print(f"{target} {lines[-1]}")
 
 subprocess.run([sys.executable, "tools/button_icons/make_header.py", "--check"], cwd=root, check=True)
-print("pad_remap: all 5 cases pass")
+print("pad_remap: all 5 cases pass, as the Switch and as the phone")

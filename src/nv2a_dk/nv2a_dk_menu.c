@@ -1145,7 +1145,7 @@ const char *dk_menu_bind_name(int src)
 {
 #if defined(ANDROID)
     static const char *const k[PAD_SRC_COUNT] = { "", "A", "B", "X", "Y", "LB", "RB", "LT", "RT",
-                                                  "LEFT STICK CLICK", "RIGHT STICK CLICK", "START" };
+                                                  "L3", "R3", "START" };
 #else
     static const char *const k[PAD_SRC_COUNT] = { "", "B", "A", "Y", "X", "L", "R", "ZL", "ZR",
                                                   "LEFT STICK CLICK", "RIGHT STICK CLICK", "+" };

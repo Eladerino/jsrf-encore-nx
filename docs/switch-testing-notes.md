@@ -158,6 +158,17 @@ minutes, no special build options:
 8. RESET BUTTONS, then check jump, boost and spray once more.
 9. With a second pad connected, bind from it, and check split screen.
 
+On a phone, about five minutes, with a controller:
+
+1. No controller in: the BUTTONS rows are grey, and a tap opens nothing.
+2. Controller in: tap SPRAY / TALK's second box and press RB. RT and RB
+   both spray, and the press does not turn the menu's page.
+3. Open a prompt and shut it three ways: CANCEL, the phone's Back, and the
+   controller's View button. The menu stays open each time.
+4. Swap JUMP and BOOST DASH, close the app, open it: still swapped. Then
+   RESET BUTTONS.
+5. Controller out: the on-screen buttons do what they always did.
+
 ## The host draw sort (draw_sort)
 
 Every frame the game sorts its draw list by a 32-bit key with four

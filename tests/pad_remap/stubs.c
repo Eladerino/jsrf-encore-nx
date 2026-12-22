@@ -31,6 +31,7 @@ Z(recomp_cheat_no_damage_toggle) Z(recomp_cheat_player_pose) Z(recomp_cheat_posi
 Z(recomp_cheat_restart_request) Z(recomp_cheat_stage_unlock_state) Z(recomp_cheat_stage_unlock_toggle)
 Z(xbox_current_stage)
 const char *recomp_custom_tracks_dir(void) { return ""; }
+const char *recomp_graffiti_import_dir(void) { return ""; }
 const char *xbox_stage_name(void) { return ""; }
 int dk_ui_fb_w(void) { return 1280; }
 int dk_ui_fb_h(void) { return 720; }

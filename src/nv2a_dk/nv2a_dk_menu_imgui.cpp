@@ -1953,8 +1953,8 @@ void build_menu(int fb_w, int fb_h)
                 float tile = 44.0f * u;
                 const float chh = fh - 2.0f * u, gap = 6.0f * u;
                 if (!g_icons)
-                    for (int k = 0; k < 2; k++) {
-                        const float w = ImGui::CalcTextSize(dk_menu_bind_name(dk_menu_bind_src(r->arg, k))).x + 16.0f * u;
+                    for (int k = 1; k <= DK_ICON_COUNT; k++) {
+                        const float w = ImGui::CalcTextSize(dk_menu_bind_name(k)).x + 16.0f * u;
                         if (w > tile) tile = w;
                     }
                 const float rin = dk_menu_skin_ok() ? 6.0f * u : 0.0f;
@@ -2726,7 +2726,7 @@ void build_menu(int fb_w, int fb_h)
                      * here, A and B included. The core shuts the prompt
                      * on a press, on Minus, or when the time is up. */
 #if defined(ANDROID)
-                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "SELECT CANCELS. CLOSING IN %d", dk_menu_bind_left());
+                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "VIEW CANCELS. CLOSING IN %d", dk_menu_bind_left());
 #else
                     ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "- CANCELS. CLOSING IN %d", dk_menu_bind_left());
 #endif

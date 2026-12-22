@@ -65,11 +65,18 @@ static uint32_t g_menu_keys;
 void dk_imgui_menu_frame(uint32_t buttons, int w, int h) { (void)w; (void)h; g_menu_keys = buttons; }
 void dk_imgui_overlay_frame(int w, int h) { (void)w; (void)h; }
 
+/* The phone's half (encore_menu_gl.cpp): the menu button's toggle waits for
+ * the thread that draws, and the front end knows if a controller is in. */
+static int g_toggle, g_pad_in = 1;
+void encore_menu_request_toggle(void) { g_toggle = 1; }
+int dk_ui_pad_connected(void) { return g_pad_in; }
+
 static XBOX_INPUT_STATE g_st;
 static void poll(void)
 {
     g_ms += 16;
     CHECK(xbox_InputGetState(0, &g_st) == 0);
+    if (g_toggle) { g_toggle = 0; xbox_MenuSetOpen(!xbox_MenuIsOpen()); }
     nv2a_dk_menu_draw();
 }
 static void press_release(int src) { set(src, 32767); poll(); poll(); set(src, 0); poll(); }
@@ -171,6 +178,7 @@ static void t_plain(void)
     }
     memset(&g_pad, 0, sizeof g_pad);
     set_layout(0);
+#if !defined(XBOXRECOMP_ENCORE_MENU)
     /* The debug server's A, B, X, Y, ZR and + by printed name. */
     g_inject = 1; poll(); CHECK(g_st.Gamepad.bAnalogButtons[XBOX_BUTTON_B] == 255);
     g_inject = 2; poll(); CHECK(g_st.Gamepad.bAnalogButtons[XBOX_BUTTON_A] == 255);
@@ -179,6 +187,7 @@ static void t_plain(void)
     g_inject = 1u << 9; poll(); CHECK(g_st.Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 255);
     g_inject = 1u << 10; poll(); CHECK(g_st.Gamepad.wButtons == XBOX_GAMEPAD_START);
     g_inject = 1; set_layout(1); poll(); CHECK(g_st.Gamepad.bAnalogButtons[XBOX_BUTTON_A] == 255);
+#endif
     CHECK(!saved()[0]);
     fprintf(stderr, "plain: %d pad states read as they did before the map\n", n);
 }
@@ -246,6 +255,11 @@ static void t_menu(void)
     int i;
     minus();
     CHECK(xbox_MenuIsOpen() == 1);
+    /* With no controller in, nothing could answer a prompt. */
+    g_pad_in = 0;
+    CHECK(!bind_row(PAD_ACT_JUMP)->enabled(PAD_ACT_JUMP));
+    g_pad_in = 1;
+    CHECK(bind_row(PAD_ACT_JUMP)->enabled(PAD_ACT_JUMP));
 
     /* The A press that opens the prompt is not its answer. */
     set(PAD_SRC_EAST, 1);
