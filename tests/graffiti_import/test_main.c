@@ -485,6 +485,25 @@ static void test_repair_file(void)
         CHECK(grfi_validate_save(back, blen, all, &ops) == 0);
         free(back);
     }
+    /* a save 0.2.20 already repaired: B filled, its see-through words
+     * still the key's grey. The visible words must not move. */
+    total = grfi_build_save(img, sizeof img, 1, 4, &all[1], canvas,
+                            NULL, 0, soff, slen);
+    memcpy(orig, img, total);
+    {
+        uint32_t grey = grfi_565_to_bgra(GRFI_TRANSPARENT_KEY), n, keys = 0;
+        for (n = 0; n < 128u * 128u; n++)
+            if (canvas[n] == GRFI_TRANSPARENT_KEY) {
+                memcpy(img + o.b + n * 4u, &grey, 4);
+                keys++;
+            }
+        CHECK(keys > 0 && grey != 0 && (grey >> 24) == 0);
+    }
+    sign_all_mock(img, &all[1], &m);
+    CHECK(grfi_validate_save(img, total, all, &ops) == GRFI_V_BALPHA);
+    CHECK(grfi_repair_save_in_image(img, total, &all[1]) == 1);
+    CHECK(memcmp(img + o.b, orig + o.b, all[1].b) == 0);
+    CHECK(grfi_repair_save_in_image(img, total, &all[1]) == 0);
     /* a missing file is its own answer, and makes no backup */
     CHECK(grfi_repair_save_file("/nonexistent-dir-xyz/save.dat", all, &ops) == -2);
 }
