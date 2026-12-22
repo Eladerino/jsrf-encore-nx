@@ -620,3 +620,89 @@ if(MSVC)
     target_link_options(jsrf_recomp PRIVATE /LARGEADDRESSAWARE)
     target_compile_options(jsrf_recomp PRIVATE /bigobj)
 endif()
+
+# D7 (register pinning for every file): on the Switch the guest registers
+# live in w19-w25 and w27 as global register variables, but only the files
+# on the FIX2 list know it -- the generated code, the port files named in
+# the JSRF_GUEST_REGS block above, and the runtime TUs named in
+# src/kernel, src/platform and src/usb. Any other file may keep its own
+# values in those registers and lose them when a call chain runs guest
+# code: that is the camera-walls crash. So every other Switch translation
+# unit -- port, src, the C++ menu and the vendored shader compiler alike --
+# is compiled with the eight registers fixed, so the compiler never
+# allocates them there at all. The FIX2 list keeps exactly its current
+# treatment (its files declare the registers; fixing them there too would
+# be a second, conflicting claim). The cost is eight fewer callee-saved
+# registers for host code, which lands on the Switch build only: this
+# block is gated on SWITCH and on JSRF_GUEST_REGS, and host builds never
+# see the flags. Applied here, after every target exists, by walking the
+# build's targets and setting the option per source file in the scope of
+# the directory that defines the target, so one place covers them all.
+if(SWITCH AND JSRF_GUEST_REGS)
+    set(JSRF_FIXED_REG_FLAGS
+        "-ffixed-x19;-ffixed-x20;-ffixed-x21;-ffixed-x22;-ffixed-x23;-ffixed-x24;-ffixed-x25;-ffixed-x27")
+    # The FIX2 list, by absolute path. The generated sources are already
+    # absolute (wrapped copies included); recomp_tables_none.c rides in
+    # JSRF_GEN_SOURCES when it stands in, so it is covered by the same list.
+    set(JSRF_FIX2_SOURCES ${JSRF_GEN_SOURCES})
+    list(APPEND JSRF_FIX2_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/camera_walls.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_switch.c"
+        "${JSRF_REPO}/src/kernel/kernel_bridge.c"
+        "${JSRF_REPO}/src/kernel/xbox_memory_layout.c"
+        "${JSRF_REPO}/src/kernel/kernel_rtl.c"
+        "${JSRF_REPO}/src/kernel/recomp_trace.c"
+        "${JSRF_REPO}/src/kernel/recomp_guest_regs.c"
+        "${JSRF_REPO}/src/platform/win32_compat.c"
+        "${JSRF_REPO}/src/usb/ohci.c")
+    function(jsrf_pin_regs_in_dir _dir)
+        get_property(_targets DIRECTORY "${_dir}" PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(_t IN LISTS _targets)
+            get_target_property(_type "${_t}" TYPE)
+            if(_type STREQUAL "INTERFACE_LIBRARY" OR _type STREQUAL "UTILITY")
+                continue()
+            endif()
+            get_target_property(_srcs "${_t}" SOURCES)
+            if(NOT _srcs)
+                continue()
+            endif()
+            get_target_property(_sdir "${_t}" SOURCE_DIR)
+            foreach(_s IN LISTS _srcs)
+                if(_s MATCHES "\\$<")
+                    continue()
+                endif()
+                if(IS_ABSOLUTE "${_s}")
+                    set(_abs "${_s}")
+                else()
+                    set(_abs "${_sdir}/${_s}")
+                endif()
+                get_filename_component(_abs "${_abs}" ABSOLUTE)
+                if(_abs IN_LIST JSRF_FIX2_SOURCES)
+                    continue()
+                endif()
+                get_filename_component(_ext "${_abs}" EXT)
+                if(NOT _ext MATCHES "^\\.(c|cc|cpp|cxx|C)$")
+                    continue()
+                endif()
+                get_property(_done GLOBAL PROPERTY JSRF_PINNED_SOURCES)
+                set(_key "${_sdir}|${_abs}")
+                if(_key IN_LIST _done)
+                    continue()
+                endif()
+                set_property(GLOBAL APPEND PROPERTY JSRF_PINNED_SOURCES "${_key}")
+                set_property(SOURCE "${_abs}" DIRECTORY "${_sdir}"
+                    APPEND PROPERTY COMPILE_OPTIONS "${JSRF_FIXED_REG_FLAGS}")
+            endforeach()
+        endforeach()
+        get_property(_subs DIRECTORY "${_dir}" PROPERTY SUBDIRECTORIES)
+        foreach(_sub IN LISTS _subs)
+            jsrf_pin_regs_in_dir("${_sub}")
+        endforeach()
+    endfunction()
+    jsrf_pin_regs_in_dir("${CMAKE_CURRENT_SOURCE_DIR}")
+    get_property(_pinned GLOBAL PROPERTY JSRF_PINNED_SOURCES)
+    list(LENGTH _pinned _pinned_n)
+    message(STATUS "Register pinning (D7): -ffixed-x19..x25,x27 on ${_pinned_n} non-FIX2 Switch TUs")
+endif()
