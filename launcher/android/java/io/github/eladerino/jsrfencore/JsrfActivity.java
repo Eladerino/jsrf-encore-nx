@@ -11,12 +11,19 @@ import android.graphics.BitmapFactory;
 import android.media.ExifInterface;
 import android.hardware.input.InputManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.RelativeLayout;
 import android.widget.Toast;
 
@@ -103,6 +110,73 @@ public class JsrfActivity extends SDLActivity
         if (mInput != null) mInput.registerInputDeviceListener(this, null);
         updateControls();
         updateCamera();
+        hookFrameRate();
+    }
+
+    /* ---- D11: 60 Hz on phones ----
+     *
+     * The content runs at 60 Hz, but nothing ever said so, and a 90 or
+     * 120 Hz phone presented it on its own cadence: judder, worst on a
+     * slow camera pan. When SDL's surface is created: on API 30+ the
+     * surface itself is told (setFrameRate, fixed source -- the rate
+     * does not vary); below that, the window's preferredDisplayModeId
+     * is set to a 60 or 120 Hz mode at the current resolution
+     * (FrameRate.chooseMode). Reapplied on surfaceChanged, which is
+     * how a recreated surface arrives. */
+
+    private void hookFrameRate() {
+        SurfaceView sv = findSurfaceView(mLayout);
+        if (sv == null) return;
+        sv.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h) {
+                applyFrameRate(h.getSurface());
+            }
+            @Override public void surfaceChanged(SurfaceHolder h, int format, int w, int hh) {
+                applyFrameRate(h.getSurface());
+            }
+            @Override public void surfaceDestroyed(SurfaceHolder h) { }
+        });
+        Surface s = sv.getHolder().getSurface();
+        if (s != null && s.isValid()) applyFrameRate(s);
+    }
+
+    private static SurfaceView findSurfaceView(View v) {
+        if (v instanceof SurfaceView) return (SurfaceView) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                SurfaceView found = findSurfaceView(g.getChildAt(i));
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private void applyFrameRate(Surface surface) {
+        if (surface == null) return;
+        if (Build.VERSION.SDK_INT >= 30) {
+            surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+            return;
+        }
+        Display display = getWindowManager().getDefaultDisplay();
+        Display.Mode[] modes = display.getSupportedModes();
+        Display.Mode cur = display.getMode();
+        int n = modes.length;
+        int[] w = new int[n], h = new int[n];
+        float[] rates = new float[n];
+        for (int i = 0; i < n; i++) {
+            w[i] = modes[i].getPhysicalWidth();
+            h[i] = modes[i].getPhysicalHeight();
+            rates[i] = modes[i].getRefreshRate();
+        }
+        int pick = FrameRate.chooseMode(w, h, rates,
+                cur.getPhysicalWidth(), cur.getPhysicalHeight());
+        if (pick < 0) return;
+        WindowManager.LayoutParams lp = getWindow().getAttributes();
+        if (lp.preferredDisplayModeId != modes[pick].getModeId()) {
+            lp.preferredDisplayModeId = modes[pick].getModeId();
+            getWindow().setAttributes(lp);
+        }
     }
 
     @Override
