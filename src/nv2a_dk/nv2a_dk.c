@@ -3410,6 +3410,7 @@ int dk_ui_shader_load(DkShader *sh, const uint8_t *blob)
  * state, and answer the state its rows show. */
 
 extern void nv2a_dk_menu_draw(void);
+extern int  menu_pause_hold_after_present(void);  /* D1, kernel_bridge.c */
 extern void dk_imgui_menu_warm(void);
 extern void xbox_music_mix_select(int set);
 
@@ -6659,6 +6660,13 @@ static void dk_flip(void)
         return;
     pace0 = s_pace_wait_ns;
     present(0);
+    /* D1 (PAUSE GAME IN MENU): while the menu holds the guest, keep
+     * presenting -- the menu over the last frame -- from inside this
+     * present hook; menu_pause_hold_after_present waits on the
+     * hold's condition variable between redraws and ends the hold
+     * (re-anchoring the game clock) when the menu closes. */
+    while (menu_pause_hold_after_present())
+        present(0);
     hitch_check();
     if (s_keylen && (s_frames % 120) == 0)
         keys_flush();

@@ -38,6 +38,7 @@
 #include "nv2a_dk_menu_state.h"
 #include "../jsrf_maps.h"
 #include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
+#include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
@@ -192,6 +193,7 @@ static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
 static int s_loc_cache = -1;
 static int s_quick_cache = -1;
+static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
 
 static void cfg_set(const char *key, int val)
 {
@@ -205,6 +207,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "tape_label")) s_tape_cache = -1;
     if (!strcmp(key, "hud_location")) s_loc_cache = -1;
     if (!strcmp(key, "quick_start")) s_quick_cache = -1;
+    if (!strcmp(key, "menu_pause")) s_pause_cache = -1;
 }
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -835,6 +838,15 @@ static void look_set(intptr_t a, int i)
 { (void)a; setenv("RECOMP_MENU_LOOK", i ? "graffiti" : "classic", 1);
   options_set("RECOMP_MENU_LOOK", i ? "graffiti" : "classic"); }
 int dk_menu_look(void) { return look_get(0); }
+/* PAUSE GAME IN MENU (D1): the settings file's menu_pause key is the
+ * store (default on); the setter also pushes the live value into the
+ * hold's runtime in the kernel, so turning it off from inside the
+ * menu releases a hold already in progress, and the value the
+ * present hooks act on is the one sampled when the menu opens. */
+static int s_pause_cache = -1;
+static int  pause_get(intptr_t a) { (void)a; if (s_pause_cache < 0) s_pause_cache = cfg_get("menu_pause", 1) != 0; return s_pause_cache; }
+static void pause_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_pause_cache = on; cfg_set("menu_pause", on); menu_pause_set_enabled(on); }
 /* Rows that only matter while another row is on are dimmed and
  * skipped while it is off, rather than left live with a tip that
  * says they do nothing (the INFO/BUTTON enabled() rule the imgui
@@ -856,6 +868,7 @@ static const DkRow k_display_rows[] = {
     { "SHOW DRAWS (DRW/F)", R_CHECK, "Add the draws in each frame, averaged over the counter's half second, under the frame rate counter's number: the heavier a scene is to draw, the higher it reads. It appears only while SHOW FRAME RATE is on, and the row is dimmed until then. Applies at once and is kept in options.txt.", 0, fps_shown, fpsdrw_get, fpsdrw_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     SECTION("MENU"),
     CHOICE("MENU LOOK", "How this menu looks. CLASSIC is the menu as it has always been; GRAFFITI draws it in Encore's sprayed style, sprays the selected row on like paint, drips and all, and lets ZL and ZR step between a page's sections. Only the look changes, never a setting. Applies at once and is kept in options.txt.", look_get, look_set, k_look_choices),
+    CHECK("PAUSE GAME IN MENU", "While this menu is open, the game itself pauses: its timer stops, nothing moves, and no time is owed when you close the menu -- play resumes from the moment you left it, with no jump. The music keeps playing. Off: the game runs on behind the menu, as it always has. Applies at once; kept in the settings file.", pause_get, pause_set),
 };
 
 /* Graphics */
@@ -2699,12 +2712,14 @@ void xbox_MenuSetOpen(int on)
         __atomic_store_n(&s_buttons, 0, __ATOMIC_RELEASE);
         modal_close();
         snap_focus();
+        menu_pause_set_enabled(pause_get(0));   /* D1: the hold acts on the row's stored value */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
         if (s_page == PG_CHEATS) cheat_gate();
     } else {
         __atomic_store_n(&s_open, 0, __ATOMIC_RELEASE);
         modal_close();
+        menu_pause_notify();                    /* D1: wake the held present hook at once */
     }
 }
 
@@ -2734,6 +2749,7 @@ static void reset_apply(void)
     fpsdrw_set(0, 0);       /* show_fps_drw=0 */
     gpubudget_set(0, 2);    /* 14 MS: scale_mode_read's own default */
     look_set(0, 1);         /* GRAFFITI: the default look */
+    pause_set(0, 1);        /* PAUSE GAME IN MENU: on, its default */
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* Android keeps render scale and anisotropy in the settings file
      * (gscale/ganiso), not where scale_set and aniso_set above write, and

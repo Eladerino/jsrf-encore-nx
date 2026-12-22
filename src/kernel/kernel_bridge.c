@@ -34,6 +34,8 @@
  * include the header in rc042; the package layout assumes it
  * is seen here. */
 #include <stdio.h>
+#include <pthread.h>  /* D1: the menu-pause hold's condition variable */
+#include "../../port/menu_pause.h"  /* D1: pause while the menu is open */
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
  * to 32 bits and sign-extended it into a `struct bridge_thread_start *`. Every
@@ -3139,6 +3141,93 @@ void kernel_vblank_grid(unsigned long *count, uint64_t *next_ns, uint64_t *perio
  * by while the player hurries the screens before the title. Weak, so a
  * build without that hook ticks at its own rate. */
 __attribute__((weak)) int recomp_vblank_hurry(void) { return 1; }
+/* ── D1: pause while the menu is open (port/menu_pause.h) ──────────
+ * The hold's runtime. The menu core pushes the row's value through
+ * menu_pause_set_enabled (and it is sampled again at every open);
+ * before any push, RECOMP_MENU_PAUSE stands over the default, on.
+ * A guest present hook calls menu_pause_hold_after_present() after
+ * each present; while the menu is open and the row is on, that call
+ * waits a slice on s_mp_cv instead of letting the guest run on, and
+ * the caller presents again -- the menu over the last frame -- so
+ * the game thread sleeps inside its present hook while the host
+ * keeps drawing. The APU is never touched here: its tick and its
+ * threads run on, so the music plays through the hold. */
+extern int xbox_MenuIsOpen(void) __attribute__((weak));
+static pthread_mutex_t s_mp_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_mp_cv = PTHREAD_COND_INITIALIZER;
+static volatile int s_mp_enabled = -1;   /* the row, pushed; -1 = unpushed */
+static volatile int s_mp_held;
+static unsigned long s_mp_swallowed;
+
+void menu_pause_set_enabled(int on)
+{
+    __atomic_store_n(&s_mp_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
+    menu_pause_notify();
+}
+int menu_pause_enabled(void)
+{
+    int v = __atomic_load_n(&s_mp_enabled, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_MENU_PAUSE");
+        v = e ? atoi(e) != 0 : 1;
+        __atomic_store_n(&s_mp_enabled, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int menu_pause_is_held(void)
+{
+    return __atomic_load_n(&s_mp_held, __ATOMIC_ACQUIRE) != 0;
+}
+unsigned long menu_pause_swallowed(void) { return s_mp_swallowed; }
+void menu_pause_notify(void)
+{
+    pthread_mutex_lock(&s_mp_mu);
+    pthread_cond_broadcast(&s_mp_cv);
+    pthread_mutex_unlock(&s_mp_mu);
+}
+static int menu_pause_should_hold_now(void)
+{
+    if (!xbox_MenuIsOpen) return 0;
+    return menu_pause_should_hold(xbox_MenuIsOpen(), menu_pause_enabled());
+}
+/* The release's clock work: re-anchor the vblank grid at now +
+ * period -- the tick's own rule for a period that arrives too late
+ * (below) -- so the guest clock's first step after the menu closes
+ * is one period, never a burst of the ticks the hold swallowed. */
+static void menu_pause_reanchor_grid(void)
+{
+    if (s_vblank_period_ns)
+        s_vblank_next_ns = vblank_now_ns() + s_vblank_period_ns;
+    if (s_vblank_period_ms > 0)
+        s_vblank_next_ms = (long long)GetTickCount64() + s_vblank_period_ms;
+}
+int menu_pause_hold_after_present(void)
+{
+    struct timespec ts;
+    if (!menu_pause_is_held()) {
+        if (!menu_pause_should_hold_now()) return 0;
+        __atomic_store_n(&s_mp_held, 1, __ATOMIC_RELEASE);
+        s_mp_swallowed = 0;
+        fprintf(stderr, "  [MENU-PAUSE] game held in the menu (PAUSE GAME IN MENU)\n");
+        fflush(stderr);
+    }
+    /* Wait one slice on the condition variable: closing the menu (or
+     * turning the row off) broadcasts and wakes this at once; the
+     * timeout bounds the re-check if a wake is ever missed. */
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_nsec += 25 * 1000 * 1000;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+    pthread_mutex_lock(&s_mp_mu);
+    pthread_cond_timedwait(&s_mp_cv, &s_mp_mu, &ts);
+    pthread_mutex_unlock(&s_mp_mu);
+    if (menu_pause_should_hold_now()) return 1;
+    __atomic_store_n(&s_mp_held, 0, __ATOMIC_RELEASE);
+    menu_pause_reanchor_grid();
+    fprintf(stderr, "  [MENU-PAUSE] released; %lu vblank(s) swallowed, clock re-anchored\n",
+            s_mp_swallowed);
+    fflush(stderr);
+    return 0;
+}
 
 static void kernel_vblank_tick(void)
 {
@@ -3149,6 +3238,15 @@ static void kernel_vblank_tick(void)
         s_vblank_enabled = getenv("RECOMP_VBLANK") != NULL;
     if (!s_vblank_enabled)
         return;
+
+    /* D1: while the guest is held in the menu, swallow the vblank --
+     * do not queue it, do not deliver it late. The grid is left where
+     * it stands; the release re-anchors it (menu_pause_reanchor_grid),
+     * so the held time never arrives as a catch-up burst. */
+    if (menu_pause_is_held()) {
+        s_mp_swallowed++;
+        return;
+    }
 
     /* The period, in milliseconds, and why it is not simply 16.
      *
@@ -8590,6 +8688,13 @@ static void kernel_freeze_watch(void)
     long long now = (long long)GetTickCount64();
     unsigned long frames;
 
+    /* D1: a picture held still by the menu is a deliberate hold, not
+     * a freeze -- say nothing, and keep the stillness clock reset so
+     * the release is not reported either. */
+    if (menu_pause_is_held()) {
+        last_frames = 0; since = now; said = 0;
+        return;
+    }
     if (!nv2a_gl_progress) return;
     frames = nv2a_gl_progress();
     if (!since || frames != last_frames) {
