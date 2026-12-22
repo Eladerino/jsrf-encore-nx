@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "kernel.h"   /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
-#include "xbox_memory_layout.h"   /* xbox_guest_ram */
+#include "xbox_memory_layout.h"   /* xbox_guest_ram, xbox_GetMappedSize */
 /* The swizzle decoder the D3D8 layer already uses -- one implementation of
  * Morton order, not a second one that can disagree with it. */
 #include "../d3d/d3d8_swizzle.h"
@@ -123,6 +123,25 @@ static uint32_t dma_resolve(uint32_t offset)
 }
 
 uint32_t nv2a_dma_resolve(uint32_t offset) { return dma_resolve(offset); }
+
+/* Whether a guest VA is backed by the guest mapping -- fence_readable
+ * (xbox_memory_layout.c) in shape: the contiguous window is mapped
+ * separately above the main range, and the main range is bounded by how
+ * much address space is actually mapped. fence_readable itself is static
+ * to that file, state and all; xbox_GetMappedSize() is the exported form
+ * of its main-range bound, documented for anything that dereferences an
+ * address it read out of guest memory. The two mapped-state checks
+ * fence_readable also makes (the window is up, the window's backing is
+ * present) have no exported form; this executor only runs on a live
+ * mapping, and the semaphore site keeps its own 0x1000 floor rather than
+ * fence_readable's per-thread XBOX_FS_BASE. */
+static int sem_va_mapped(uint32_t va, uint32_t bytes)
+{
+    if (va >= XBOX_CONTIG_BASE
+            && (uint64_t)va + bytes <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)
+        return 1;
+    return (size_t)va + bytes <= xbox_GetMappedSize();
+}
 
 static int surface_write_refused(uint32_t base, uint32_t bytes, const char *what)
 {
@@ -1439,7 +1458,7 @@ void nv2a_pb_exec_frozen_dump(void)
     uint32_t dev = *(volatile uint32_t *)(m + 0x0019DCE0u);
     uint32_t newest = 0, poll_va = 0, poll_val = 0, copy = 0;
     uint32_t sem_va = dma_resolve(s_sem_base + s_sem_offset);
-    uint32_t sem_val = (sem_va >= 0x1000u && sem_va + 4 <= 0xFFFFFFFCu)
+    uint32_t sem_val = (sem_va >= 0x1000u && sem_va_mapped(sem_va, 4))
                      ? *(volatile uint32_t *)(m + sem_va) : 0;
     int eager = 0;
     if (dev >= 0x1000u && dev < xbox_guest_ram()) {
@@ -1578,7 +1597,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                     fprintf(stderr, "  [SEM] semaphore DMA handle 0x%08X -> physical base 0x%08X%s\n",
                             s_sem_handle, s_sem_base, ok ? "" : " (RAMHT lookup failed, assuming 0)"); fflush(stderr); }
                 va = dma_resolve(s_sem_base + s_sem_offset);
-                if (va >= 0x1000u && va + 4 <= 0xFFFFFFFCu)
+                if (va >= 0x1000u && sem_va_mapped(va, 4))
                     *(volatile uint32_t *)((uint8_t *)xbox_GetMemoryOffset() + va) = param;
                 /* JSRF_FENCE_LOG (port/recomp_manual.c) reads these. */
                 { extern uint32_t g_pb_cmd_va;

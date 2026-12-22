@@ -310,7 +310,26 @@ extern void sub_001912A0_gen(void);
         else:
             check(dropped and dropped.group(1) == "0" and dropped.group(2) == "0",
                   f"{label}: dropped words or hazards: {line}")
+        # The overlap budget: every pass has its first open hazard at the
+        # same planted access, the first thing MAIN does after the draw, and
+        # what a cut could hide never exceeds the draw nor the mode 2 bound.
+        bud = next((l for l in r.stderr.splitlines()
+                    if l.startswith(f"[HAZARD] overlap budget, last {PASSES} passes")), "")
+        m = re.search(r"draw ([\d.]+) ms .*hideable per pass: ([\d.]+) ms waiting at the first "
+                      r"hazard, ([\d.]+) ms at the first KickOff; (\d+) of (\d+) passes had an "
+                      r"open hazard, most often first: (\S+) ([0-9a-f]{8}) \((\d+)\)", bud)
+        check(m and m.group(4) == m.group(5) == m.group(8) == str(PASSES)
+              and float(m.group(2)) <= float(m.group(3)) + 0.01,
+              f"{label}: overlap budget line: {bud}")
+        if m:
+            first_word = (int(m.group(7), 16), m.group(6))
+            check(first_word in {(w, k) for w, k, _, o in EXPECT if o},
+                  f"{label}: first open hazard {first_word} is not a planted open one")
+        text = path.read_text()
+        check("# overlap budget, last" in text and "# first " in text,
+              f"{label}: hazards.txt has no overlap budget section")
         print("  " + line[:150] + ("..." if len(line) > 150 else ""))
+        if bud: print("  " + bud[:150] + ("..." if len(bud) > 150 else ""))
         return path
 
     first = check_trace("mode 0", None)

@@ -254,6 +254,18 @@ What it means for mode 2:
   different cut (a smaller part of the draw, or the logic's D3D
   deferred) before it is worth fixing words one by one.
 
+The overlap budget, at the end of hazards.txt and in a second
+`[HAZARD] overlap budget` line, is about that different cut. For the
+last 300 passes it gives the draw's time, MAIN's time to its first open
+hazard, to its first KickOff and in all, and what a cut that waits for
+the draw at MAIN's first conflicting access could still hide per pass,
+beside what mode 2 as built would. Then the accesses that came first
+most often, by word and MAIN call site: the ones such a cut would have
+to move first. The hooks slow every access, so the milliseconds are
+larger than in a normal build; compare the columns with each other,
+not with a normal build's profile. Unlike the hazard table the budget
+is per window and never fills up.
+
 ## Measured state
 
 - Current release (v0.3.0, standing on the v0.2.0 cycle's

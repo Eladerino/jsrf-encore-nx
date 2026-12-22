@@ -3137,3 +3137,53 @@ void nv2a_pb_exec_report(void)
         s_unhandled_slot[(s_unhandled[i].method & 0x1FFC) / 4] = (uint16_t)(i + 1);
     fflush(stderr);
 }
+
+/* The freeze watchdog (kernel_bridge.c, kernel_freeze_watch) finds these by
+ * weak reference. Without them the Deko3D build never noticed a stopped
+ * picture: the watch counts frames through the GL renderer, which this build
+ * does not link, so a hang left no [FROZEN] report of where each thread was.
+ * The name is the GL renderer's; what the watch wants from it is only a
+ * counter that moves with every presented frame, and here that is the flip. */
+unsigned long nv2a_gl_progress(void);
+unsigned long nv2a_gl_progress(void)
+{
+    return (unsigned long)__atomic_load_n(&s_gpu.flips, __ATOMIC_RELAXED);
+}
+
+/* The same one-line GPU picture the GL executor prints (nv2a_pb_exec.c): a
+ * hang on a fence the walk never reached reads as "D3D handed out N, walk's
+ * last fence value below N", a ring the walk is stuck in as copied and walk
+ * positions apart. Runs on the kernel timer thread without the guest lock,
+ * so every field is read as it lies. */
+void nv2a_pb_exec_frozen_dump(void);
+void nv2a_pb_exec_frozen_dump(void)
+{
+    extern uint32_t g_pb_cmd_va;
+    extern void xbox_nv2a_copy_state(uint32_t *copied, int *eager);
+    extern void nv2a_pb_walk_dump(void);
+    uint8_t *m = (uint8_t *)xbox_GetMemoryOffset();
+    uint32_t dev = *(volatile uint32_t *)(m + 0x0019DCE0u);
+    uint32_t newest = 0, poll_va = 0, poll_val = 0, copy = 0;
+    uint32_t sem_va = dma_resolve(s_sem_base + s_sem_offset);
+    uint32_t sem_val = (sem_va >= 0x1000u && sem_va + 4 <= 0xFFFFFFFCu)
+                     ? *(volatile uint32_t *)(m + sem_va) : 0;
+    int eager = 0;
+    if (dev >= 0x1000u && dev < xbox_guest_ram()) {
+        newest = *(volatile uint32_t *)(m + dev + 0x30u);
+        poll_va = *(volatile uint32_t *)(m + dev + 0x34u);
+        if (poll_va >= 0x1000u && (poll_va < xbox_guest_ram()
+            || (poll_va >= XBOX_CONTIG_BASE && poll_va < XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)))
+            poll_val = *(volatile uint32_t *)(m + poll_va);
+    }
+    xbox_nv2a_copy_state(&copy, &eager);
+    fprintf(stderr, "  [FROZEN] GPU waits: D3D handed out %u, polls 0x%08X (reads %u); "
+                    "walk's last fence value %u at ring 0x%08X (word 0x%08X), %lu executed; "
+                    "copied to 0x%08X, walk at 0x%08X%s; flips %u; "
+                    "semaphore handle 0x%08X base 0x%08X offset 0x%08X -> 0x%08X (reads %u)\n",
+            newest, poll_va, poll_val,
+            g_pb_fence_val, g_pb_fence_at, g_pb_fence_word, g_pb_fence_n,
+            copy, g_pb_cmd_va, eager ? " (eager)" : "", s_gpu.flips,
+            s_sem_handle, s_sem_base, s_sem_offset, sem_va, sem_val);
+    fflush(stderr);
+    nv2a_pb_walk_dump();
+}
