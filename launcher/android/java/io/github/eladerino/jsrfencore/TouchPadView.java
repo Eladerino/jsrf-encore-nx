@@ -4,7 +4,6 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.content.SharedPreferences;
 import android.graphics.Color;
-import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -34,7 +33,7 @@ import java.util.Locale;
  * above the stick, and the Xbox's White and Black as a hollow and a filled
  * circle. A thumb can slide from one button to the next. Back and Start are
  * at the top, the settings at the top left (shown with a controller too).
- * Drawn, not images.
+ * Drawn, not images, with the Deck HUD's own parts (HudKit).
  *
  * What is held goes to the engine through JsrfActivity.nativeTouch
  * (port/android/jsrf_android.c), in the bits and order the input layer
@@ -91,16 +90,16 @@ final class TouchPadView extends View {
             STICK_DEAD = { 0f, 0.1f, 0.25f }, STICK_RUN = { 2f, 1f, 0.5f, 0f };
     /* A thumb lands off-centre: what it can hit is a little larger than what is drawn. */
     private static final float HIT_GROW = 1.3f;
+    /* How much of a control shows: the stick with no thumb on it, and one hidden in the editor. */
+    private static final float REST = 0.65f, HID = 0.35f;
 
     private final Listener mListener;
     private final float dp;
     private final boolean mTablet;
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private final SharedPreferences mLay;
-    private final Paint mFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mLine = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mText = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final DashPathEffect mDash;
+    private final HudKit mKit = new HudKit();
 
     private final float[] cx = new float[COUNT], cy = new float[COUNT], rad = new float[COUNT];
     /* Each button's place in its control at size 1 (A B X Y round their centre). */
@@ -163,7 +162,6 @@ final class TouchPadView extends View {
     private static final String[] TOOLS = { "SMALLER", "BIGGER", "HIDE / SHOW", "RESET ALL", "DONE" };
     private static final int T_SMALLER = 0, T_BIGGER = 1, T_HIDE = 2, T_RESET = 3, T_DONE = 4;
     private final RectF[] mTool = new RectF[TOOLS.length];
-    private float mToolText;
 
     TouchPadView(Context c, Listener l) {
         super(c);
@@ -171,9 +169,7 @@ final class TouchPadView extends View {
         dp = c.getResources().getDisplayMetrics().density;
         mTablet = c.getResources().getConfiguration().smallestScreenWidthDp >= 600;
         mLay = c.getSharedPreferences("touch_layout", Context.MODE_PRIVATE);
-        mLine.setStyle(Paint.Style.STROKE);
         mText.setTextAlign(Paint.Align.CENTER);
-        mDash = new DashPathEffect(new float[] { 6 * dp, 5 * dp }, 0);
         for (int i = 0; i < MAXP; i++) mPtr[i] = -1;
         for (int i = 0; i < TOOLS.length; i++) mTool[i] = new RectF();
         setWillNotDraw(false);
@@ -473,7 +469,6 @@ final class TouchPadView extends View {
             if (total - gapX <= W - mInL - mInR - 24 * dp) break;
             size *= 0.85f;
         }
-        mToolText = size;
         float total = 0;
         float[] w = new float[TOOLS.length];
         float h = 0;
@@ -492,9 +487,19 @@ final class TouchPadView extends View {
 
     /* ---- drawing --------------------------------------------------------- */
 
-    /* The Opacity setting: 60% (its default) draws as it always has. */
-    private float alpha(float a) {
-        return Math.min(1f, a * OPACITY[mOpacity] / 0.6f);
+    /* A control is drawn whole and then let through as one picture, k of it.
+     * Its parts lie over one another (ink under a letter), so fading each
+     * part by itself would show the ones underneath. A layer costs a second
+     * surface the size of its box, so it is only as large as the control,
+     * and there is none when nothing is faded. The caller restores. */
+    private void fade(Canvas c, float l, float t, float r, float b, float k) {
+        float m = 8 * dp;       /* room for the keyline and the shadow */
+        if (k >= 1f) c.save();
+        else c.saveLayerAlpha(l - m, t - m, r + m, b + m, Math.round(k * 255));
+    }
+
+    private void fade(Canvas c, RectF b, float k) {
+        fade(c, b.left, b.top, b.right, b.bottom, k);
     }
 
     @Override
@@ -504,82 +509,96 @@ final class TouchPadView extends View {
             drawEditor(c);
             return;
         }
+        float k = OPACITY[mOpacity] / 0.6f;     /* 60%, the default, is the look as drawn */
+        mKit.solid(k);
         if (mControls) {
-            for (int i = 0; i < COUNT; i++) {
-                if (chide[OWNER[i]]) continue;
-                drawButton(c, i, mHeld[i] ? 0.42f : 0.16f, 0.55f, 0.92f, false);
-            }
+            for (int i = 0; i < COUNT; i++)
+                if (!chide[OWNER[i]]) drawButton(c, i, mHeld[i], k);
             if (!chide[C_STICK]) {
                 boolean on = mStickPtr >= 0 && mLeft.held();
                 if (on || !(mFloat && mStickHide)) {
                     float sx = on ? mLeft.centreX() : mHomeX, sy = on ? mLeft.centreY() : mHomeY;
                     float kx = sx + (on ? mLeft.x() * mReach : 0), ky = sy + (on ? mLeft.y() * mReach : 0);
-                    circle(c, sx, sy, mReach, alpha(0.08f), alpha(on ? 0.45f : 0.3f), false);
-                    circle(c, kx, ky, mReach * 0.42f, alpha(on ? 0.45f : 0.25f), alpha(0.6f), false);
+                    drawStick(c, sx, sy, mReach, kx, ky, on ? k : k * REST);
                 }
             }
             if (mRight.held()) {
                 /* The right stick shows only while a thumb is on it. */
-                float rx = mRight.x() * mReach0, ry = mRight.y() * mReach0;
-                float ox = mRightAtX - rx, oy = mRightAtY - ry;
-                circle(c, ox, oy, mReach0, alpha(0.08f), alpha(0.45f), false);
-                circle(c, mRightAtX, mRightAtY, mReach0 * 0.42f, alpha(0.45f), alpha(0.6f), false);
+                drawStick(c, mRightAtX - mRight.x() * mReach0, mRightAtY - mRight.y() * mReach0, mReach0,
+                          mRightAtX, mRightAtY, k);
             }
-            if (!chide[C_BACK]) drawPill(c, mBack, "BACK", 15 * cscale[C_BACK], (mPills & KB_BACK) != 0, false, 1f);
-            if (!chide[C_START]) drawPill(c, mStart, "START", 15 * cscale[C_START], (mPills & KB_START) != 0, false, 1f);
+            if (!chide[C_BACK]) drawStrip(c, mBack, "BACK", (mPills & KB_BACK) != 0, k);
+            if (!chide[C_START]) drawStrip(c, mStart, "START", (mPills & KB_START) != 0, k);
         }
-        drawPill(c, mGear, GEAR, 24 * cscale[C_GEAR], mGearDown, false, 1f);
+        fade(c, mGear, k);
+        mKit.gear(c, mGear, mGearDown);
+        c.restore();
     }
 
-    private void drawButton(Canvas c, int i, float fill, float line, float text, boolean dashed) {
-        circle(c, cx[i], cy[i], rad[i], dashed ? fill : alpha(fill), dashed ? line : alpha(line), dashed);
-        mText.setTypeface(Typeface.DEFAULT_BOLD);
-        /* A word is lettered small enough to sit inside the ring: BLACK,
-         * the wider, is 3.14 em in bold Roboto, so at 0.42 of the radius
-         * its corners reach 0.68 of it (0.36, 0.2.9's, left a phone's
-         * small buttons about 9 dp letters). */
-        mText.setTextSize(rad[i] * (LABEL[i].length() > 1 ? 0.42f : 0.78f));
-        mText.setColor(white(dashed ? text : alpha(text)));
-        c.drawText(LABEL[i], cx[i], cy[i] - (mText.descent() + mText.ascent()) / 2, mText);
+    private void drawButton(Canvas c, int i, boolean held, float k) {
+        fade(c, cx[i] - rad[i], cy[i] - rad[i], cx[i] + rad[i], cy[i] + rad[i], k);
+        mKit.button(c, LABEL[i], cx[i], cy[i], rad[i], held);
+        c.restore();
+    }
+
+    private void drawStick(Canvas c, float x, float y, float r, float kx, float ky, float k) {
+        float m = r * 1.5f;     /* the reel hangs over the rim at full push */
+        fade(c, x - m, y - m, x + m, y + m, k);
+        mKit.stick(c, x, y, r, kx, ky);
+        c.restore();
+    }
+
+    private void drawStrip(Canvas c, RectF hit, String s, boolean held, float k) {
+        fade(c, hit, k);
+        mKit.strip(c, s, hit, held);
+        c.restore();
     }
 
     /* The editor: every control, hidden ones faint and dashed, the picked
-     * one ringed, a line on what to do, and the toolbar. */
+     * one ringed, a line on what to do, and the toolbar. The Opacity
+     * setting waits outside, so a faint pad can still be found and moved. */
     private void drawEditor(Canvas c) {
         float W = getWidth();
         c.drawColor(Color.argb(90, 0, 0, 0));
+        mKit.solid(1f);
+        for (int i = 0; i < COUNT; i++) drawButton(c, i, false, chide[OWNER[i]] ? HID : 1f);
+        drawStick(c, mHomeX, mHomeY, mReach, mHomeX, mHomeY, chide[C_STICK] ? HID : 1f);
+        drawStrip(c, mBack, "BACK", false, chide[C_BACK] ? HID : 1f);
+        drawStrip(c, mStart, "START", false, chide[C_START] ? HID : 1f);
+        mKit.gear(c, mGear, false);
         for (int i = 0; i < COUNT; i++) {
-            boolean hid = chide[OWNER[i]];
-            drawButton(c, i, hid ? 0.05f : 0.2f, hid ? 0.35f : 0.7f, hid ? 0.4f : 0.95f, hid);
+            if (!chide[OWNER[i]]) continue;
+            RectF b = new RectF(cx[i] - rad[i], cy[i] - rad[i], cx[i] + rad[i], cy[i] + rad[i]);
+            mKit.dashed(c, b, true, 2 * dp, 6 * dp);
         }
-        boolean sh = chide[C_STICK];
-        circle(c, mHomeX, mHomeY, mReach, sh ? 0.03f : 0.1f, sh ? 0.35f : 0.6f, sh);
-        circle(c, mHomeX, mHomeY, mReach * 0.42f, sh ? 0.05f : 0.25f, sh ? 0.35f : 0.7f, sh);
-        drawPill(c, mBack, "BACK", 15 * cscale[C_BACK], false, chide[C_BACK], 1f);
-        drawPill(c, mStart, "START", 15 * cscale[C_START], false, chide[C_START], 1f);
-        drawPill(c, mGear, GEAR, 24 * cscale[C_GEAR], false, false, 1f);
-        if (mSel >= 0) {
-            RectF b = bounds(mSel);
-            mLine.setPathEffect(null);
-            mLine.setColor(Color.rgb(255, 196, 0));
-            mLine.setStrokeWidth(3 * dp);
-            c.drawRoundRect(b, 12 * dp, 12 * dp, mLine);
-        }
+        for (int ctl = C_STICK; ctl <= C_START; ctl++)
+            if (chide[ctl]) mKit.dashed(c, bounds(ctl), ctl == C_STICK, 2 * dp, 6 * dp);
+        if (mSel >= 0) mKit.picked(c, bounds(mSel), 12 * dp, 3 * dp);
         /* What to do, over the toolbar. */
         String say = mSel < 0 ? "Tap a control to pick it, or drag it to move it."
                 : "Drag to move it. Pinch, or Smaller and Bigger, to size it.";
         mText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         mText.setTextSize(15 * dp);
-        float ty = mTool[0].top - 14 * dp;
-        float tw = mText.measureText(say) + 28 * dp;
-        mFill.setColor(Color.argb(170, 20, 20, 20));
-        c.drawRoundRect(new RectF(W / 2 - tw / 2, ty - 24 * dp, W / 2 + tw / 2, ty + 10 * dp), 14 * dp, 14 * dp, mFill);
-        mText.setColor(white(0.95f));
+        float ty = mTool[0].top - 18 * dp;
+        float tw = mText.measureText(say) + 40 * dp;
+        mKit.plate(c, W / 2 - tw / 2, ty - 24 * dp, W / 2 + tw / 2, ty + 11 * dp, 6 * dp, dp * 0.6f, HudKit.PLATE);
+        mText.setColor(HudKit.SOFT);
         c.drawText(say, W / 2, ty, mText);
+        /* One size for the whole toolbar: the widest word's. */
+        float size = mTool[0].height() * 0.28f;
+        for (int i = 0; i < TOOLS.length; i++) size = HudKit.fit(TOOLS[i], size, mTool[i].width() - 24 * dp);
         for (int i = 0; i < TOOLS.length; i++) {
             boolean off = mSel < 0 && i <= T_HIDE || i == T_HIDE && mSel == C_GEAR;
-            drawPill(c, mTool[i], TOOLS[i], mToolText, mToolDown == i, false, off ? 0.35f : 1f);
+            drawTool(c, mTool[i], TOOLS[i], size, mToolDown == i, off ? HID : 1f);
         }
+    }
+
+    private void drawTool(Canvas c, RectF b, String s, float size, boolean down, float k) {
+        float h = b.height() * 0.76f;
+        fade(c, b, k);
+        mKit.tab(c, b.left, b.centerY() - h / 2, b.width(), h, down, HudKit.INK);
+        mKit.labelMid(c, s, b.centerX(), b.centerY(), size, down ? HudKit.INK : HudKit.WHITE);
+        c.restore();
     }
 
     /* Around a control, for the picked ring. */
@@ -605,36 +624,6 @@ final class TouchPadView extends View {
         }
         b.inset(-6 * dp, -6 * dp);
         return b;
-    }
-
-    private static int white(float a) {
-        return Color.argb(Math.round(Math.max(0f, Math.min(1f, a)) * 255), 255, 255, 255);
-    }
-
-    private void circle(Canvas c, float x, float y, float r, float fill, float line, boolean dashed) {
-        mFill.setColor(white(fill));
-        c.drawCircle(x, y, r, mFill);
-        mLine.setColor(white(line));
-        mLine.setStrokeWidth(2 * dp);
-        mLine.setPathEffect(dashed ? mDash : null);
-        c.drawCircle(x, y, r, mLine);
-        mLine.setPathEffect(null);
-    }
-
-    private void drawPill(Canvas c, RectF box, String s, float size, boolean down, boolean dashed, float dim) {
-        float rr = Math.min(box.height() / 2, 22 * dp);
-        float k = mEdit ? 1f : OPACITY[mOpacity] / 0.6f;
-        mFill.setColor(Color.argb(Math.round(Math.min(255, 140 * k * dim)), 38, 38, 38));
-        c.drawRoundRect(box, rr, rr, mFill);
-        mLine.setColor(white(Math.min(1f, 0.25f * k) * dim));
-        mLine.setStrokeWidth(1 * dp);
-        mLine.setPathEffect(dashed ? mDash : null);
-        c.drawRoundRect(box, rr, rr, mLine);
-        mLine.setPathEffect(null);
-        mText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        mText.setTextSize(size * dp);
-        mText.setColor(white(Math.min(1f, (down ? 0.5f : 0.9f) * Math.min(1f, k)) * (dashed ? 0.45f : 1f) * dim));
-        c.drawText(s, box.centerX(), box.centerY() - (mText.descent() + mText.ascent()) / 2, mText);
     }
 
     /* ---- touches --------------------------------------------------------- */
