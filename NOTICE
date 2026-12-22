@@ -295,3 +295,14 @@ Design credit -- ReJet, by Rossybergg
   and shapes. Deck is drawn from scratch in this project's own code,
   with its own lettering. No ReJet code, art, fonts or sprites are
   included here. The design credit is Rossybergg's regardless.
+
+
+Reference credit -- Jet2Decomp and jsrf-decomp
+-----------------------------------------------
+
+  https://github.com/2Jet2Set/Jet2Decomp
+  https://github.com/andrewnakas/jsrf-decomp
+
+  Changing skater anywhere (port/skater_swap.c) uses addresses and
+  structure layouts read from these two decompilations of the game. The
+  code was written here; none of theirs is in it.

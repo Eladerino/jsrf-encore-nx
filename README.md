@@ -74,6 +74,11 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Quick Start.** An option on the Controller page, off by default: Start
   or A hurries the graffiti warning before the title instead of waiting it
   out (from the next start).
+- **Change skater anywhere.** CHANGE SKATER on the Controller page opens
+  the game's own Change Player page where you stand, not only at a sprayed
+  change spot. It lists the skaters you have unlocked, and the area starts
+  again with your pick where you were standing. Not in races, Test Runs or
+  scenes. Not yet tried on a console or a phone.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.

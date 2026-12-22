@@ -40,6 +40,8 @@
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
+extern int  recomp_skater_change_ready(void);
+extern void recomp_skater_change_request(void);
 extern void recomp_cheat_infinite_cans_toggle(void);
 extern void recomp_cheat_refill_cans(void);
 extern int  recomp_cheat_teleport_ready(void);
@@ -1125,6 +1127,8 @@ static void buttons_reset_run(intptr_t a)
 { (void)a; modal_open(ACT_RESET_BUTTONS, 0, "RESET BUTTONS",
     "Put every button back on the job it starts with?\n\nNINTENDO LAYOUT and the other settings stay as they are."); }
 #define BIND(lbl, act) { lbl, R_BIND, s_bind_tip[act], act, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
+static int  skater_ready(intptr_t a) { (void)a; return recomp_skater_change_ready(); }
+static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xbox_MenuSetOpen(0); }
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
@@ -1151,6 +1155,8 @@ static const DkRow k_controller_rows[] = {
     BIND("SPRAY / TALK (XBOX R)", PAD_ACT_SPRAY),
     BIND("PAUSE (XBOX START)", PAD_ACT_PAUSE),
     BUTTON("RESET BUTTONS", "Put every button above back on the job it starts with. A confirmation is asked first. NINTENDO LAYOUT stays as it is: it swaps A with B and X with Y whatever they are set to.", buttons_reset_run, NULL),
+    SECTION("SKATER"),
+    BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
 };
 
 /* Cheats */

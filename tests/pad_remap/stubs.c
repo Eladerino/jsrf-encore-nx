@@ -19,6 +19,7 @@ Z(recomp_custom_track_request) Z(recomp_custom_track_state) Z(recomp_district_mu
 Z(recomp_district_music_set) Z(recomp_map_jump_available) Z(recomp_map_jump_request)
 Z(recomp_mission_redirect_state) Z(recomp_mission_redirect_toggle) Z(recomp_music_now_id)
 Z(recomp_music_track_cancel) Z(recomp_music_track_pending) Z(recomp_music_track_request)
+Z(recomp_skater_change_ready) Z(recomp_skater_change_request)
 Z(xbox_music_mix_override) Z(xbox_now_playing_enable) Z(xbox_now_playing_poll)
 float dk_ui_scale_fixed(void) { return -1.0f; }
 const char *dk_ui_scale_name(void) { return "1X"; }
