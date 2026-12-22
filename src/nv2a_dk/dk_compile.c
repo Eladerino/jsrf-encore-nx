@@ -38,6 +38,7 @@
 #include "dk_gen.h"
 #include "dk_xbe_scan.h"
 #include "nv2a_dk_pack.h"
+#include "../../port/safe_write.h"   /* D6: durable pack writes */
 #include "uam.h"
 
 #define PRIO 0x3B                       /* the guest threads'; an application's lowest */
@@ -393,6 +394,7 @@ static FILE *pack_open(void)
             if (f) fclose(f);
             return NULL;
         }
+        safe_flush_file(f);   /* D6: the new pack's header is durable */
     }
     {
         long at = 12, end;
@@ -444,15 +446,18 @@ static void pack_flush(void)
             break;
         s_pack_end += 16 + (long)e->size;
     }
-    fflush(f);
+    safe_flush_file(f);   /* D6: entries synced before the count moves */
     s_pack_count += i;
     s_written += i;
     fseek(f, 8, SEEK_SET);
     fwrite(&s_pack_count, 4, 1, f);
+    safe_flush_file(f);   /* D6: ... and the count itself is synced */
     if (fclose(f) != 0 || i < s_npend) {
         fprintf(stderr, "  [DK] compiler: %s: a write failed (card full?); no more this run\n",
                 s_pack_path);
         s_pack_bad = 1;
+    } else {
+        safe_commit_device();   /* D6: commit the SD mount after the close */
     }
 drop:
     for (i = 0; i < s_npend; i++)
