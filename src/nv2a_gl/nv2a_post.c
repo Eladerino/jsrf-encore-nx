@@ -55,6 +55,17 @@ unsigned nv2a_gfx_gl_fbo_texture(unsigned fbo, uint32_t *pw, uint32_t *ph);   /*
 
 static int s_crt = -1, s_vig = -1, s_aa = -1, s_sharp = -1;
 
+/* D4: BRIGHTNESS and the game's gamma ramp, pushed from
+ * port/recomp_manual.c (weak, like the menu's doors: absent means
+ * 1.00 and the identity ramp, and the pass is skipped exactly as
+ * before). u_grade.z carries the curve's exponent (0 = no curve),
+ * u_grade.w the ramp switch; the ramp itself rides a 256x1 table
+ * texture on unit 9, re-uploaded when its version changes. */
+__attribute__((weak)) float    encore_brightness_value(void);
+__attribute__((weak)) int      encore_game_ramp_identity(void);
+__attribute__((weak)) unsigned encore_game_ramp_version(void);
+__attribute__((weak)) void     encore_game_ramp_copy(uint8_t out[768]);
+
 static int step_env(const char *var, int max)
 {
     const char *e = getenv(var);
@@ -140,6 +151,7 @@ static const char k_vs[] =
  *     vignette's distance kept off 0, where pow() may not be defined. */
 static const char k_fs[] =
     "uniform sampler2D u_image;\n"
+    "uniform sampler2D u_lut;\n"     /* D4: the game ramp, 256x1 */
     "uniform vec4 u_dst;\n"     /* x0, top edge, w, h: window pixels */
     "uniform vec4 u_crt;\n"     /* scanline period, depth, grille, brightness */
     "uniform vec4 u_vig;\n"     /* corner value, exponent, radius, - */
@@ -203,6 +215,14 @@ static const char k_fs[] =
     "        float r = clamp(length(q), 0.0001, 1.0);\n"
     "        c *= 1.0 - (1.0 - u_vig.x) * pow(r, u_vig.y);\n"
     "    }\n"
+    "    if (u_grade.w > 0.5) {\n"
+    "        vec3 lc;\n"
+    "        lc.r = texture(u_lut, vec2(c.r, 0.5)).r;\n"
+    "        lc.g = texture(u_lut, vec2(c.g, 0.5)).g;\n"
+    "        lc.b = texture(u_lut, vec2(c.b, 0.5)).b;\n"
+    "        c = lc;\n"
+    "    }\n"
+    "    if (u_grade.z != 0.0) c = pow(max(c, vec3(0.0)), vec3(u_grade.z));\n"
     "    o_color = vec4(clamp(c, 0.0, 1.0), 1.0);\n"
     "}\n";
 
@@ -210,10 +230,12 @@ static const char k_fs[] =
  * renderer's scratch unit (7) and SMAA's (4..6), and inside the sixteen
  * every OpenGL ES 3.0 and OpenGL 3.3 device has for a fragment shader. */
 #define POST_UNIT 8
+#define POST_LUT_UNIT 9   /* D4: the gamma ramp table */
 
 static int    s_state;          /* 0 not tried, 1 ready, -1 stood down for the session */
 static GLuint s_prog, s_vao, s_smp;
 static GLint  s_loc_uvs, s_loc_dst, s_loc_crt, s_loc_vig, s_loc_grade, s_loc_fx, s_loc_clamp;
+static GLuint s_lut_tex, s_lut_smp;   /* D4: the ramp table's texture and sampler */
 
 int nv2a_post_ok(void) { return s_state >= 0; }
 
@@ -274,8 +296,15 @@ static int post_build(void)
     glGetIntegerv(GL_CURRENT_PROGRAM, &cur);
     glUseProgram(s_prog);
     glUniform1i(glGetUniformLocation(s_prog, "u_image"), POST_UNIT);
+    glUniform1i(glGetUniformLocation(s_prog, "u_lut"), POST_LUT_UNIT);
     glUseProgram((GLuint)cur);
 
+    glGenTextures(1, &s_lut_tex);
+    glGenSamplers(1, &s_lut_smp);
+    glSamplerParameteri(s_lut_smp, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(s_lut_smp, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glSamplerParameteri(s_lut_smp, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(s_lut_smp, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glGenVertexArrays(1, &s_vao);
     glGenSamplers(1, &s_smp);
     glSamplerParameteri(s_smp, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -332,7 +361,8 @@ static void state_restore(const PostSaved *sv)
  * target, from its bottom left; the scanline period in target pixels. */
 static void post_draw(GLuint tex, float u, float v, float tw, float th,
                       int dx, int dy, int dw, int dh, float period,
-                      int crt, int vig, int aa, int sharp)
+                      int crt, int vig, int aa, int sharp,
+                      float bexp, const uint8_t *ramp)
 {
     glViewport(dx, dy, dw, dh);
     glUseProgram(s_prog);
@@ -340,9 +370,24 @@ static void post_draw(GLuint tex, float u, float v, float tw, float th,
     glUniform4f(s_loc_dst, (float)dx, (float)(dy + dh), (float)dw, (float)dh);
     glUniform4f(s_loc_crt, period, k_crt[crt][0], k_crt[crt][1], k_crt[crt][2]);
     glUniform4f(s_loc_vig, k_vig[vig], VIG_EXP, VIG_RAD, 0.0f);
-    glUniform4f(s_loc_grade, k_grade[crt][0], k_grade[crt][1], 0.0f, 0.0f);
+    glUniform4f(s_loc_grade, k_grade[crt][0], k_grade[crt][1], bexp, ramp ? 1.0f : 0.0f);
     glUniform4f(s_loc_fx, 1.0f / tw, 1.0f / th, aa ? 1.0f : 0.0f, k_sharp[sharp]);
     glUniform4f(s_loc_clamp, 0.5f / tw, 0.5f / th, u - 0.5f / tw, v - 0.5f / th);
+    if (ramp) {   /* D4: a fresh game ramp for the table texture */
+        uint8_t rgba[256 * 4];
+        int i;
+        for (i = 0; i < 256; i++) {
+            rgba[i * 4 + 0] = ramp[i];
+            rgba[i * 4 + 1] = ramp[256 + i];
+            rgba[i * 4 + 2] = ramp[512 + i];
+            rgba[i * 4 + 3] = 255;
+        }
+        glActiveTexture(GL_TEXTURE0 + POST_LUT_UNIT);
+        glBindTexture(GL_TEXTURE_2D, s_lut_tex);
+        glBindSampler(POST_LUT_UNIT, s_lut_smp);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 256, 1, 0, GL_RGBA,
+                     GL_UNSIGNED_BYTE, rgba);
+    }
     glBindVertexArray(s_vao);
     glActiveTexture(GL_TEXTURE0 + POST_UNIT);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -426,7 +471,7 @@ static int post_probe(char *why, size_t why_n)
          * the Switch uses at 720 lines. */
         glBindFramebuffer(GL_FRAMEBUFFER, fbo[1]);
         post_draw(tex[0], 1.0f, 1.0f, (float)CARD, (float)CARD,
-                  0, 0, CARD, CARD, 2.0f, 1, 1, 1, 1);
+                  0, 0, CARD, CARD, 2.0f, 1, 1, 1, 1, 0.0f, NULL);
         glReadPixels(0, 0, CARD, CARD, GL_RGBA, GL_UNSIGNED_BYTE, px);
         while ((err = glGetError()) != GL_NO_ERROR)
             if (first_err == GL_NO_ERROR) first_err = err;
@@ -481,7 +526,20 @@ int nv2a_post_present(unsigned src_fbo, int sw, int sh,
     float period;
     (void)ww;
 
-    if (!crt && !vig && !aa && !sharp) return 0;
+    /* D4: the pass also runs for BRIGHTNESS alone, or for a
+     * captured game ramp that is not the identity. At 1.00 with an
+     * identity ramp -- the default -- it is skipped entirely,
+     * exactly as before. */
+    float bright = encore_brightness_value ? encore_brightness_value() : 1.0f;
+    int ramp_ident = encore_game_ramp_identity ? encore_game_ramp_identity() : 1;
+    static unsigned s_lut_ver;
+    static uint8_t s_ramp[768];
+    const uint8_t *ramp = NULL;
+    if (!crt && !vig && !aa && !sharp && bright == 1.0f && ramp_ident) return 0;
+    if (!ramp_ident && encore_game_ramp_copy && encore_game_ramp_version) {
+        unsigned v = encore_game_ramp_version();
+        if (v != s_lut_ver) { encore_game_ramp_copy(s_ramp); ramp = s_ramp; s_lut_ver = v; }
+    }
     if (s_state < 0 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return 0;
     if (s_state == 0) {
         const char *e = getenv("RECOMP_GL_POST");
@@ -527,7 +585,8 @@ int nv2a_post_present(unsigned src_fbo, int sw, int sh,
     period = 2.0f * (float)wh / 720.0f;
     if (period < 2.0f) period = 2.0f;
     post_draw(tex, (float)sw / (float)tw, (float)sh / (float)th, (float)tw, (float)th,
-              dx, dy, dw, dh, period, crt, vig, aa, sharp);
+              dx, dy, dw, dh, period, crt, vig, aa, sharp,
+              bright != 1.0f ? 1.0f / bright : 0.0f, ramp);
     state_restore(&sv);
 
     { static int last = -1, said;
