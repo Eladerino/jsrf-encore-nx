@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Assemble "JSRF Unleashed.app" around the recompiled binary.
+# Assemble "JSRF Encore.app" around the recompiled binary.
 #
 # The app is the launcher; the game engine rides inside it. Run this after any
 # rebuild of jsrf_recomp -- the engine is copied in, not linked, so the app
@@ -12,7 +12,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 engine="${1:-$here/../../build-arm64/jsrf_recomp}"
 outdir="${2:-$here/..}"
-app="$outdir/JSRF Unleashed.app"
+app="$outdir/JSRF Encore.app"
 
 [ -x "$engine" ] || { echo "no engine at $engine" >&2; exit 1; }
 
@@ -37,14 +37,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key>              <string>JSRF Unleashed</string>
-  <key>CFBundleDisplayName</key>       <string>JSRF Unleashed</string>
-  <key>CFBundleIdentifier</key>        <string>com.jumatt.jsrf-unleashed</string>
+  <key>CFBundleName</key>              <string>JSRF Encore</string>
+  <key>CFBundleDisplayName</key>       <string>JSRF Encore</string>
+  <key>CFBundleIdentifier</key>        <string>io.github.eladerino.jsrfencore</string>
   <key>CFBundleVersion</key>           <string>$bundle_version</string>
   <key>CFBundleShortVersionString</key><string>$short</string>
   <key>JSRFVersion</key>               <string>$version</string>
   <key>CFBundlePackageType</key>       <string>APPL</string>
-  <key>CFBundleExecutable</key>        <string>JSRF Unleashed</string>
+  <key>CFBundleExecutable</key>        <string>JSRF Encore</string>
   <key>CFBundleIconFile</key>          <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>    <string>12.0</string>
   <key>NSHighResolutionCapable</key>   <true/>
@@ -74,7 +74,7 @@ echo "version: $version (Finder: $short, build $bundle_version)"
 
 echo "compiling launcher…"
 swiftc -O -target arm64-apple-macos12 \
-       -o "$app/Contents/MacOS/JSRF Unleashed" \
+       -o "$app/Contents/MacOS/JSRF Encore" \
        "$here/JSRFLauncher.swift"
 
 cp "$engine" "$app/Contents/MacOS/jsrf_recomp"
@@ -88,8 +88,8 @@ done
 
 # The icon is kept as an .iconset of PNGs rather than a built .icns, so it can
 # be read and changed in the repository. Build it here if it is not already.
-if [ ! -f "$here/AppIcon.icns" ] && [ -d "$here/icon/AppIcon.iconset" ]; then
-  iconutil -c icns "$here/icon/AppIcon.iconset" -o "$here/AppIcon.icns" 2>/dev/null || true
+if [ ! -f "$here/AppIcon.icns" ] && [ -d "$here/icon/Encore.iconset" ]; then
+  iconutil -c icns "$here/icon/Encore.iconset" -o "$here/AppIcon.icns" 2>/dev/null || true
 fi
 if [ -f "$here/AppIcon.icns" ]; then
   cp "$here/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"

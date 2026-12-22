@@ -27,7 +27,9 @@ GuestThreadState *jsrf_guest_thread_state(void)
     return &s_guest_thread_state;
 }
 
-#if defined(__aarch64__)
+/* ELF only: the assembler directives are ELF's, and the pinned registers
+ * this serves are a GCC feature, so the Mac and iPhone builds never call it. */
+#if defined(__aarch64__) && defined(__ELF__)
 __asm__(
     "\t.text\n"
     "\t.globl jsrf_guest_regs_call\n"
