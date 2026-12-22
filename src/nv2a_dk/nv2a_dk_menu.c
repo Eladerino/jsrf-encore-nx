@@ -42,7 +42,6 @@
 #include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
 #include "../../port/voice_fix.h"  /* D3: the voice fix's runtime (recomp_manual.c) */
 #include "../../port/stick_feel.h" /* D2: the stick shaping's runtime (xinput_device.c) */
-#include "../../port/safe_write.h"  /* D6: safe saves and settings writes */
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
@@ -139,9 +138,7 @@ static int cfg_get(const char *key, int def)
     FILE *f;
     int v = def;
     cfg_path(path, sizeof path);
-    /* D6: a missing or torn settings file falls back to its .bak
-     * (safe_fopen_read_text logs the recovery). */
-    if (!path[0] || !(f = safe_fopen_read_text(path))) return def;
+    if (!path[0] || !(f = fopen(path, "r"))) return def;
     while (fgets(line, sizeof line, f))
         if (!strncmp(line, key, kl) && line[kl] == '=') v = atoi(line + kl + 1);
     fclose(f);
@@ -163,64 +160,25 @@ static void file_set(const char *path, const char *key, const char *val, int dro
 }
 static void file_set_locked(const char *path, const char *key, const char *val, int drop)
 {
-    char line[1200];
+    char tmp[1100], line[1200];
     size_t kl = strlen(key);
-    FILE *in;
+    FILE *in, *out;
     int done = 0;
-    /* D6: the new contents are built in memory and landed with
-     * safe_write_bytes (port/safe_write.h): written to path.tmp,
-     * flushed and synced, the previous file kept as path.bak, then
-     * renamed over path -- so a crash or power loss at any step
-     * leaves a whole old or whole new file, never a torn one, and
-     * never the old code's window where the rename fallback had
-     * removed the real file before renaming again. The existing
-     * contents are read through the .bak-aware reader, so a store
-     * whose file was lost still rebuilds from its backup. */
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
     if (!path[0]) return;
-    if ((in = safe_fopen_read_text(path)) != NULL) {
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    if (!(out = fopen(tmp, "w"))) return;
+    if ((in = fopen(path, "r")) != NULL) {
         while (fgets(line, sizeof line, in)) {
-            const char *put = line;
-            char replaced[1200];
             if (!strncmp(line, key, kl) && line[kl] == '=') {
-                if (done || drop) continue;
-                snprintf(replaced, sizeof replaced, "%s=%s\n", key, val);
-                put = replaced;
+                if (!done && !drop) fprintf(out, "%s=%s\n", key, val);
                 done = 1;
-            }
-            {
-                size_t pl = strlen(put);
-                if (len + pl + 1 > cap) {
-                    size_t ncap = (len + pl + 1) * 2 + 256;
-                    char *nb = (char *)realloc(buf, ncap);
-                    if (!nb) { free(buf); fclose(in); return; }
-                    buf = nb;
-                    cap = ncap;
-                }
-                memcpy(buf + len, put, pl);
-                len += pl;
-            }
+            } else fputs(line, out);
         }
         fclose(in);
     }
-    if (!done && !drop) {
-        char newline_[1200];
-        size_t pl;
-        snprintf(newline_, sizeof newline_, "%s=%s\n", key, val);
-        pl = strlen(newline_);
-        if (len + pl + 1 > cap) {
-            char *nb = (char *)realloc(buf, len + pl + 1);
-            if (!nb) { free(buf); return; }
-            buf = nb;
-            cap = len + pl + 1;
-        }
-        memcpy(buf + len, newline_, pl);
-        len += pl;
-    }
-    if (buf) buf[len] = 0;
-    safe_write_bytes(path, buf ? buf : "", len);
-    free(buf);
+    if (!done && !drop) fprintf(out, "%s=%s\n", key, val);
+    fclose(out);
+    if (rename(tmp, path) != 0) { remove(path); rename(tmp, path); }
 }
 
 /* warn_get (the Cheats page's CHEAT WARNINGS row) is called by the

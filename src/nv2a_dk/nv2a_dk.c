@@ -93,7 +93,6 @@
 #include "nv2a_dk.h"
 #include "nv2a_dk_shaders.h"
 #include "nv2a_dk_pack.h"
-#include "../../port/safe_write.h"   /* D6: durable key-file writes */
 #include "dk_compile.h"
 #include "dk_font.h"
 #include "dk_tilefix.h"
@@ -1179,11 +1178,7 @@ static void keys_flush(void)
     f = fopen(path, "ab");
     if (f) {
         fwrite(s_keybuf, 4, s_keylen, f);
-        /* D6: the key file is the shader pack's other half; its
-         * appends are flushed and synced, not left in a buffer. */
-        safe_flush_file(f);
         fclose(f);
-        safe_commit_device();
     }
     s_keylen = 0;
 }

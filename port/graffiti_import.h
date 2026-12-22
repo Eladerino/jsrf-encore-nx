@@ -47,8 +47,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "safe_write.h"   /* D6: the ledger's safe writes and .bak reads */
-
 /* ---- the five sizes ------------------------------------------------ */
 
 #define GRFI_KIND_COUNT 5
@@ -691,9 +689,6 @@ static int grfi_write_whole(const char *path, const uint8_t *data, size_t len)
     FILE *f = fopen(path, "wb");
     if (!f) return 0;
     if (len && fwrite(data, 1, len, f) != len) { fclose(f); return 0; }
-    /* D6: flushed and synced before the close, so a repaired save
-     * or its backup copy is on the device, not only in a buffer. */
-    if (!safe_flush_file(f)) { fclose(f); return 0; }
     return fclose(f) == 0;
 }
 
@@ -904,7 +899,7 @@ static int grfi_ledger_find(const char *path, const char *hash_hex,
     int found = 0, count = 0;
     if (count_out) *count_out = 0;
     if (!path) return 0;
-    f = safe_fopen_read_text(path);   /* D6: a lost/torn ledger reads its .bak */
+    f = fopen(path, "r");
     if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
         char hex[65];
@@ -936,49 +931,13 @@ static int grfi_ledger_count(const char *path)
 static int grfi_ledger_add(const char *path, const char *hash_hex, int slot,
                            const char *folder)
 {
-    /* D6: the ledger is rewritten whole through safe_write_bytes
-     * (the old append could leave a torn last line if power went
-     * mid-append): the existing bytes are read through the
-     * .bak-aware reader, the new line is appended in memory, and
-     * the whole file lands atomically with the old one kept as
-     * .bak. */
     FILE *f;
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
-    char line[256];
-    int ll;
     if (!path || !hash_hex) return 0;
     if (grfi_ledger_contains(path, hash_hex)) return 1;
-    f = safe_fopen_read_text(path);
-    if (f) {
-        char chunk[1024];
-        size_t nr;
-        while ((nr = fread(chunk, 1, sizeof chunk, f)) > 0) {
-            if (len + nr + 1 > cap) {
-                size_t ncap = (len + nr + 1) * 2 + 256;
-                char *nb = (char *)realloc(buf, ncap);
-                if (!nb) { free(buf); fclose(f); return 0; }
-                buf = nb;
-                cap = ncap;
-            }
-            memcpy(buf + len, chunk, nr);
-            len += nr;
-        }
-        fclose(f);
-    }
-    ll = snprintf(line, sizeof line, "%s %d %s\n", hash_hex, slot,
-                  folder ? folder : "");
-    if (ll < 0 || (size_t)ll >= sizeof line) { free(buf); return 0; }
-    if (len + (size_t)ll + 1 > cap) {
-        char *nb = (char *)realloc(buf, len + (size_t)ll + 1);
-        if (!nb) { free(buf); return 0; }
-        buf = nb;
-        cap = len + (size_t)ll + 1;
-    }
-    memcpy(buf + len, line, (size_t)ll);
-    len += (size_t)ll;
-    if (!safe_write_bytes(path, buf ? buf : "", len)) { free(buf); return 0; }
-    free(buf);
+    f = fopen(path, "a");
+    if (!f) return 0;
+    fprintf(f, "%s %d %s\n", hash_hex, slot, folder ? folder : "");
+    if (fclose(f) != 0) return 0;
     return grfi_ledger_contains(path, hash_hex);
 }
 
@@ -996,7 +955,7 @@ static int grfi_ledger_read(const char *path, grfi_ledger_entry *out, int max)
     char line[256];
     int n = 0;
     if (!path || !out || max <= 0) return 0;
-    f = safe_fopen_read_text(path);   /* D6: .bak fallback, as above */
+    f = fopen(path, "r");
     if (!f) return 0;
     while (n < max && fgets(line, sizeof line, f)) {
         char hex[65], folder[64];
@@ -1014,42 +973,31 @@ static int grfi_ledger_read(const char *path, grfi_ledger_entry *out, int max)
     return n;
 }
 
-/* Drop one entry by hash: the file is rewritten without it,
- * whole, through safe_write_bytes (D6: temp + flush + .bak +
- * rename, so a failure or crash mid-rewrite leaves the ledger as
- * it was). Returns 1 when the entry is gone afterwards (including
- * when it was never there), 0 on failure. */
+/* Drop one entry by hash: the file is rewritten without it (via a
+ * temp file renamed over the ledger, so a failure mid-rewrite
+ * leaves the ledger as it was). Returns 1 when the entry is gone
+ * afterwards (including when it was never there), 0 on failure. */
 static int grfi_ledger_remove(const char *path, const char *hash_hex)
 {
-    FILE *f;
-    char line[256];
-    char *buf = NULL;
-    size_t len = 0, cap = 0;
-    int ok;
+    FILE *f, *t;
+    char tmp[1024], line[256];
     if (!path || !hash_hex) return 0;
     if (!grfi_ledger_contains(path, hash_hex)) return 1;
-    f = safe_fopen_read_text(path);
+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return 0;
+    f = fopen(path, "r");
     if (!f) return 0;
+    t = fopen(tmp, "w");
+    if (!t) { fclose(f); return 0; }
     while (fgets(line, sizeof line, f)) {
         char hex[65];
-        size_t pl;
         if (sscanf(line, "%64s", hex) == 1 && strcmp(hex, hash_hex) == 0)
             continue;
-        pl = strlen(line);
-        if (len + pl + 1 > cap) {
-            size_t ncap = (len + pl + 1) * 2 + 256;
-            char *nb = (char *)realloc(buf, ncap);
-            if (!nb) { free(buf); fclose(f); return 0; }
-            buf = nb;
-            cap = ncap;
-        }
-        memcpy(buf + len, line, pl);
-        len += pl;
+        fputs(line, t);
     }
     fclose(f);
-    ok = safe_write_bytes(path, buf ? buf : "", len);
-    free(buf);
-    if (!ok) return 0;
+    if (fclose(t) != 0) { remove(tmp); return 0; }
+    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
     return !grfi_ledger_contains(path, hash_hex);
 }
 

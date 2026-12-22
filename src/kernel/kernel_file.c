@@ -16,7 +16,6 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
-#include "../../port/safe_write.h"   /* D6: save writes go to a temp name until close */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>      /* getenv -- gcc lets an implicit declaration slide,
@@ -1437,41 +1436,6 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
-/* ── D6: save writes under a temp name ─────────────────────────────
- * A guest save-game write (safe_is_save_guest_path) is opened on a
- * temp name in the same folder (safe_tmp_name) and renamed over the
- * real name when the guest closes the handle, after the fd is
- * synced -- so a crash mid-save keeps the old save whole, and any
- * read of the save until the rename still sees the old save. */
-typedef struct { HANDLE handle; char real[MAX_PATH]; char tmp[MAX_PATH]; } SafeSaveEntry;
-static SafeSaveEntry s_safe_saves[32];
-static void safe_save_register(HANDLE h, const char *real, const char *tmp)
-{
-    int i;
-    for (i = 0; i < 32; i++) {
-        if (!s_safe_saves[i].handle) {
-            s_safe_saves[i].handle = h;
-            snprintf(s_safe_saves[i].real, MAX_PATH, "%s", real);
-            snprintf(s_safe_saves[i].tmp, MAX_PATH, "%s", tmp);
-            return;
-        }
-    }
-    fprintf(stderr, "  [SAFE] save table full; %s closes without its rename\n", real);
-}
-static int safe_save_take(HANDLE h, char *real, size_t rn, char *tmp, size_t tn)
-{
-    int i;
-    for (i = 0; i < 32; i++) {
-        if (s_safe_saves[i].handle == h) {
-            snprintf(real, rn, "%s", s_safe_saves[i].real);
-            snprintf(tmp, tn, "%s", s_safe_saves[i].tmp);
-            s_safe_saves[i].handle = NULL;
-            return 1;
-        }
-    }
-    return 0;
-}
-
 #if defined(__SWITCH__)
 /* An fd for a directory handle: a read-only open of an empty file kept
  * beside the game folder for the purpose. */
@@ -1529,8 +1493,6 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     int fd;
-    char save_real[MAX_PATH];   /* D6: set in the file branch below */
-    int save_write = 0;
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
         if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
             mkdir(host_path, 0755);   /* EEXIST is fine */
@@ -1569,37 +1531,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
             snprintf(host_path, MAX_PATH, "%s", mod_path);
             flags = O_RDONLY | (flags & ~(O_ACCMODE | O_CREAT | O_TRUNC | O_EXCL | O_APPEND));
         }
-        /* D6: a save-game write opens the temp name instead (see
-         * s_safe_saves above). A patch-style open (no truncation)
-         * starts from a copy of the real save, so the guest reads
-         * and patches the old contents in the temp; the real file
-         * is untouched until the close rename. */
-        if (!use_custom && !use_mod
-            && (flags & O_ACCMODE) != O_RDONLY
-            && safe_is_save_guest_path(xbox_path)) {
-            char tmp_path[MAX_PATH];
-            if (safe_tmp_name(host_path, tmp_path, sizeof tmp_path)) {
-                if (!(flags & (O_TRUNC | O_APPEND))) {
-                    FILE *src = fopen(host_path, "rb");
-                    if (src) {
-                        FILE *dst = fopen(tmp_path, "wb");
-                        if (dst) {
-                            char cbuf[8192];
-                            size_t nr;
-                            while ((nr = fread(cbuf, 1, sizeof cbuf, src)) > 0)
-                                if (fwrite(cbuf, 1, nr, dst) != nr) break;
-                            fclose(dst);
-                        }
-                        fclose(src);
-                    }
-                }
-                snprintf(save_real, MAX_PATH, "%s", host_path);
-                snprintf(host_path, MAX_PATH, "%s", tmp_path);
-                save_write = 1;
-            }
-        }
         fd = open(host_path, flags, 0644);
-        if (fd < 0) save_write = 0;
     }
 
     if (fd < 0) {
@@ -1623,7 +1555,6 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = w32_open_handle(fd, host_path);
-    if (save_write) safe_save_register(*FileHandle, save_real, host_path);
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -1756,20 +1687,6 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
         xbox_dir_context_release(Handle);
-        /* D6: a save write closes by syncing its fd and renaming
-         * the temp over the real name; until this moment the old
-         * save stood untouched at the real name. */
-        {
-            char real[MAX_PATH], tmp[MAX_PATH];
-            if (safe_save_take(Handle, real, sizeof real, tmp, sizeof tmp)) {
-                int fd = w32_handle_fd(Handle);
-                if (fd >= 0) fsync(fd);
-                CloseHandle(Handle);
-                if (!safe_rename_tmp(tmp, real))
-                    fprintf(stderr, "  [SAFE] save close: rename %s -> %s failed\n", tmp, real);
-                return STATUS_SUCCESS;
-            }
-        }
         CloseHandle(Handle);
         return STATUS_SUCCESS;
     }
