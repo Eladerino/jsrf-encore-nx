@@ -25,5 +25,12 @@ const char *dk_ui_scale_name(void) { return "1X"; }
 const char *dk_ui_data_dir(void) { return "."; }
 const char *recomp_version(void) { return "test"; }
 const char *recomp_custom_track_name(void) { return ""; }
+/* The Android tree's menu asks for these too, so the suite links there as well. */
+Z(recomp_cheat_full_cans) Z(recomp_cheat_full_health) Z(recomp_cheat_no_damage_state)
+Z(recomp_cheat_no_damage_toggle) Z(recomp_cheat_player_pose) Z(recomp_cheat_position_restore)
+Z(recomp_cheat_restart_request) Z(recomp_cheat_stage_unlock_state) Z(recomp_cheat_stage_unlock_toggle)
+Z(xbox_current_stage)
+const char *recomp_custom_tracks_dir(void) { return ""; }
+const char *xbox_stage_name(void) { return ""; }
 int dk_ui_fb_w(void) { return 1280; }
 int dk_ui_fb_h(void) { return 720; }
