@@ -1154,7 +1154,7 @@ void build_menu(int fb_w, int fb_h)
             hk_shape(wdl, q, n, 1.5f * u, held ? kHkEmpty : kHkStrip, held ? kHkEmpty : kHkStrip);
         } else {
             wdl->AddRectFilled(a, b, u32(held ? kActFace : kChipFace), 4.0f * u);
-            wdl->AddRect(a, b, u32(kChipEdge), 4.0f * u, 0, 1.0f);
+            wdl->AddRect(a, b, u32(kChipEdge), 4.0f * u, 1.0f, 0);
         }
         const float c = close_sz * 0.28f;
         const ImVec2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
