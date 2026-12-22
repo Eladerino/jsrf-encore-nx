@@ -2574,6 +2574,12 @@ static void dev_flip(int i)
 #endif
     fprintf(stderr, "[MENU] %s = %d, from the next start (%s in options.txt)\n",
             k_dev[i].var, v, k_dev[i].opt);
+    /* D5: MUTE is a live gain of 0 now, not a restart switch -- the
+     * stored line still seeds the next start, as the printout says. */
+    if (i == DEV_MUTE) {
+        extern void encore_audio_set_muted(int) __attribute__((weak));
+        if (encore_audio_set_muted) encore_audio_set_muted(v);
+    }
 }
 #define DEV_FUNCS(id) \
     static int  dev_state_##id(void) { return dev_get(id); } \
@@ -3624,6 +3630,14 @@ static void sdl_pump(void)
                 int i;
                 g_sdl_kb_buttons = 0;
                 for (i = 0; i < 8; i++) g_sdl_kb_analog[i] = 0;
+                /* D5: the app is in the background (MUTE IN BACKGROUND
+                 * decides whether the APU's gain stage silences it). */
+                { extern void encore_audio_set_background(int) __attribute__((weak));
+                  if (encore_audio_set_background) encore_audio_set_background(1); }
+            }
+            if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                { extern void encore_audio_set_background(int) __attribute__((weak));
+                  if (encore_audio_set_background) encore_audio_set_background(0); }
             }
 #if SDL_VERSION_ATLEAST(2, 0, 18)
             /* 21:9 follows the screen it is on: moved to another screen,
