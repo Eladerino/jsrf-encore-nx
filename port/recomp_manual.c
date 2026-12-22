@@ -78,6 +78,10 @@ typedef void (*recomp_func_t)(void);
 #include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
+#include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
+static void ach_probe_tick(void);
+static void ach_probe_spot(uint32_t id);
+static void ach_probe_spray(uint32_t player);
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -3465,6 +3469,7 @@ void sub_00051FC0(void)
               }
           } }
     }
+    ach_probe_tick();   /* Achievements probe: read-only, off unless RECOMP_ACH_PROBE=1 */
     sub_00051FC0_gen();
     { uint32_t menu = skater_swap_after(m, flow), was = g_ecx;
       if (menu) {
@@ -11915,6 +11920,23 @@ void sub_00106D90(void)
     if (!sub_00106D90_gen) return;
     sub_00106D90_gen();
     if (have && kind == 0) hud_left_completion(id);
+    if (have && kind == 0) ach_probe_spot(id);   /* Achievements probe: log only */
+}
+
+/* The player's graffiti-region update, wrapped for the Achievements
+ * probe only: the generated body runs untouched; afterwards the probe
+ * logs the spray team/colour words and the import ledger's view of
+ * them (ach_probe_spray). Weak, like the completion wrap above, so a
+ * build whose generated code has no function at this address still
+ * links. */
+extern void sub_0008D280_gen(void);
+#pragma weak sub_0008D280_gen
+void sub_0008D280(void)
+{
+    uint32_t player = g_ecx;
+    if (!sub_0008D280_gen) return;
+    sub_0008D280_gen();
+    ach_probe_spray(player);
 }
 
 /* The overlay's view of the area's tags: the count while the core is
@@ -12142,3 +12164,6 @@ void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
     *lap = px.lap;
     *laps = px.laps;
 }
+
+/* ---- Achievements stage 1 probe: guest wiring (logging only) ------ */
+#include "ach_probe.c"
