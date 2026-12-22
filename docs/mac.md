@@ -59,8 +59,8 @@ its Deck HUD are not on the Mac yet, so the game shows its original HUD.
 
 Send `build-mac.log` from the `jsrf-encore-nx` folder if the build stopped
 while translating the game, or the last screen of Terminal if it stopped
-later. If the game itself crashes, its log is in the `Logs` folder beside the
-app.
+later. If the game itself crashes, its log is `last-run.log` in the game's
+own folder.
 
 ## Updating
 
