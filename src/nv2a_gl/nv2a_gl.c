@@ -5917,6 +5917,11 @@ static float g_wide_anchor;  /* this draw's move to a screen edge, NDC (see wide
 static int g_wide_fill;      /* this draw is a quad filling the 4:3 view, widened (do_draw) */
 static Nv2aRenderState g_draw_rs;   /* the state this draw was given */
 static float g_wide_ext[4];  /* its x and y extent, for the draw log */
+/* The character select's render-target preview pass is running
+ * (port/recomp_manual.c's wrap of sub_00050690, pass 0x14): while
+ * it is up, the fx_full exemption below does not cancel the
+ * squeeze, so the preview quad is squeezed with its frame. */
+extern volatile int recomp_charpreview_rt_pass;
 
 /* ---- the HUD at the screen's edges, in widescreen ---------------------------
  *
@@ -7551,7 +7556,16 @@ static void do_draw_body(void)
             int st;
             if (fx_full < 0) { const char *v = getenv("RECOMP_WIDE_FX_FULL");
                                fx_full = v ? atoi(v) != 0 : 1; }
-            for (st = 0; fx_full && st < 4; st++)
+            /* ...except while CharPreviewView's texture pass runs
+             * (recomp_charpreview_rt_pass): that quad samples the
+             * same rendered surface as the boost blur, but it is a
+             * picture in a frame, not a pass over the scene -- at
+             * 21:9 the unsqueezed quad kept its 4:3 place while its
+             * frame squeezed toward the centre, and the picture
+             * spilled past the panel's right edge (row 798). The
+             * flag is keyed on the guest pass, never on the
+             * texture, so the blur keeps its rule. */
+            for (st = 0; fx_full && !recomp_charpreview_rt_pass && st < 4; st++)
                 if (S.tex[st].enabled
                     && surface_find(S.tex[st].offset, S.tex[st].width,
                                     S.tex[st].height, 1) >= 0) {
