@@ -80,6 +80,9 @@
  *                           at an internal resolution (as before)
  *   RECOMP_DK_ZCLAMP=vertex depth clamped per vertex, as before, not only per
  *                           pixel
+ *   RECOMP_DK_PRECISE_DEPTH=1 depth kept as 1 - z in 32-bit float instead of
+ *                           the console's 24 bits (zrev_on; read once, at
+ *                           start; the Graphics page's PRECISE DEPTH)
  *   RECOMP_DK_HEARTBEAT=1   a moving square in the corner (live vs hung)
  *   RECOMP_DK_TRACE=1       surfaces, depth buffers and textures as made
  *   RECOMP_DK_TEX_MB=<n>    texture memory (default 256)
@@ -96,6 +99,9 @@
 #include "dk_compile.h"
 #include "dk_font.h"
 #include "dk_tilefix.h"
+#include "dk_ws_keep.h"
+#include "dk_zrev.h"
+#include "dk_dxtfix.h"
 #include "../kernel/nv2a_backend.h"
 #include "../kernel/nv2a_ae16_neon.h"   /* nv2a_u16_rebase (RECOMP_PB_U16IDX) */
 #if defined(XBOXRECOMP_DK_MENU)
@@ -479,6 +485,7 @@ static struct { const uint8_t *base; uint32_t stride, sz, type; int ok; }
     s_ws_attr9;
 static uint32_t s_ws_can_hits, s_ws_can_near, s_ws_keep_flat;
 static uint32_t s_ws_keep_stencil, s_ws_keep_frame;
+static uint32_t s_ws_sten3d;            /* 3D stencil draws squeezed with the world */
 static uint32_t s_ws_log_frame = 0xFFFFFFFFu;
 static uint32_t s_ws_near_prim, s_ws_near_v, s_ws_near_i;
 static float    s_ws_near_uv[4];
@@ -1504,6 +1511,8 @@ static void screen_poll(void)
 
 /* ── Bring-up ──────────────────────────────────────────────────────── */
 
+static int zrev_on(void);               /* PRECISE DEPTH, with the depth buffers */
+
 static int device_up(void)
 {
     DkDeviceMaker dm;
@@ -1657,6 +1666,7 @@ static int device_up(void)
             return 0;
     }
     s_scale = s_scale_want = scale_for_screen(s_fb_h);
+    zrev_on();                          /* latched (and logged) before the first depth buffer */
 
     s_slot = 0;
     s_chunk = 0;
@@ -1889,6 +1899,26 @@ static uint32_t rt_flags(void)
     return on ? DkImageFlags_HwCompression : 0;
 }
 
+/* PRECISE DEPTH (RECOMP_DK_PRECISE_DEPTH=1; dk_zrev.h has the why): depth
+ * buffers ZF32_X24S8 holding 1 - z, the comparisons, clears and polygon
+ * offset turned round to match. Read once and kept: every depth buffer,
+ * clear and comparison of the run must agree on the direction, so a change
+ * in the menu waits for the next start. Off by default: the buffer doubles to
+ * 8 bytes a pixel, and its GPU cost at stock clocks is not measured yet. Off,
+ * nothing here changes a command the renderer sends. */
+static int zrev_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DK_PRECISE_DEPTH");
+        on = e && e[0] == '1';
+        fprintf(stderr, "  [DK] depth: %s\n",
+                on ? "precise, 1 - z in 32-bit float (RECOMP_DK_PRECISE_DEPTH=1)"
+                   : "24-bit, as the console keeps it (RECOMP_DK_PRECISE_DEPTH=1: precise)");
+    }
+    return on;
+}
+
 /* A memory block holding one image of `layout`, at the alignment it needs. */
 static DkMemBlock image_alloc(DkImage *img, DkImageLayout const *layout)
 {
@@ -2045,7 +2075,9 @@ static DkDepth *depth_get(uint32_t va, uint32_t w, uint32_t h, int *fresh)
     memset(d, 0, sizeof *d);
     dkImageLayoutMakerDefaults(&lm, s_dev);
     lm.flags = DkImageFlags_UsageRender | rt_flags();
-    lm.format = DkImageFormat_Z24S8;
+    /* Float depth with the stencil beside it: JSRF's shadows are stencil
+     * volumes, so a stencil-less float format is not an option. */
+    lm.format = zrev_on() ? DkImageFormat_ZF32_X24S8 : DkImageFormat_Z24S8;
     lm.dimensions[0] = w;
     lm.dimensions[1] = h;
     dkImageLayoutInitialize(&layout, &lm);
@@ -2083,7 +2115,7 @@ static DkSurf *surf_bind(const Nv2aSurface *sf, uint32_t zeta_va)
         bind_targets(s, d);
     if (fresh) {                        /* new storage is undefined */
         full_rect(s->pw, s->ph);
-        dkCmdBufClearDepthStencil(s_cmd, true, 1.0f, 0xFF, 0);
+        dkCmdBufClearDepthStencil(s_cmd, true, zrev_on() ? 0.0f : 1.0f, 0xFF, 0);
     }
     return s;
 }
@@ -2583,6 +2615,23 @@ static uint8_t bgra_amin(const uint32_t *px, size_t n)
     return amin_class(lo);
 }
 
+/* BC1's three-colour mode stores cut-out texels as transparent black,
+ * and above 1x the bilinear filter pulls that black into the edge of
+ * every leaf and fence. Off by default so the original look stays one
+ * setting away (RECOMP_DK_DXT_FIX, read once at start). */
+static uint8_t *s_dxtfix;
+static uint32_t s_dxtfix_cap, s_dxtfix_made;
+
+static int dxt_fix_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DK_DXT_FIX");
+        on = e && *e && *e != '0';
+    }
+    return on;
+}
+
 /* The image descriptor for the texture at `va`, made or refreshed. */
 static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uint32_t pitch,
                         uint32_t levels, uint32_t pal_reg, uint32_t pal_va)
@@ -2590,6 +2639,7 @@ static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uin
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     DkTex *t = NULL, *victim = NULL;
     uint32_t i, hash;
+    int fixed = 0;
     Nv2aTexture nt;
 
     s_tex_amin = 0;
@@ -2683,7 +2733,43 @@ static uint32_t tex_get(uint32_t va, uint32_t color, uint32_t w, uint32_t h, uin
                         " content %08X\n",
                 va, color, w, h, pitch, levels, t->content);
 
-    if (color == 0x0C || color == 0x0E || color == 0x0F) {
+    if (color == 0x0C && dxt_fix_on() && dk_bc1_has_transparency(mem + va, w, h)) {
+        /* The DXT edge fix (dk_dxtfix.h): BC1 with transparent texels
+         * goes up as BC3, each level transcoded on its own. A level
+         * that cannot be transcoded leaves the whole texture as BC1. */
+        uint32_t l, off = 0, out_bytes = 0;
+        int ok = 1;
+        for (l = 0; l < levels; l++)
+            out_bytes += 2 * level_bytes(color, w, h, l);
+        if (out_bytes > s_dxtfix_cap) {
+            free(s_dxtfix);
+            s_dxtfix = (uint8_t *)malloc(out_bytes);
+            s_dxtfix_cap = s_dxtfix ? out_bytes : 0;
+        }
+        ok = s_dxtfix != NULL;
+        for (l = 0, out_bytes = 0; ok && l < levels; l++) {
+            uint32_t n = level_bytes(color, w, h, l);
+            ok = dk_bc1_to_bc3(mem + va + off, lvl_dim(w, l), lvl_dim(h, l),
+                               s_dxtfix + out_bytes);
+            off += n;
+            out_bytes += 2 * n;
+        }
+        if (ok) {
+            if (!tex_storage(t, DkImageFormat_RGBA_BC3))
+                return DESC_DUMMY;
+            for (l = 0, off = 0; l < levels; l++) {
+                uint32_t n = 2 * level_bytes(color, w, h, l);
+                tex_upload(t, s_dxtfix + off, n, 0, l);
+                off += n;
+            }
+            t->amin = dxt_amin(0x0F, s_dxtfix, off);
+            s_dxtfix_made++;
+            fixed = 1;
+        }
+    }
+    if (fixed) {
+        /* uploaded above, as BC3 */
+    } else if (color == 0x0C || color == 0x0E || color == 0x0F) {
         /* DXT: the GPU samples it as it is (BC1/2/3), no decode. */
         DkImageFormat f = color == 0x0C ? DkImageFormat_RGBA_BC1
                         : color == 0x0E ? DkImageFormat_RGBA_BC2 : DkImageFormat_RGBA_BC3;
@@ -2947,6 +3033,13 @@ static int ws_fx_full(void)
     static int on = -1;
     if (on < 0) { const char *e = getenv("RECOMP_WS_FX_FULL");
                   on = !(e && e[0] == '0'); }
+    return on;
+}
+/* Latched once, so a frame never mixes the two stencil rules (dk_ws_keep.h). */
+static int ws_stencil_flat(void)
+{
+    static int on = -1;
+    if (on < 0) on = dk_ws_stencil_flat_from_env(getenv("RECOMP_WS_STENCIL_FLAT"));
     return on;
 }
 static uint32_t ws_fx_target(const Nv2aRawBatch *b)
@@ -3416,6 +3509,12 @@ static int      s_pace_seen_scene;
 static uint32_t s_pace_prev_draws;
 static int      s_pace_interval = -1;  /* swap interval the divider last set; -1 = untouched */
 
+/* Quick start (port/recomp_manual.c); weak so a build without it links. */
+__attribute__((weak)) void recomp_boot_scene_seen(void);
+__attribute__((weak)) void recomp_boot_scene_seen(void) {}
+__attribute__((weak)) int recomp_boot_skip_present(void);
+__attribute__((weak)) int recomp_boot_skip_present(void) { return 0; }
+
 static uint64_t pace_now_ns(void)
 {
     struct timespec ts;
@@ -3521,6 +3620,7 @@ static void fpscap_throttle(int show_loading)
         if (!show_loading && frame_draws >= 100 && !s_pace_seen_scene) {
             s_pace_seen_scene = 1;
             pace_interval();    /* the vsync divider starts with the scene */
+            recomp_boot_scene_seen();   /* quick start's hurry stops here */
         }
     }
     if (show_loading || !s_pace_seen_scene || !s_frame_period)
@@ -4096,6 +4196,23 @@ static void present(int show_loading)
     dk_menu_apply_pending();
     fpscap_throttle(show_loading);
 #endif
+    /* Quick start's hurried frames (port/recomp_manual.c): the frame's
+     * work is submitted and fenced as usual, so the guest's GPU state
+     * and the fence ring stay exactly as after a present, but no
+     * swapchain image is taken, so nothing waits for the display. Asked
+     * after the pre-scene gate above, which ends the hurry on the first
+     * scene, so that frame is shown. */
+    if (!show_loading && recomp_boot_skip_present()) {
+        dkCmdBufSignalFence(s_cmd, &s_fence[s_slot], false);
+        list = dkCmdBufFinishList(s_cmd);
+        if (queue_failed("present"))
+            return;
+        s_fence_set[s_slot] = 1;
+        data_clean();
+        dkQueueSubmitCommands(s_queue, list);
+        frame_begin();
+        return;
+    }
     if (s_ts_cpu) {
         dkCmdBufReportCounter(s_cmd, DkCounter_Timestamp, s_ts_gpu + s_slot * 32 + 16);
         s_ts_set[s_slot] = 1;
@@ -4640,13 +4757,19 @@ static void surface_scissor(const uint32_t *r, const DkSurf *s, uint32_t sc[4])
     phys_rect(s, x0, y0, x1, y1, sc);
 }
 
+/* The viewport's depth direction as last set: 1 while it turns depth round
+ * for PRECISE DEPTH (dk_zrev_vp_flip). Always 0 with that off. */
+static int s_vp_zflip;
+
 /* The title's real pixels onto the surface's image (u_surf stays in the
  * title's: the vertex shaders are unchanged by the internal resolution). */
-static void surf_viewport(const DkSurf *s)
+static void surf_viewport(const DkSurf *s, int zflip)
 {
     DkViewport vp = { 0.0f, 0.0f, (float)((double)s->w * s->scx),
                       (float)((double)s->h * s->scy), 0.0f, 1.0f };
+    dk_zrev_range(zflip, &vp.near, &vp.far);
     dkCmdBufSetViewports(s_cmd, 0, &vp, 1);
+    s_vp_zflip = zflip;
 }
 
 /* RECOMP_DK_FOG=0: the fog unit off -- no fog anywhere (to compare). */
@@ -4716,7 +4839,11 @@ static int poff_on(void)
     return on;
 }
 
-static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
+/* zflip: the viewport turns this draw's depth round (PRECISE DEPTH, a draw
+ * the uniforms do not reverse: dk_zrev_vp_flip). Kept out of DkRState so a
+ * switch between fixed-function and program draws resets the viewport alone,
+ * not every state below; 0 throughout with PRECISE DEPTH off. */
+static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s, int zflip)
 {
     DkRState want;
 
@@ -4753,8 +4880,13 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
         want.zmax = zmax_of(r);
         want.pscale = (float)s->scx;
     }
-    if (s_rs_valid && !memcmp(&want, &s_rs, sizeof want))
+    if (s_rs_valid && !memcmp(&want, &s_rs, sizeof want)) {
+        /* s_rs_valid says the last viewport set was this function's, so
+         * s_vp_zflip is current. */
+        if (zflip != s_vp_zflip)
+            surf_viewport(s, zflip);
         return;
+    }
     s_rs = want;
     s_rs_valid = 1;
     if (s_front_flip < 0)
@@ -4762,7 +4894,7 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
 
     {
         DkScissor sc = { want.sc[0], want.sc[1], want.sc[2], want.sc[3] };
-        surf_viewport(s);
+        surf_viewport(s, zflip);
         dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
     }
     {
@@ -4781,8 +4913,11 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
             memcpy(&bias, &want.pbias, 4);
             if (want.zmax == 0xFFFFu)
                 bias *= 256.0f;
+            factor *= want.pscale > 0.0f ? want.pscale : 1.0f;
+            if (zrev_on())
+                dk_zrev_bias(&bias, &factor);
             rs.depthBiasEnableMask = want.poff;
-            dkCmdBufSetDepthBias(s_cmd, bias, 0.0f, factor * (want.pscale > 0.0f ? want.pscale : 1.0f));
+            dkCmdBufSetDepthBias(s_cmd, bias, 0.0f, factor);
         }
         if (want.cull) {
             rs.cullMode = want.cullface == 0x404 ? DkFace_Front
@@ -4827,7 +4962,12 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s)
         /* As the GL renderer: with the test off nothing is written either. */
         ds.depthTestEnable = want.depth;
         ds.depthWriteEnable = want.dmask;
-        ds.depthCompareOp = compare_op(want.dfunc, DkCompareOp_Lequal);
+        /* With PRECISE DEPTH nearer is larger (dk_zrev.h), the fallback
+         * for a register outside 0x200-0x207 included. */
+        if (zrev_on())
+            ds.depthCompareOp = compare_op(dk_zrev_func(want.dfunc), DkCompareOp_Gequal);
+        else
+            ds.depthCompareOp = compare_op(want.dfunc, DkCompareOp_Lequal);
         ds.stencilTestEnable = want.stencil;
         if (want.stencil) {
             ds.stencilFrontFailOp = ds.stencilBackFailOp = stencil_op(want.sop[0]);
@@ -5205,7 +5345,9 @@ static void dk_clear_body(const Nv2aSurface *sf, const Nv2aRenderState *rs,
             sc.x = r4[0]; sc.y = r4[1]; sc.width = r4[2]; sc.height = r4[3];
         }
     }
-    surf_viewport(s);
+    /* A clear writes its value directly: the viewport's depth range does
+     * not touch it, so the plain one does (apply_state resets it after). */
+    surf_viewport(s, 0);
     dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
     if (flags & 0xF0) {
         uint32_t mask = ((flags & 0x10) ? DkColorMask_R : 0) | ((flags & 0x20) ? DkColorMask_G : 0)
@@ -5218,7 +5360,8 @@ static void dk_clear_body(const Nv2aSurface *sf, const Nv2aRenderState *rs,
     if ((flags & 0x3) && s_bound_depth) {
         uint32_t zmax = s_regs ? zmax_of(s_regs) : 0xFFFFFFu;
         uint32_t z = zmax == 0xFFFFu ? (zstencil & 0xFFFF) : (zstencil >> 8);
-        dkCmdBufClearDepthStencil(s_cmd, (flags & 0x1) != 0, (float)((double)z / (double)zmax),
+        float depth = zrev_on() ? dk_zrev_clear(z, zmax) : (float)((double)z / (double)zmax);
+        dkCmdBufClearDepthStencil(s_cmd, (flags & 0x1) != 0, depth,
                                   (flags & 0x2) ? 0xFF : 0, (uint8_t)(zstencil & 0xFF));
     }
     s->written = 1;
@@ -5862,14 +6005,24 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
             keep = 1; decision = 1; if (screen) s_ws_keep_flat++;
         }
     }
-    if (!keep && has_depth && r[0x32C / 4]) {
+    if (!keep && dk_ws_stencil_keep(flat, has_depth, r[0x32C / 4], ws_stencil_flat())) {
         /* Stencil-tested: the shadow pass's darkening quad. Its stencil
          * mask is in screen space; squeezing the quad but not the mask
          * would misalign them. r[0x32C/4] is the stencil-test enable,
          * the word apply_state reads -- the design's §4.2 cites 0x30C,
          * which is the depth-test enable (nv2a_pb_exec_dk.c:1792), so
          * 0x30C here would have kept nearly every 3D draw. */
+        /* Flat draws only (dk_ws_keep.h): the shadow volumes that write
+         * the mask are 3D, and squeezed with the world they put the mask
+         * where the squeezed world is, which the full-width quad then
+         * darkens pixel for pixel. Kept, they slid off their casters. */
         keep = 1; decision = 2; if (screen) s_ws_keep_stencil++;
+    } else if (!keep && screen && has_depth && r[0x32C / 4]) {
+        if (!s_ws_sten3d++)
+            fprintf(stderr, "[WS] f%u stencil 3D draw squeezed with the world: xf%u prim%u v%u"
+                    " i%u ops %X/%X/%X colour mask %08X (RECOMP_WS_STENCIL_FLAT=0 keeps it)\n",
+                    s_frames, b->xform, b->prim, b->vertex_count, b->index_count,
+                    r[0x370 / 4], r[0x374 / 4], r[0x378 / 4], r[0x358 / 4]);
     }
     if (!keep && !screen) {
         /* A copy into an FX target: whatever it samples already
@@ -6047,7 +6200,7 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
                     " last-near prim%u v%u i%u uv%s[%.3f..%.3f,%.3f..%.3f]"
                     " haze/blur512/rt-unkept %u/%u/%u rtsig %u rtoverflow %u"
                     " fx128 d/sq/keep %u/%u/%u fx512 d/sq/keep %u/%u/%u"
-                    " fxsig %u fxoverflow %u\n",
+                    " fxsig %u fxoverflow %u sten3d %u\n",
                     s_frames, s_ws_can_hits, s_ws_can_near,
                     s_ws_keep_flat, s_ws_keep_stencil, s_ws_keep_frame,
                     s_ws_near_prim, s_ws_near_v, s_ws_near_i,
@@ -6058,7 +6211,7 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
                     s_ws_rt_nsig, s_ws_rt_sig_overflow,
                     s_ws_fx_draws[0], s_ws_fx_squeezed[0], s_ws_fx_kept[0],
                     s_ws_fx_draws[1], s_ws_fx_squeezed[1], s_ws_fx_kept[1],
-                    s_ws_fx_nsig, s_ws_fx_sig_overflow);
+                    s_ws_fx_nsig, s_ws_fx_sig_overflow, s_ws_sten3d);
         }
     }
     /* Boost-icon anchor: only draws the guest tagged in stream order as
@@ -6120,7 +6273,7 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
     UboFsDraw fd;
     DkIdxFormat ifmt;
     uint32_t n, i;
-    int has_depth, lit, texed;
+    int has_depth, lit, texed, zrev;
 
     if (!ready())
         return;
@@ -6363,7 +6516,8 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
     }
 
     has_depth = b->zeta_va != 0 && s_bound_depth != NULL;
-    apply_state(r, has_depth, s);
+    zrev = zrev_on();
+    apply_state(r, has_depth, s, zrev && dk_zrev_vp_flip(b->xform));
     n = upload_draw(b, &ifmt);
     if (!n || s_up <= 0)
         return;
@@ -6371,6 +6525,11 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
      * candidate box/UV layout and before the VSD push. Identity
      * outside a live wide scene. */
     ws_squeeze_set(b, r, &vd, has_depth, texed);
+    /* PRECISE DEPTH for a fixed-function draw: the reversed z row goes in
+     * its uniforms, worked out in double (dk_zrev_ff); every other draw had
+     * the viewport turn its depth round in apply_state. */
+    if (zrev && !dk_zrev_vp_flip(b->xform))
+        dk_zrev_ff(vd.m, vd.vpoff, vd.surf, (double)zmax_of(r));
     if (memcmp(&vd, &s_sh_vsd, sizeof vd)) {
         s_sh_vsd = vd;
         dkCmdBufPushConstants(s_cmd, s_ubo + UBO_VSD, UBO_VSD_SZ, 0, sizeof vd, &vd);
@@ -6626,7 +6785,8 @@ void nv2a_dk_perf(char *buf, size_t n, double secs)
              " %.0f KB, textures %.0f KB, uniforms %.0f KB (data ring %s, cleaning %.2f ms);"
              " made %u surfaces %u depth %u textures;"
              " %u new keys recorded (%u pending); %u shaders built on the console taken into use;"
-             " %u lit draws (%u light changes), %u fogged, %u texgen + %u texture-matrix draws",
+             " %u lit draws (%u light changes), %u fogged, %u texgen + %u texture-matrix draws,"
+             " %u BC1 cut-outs re-encoded so far",
              s_st.gpu_frames ? s_st.gpu_ns / 1e6 / s_st.gpu_frames : 0.0,
              (double)s_scale, s_scale_mode == DYN_AUTO ? " dynamic" : "",
              s_last ? s_last->pw : 0u, s_last ? s_last->ph : 0u, s_fb_w, s_fb_h,
@@ -6646,7 +6806,8 @@ void nv2a_dk_perf(char *buf, size_t n, double secs)
              s_st.b_vtx / 1024.0 / f, s_st.b_idx / 1024.0 / f, s_st.b_tex / 1024.0 / f,
              s_st.b_push / 1024.0 / f, s_data_cached > 0 ? "cached" : "uncached",
              (double)s_data_clean_ticks * tick_ms / f, s_st.surfs, s_st.depths, s_st.texs,
-             s_keys_new, s_keylen, s_st.built, s_st.lit, s_st.lit_push, s_st.fogged, s_st.texgen, s_st.texmat);
+             s_keys_new, s_keylen, s_st.built, s_st.lit, s_st.lit_push, s_st.fogged, s_st.texgen, s_st.texmat,
+             s_dxtfix_made);
     /* What the executor thread reads per frame, and its time in the walk
      * with everything under it (the renderer's share is the line above):
      * the rest is reading the stream and gathering each draw. */

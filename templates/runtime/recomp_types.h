@@ -1151,6 +1151,160 @@ static inline void recomp_w64(uint32_t a, uint64_t v) {
 #define MEMF(addr)   (*(volatile float    *)recomp_p32((uint32_t)(addr)))
 #define MEMD(addr)   (*(volatile double   *)recomp_p64((uint32_t)(addr)))
 
+/* ---- hazard trace (-DRECOMP_HAZARD_TRACE, generated code only) ----------
+ *
+ * Which guest words the draw phase and the rest of the pass share, for
+ * draw_behind=2 (port/hazard_trace.c says what is recorded and how to read
+ * it). Every guest load and store above gets a hook here, without touching
+ * the accessors themselves: each macro the lifter emits is defined again
+ * over a wrapper that calls the hook first and then the accessor unchanged.
+ * Reads and stores have to be told apart, and recomp_p32 serves both
+ * (MEM32 reads through it, RECOMP_STORE32 stores through it), so the hooks
+ * go on the macros, not inside recomp_p32.
+ *
+ * The wrappers are always_inline so that the hook's return address lands
+ * in the lifted function itself, which is how the tracer names who
+ * touched a word; a wrapper left out of line would name itself. Each one
+ * tests one thread-local first, so with the tracer idle the cost is a load
+ * and a branch never taken. The hook is an ordinary call on that branch,
+ * though, and the compiler has to keep guest state where a call could see
+ * it around it, so a hazard build is slower than a normal one even idle:
+ * never one to time.
+ *
+ * Wrappers are defined before the macros are replaced, so their bodies
+ * still expand to the original accessors (RECOMP_STORE32 below is the
+ * plain store, not a hooked MEM32 read). Device registers are filtered in
+ * the hook, so the MMIO path is never recorded. */
+#ifdef RECOMP_HAZARD_TRACE
+#if !defined(__GNUC__)
+#error "RECOMP_HAZARD_TRACE needs GCC or Clang (__builtin_return_address, always_inline)"
+#endif
+extern RECOMP_TLS int g_recomp_hz_phase;   /* 0: this thread records nothing */
+void recomp_hz_rd(uint32_t a, uint32_t n);
+void recomp_hz_wr(uint32_t a, uint32_t n);
+/* A host pointer into guest memory (the lifter's memcpy/memset and the
+ * locked operations take XBOX_PTR): how 0 read, 1 write, 2 read then write. */
+void recomp_hz_host(const volatile void *p, size_t n, int how);
+#define RECOMP_HZ_RD(a, n) do { if (RECOMP_MMIO_UNLIKELY(g_recomp_hz_phase)) \
+    recomp_hz_rd((uint32_t)(a), (n)); } while (0)
+#define RECOMP_HZ_WR(a, n) do { if (RECOMP_MMIO_UNLIKELY(g_recomp_hz_phase)) \
+    recomp_hz_wr((uint32_t)(a), (n)); } while (0)
+#define RECOMP_HZ_HOST(p, n, how) do { if (RECOMP_MMIO_UNLIKELY(g_recomp_hz_phase)) \
+    recomp_hz_host((p), (n), (how)); } while (0)
+/* XMM_MEM and the other helpers below that make several accesses are
+ * always_inline in a hazard build, for the same reason. */
+#define RECOMP_HZ_INLINE __forceinline
+
+static __forceinline volatile uint8_t *recomp_hz_p8(uint32_t a)
+{ RECOMP_HZ_RD(a, 1); return recomp_p8(a); }
+static __forceinline volatile uint16_t *recomp_hz_p16(uint32_t a)
+{ RECOMP_HZ_RD(a, 2); return recomp_p16(a); }
+static __forceinline volatile uint32_t *recomp_hz_p32(uint32_t a)
+{ RECOMP_HZ_RD(a, 4); return recomp_p32(a); }
+static __forceinline volatile uint64_t *recomp_hz_p64(uint32_t a)
+{ RECOMP_HZ_RD(a, 8); return recomp_p64(a); }
+#if defined(RECOMP_FAST_MEM) && (defined(RECOMP_PLAIN_LOADS) || defined(RECOMP_VALUE_LOADS))
+static __forceinline uint8_t recomp_hz_ld8(uint32_t a)
+{ RECOMP_HZ_RD(a, 1); return recomp_ld8(a); }
+static __forceinline uint16_t recomp_hz_ld16(uint32_t a)
+{ RECOMP_HZ_RD(a, 2); return recomp_ld16(a); }
+static __forceinline uint32_t recomp_hz_ld32(uint32_t a)
+{ RECOMP_HZ_RD(a, 4); return recomp_ld32(a); }
+static __forceinline uint64_t recomp_hz_ld64(uint32_t a)
+{ RECOMP_HZ_RD(a, 8); return recomp_ld64(a); }
+#endif
+static __forceinline void recomp_hz_w8(uint32_t a, uint8_t v)
+{ RECOMP_HZ_WR(a, 1); recomp_w8(a, v); }
+static __forceinline void recomp_hz_w16(uint32_t a, uint16_t v)
+{ RECOMP_HZ_WR(a, 2); recomp_w16(a, v); }
+static __forceinline void recomp_hz_w32(uint32_t a, uint32_t v)
+{ RECOMP_HZ_WR(a, 4); recomp_w32(a, v); }
+static __forceinline void recomp_hz_wf(uint32_t a, float v)
+{ RECOMP_HZ_WR(a, 4); recomp_wf(a, v); }
+static __forceinline void recomp_hz_wd(uint32_t a, double v)
+{ RECOMP_HZ_WR(a, 8); recomp_wd(a, v); }
+static __forceinline void recomp_hz_w64(uint32_t a, uint64_t v)
+{ RECOMP_HZ_WR(a, 8); recomp_w64(a, v); }
+/* PUSH32 and the XMM stores go through RECOMP_STORE32, which in the plain
+ * spelling is `MEM32(a) = v`: it is a store, and must not be recorded as
+ * the read the hooked MEM32 below would make it. */
+static __forceinline uint32_t recomp_hz_store32(uint32_t a, uint32_t v)
+{ RECOMP_HZ_WR(a, 4); return (uint32_t)(RECOMP_STORE32(a, v)); }
+/* lock xadd / lock cmpxchg: a read and a write of the same word. The
+ * lifter passes XBOX_PTR, an integer, and so do these. */
+static __forceinline uint32_t recomp_hz_atomic_add32(uintptr_t p, uint32_t v)
+{ RECOMP_HZ_HOST((const void *)p, 4, 2); return RECOMP_ATOMIC_ADD32(p, v); }
+static __forceinline uint32_t recomp_hz_atomic_cas32(uintptr_t p, uint32_t cmp, uint32_t val)
+{ RECOMP_HZ_HOST((const void *)p, 4, 2); return RECOMP_ATOMIC_CAS32(p, cmp, val); }
+/* rep movs / rep stos lift to memcpy/memset on XBOX_PTR (see the macros at
+ * the end of this file); a host pointer outside guest memory is ignored by
+ * the hook. With RECOMP_STORE_WATCH as well, its window still sees the copy. */
+static __forceinline void *recomp_hz_memcpy(void *d, const void *s, size_t n)
+{
+    RECOMP_HZ_HOST(s, n, 0); RECOMP_HZ_HOST(d, n, 1);
+#ifdef RECOMP_STORE_WATCH
+    return recomp_memcpy_watched(d, s, n);
+#else
+    return memcpy(d, s, n);
+#endif
+}
+static __forceinline void *recomp_hz_memmove(void *d, const void *s, size_t n)
+{ RECOMP_HZ_HOST(s, n, 0); RECOMP_HZ_HOST(d, n, 1); return memmove(d, s, n); }
+static __forceinline void *recomp_hz_memset(void *d, int c, size_t n)
+{ RECOMP_HZ_HOST(d, n, 1); return memset(d, c, n); }
+
+#undef MEM8
+#undef MEM16
+#undef MEM32
+#undef SMEM8
+#undef SMEM16
+#undef SMEM32
+#undef SMEM64
+#if defined(RECOMP_FAST_MEM) && (defined(RECOMP_PLAIN_LOADS) || defined(RECOMP_VALUE_LOADS))
+#define MEM8(addr)   recomp_hz_ld8((uint32_t)(addr))
+#define MEM16(addr)  recomp_hz_ld16((uint32_t)(addr))
+#define MEM32(addr)  recomp_hz_ld32((uint32_t)(addr))
+#define SMEM8(addr)  ((int8_t)recomp_hz_ld8((uint32_t)(addr)))
+#define SMEM16(addr) ((int16_t)recomp_hz_ld16((uint32_t)(addr)))
+#define SMEM32(addr) ((int32_t)recomp_hz_ld32((uint32_t)(addr)))
+#define SMEM64(addr) ((int64_t)recomp_hz_ld64((uint32_t)(addr)))
+#else
+#define MEM8(addr)   (*recomp_hz_p8((uint32_t)(addr)))
+#define MEM16(addr)  (*recomp_hz_p16((uint32_t)(addr)))
+#define MEM32(addr)  (*recomp_hz_p32((uint32_t)(addr)))
+#define SMEM8(addr)  (*(volatile int8_t   *)recomp_hz_p8((uint32_t)(addr)))
+#define SMEM16(addr) (*(volatile int16_t  *)recomp_hz_p16((uint32_t)(addr)))
+#define SMEM32(addr) (*(volatile int32_t  *)recomp_hz_p32((uint32_t)(addr)))
+#define SMEM64(addr) (*(volatile int64_t  *)recomp_hz_p64((uint32_t)(addr)))
+#endif
+#undef MEMF
+#undef MEMD
+#define MEMF(addr)   (*(volatile float    *)recomp_hz_p32((uint32_t)(addr)))
+#define MEMD(addr)   (*(volatile double   *)recomp_hz_p64((uint32_t)(addr)))
+#undef MEMW8
+#undef MEMW16
+#undef MEMW32
+#undef MEMWF
+#undef MEMWD
+#undef MEMW64
+#define MEMW8(addr, v)   recomp_hz_w8((uint32_t)(addr), (uint8_t)(v))
+#define MEMW16(addr, v)  recomp_hz_w16((uint32_t)(addr), (uint16_t)(v))
+#define MEMW32(addr, v)  recomp_hz_w32((uint32_t)(addr), (uint32_t)(v))
+#define MEMWF(addr, v)   recomp_hz_wf((uint32_t)(addr), (float)(v))
+#define MEMWD(addr, v)   recomp_hz_wd((uint32_t)(addr), (double)(v))
+#define MEMW64(addr, v)  recomp_hz_w64((uint32_t)(addr), (uint64_t)(v))
+#undef RECOMP_STORE32
+#define RECOMP_STORE32(a, v) recomp_hz_store32((uint32_t)(a), (uint32_t)(v))
+#undef RECOMP_ATOMIC_ADD32
+#undef RECOMP_ATOMIC_CAS32
+#define RECOMP_ATOMIC_ADD32(p, v) recomp_hz_atomic_add32((uintptr_t)(p), (uint32_t)(v))
+#define RECOMP_ATOMIC_CAS32(p, cmp, val) \
+    recomp_hz_atomic_cas32((uintptr_t)(p), (uint32_t)(cmp), (uint32_t)(val))
+#else
+/* The same text as before the tracer existed: `static inline`. */
+#define RECOMP_HZ_INLINE inline
+#endif /* RECOMP_HAZARD_TRACE */
+
 /* ================================================================
  * SSE / XMM register state
  *
@@ -1228,14 +1382,14 @@ static inline RecompXmm XMM_SCALAR_BITS(uint32_t bits) {
  * Addresses are guest VAs, so they go through MEM32 like every other
  * access. Done lane-wise, which is also unaligned-safe for movups. */
 
-static inline RecompXmm XMM_MEM(uint32_t addr) {
+static RECOMP_HZ_INLINE RecompXmm XMM_MEM(uint32_t addr) {
     RecompXmm r;
     r.u[0] = MEM32(addr);      r.u[1] = MEM32(addr + 4);
     r.u[2] = MEM32(addr + 8);  r.u[3] = MEM32(addr + 12);
     return r;
 }
 
-static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
+static RECOMP_HZ_INLINE void XMM_STORE(uint32_t addr, RecompXmm v) {
     RECOMP_WATCH(addr, 16);
     RECOMP_STORE32(addr, v.u[0]);     RECOMP_STORE32(addr + 4, v.u[1]);
     RECOMP_STORE32(addr + 8, v.u[2]); RECOMP_STORE32(addr + 12, v.u[3]);
@@ -1248,13 +1402,13 @@ static inline void XMM_STORE(uint32_t addr, RecompXmm v) {
 #define XMM_STORE_LOW(addr, src)  recomp_xmm_store_half((addr), (src), 0)
 #define XMM_STORE_HIGH(addr, src) recomp_xmm_store_half((addr), (src), 1)
 
-static inline void recomp_xmm_load_half(RecompXmm *dst, uint32_t addr,
+static RECOMP_HZ_INLINE void recomp_xmm_load_half(RecompXmm *dst, uint32_t addr,
                                         int high) {
     dst->u[high * 2]     = MEM32(addr);
     dst->u[high * 2 + 1] = MEM32(addr + 4);
 }
 
-static inline void recomp_xmm_store_half(uint32_t addr, RecompXmm src,
+static RECOMP_HZ_INLINE void recomp_xmm_store_half(uint32_t addr, RecompXmm src,
                                          int high) {
     RECOMP_WATCH(addr, 8);
     RECOMP_STORE32(addr, src.u[high * 2]);
@@ -1400,6 +1554,32 @@ static inline uint32_t XMM_MOVEMASK(RecompXmm a) {
  * index vector is built from the immediate at run time -- b's lanes
  * offset by 4 in the joined vector -- so a runtime immediate works
  * exactly as a constant one does. */
+#if defined(__clang__)
+/* Clang has no __builtin_shuffle (GCC's, which takes a run-time index
+ * vector): shufps picks its lanes one by one, and the unpacks, whose
+ * lanes are fixed, use Clang's __builtin_shufflevector. Same results. */
+static inline RecompXmm XMM_SHUFFLE(RecompXmm a, RecompXmm b, uint32_t imm) {
+    RecompXmm r;
+    r.u[0] = a.u[(imm >> 0) & 3u];
+    r.u[1] = a.u[(imm >> 2) & 3u];
+    r.u[2] = b.u[(imm >> 4) & 3u];
+    r.u[3] = b.u[(imm >> 6) & 3u];
+    return r;
+}
+
+/** unpcklps / unpckhps: interleave the low or high halves. */
+static inline RecompXmm XMM_UNPACK_LOW(RecompXmm a, RecompXmm b) {
+    RecompXmm r;
+    r.vu = __builtin_shufflevector(a.vu, b.vu, 0, 4, 1, 5);
+    return r;
+}
+
+static inline RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b) {
+    RecompXmm r;
+    r.vu = __builtin_shufflevector(a.vu, b.vu, 2, 6, 3, 7);
+    return r;
+}
+#else
 static inline RecompXmm XMM_SHUFFLE(RecompXmm a, RecompXmm b, uint32_t imm) {
     RecompXmm r;
     recomp_v4su idx = { (imm >> 0) & 3u, (imm >> 2) & 3u,
@@ -1420,6 +1600,7 @@ static inline RecompXmm XMM_UNPACK_HIGH(RecompXmm a, RecompXmm b) {
     r.vu = __builtin_shuffle(a.vu, b.vu, (recomp_v4su){ 2, 6, 3, 7 });
     return r;
 }
+#endif /* __clang__ */
 #else
 /** shufps: lanes 0-1 selected out of `a`, lanes 2-3 out of `b`. */
 static inline RecompXmm XMM_SHUFFLE(RecompXmm a, RecompXmm b, uint32_t imm) {
@@ -2299,14 +2480,20 @@ static inline RecompXmm XMM_FROM_PI(RecompXmm dst, RecompMmx src)
     return dst;
 }
 
-static inline RecompMmx MMX_MEM(uint32_t addr) {
+static RECOMP_HZ_INLINE RecompMmx MMX_MEM(uint32_t addr) {
     RecompMmx r;
+#ifdef RECOMP_HAZARD_TRACE
+    RECOMP_HZ_RD(addr, 8);   /* a memcpy on XBOX_PTR: no accessor to hook */
+#endif
     memcpy(&r, (const void *)XBOX_PTR(addr), 8);
     return r;
 }
 
-static inline void MMX_STORE(uint32_t addr, RecompMmx v) {
+static RECOMP_HZ_INLINE void MMX_STORE(uint32_t addr, RecompMmx v) {
     RECOMP_WATCH(addr, 8);
+#ifdef RECOMP_HAZARD_TRACE
+    RECOMP_HZ_WR(addr, 8);
+#endif
     memcpy((void *)XBOX_PTR(addr), &v, 8);
 }
 
@@ -2537,6 +2724,15 @@ void recomp_unimpl(const char *text, uint32_t va);
 #endif /* RECOMP_TYPES_H */
 
 /* Generated code only: see recomp_memcpy_watched. */
-#if defined(RECOMP_STORE_WATCH) && !defined(RECOMP_NO_MEMCPY_WATCH)
+#if defined(RECOMP_STORE_WATCH) && !defined(RECOMP_NO_MEMCPY_WATCH) \
+    && !defined(RECOMP_HAZARD_TRACE)
 #define memcpy(d, s, n) recomp_memcpy_watched((d), (s), (n))
+#endif
+/* The hazard trace's block copies (recomp_hz_memcpy, which also feeds the
+ * store watch when both are on). Generated code only: the runtime's own
+ * copies are not the guest's. A call spelt (memcpy)(...) is not seen. */
+#if defined(RECOMP_HAZARD_TRACE) && defined(RECOMP_GENERATED_CODE)
+#define memcpy(d, s, n) recomp_hz_memcpy((d), (s), (n))
+#define memmove(d, s, n) recomp_hz_memmove((d), (s), (n))
+#define memset(d, c, n) recomp_hz_memset((d), (c), (n))
 #endif

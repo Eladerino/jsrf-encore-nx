@@ -246,6 +246,14 @@ Design credit -- ReJet, by Rossybergg
 
   https://github.com/Rossybergg/ReJet
 
+  The right-stick camera's experimental wall-tested turn
+  (port/rcam_turn.c and its hooks in port/recomp_manual.c) takes its
+  idea from ReJet: turn the eye the skating camera keeps before the
+  follow camera's post step (US 0xA6100), so the game's own wall test
+  applies to the turned eye, and keep a held direction's course while
+  the view turns. The code, the tilt test and the Tracking heading hold
+  were written here; none of ReJet's code is in it.
+
   Earlier HUD exploration in this project was heavily inspired by
   ReJet's Velocity HUD, and its presentation work inspired the
   direction of this port. That includes retired HUD styles still

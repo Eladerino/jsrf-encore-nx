@@ -417,6 +417,19 @@ static long kernel_log_budget(void)
 /* Guest return address of the call currently in a bridge. */
 RECOMP_TLS uint32_t g_xbox_kernel_caller;
 
+/* A thread that runs lifted code without the guest lock, by design: the
+ * draw thread of draw_behind (port/draw_behind.c). Set and cleared by
+ * xbox_guest_lock_set_exempt, beside the lock below. Declared up here
+ * because the bridges that count what such a thread asks the kernel for
+ * come long before the lock's own section. */
+static RECOMP_TLS int t_guest_exempt;
+/* What exempt threads asked the kernel for since the last report, and how
+ * often they raised IRQL to DISPATCH_LEVEL or above. Only exempt threads
+ * write them and only xbox_guest_exempt_kernel_take reads them, so a count
+ * costs nothing on any other thread. */
+static unsigned long g_exempt_calls[XBOX_KERNEL_THUNK_TABLE_SIZE];
+static unsigned long g_exempt_raises;
+
 /* ── Per-ordinal bridge functions ─────────────────────────
  *
  * Each bridge reads args from the Xbox stack, translates pointer
@@ -1374,6 +1387,11 @@ static void bridge_ExAllocatePoolWithTag(void)
  * so it nearly always sat at DISPATCH_LEVEL or above. */
 static void bridge_KfRaiseIrql(void)
 {
+    /* On an exempt thread a raise keeps nothing out: the timer thread's
+     * DPCs are kept away only by the guest lock, which that thread does not
+     * hold. Counted, so draw_behind can say how often it happens. */
+    if (t_guest_exempt && (UCHAR)g_ecx >= DISPATCH_LEVEL)
+        __atomic_add_fetch(&g_exempt_raises, 1, __ATOMIC_RELAXED);
     g_eax = (uint32_t)xbox_KfRaiseIrql((UCHAR)g_ecx);
 }
 
@@ -1386,6 +1404,8 @@ static void bridge_KfLowerIrql(void)
 /* ── KeRaiseIrqlToDpcLevel (ordinal 129) ─────────────────── */
 static void bridge_KeRaiseIrqlToDpcLevel(void)
 {
+    if (t_guest_exempt)
+        __atomic_add_fetch(&g_exempt_raises, 1, __ATOMIC_RELAXED);
     g_eax = (uint32_t)xbox_KeRaiseIrqlToDpcLevel();
 }
 
@@ -1443,6 +1463,55 @@ static int gcs_find(uint32_t cs)
     return free_slot;
 }
 
+/* RECOMP_CS_LEAN (kernel_rtl.c): read once, here, so the take and release
+ * paths pay a load rather than a call into another file. */
+static int cs_lean(void)
+{
+    static int v = -1;
+    if (v < 0) v = xbox_cs_lean_on();
+    return v;
+}
+
+/* gcs_find, remembered per thread, for the take and release bridges.
+ *
+ * gcs_find walks the table from the start, and a section that is not in it
+ * walks all 64 slots, two of them to a cache line that the threads taking
+ * other sections keep writing to. A take and its release each did that.
+ * The answer only goes stale one way: a slot's section never changes once
+ * set, except when two threads claim the same free slot at once and the
+ * second overwrites the first, so a remembered slot is checked against the
+ * table before it is used and looked up again if it lost. A miss means every
+ * slot was in use when it was looked up, and slots are never freed, so a
+ * miss is remembered too. A null section goes the old way: gcs_find matches
+ * it to a free slot, and that is left exactly as it was. */
+#define GCS_CACHE 16
+static RECOMP_TLS struct { uint32_t cs; int h; } t_gcs_cache[GCS_CACHE];
+
+static int gcs_find_lean(uint32_t cs)
+{
+    unsigned c = (cs >> 3) & (GCS_CACHE - 1);
+    int h;
+    if (!cs) return gcs_find(cs);
+    if (t_gcs_cache[c].cs == cs) {
+        h = t_gcs_cache[c].h;
+        if (h < 0 || g_gcs[h].cs == cs) return h;
+    }
+    h = gcs_find(cs);
+    t_gcs_cache[c].cs = cs;
+    t_gcs_cache[c].h = h;
+    return h;
+}
+
+/* Threads published in g_gcs_wait right now, kept only under cs_lean, so a
+ * release can skip its scan of the wait table when nobody is queued. A
+ * waiter that publishes just after the count is read is missed, as one that
+ * publishes just after the scan always was. */
+static volatile long g_gcs_waiting;
+
+/* When the dispatcher took this call, for the wait record (defined beside
+ * gcs_caller, for the same reason). */
+static long long gcs_entered_ms(void);
+
 void xbox_guest_cs_report(void)
 {
     static long long said;
@@ -1478,23 +1547,42 @@ void xbox_guest_cs_report(void)
     if (printed) fflush(stderr);
 }
 
+/* How many guest critical sections this thread holds (enters less leaves).
+ *
+ * For draw_behind: handing the draw to another host thread while this one
+ * holds a section the draw also takes would deadlock, since the sections
+ * are host locks and the draw thread is a different owner. One add and one
+ * subtract per section, on a path that already takes a mutex. */
+static RECOMP_TLS int t_cs_held;
+int xbox_guest_cs_held_here(void) { return t_cs_held; }
+
 static void bridge_RtlEnterCriticalSection(void)
 {
     uint32_t cs_va = STACK_ARG(0);
     unsigned long me = (unsigned long)GetCurrentThreadId();
+    int lean = cs_lean();
     int w = -1, h;
     { int i;
       for (i = 0; i < GCS_SLOTS; i++)
           if (!g_gcs_wait[i].tid) { w = i; break; }
       if (w >= 0) {
+          long long since = lean ? gcs_entered_ms() : 0;
           g_gcs_wait[w].cs = cs_va;
           g_gcs_wait[w].site = gcs_caller();
-          g_gcs_wait[w].since = (long long)GetTickCount64();
+          /* cs_lean: the dispatcher read the clock a moment ago, on this
+           * thread, and the report this feeds only looks at waits of two
+           * seconds or more. */
+          g_gcs_wait[w].since = since ? since : (long long)GetTickCount64();
           g_gcs_wait[w].tid = me;      /* published last: it is the flag */
+          if (lean) __atomic_add_fetch(&g_gcs_waiting, 1, __ATOMIC_RELEASE);
       } }
     xbox_RtlEnterCriticalSection(XBOX_TO_NATIVE(cs_va));
-    if (w >= 0) g_gcs_wait[w].tid = 0;
-    h = gcs_find(cs_va);
+    t_cs_held++;
+    if (w >= 0) {
+        g_gcs_wait[w].tid = 0;
+        if (lean) __atomic_sub_fetch(&g_gcs_waiting, 1, __ATOMIC_RELEASE);
+    }
+    h = lean ? gcs_find_lean(cs_va) : gcs_find(cs_va);
     if (h >= 0) {
         g_gcs[h].owner = me;
         g_gcs[h].since = (long long)GetTickCount64();
@@ -1510,10 +1598,12 @@ static unsigned long g_cs_handoffs, g_cs_free_releases;
 static void bridge_RtlLeaveCriticalSection(void)
 {
     uint32_t cs_va = STACK_ARG(0);
-    int h = gcs_find(cs_va);
+    int lean = cs_lean();
+    int h = lean ? gcs_find_lean(cs_va) : gcs_find(cs_va);
     if (h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId())
         g_gcs[h].owner = 0;
     xbox_RtlLeaveCriticalSection(XBOX_TO_NATIVE(cs_va));
+    if (t_cs_held > 0) t_cs_held--;
 
     /* Let a waiter actually have it.
      *
@@ -1538,8 +1628,10 @@ static void bridge_RtlLeaveCriticalSection(void)
      * a table that already exists for the lock watchdog; it costs nothing on
      * the uncontended path, which is nearly all of them. */
     { int i, waiting = 0;
-      for (i = 0; i < GCS_SLOTS; i++)
-          if (g_gcs_wait[i].tid && g_gcs_wait[i].cs == cs_va) { waiting = 1; break; }
+      if (!lean || __atomic_load_n(&g_gcs_waiting, __ATOMIC_ACQUIRE) > 0) {
+          for (i = 0; i < GCS_SLOTS; i++)
+              if (g_gcs_wait[i].tid && g_gcs_wait[i].cs == cs_va) { waiting = 1; break; }
+      }
       /* A yield was not enough: measured over three runs it left one still
        * stuck for 58 seconds. sched_yield only offers the CPU up -- the
        * releasing thread stays runnable and on a machine with spare cores it
@@ -2696,6 +2788,9 @@ static void guest_callback_exit(void)
     t_in_callback--;
     __atomic_sub_fetch(&g_xbox_guest_callback_depth, 1, __ATOMIC_RELAXED);
 }
+/* For port/hazard_trace.c, which leaves these routines out of the pass it
+ * records: they would run on another thread than the draw in mode 2. */
+int xbox_guest_in_callback_here(void) { return t_in_callback; }
 static int kernel_run_dpc(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
 {
     int r;
@@ -3040,9 +3135,15 @@ void kernel_vblank_grid(unsigned long *count, uint64_t *next_ns, uint64_t *perio
     }
 }
 
+/* Quick start (port/recomp_manual.c): a factor the period is divided
+ * by while the player hurries the screens before the title. Weak, so a
+ * build without that hook ticks at its own rate. */
+__attribute__((weak)) int recomp_vblank_hurry(void) { return 1; }
+
 static void kernel_vblank_tick(void)
 {
     long long now;
+    int hurry = recomp_vblank_hurry();
 
     if (s_vblank_enabled < 0)
         s_vblank_enabled = getenv("RECOMP_VBLANK") != NULL;
@@ -3073,6 +3174,9 @@ static void kernel_vblank_tick(void)
         {
             uint64_t now_ns = vblank_now_ns();
             uint64_t due = s_vblank_next_ns;
+            uint64_t per = s_vblank_period_ns;
+            if (hurry > 1 && per / (uint64_t)hurry > 0)
+                per /= (uint64_t)hurry;
             if (due && now_ns < due)
                 return;
             if (due)
@@ -3082,9 +3186,9 @@ static void kernel_vblank_tick(void)
              * re-anchor at now + period — the shipped rule, in
              * nanoseconds. A re-anchored delivery sampled above
              * lands in the jitter histogram's top bucket. */
-            s_vblank_next_ns = (due && now_ns - due < s_vblank_period_ns * 4)
-                             ? due + s_vblank_period_ns
-                             : now_ns + s_vblank_period_ns;
+            s_vblank_next_ns = (due && now_ns - due < per * 4)
+                             ? due + per
+                             : now_ns + per;
         }
     } else {
             if (s_vblank_period_ms < 0) {
@@ -3097,10 +3201,15 @@ static void kernel_vblank_tick(void)
             now = (long long)GetTickCount64();
             if (now < s_vblank_next_ms)
                 return;
+            {
+                long long per = s_vblank_period_ms;
+                if (hurry > 1 && per / hurry > 0)
+                    per /= hurry;
             /* Catch up rather than drift: a late tick should not push the next one
              * a full period further out. */
-            s_vblank_next_ms = (s_vblank_next_ms && now - s_vblank_next_ms < s_vblank_period_ms * 4) ? s_vblank_next_ms + s_vblank_period_ms
-                                                              : now + s_vblank_period_ms;
+            s_vblank_next_ms = (s_vblank_next_ms && now - s_vblank_next_ms < per * 4) ? s_vblank_next_ms + per
+                                                              : now + per;
+            }
     }
 
     if (!xbox_GetConnectedInterrupt(NV2A_VECTOR))
@@ -7199,6 +7308,10 @@ static int guest_lock_on(void)
 void xbox_guest_lock_acquire(void)
 {
     if (!guest_lock_on() || t_guest_holds) return;
+    /* An exempt thread never takes it: every take in the runtime (a kernel
+     * call's retake, a spin's yield, a slice hand-over) then leaves it
+     * running outside the lock, which is what it was made exempt for. */
+    if (t_guest_exempt) return;
     /* Idle-priority threads run outside the lock (see above). The priority
      * may have been set by another thread through a handle, so ask the
      * thread object rather than relying on a flag set by the thread itself.
@@ -7232,7 +7345,9 @@ void xbox_guest_lock_acquire(void)
      * to decide without measuring both.
      */
     if (!xbox_guest_lock_idle_takes_lock()
-     && xbox_thread_guest_priority(GetCurrentThread()) <= THREAD_PRIORITY_IDLE) {
+     && (cs_lean() ? xbox_thread_guest_priority_self()
+                   : xbox_thread_guest_priority(GetCurrentThread()))
+        <= THREAD_PRIORITY_IDLE) {
         t_guest_idle = 1;
         return;
     }
@@ -7533,8 +7648,12 @@ void recomp_guest_spin_yield(uint32_t site_va, uint32_t obj_va, uint32_t flags)
          * Off unless asked for. Running a driver's interrupt handler when its
          * device did not ask is not something to do quietly in a shipping
          * build. */
+        /* Not on an exempt thread (draw_behind's draw thread): it holds no
+         * lock, so a handler run here would run beside the timer thread's
+         * delivery instead of in place of it. */
         if (force_polls > 0 && polls == (unsigned long)force_polls
-            && !in_isr && xbox_GetConnectedInterrupt(APU_VECTOR)) {
+            && !in_isr && !t_guest_exempt
+            && xbox_GetConnectedInterrupt(APU_VECTOR)) {
             uint32_t s_eax = g_eax, s_ecx = g_ecx, s_edx = g_edx;
             uint32_t s_ebx = g_ebx, s_esi = g_esi, s_edi = g_edi;
             uint32_t s_esp = g_esp, s_seh = g_seh_ebp;
@@ -7571,7 +7690,7 @@ void recomp_guest_spin_yield(uint32_t site_va, uint32_t obj_va, uint32_t flags)
                             " polls; it returned %d\n", polls, r);
             fflush(stderr);
         }
-        if (on && !in_isr && xbox_KeCurrentIrql() < irql_gate
+        if (on && !in_isr && !t_guest_exempt && xbox_KeCurrentIrql() < irql_gate
             && mcpx_apu_irq_pending_global
             && xbox_GetConnectedInterrupt(APU_VECTOR)
             && mcpx_apu_irq_pending_global()) {
@@ -7922,6 +8041,53 @@ void xbox_guest_lock_mark_idle(void)
 {
     xbox_guest_lock_release();
     t_guest_idle = 1;
+}
+
+/* Run this thread's lifted code outside the guest lock from now on, or
+ * stop (draw_behind's draw thread; port/draw_behind.c says why it needs
+ * to). Unlike mark_idle this is a flag of its own, because acquire takes
+ * the lock again for any thread whose priority is above idle.
+ *
+ * What it gives up, for whoever reads the [DRAWB] numbers: the thread
+ * never holds the lock, so the slice hand-over never stops it, a back
+ * edge never hands it the lock (xbox_GuestCpuPreempt returns at once for
+ * a thread that does not hold it), and no interrupt is delivered on it
+ * (recomp_guest_spin_yield skips its delivery here). Interrupts, DPCs and
+ * every other guest thread then run beside it rather than between its
+ * instructions, so anything the title keeps safe by raising IRQL or by
+ * the console having one CPU is no longer safe against it. */
+void xbox_guest_lock_set_exempt(int on)
+{
+    if (on && !t_guest_exempt) {
+        xbox_guest_lock_release();
+        t_guest_exempt = 1;
+    } else if (!on) {
+        t_guest_exempt = 0;
+    }
+}
+
+/* The kernel calls exempt threads made since the last take: the k most
+ * frequent ordinals (ord[i] with n[i] calls, unused slots n = 0), the
+ * total, and the IRQL raises to DISPATCH_LEVEL or above. Resets them. */
+void xbox_guest_exempt_kernel_take(unsigned long *raises, unsigned long *total,
+                                   unsigned *ord, unsigned long *n, int k)
+{
+    unsigned long snap[XBOX_KERNEL_THUNK_TABLE_SIZE];
+    int i, j;
+    *total = 0;
+    for (i = 0; i < XBOX_KERNEL_THUNK_TABLE_SIZE; i++) {
+        snap[i] = __atomic_exchange_n(&g_exempt_calls[i], 0, __ATOMIC_RELAXED);
+        *total += snap[i];
+    }
+    *raises = __atomic_exchange_n(&g_exempt_raises, 0, __ATOMIC_RELAXED);
+    for (j = 0; j < k; j++) {
+        int best = -1;
+        for (i = 0; i < XBOX_KERNEL_THUNK_TABLE_SIZE; i++)
+            if (snap[i] && (best < 0 || snap[i] > snap[best])) best = i;
+        ord[j] = best < 0 ? 0u : (unsigned)best;
+        n[j] = best < 0 ? 0ul : snap[best];
+        if (best >= 0) snap[best] = 0;
+    }
 }
 
 /* ---- RECOMP_WAITLOG: who waits on what, and whether it is ever signalled --
@@ -8340,6 +8506,11 @@ static uint32_t gcs_caller(void)
     return t_kthread ? t_kthread->caller : 0u;
 }
 
+static long long gcs_entered_ms(void)
+{
+    return t_kthread ? t_kthread->entered_ms : 0;
+}
+
 static KThreadState *kthread_slot(void)
 {
     if (!t_kthread) {
@@ -8600,6 +8771,7 @@ static void kernel_thunk_dispatch(void)
     int slot = g_kernel_dispatch_slot;
     bridge_func_t bridge;
     ULONG ordinal;
+    long long entered_ms;
 
     if (slot < 0 || slot >= XBOX_KERNEL_THUNK_TABLE_SIZE) {
         fprintf(stderr, "  [KERNEL] bad slot %d\n", slot);
@@ -8612,13 +8784,17 @@ static void kernel_thunk_dispatch(void)
     bridge = g_slot_bridges[slot];
 
     g_kernel_call_count++;
-    if (ordinal < XBOX_KERNEL_THUNK_TABLE_SIZE)
+    if (ordinal < XBOX_KERNEL_THUNK_TABLE_SIZE) {
         g_ordinal_calls[ordinal]++;
+        if (t_guest_exempt)
+            __atomic_add_fetch(&g_exempt_calls[ordinal], 1, __ATOMIC_RELAXED);
+    }
     {
         KThreadState *k = kthread_slot();
         k->ordinal = (uint32_t)ordinal;
         k->caller = g_esp ? BRIDGE_MEM32(g_esp) : 0;
-        k->entered_ms = (long long)GetTickCount64();
+        entered_ms = (long long)GetTickCount64();
+        k->entered_ms = entered_ms;
         k->left_ms = 0;
         k->wait_obj = 0;
         k->wait_no_timeout = 0;
@@ -8640,7 +8816,9 @@ static void kernel_thunk_dispatch(void)
 
     {
         static DWORD last_summary_tick = 0;
-        DWORD now = GetTickCount();
+        /* cs_lean: the clock was read for this call a few lines up; the
+         * summary is every two seconds and does not need its own read. */
+        DWORD now = cs_lean() ? (DWORD)entered_ms : GetTickCount();
         if (last_summary_tick == 0) last_summary_tick = now;
         if (now - last_summary_tick >= 2000 && g_kernel_call_count > 200) {
             fprintf(stderr, "  [KERNEL] summary: %d total calls, latest ordinal %u (slot %d) esp=0x%08X\n",

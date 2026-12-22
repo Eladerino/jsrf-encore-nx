@@ -57,6 +57,12 @@ stability. Testing detail lives in docs/switch-testing-notes.md.
   `custom_tracks/` folder beside the NRO are checked when the menu
   opens and appear on the Music page, played through the game's
   own music path.
+- PRECISE DEPTH (Graphics, `precise_depth=1` in `options.txt`, from
+  the next start) keeps depth as 1 - z in 32-bit floating point
+  instead of the Xbox's 24 bits, for distant windows and signs that
+  flicker against their walls. Off by default: the depth buffer
+  doubles in size and its GPU cost has not been measured on a Switch
+  yet. The arithmetic is host-tested (tests/dk_precise_depth).
 - Mod packs in the `mods/` folder beside the NRO replace the
   game's own files when the game reads them, read-only, from the
   next launch. See [mods.md](mods.md). Song and graffiti packs have
