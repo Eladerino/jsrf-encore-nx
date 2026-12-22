@@ -14,18 +14,20 @@ import java.util.Map;
 
 /**
  * The Deck HUD's parts on an Android canvas: lettering, plate, strip, cut
- * tab and reel, in the HUD's own colours, for the touch controls. The shapes
- * follow src/nv2a_dk/dk_hudkit.c.
+ * tab, reel and sprayed paint, in the HUD's own colours, for the touch
+ * controls and the setup screen. The shapes follow src/nv2a_dk/dk_hudkit.c.
  *
- * Yellow is what is yours or live (a held button), cyan is movement (the
- * stick's reel), and the rest is charcoal with an ink keyline.
+ * Yellow is what is yours or live (a held button, the main choice), cyan is
+ * movement (the stick's reel, the line under a title), and the rest is
+ * charcoal with an ink keyline.
  */
 final class HudKit {
     static final int INK = Color.rgb(12, 12, 18), WHITE = Color.rgb(248, 248, 242),
             SOFT = Color.rgb(200, 200, 208), DIM = Color.rgb(96, 98, 108),
             YEL_T = Color.rgb(255, 230, 70), YEL_B = Color.rgb(246, 172, 0),
             CYAN_T = Color.rgb(124, 238, 255), CYAN_B = Color.rgb(16, 172, 226),
-            PLATE = Color.argb(238, 18, 18, 26), STRIP = Color.argb(228, 10, 10, 14),
+            PLATE = Color.argb(238, 18, 18, 26), WINDOW = Color.rgb(10, 10, 15),
+            PRIMER = Color.rgb(46, 47, 58), STRIP = Color.argb(228, 10, 10, 14),
             SHADOW = Color.argb(110, 0, 0, 0),
             TAB_T = Color.rgb(40, 41, 52), TAB_B = Color.rgb(24, 24, 32);
 
@@ -242,6 +244,42 @@ final class HudKit {
             if (i == 0) mPath.moveTo(px, py); else mPath.lineTo(px, py);
         }
         mPath.close();
+    }
+
+    /**
+     * Paint sprayed along a bar from x0 to xe, of a bar that ends at x1. The
+     * ragged edge is pinned to places along the whole bar, so as it grows the
+     * paint is uncovered where it lies and does not crawl.
+     */
+    void spray(Canvas c, float x0, float x1, float y0, float y1, float xe, float u, int seed, int top, int bottom) {
+        if (xe <= x0 + 0.5f * u) return;
+        float step = 3 * u, amp = 0.7f * u;
+        int n = (int) Math.ceil((xe - x0) / step);
+        mPath.rewind();
+        mPath.moveTo(x0, y0 + (rand(0, seed) - 0.5f) * 2 * amp);
+        for (int i = 1; i <= n; i++)
+            mPath.lineTo(Math.min(xe, x0 + i * step), y0 + (rand(i, seed) - 0.5f) * 2 * amp);
+        mPath.lineTo(xe + (1.5f + 2 * rand(0, seed + 3)) * u, (y0 + y1) / 2);
+        for (int i = n; i >= 0; i--)
+            mPath.lineTo(Math.min(xe, x0 + i * step), y1 + (rand(i, seed + 7) - 0.5f) * 2 * amp);
+        mPath.close();
+        mFill.setShader(new LinearGradient(0, y0, 0, y1, top, bottom, Shader.TileMode.CLAMP));
+        mFill.setColor(Color.BLACK);
+        c.drawPath(mPath, mFill);
+        mFill.setShader(null);
+    }
+
+    /** A short run of paint under a sprayed line. */
+    void drip(Canvas c, float x, float y, float len, float w, int colour) {
+        bar(c, x, y, x, y + len, w, colour);
+        disc(c, x, y + len, w * 0.9f, colour);
+    }
+
+    /* The kit's own hash, so an edge is ragged the same way every time. */
+    private static float rand(int i, int seed) {
+        int x = i * 0x9E3779B1 ^ seed * 0x85EBCA77;
+        x ^= x >>> 15; x *= 0x85EBCA77; x ^= x >>> 13; x *= 0xC2B2AE3D; x ^= x >>> 16;
+        return (x & 0xFFFFFF) / 16777215f;
     }
 
     /* ---- the layout editor ------------------------------------------------ */

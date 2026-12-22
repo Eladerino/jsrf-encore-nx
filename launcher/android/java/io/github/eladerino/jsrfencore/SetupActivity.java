@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -98,19 +99,19 @@ public class SetupActivity extends Activity {
     }
 
     private void showSetup() {
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 600;
         int pad = dp(24);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(pad, pad, pad, pad);
+        col.setPadding(pad, wide ? dp(10) : pad, pad, pad);   /* on its side a phone is short */
 
-        TextView title = new TextView(this);
-        title.setText("JSRF Encore");
-        title.setTextSize(28);
-        col.addView(title);
+        col.addView(new SetupLook.Title(this));
 
         TextView body = new TextView(this);
         body.setTextSize(16);
-        body.setPadding(0, dp(12), 0, dp(12));
+        body.setTextColor(HudKit.SOFT);
+        body.setBackground(SetupLook.window(getResources().getDisplayMetrics().density));
+        body.setPadding(dp(14), dp(12), dp(14), dp(12));
         body.setText("This plays your own copy of Jet Set Radio Future: the standalone US disc. "
                 + "Nothing of the game comes with the app.\n\n"
                 + "Choose the disc image (.iso) of your copy: it is unpacked once into the app, "
@@ -122,40 +123,49 @@ public class SetupActivity extends Activity {
                 + "Android/data/" + getPackageName() + "/files/\n\n"
                 + "Your saves are kept in that folder too, so uninstalling the app deletes them: "
                 + "copy game/UDATA somewhere to keep them.");
-        col.addView(body);
+        LinearLayout.LayoutParams under = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        under.topMargin = dp(8);
+        col.addView(body, under);
 
-        mPick = new Button(this);
-        mPick.setText("Choose the disc image (.iso) or zip");
+        /* The two choices side by side where there is room, the longer one wider. */
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        col.addView(choices, under);
+
+        mPick = new SetupLook.Tab(this, "Choose the disc image (.iso) or zip", true);
         mPick.setOnClickListener(v -> pickIso());
-        col.addView(mPick);
+        choices.addView(mPick, choice(wide, 62));
 
-        mCheck = new Button(this);
-        mCheck.setText("I copied the folder: start");
+        mCheck = new SetupLook.Tab(this, "I copied the folder: start", false);
         mCheck.setOnClickListener(v -> {
             if (isGame(gameDir())) startGame();
             else status("No game there yet: " + gameDir().getAbsolutePath()
                         + " needs default.xbe and Media in it.");
         });
-        col.addView(mCheck);
+        choices.addView(mCheck, choice(wide, 54));
 
-        mBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        mBar = new SetupLook.Bar(this);
         mBar.setMax(1000);
         mBar.setVisibility(View.GONE);
         col.addView(mBar);
 
         mStatus = new TextView(this);
         mStatus.setTextSize(16);
+        mStatus.setTextColor(HudKit.WHITE);
         mStatus.setPadding(0, dp(12), 0, 0);
         col.addView(mStatus);
 
         TextView ver = new TextView(this);
         ver.setTextSize(12);
+        ver.setTextColor(Color.rgb(150, 152, 162));
         ver.setPadding(0, dp(24), 0, 0);
         ver.setText("Version " + nativeVersion()
                 + ". An unofficial fan project, not affiliated with or endorsed by SEGA.");
         col.addView(ver);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackground(new SetupLook.Ground(getResources().getDisplayMetrics().density));
         scroll.addView(col);
         /* Android 15 and later draw an app under the status and navigation
          * bars: keep the text out from under them (and the camera's notch). */
@@ -171,6 +181,12 @@ public class SetupActivity extends Activity {
             return in;
         });
         setContentView(scroll);
+    }
+
+    private static LinearLayout.LayoutParams choice(boolean wide, float share) {
+        return wide ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, share)
+                : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                                                LinearLayout.LayoutParams.WRAP_CONTENT);
     }
 
     private void pickIso() {
