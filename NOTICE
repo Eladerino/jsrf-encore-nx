@@ -338,3 +338,13 @@ GET publish ordering -- JSRF-PC (spriteice)
   nv2a_intr.c split to receive it, its interrupt registers are plain
   RAM with their own long-tested acknowledgement discipline, and the
   stall counts named the GET ordering, which is what landed.
+
+Reference credit -- Jet2Decomp and jsrf-decomp
+-----------------------------------------------
+
+  https://github.com/2Jet2Set/Jet2Decomp
+  https://github.com/andrewnakas/jsrf-decomp
+
+  Changing skater anywhere (port/skater_swap.c) uses addresses and
+  structure layouts read from these two decompilations of the game. The
+  code was written here; none of theirs is in it.

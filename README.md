@@ -79,6 +79,11 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   not seen yet; a small prompt at the bottom right shows the hold filling.
   A tap still does only what it did on the Xbox. On by default
   (Controller > Pad).
+- **Change skater anywhere.** CHANGE SKATER on the Controller page opens
+  the game's own Change Player page where you stand, not only at a sprayed
+  change spot. It lists the skaters you have unlocked, and the area starts
+  again with your pick where you were standing. Not in races, Test Runs or
+  scenes. Not yet tried on a console or a phone.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. The Deck HUD's tape names each new song.
