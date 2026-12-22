@@ -152,6 +152,13 @@ T:\save.dat                  → <save_dir>\save.dat
 Z:\cache.dat                 → <save_dir>\cache\cache.dat
 ```
 
+A name can also be relative to an open folder's handle
+(`OBJECT_ATTRIBUTES.RootDirectory`); it is joined to that folder. A name with
+neither a place of its own nor a folder finds nothing: it never falls through
+to the process's working folder. The title can delete only inside `UDATA` and
+`TDATA` in the game folder and `UserData`, `TitleData` and `Cache` in the save
+folder; any other delete is refused and logged.
+
 ### Path Setup
 
 ```c

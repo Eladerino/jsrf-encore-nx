@@ -498,7 +498,18 @@ static BOOL translate_obj_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
     const char* xbox_path = get_xbox_path(ObjectAttributes);
     if (!xbox_path)
         return FALSE;
-    return xbox_translate_path(xbox_path, win_path, buf_size);
+    return xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                  win_path, buf_size);
+}
+
+/* Said for every delete, and before any delete is made: the title asks for
+ * few of them, and a wrong one costs the player files. */
+static BOOL delete_allowed(const WCHAR* host_path)
+{
+    BOOL ok = xbox_path_deletable(host_path);
+    fprintf(stderr, "  [FILE] delete %S%s\n", host_path,
+            ok ? "" : " REFUSED: outside the save folders");
+    return ok;
 }
 
 NTSTATUS __stdcall xbox_NtCreateFile(
@@ -736,7 +747,10 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
     WCHAR win_path[MAX_PATH];
     if (!translate_obj_path(ObjectAttributes, win_path, MAX_PATH))
         return STATUS_OBJECT_PATH_NOT_FOUND;
-    XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %S", win_path);
+    if (GetFileAttributesW(win_path) == INVALID_FILE_ATTRIBUTES)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!delete_allowed(win_path))
+        return STATUS_ACCESS_DENIED;
     if (DeleteFileW(win_path))    return STATUS_SUCCESS;
     if (RemoveDirectoryW(win_path)) return STATUS_SUCCESS;
     return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -885,10 +899,20 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         case XboxFileDispositionInformation: {
             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
             FILE_DISPOSITION_INFO fdi;
+            WCHAR path[MAX_PATH];
             fdi.DeleteFile = info->DeleteFile;
-            if (!SetFileInformationByHandle(FileHandle, FileDispositionInfo, &fdi, sizeof(fdi)))
-                xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
-                         "SetFileDispositionInfo failed: err=%u", GetLastError());
+            if (info->DeleteFile) {
+                DWORD n = GetFinalPathNameByHandleW(FileHandle, path, MAX_PATH, FILE_NAME_NORMALIZED);
+                if (n == 0 || n >= MAX_PATH || !delete_allowed(path)) {
+                    IoStatusBlock->Status = STATUS_ACCESS_DENIED;
+                    return STATUS_ACCESS_DENIED;
+                }
+            }
+            if (!SetFileInformationByHandle(FileHandle, FileDispositionInfo, &fdi, sizeof(fdi))) {
+                fprintf(stderr, "  [FILE] delete FAILED err=%u\n", (unsigned)GetLastError());
+                IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+                return STATUS_UNSUCCESSFUL;
+            }
             IoStatusBlock->Status = STATUS_SUCCESS;
             return STATUS_SUCCESS;
         }
@@ -1089,6 +1113,7 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     PXBOX_ANSI_STRING FileName, BOOLEAN RestartScan)
 {
     DIR_CONTEXT* ctx;
+    BOOL more = TRUE;
     PXBOX_FILE_DIRECTORY_INFORMATION entry;
     (void)Event; (void)ApcRoutine; (void)ApcContext;
 
@@ -1132,13 +1157,18 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         }
         ctx->first_done = TRUE;
     } else {
-        if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
-            FindClose(ctx->find_handle);
-            ctx->find_handle = NULL;
-            ctx->file_handle = NULL;
-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
-            return STATUS_NO_MORE_FILES;
-        }
+        more = FindNextFileW(ctx->find_handle, &ctx->find_data);
+    }
+    /* FATX has no "." and "..": see the POSIX twin below. */
+    while (more && (!wcscmp(ctx->find_data.cFileName, L".")
+                    || !wcscmp(ctx->find_data.cFileName, L"..")))
+        more = FindNextFileW(ctx->find_handle, &ctx->find_data);
+    if (!more) {
+        FindClose(ctx->find_handle);
+        ctx->find_handle = NULL;
+        ctx->file_handle = NULL;
+        IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+        return STATUS_NO_MORE_FILES;
     }
 
     entry = (PXBOX_FILE_DIRECTORY_INFORMATION)FileInformation;
@@ -1235,6 +1265,30 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
+/* Every delete a title makes ends here, by path or through an open handle.
+ * Said each time, because the title asks for few and a wrong one costs the
+ * player files. */
+static NTSTATUS posix_delete(const char *host_path)
+{
+    struct stat st;
+    int rc;
+
+    if (lstat(host_path, &st) != 0)
+        return errno_to_status(errno);
+    if (!xbox_path_deletable(host_path)) {
+        fprintf(stderr, "  [FILE] delete %s REFUSED: outside the save folders\n", host_path);
+        return STATUS_ACCESS_DENIED;
+    }
+    rc = S_ISDIR(st.st_mode) ? rmdir(host_path) : unlink(host_path);
+    if (rc != 0) {
+        int e = errno;
+        fprintf(stderr, "  [FILE] delete %s FAILED errno=%d\n", host_path, e);
+        return errno_to_status(e);
+    }
+    fprintf(stderr, "  [FILE] delete %s\n", host_path);
+    return STATUS_SUCCESS;
+}
+
 #if defined(__SWITCH__)
 /* An fd for a directory handle: a read-only open of an empty file kept
  * beside the game folder for the purpose. */
@@ -1280,7 +1334,8 @@ NTSTATUS __stdcall xbox_NtCreateFile(
 #endif
     extern int g_xbox_translate_want_dir;
     g_xbox_translate_want_dir = (CreateOptions & XBOX_FILE_DIRECTORY_FILE) ? 1 : 0;
-    BOOL tr = xbox_path && xbox_translate_path(xbox_path, host_path, MAX_PATH);
+    BOOL tr = xbox_path && xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                                  host_path, MAX_PATH);
 #if defined(__SWITCH__)
     if (use_custom) {
         snprintf(host_path, MAX_PATH, "%s", custom_path);
@@ -1503,12 +1558,11 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
     uint64_t io_t0_ = io_now_us();   /* [perf] I/O totals (skeammer) */
     char host_path[MAX_PATH];
     const char* xbox_path = get_xbox_path(ObjectAttributes);
-    if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
-        return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_PATH_NOT_FOUND);
-    XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %s", host_path);
-    if (unlink(host_path) == 0) return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
-    if (rmdir(host_path)  == 0) return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
-    return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_NAME_NOT_FOUND);
+    NTSTATUS st = STATUS_OBJECT_PATH_NOT_FOUND;
+    if (xbox_path && xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                            host_path, MAX_PATH))
+        st = posix_delete(host_path);
+    return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, st);
 }
 
 NTSTATUS __stdcall xbox_NtQueryInformationFile(
@@ -1621,14 +1675,15 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         }
         case XboxFileDispositionInformation: {
             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
+            NTSTATUS st = STATUS_SUCCESS;
             /* POSIX: unlinking an open file removes it on last close -- this
              * matches NT "delete on close" semantics exactly. */
             if (info->DeleteFile) {
                 const char* p = w32_handle_path(FileHandle);
-                if (p) unlink(p);
+                if (p) st = posix_delete(p);
             }
-            IoStatusBlock->Status = STATUS_SUCCESS;
-            return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
+            IoStatusBlock->Status = st;
+            return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, st);
         }
         case XboxFileBasicInformation:
             /* Setting file times is non-essential for the game; accept it. */
@@ -1736,7 +1791,8 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
     if (!FileInformation)
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_INVALID_PARAMETER);
     const char* xbox_path = get_xbox_path(ObjectAttributes);
-    if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
+    if (!xbox_path || !xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                              host_path, MAX_PATH))
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_PATH_NOT_FOUND);
     {   /* A pack's file answers for its size and times too (kernel_mods.c). */
         char mod_path[MAX_PATH];
@@ -1862,6 +1918,10 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
             return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_NO_MORE_FILES);
         }
+        /* FATX has no "." and "..". A title that walks a folder opens every
+         * name it is given, and these two lead the walk out of the folder. */
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
         if (fnmatch(ctx->pattern, de->d_name, FNM_CASEFOLD) == 0)
             break;
     }
