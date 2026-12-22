@@ -4719,6 +4719,14 @@ static uint32_t tex_title_levels(const TexStage *t, uint32_t w, uint32_t h)
     return n ? n : 1;
 }
 
+#if !defined(NV2A_GL_USE_SDL)
+/* The settings file belongs to the SDL window. The Mac's own window keeps its
+ * settings in the user defaults, and a build with no window has none, so there
+ * a key reads as its default. */
+static int  sdl_cfg_get(const char *key, int def) { (void)key; return def; }
+static void sdl_cfg_set(const char *key, int val) { (void)key; (void)val; }
+#endif
+
 /* Shadow volumes skipped, as a bit mask (RECOMP_GL_SKIPVOL, the
  * settings' skipvol= under it): 1 the vertex programs' volumes (the
  * characters'), 2 the fixed-function pipeline's (the scenery's),

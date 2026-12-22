@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory(prefix="ws-tag-") as directory:
     (tmp / "nv2a_gl.c").write_text("#include <stdint.h>\nvoid test_on_draw(uint32_t);\n" + source,
                                    encoding="utf-8")
     exe = str(tmp / "test")
-    subprocess.run(["gcc", "-O1", "-std=gnu11", "-w", "-no-pie", "-D_GNU_SOURCE",
+    subprocess.run(["gcc", "-O1", "-std=gnu11",
+                    "-Werror=implicit-function-declaration", "-no-pie", "-D_GNU_SOURCE",
                     "-Isrc", "-Isrc/nv2a_gl", "-Isrc/kernel", "-Isrc/d3d", "-Itemplates/runtime",
                     "tests/ws_tag/test_main.c", str(tmp / "nv2a_gl.c"),
                     "src/kernel/nv2a_pb_scan.c", "src/kernel/nv2a_pb_exec.c", "-o", exe,
