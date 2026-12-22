@@ -3761,6 +3761,7 @@ void sub_00117060(void)
  * counts only, never a file's name (the [CUSTOM] rule).
  */
 #include "graffiti_import.h"
+int xbox_delete_path(const char *xbox_path);   /* kernel_file.c */
 #if !defined(_WIN32)
 #include <dirent.h>
 #include <sys/stat.h>
@@ -3772,8 +3773,6 @@ extern void sub_0002D480(void);   /* writes GRAFFITInnn for a slot */
 #pragma weak sub_0002D480
 extern void sub_00146FA7(void);   /* the save create/open (XCreateSaveGame path) */
 #pragma weak sub_00146FA7
-extern void sub_0014720A(void);   /* XDeleteSaveGame */
-#pragma weak sub_0014720A
 extern void sub_001455A3(void);   /* CreateFile */
 #pragma weak sub_001455A3
 extern void sub_00146078(void);   /* WriteFile */
@@ -3815,7 +3814,7 @@ static int grfi_enabled(void)
 
 static int grfi_guest_ready(void)
 {
-    return sub_0002D480 && sub_00146FA7 && sub_0014720A && sub_001455A3 &&
+    return sub_0002D480 && sub_00146FA7 && sub_001455A3 &&
            sub_00146078 && sub_00145585 && sub_00145D84 && sub_00146C44 &&
            sub_00146BCD && sub_00146BE7 && sub_0004A8F0 && sub_0004A900;
 }
@@ -4055,14 +4054,12 @@ static int grfi_import_one(const grfi_egt1 *egt, const grfi_block_sizes *sizes,
     free(img); free(argb); free(canvas);
     return slot;
 fail:
-    fprintf(stderr, "[GRFI] import failed at %s; the partial save was removed\n",
+    fprintf(stderr, "[GRFI] import failed at %s; removing the partial save\n",
             stage_names[stage]);
-    if (slot >= 0 && stage >= 1) {
-        uint32_t a[2];
-        grfi_title(slot);
-        a[0] = s_grfi_bufs.scratch + GRFI_OFF_ROOT;
-        a[1] = GRFI_TITLE_VA;
-        guest_call_cdecl(sub_0014720A, 0x0014720Au, 2, a);
+    if (stage >= 1) {
+        char *path = (char *)g_xbox_mem_offset + s_grfi_bufs.scratch + GRFI_OFF_PATH;
+        path[0x1CF] = 0;
+        grfi_partial_remove(path, xbox_delete_path);
     }
     free(img); free(argb); free(canvas);
     return -1;
