@@ -32,6 +32,7 @@
 // rectangles and the font page's ink-run table (layout facts about
 // the files, in the same spirit as a format header).
 
+#include <vector>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -151,7 +152,12 @@ bool tex_header(const uint8_t *buf, size_t len, uint32_t off, TexInfo &t)
 bool find_texture(const uint8_t *buf, size_t len, const char *path, int want_res, int want_fmt,
                   const uint8_t *&payload)
 {
-    Leaf leaves[1024];
+    /* On the heap: 1024 leaves are 72 KB, more than the whole host
+     * stack of a game thread on Android (64 KB floor), and the menu
+     * loads its skin inside the present, on whichever game thread
+     * presents. On that stack the first open of the menu crashed. */
+    std::vector<Leaf> store(1024);
+    Leaf *leaves = store.data();
     int n = 0;
     walk_rec(buf, len, 0, uint32_t(len), "root", leaves, n, 1024);
     for (int i = 0; i < n; i++) {
@@ -633,7 +639,19 @@ ImTextureData *register_rgba(const uint8_t *rgba, int w, int h)
 bool dk_menu_skin_init(void)
 {
     if (g_skin_ok) return true;
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    /* Android: the game folder the app unpacked the player's copy
+     * into, which the launcher names in JSRF_GAME_DIR. */
+    {
+        const char *g = getenv("JSRF_GAME_DIR");
+        char root[1024];
+        if (!g || !*g) return false;
+        snprintf(root, sizeof root, "%s/Media/", g);
+        if (!load_core(root)) return false;
+    }
+#else
     if (!load_core("sdmc:/switch/jsrf-encore/game/Media/")) return false;
+#endif
     g_atlas_tex = register_rgba(g_atlas, kAtlasW, kAtlasH);
     g_font_tex = register_rgba(g_font, 256, 256);
     free(g_atlas);

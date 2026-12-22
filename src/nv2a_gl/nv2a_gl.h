@@ -37,6 +37,11 @@ void nv2a_gl_method(uint32_t method, uint32_t param);
  * written non-incrementing: the same as n calls of nv2a_gl_method. */
 void nv2a_gl_indices(uint32_t method, const uint32_t *p, uint32_t n);
 
+/* The port's marker for the draws that follow it in the stream (0 = none).
+ * The title only queues a draw; it runs here later, on the GPU's thread, so
+ * a flag set around the guest function is down again by then. */
+void nv2a_gl_ws_tag(uint32_t tag);
+
 /* End-of-run summary: what was drawn, what was refused, and why. */
 void nv2a_gl_report(void);
 

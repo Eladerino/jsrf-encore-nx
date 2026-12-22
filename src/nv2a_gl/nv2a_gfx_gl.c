@@ -1719,6 +1719,23 @@ unsigned nv2a_gfx_gl_fbo(uint32_t rt)
     return g_rt[rt - 1].fbo;
 }
 
+/* For the window's post pass (nv2a_post.c): the colour texture behind a
+ * framebuffer object nv2a_gfx_gl_fbo() handed out, with its full size -- the
+ * pass samples it in place of blitting it, and needs the size to sample only
+ * the part the blit would have copied. 0 when the object is no target's. */
+unsigned nv2a_gfx_gl_fbo_texture(unsigned fbo, uint32_t *pw, uint32_t *ph)
+{
+    int i;
+    if (!fbo) return 0;
+    for (i = 0; i < MAX_TARGETS; i++)
+        if (g_rt[i].used && g_rt[i].fbo == (GLuint)fbo) {
+            if (pw) *pw = g_rt[i].pw;
+            if (ph) *ph = g_rt[i].ph;
+            return g_rt[i].tex;
+        }
+    return 0;
+}
+
 /* ---- multisampling ------------------------------------------------------- */
 
 static int glx_samples_max(void)

@@ -105,6 +105,9 @@ static void voice_reset_filters(MCPXAPUState *d, uint16_t v)
     d->vp.filters[v].rs_phase = 0.0f;
     d->vp.filters[v].rs_have = 0;
     d->vp.filters[v].rs_pos = 0;
+    d->vp.filters[v].rs_end = false;
+    d->vp.filters[v].rs_last = false;
+    d->vp.filters[v].rs_done = false;
 }
 
 static bool voice_should_mute(uint16_t v)
@@ -280,7 +283,8 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
 static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
 {
     assert(v < MCPX_HW_MAX_VOICES);
-    qemu_mutex_lock(&d->lock);
+    /* The caller holds d->lock: every fe_method dispatch now runs under
+     * it (mcpx_apu_vp_write / mcpx_apu_vp_drain). */
 
     uint64_t mask = 1ULL << (v % 64);
     if (lock) {
@@ -290,7 +294,6 @@ static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
     }
 
     qemu_cond_signal(&d->cond);
-    qemu_mutex_unlock(&d->lock);
 }
 
 static bool is_voice_locked(MCPXAPUState *d, uint16_t v)
@@ -366,8 +369,18 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
     unsigned int slot;
 
-    d->regs[NV_PAPU_FEDECMETH] = method;
-    d->regs[NV_PAPU_FEDECPARAM] = argument;
+    /* While the front end is trapped, FEDECMETH/FEDECPARAM belong to the
+     * trapped method until the title's handler has read them. Guest
+     * methods cannot reach this function while trapped (they queue in
+     * mcpx_apu_vp_write), and the idle-voice report that sets a trap is
+     * dispatched while the mode is still free-running, so this guard
+     * never eats a legitimate publish; it keeps the pair stable against
+     * any other path that dispatches during a trap. */
+    if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+        != NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
+        d->regs[NV_PAPU_FEDECMETH] = method;
+        d->regs[NV_PAPU_FEDECPARAM] = argument;
+    }
     unsigned int selected_handle, list;
 
     switch (method) {
@@ -406,32 +419,6 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
         bool locked = is_voice_locked(d, (uint16_t)selected_handle);
         if (!locked) voice_lock(d, (uint16_t)selected_handle, true);
-
-        list = GET_MASK(d->regs[NV_PAPU_FEAV], NV_PAPU_FEAV_LST);
-        if (list != NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT) {
-            unsigned int top_reg = voice_list_regs[list - 1].top;
-            voice_set_mask(d, (uint16_t)selected_handle,
-                           NV_PAVS_VOICE_TAR_PITCH_LINK,
-                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
-                           d->regs[top_reg]);
-            d->regs[top_reg] = selected_handle;
-        } else {
-            unsigned int antecedent_voice =
-                GET_MASK(d->regs[NV_PAPU_FEAV], NV_PAPU_FEAV_VALUE);
-            assert(antecedent_voice != 0xFFFF);
-
-            uint32_t next_handle = voice_get_mask(
-                d, (uint16_t)antecedent_voice, NV_PAVS_VOICE_TAR_PITCH_LINK,
-                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
-            voice_set_mask(d, (uint16_t)selected_handle,
-                           NV_PAVS_VOICE_TAR_PITCH_LINK,
-                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
-                           next_handle);
-            voice_set_mask(d, (uint16_t)antecedent_voice,
-                           NV_PAVS_VOICE_TAR_PITCH_LINK,
-                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
-                           selected_handle);
-        }
 
         voice_set_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_OFFSET,
                        NV_PAVS_VOICE_PAR_OFFSET_CBO, 0);
@@ -481,6 +468,35 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
         voice_reset_filters(d, (uint16_t)selected_handle);
         voice_set_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_STATE,
                        NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE, 1);
+
+        /* Publish the list link only after the new voice is ready: the
+         * voice processor walks these lists every frame and must never
+         * meet a half-set-up voice. */
+        list = GET_MASK(d->regs[NV_PAPU_FEAV], NV_PAPU_FEAV_LST);
+        if (list != NV1BA0_PIO_SET_ANTECEDENT_VOICE_LIST_INHERIT) {
+            unsigned int top_reg = voice_list_regs[list - 1].top;
+            voice_set_mask(d, (uint16_t)selected_handle,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
+                           d->regs[top_reg]);
+            d->regs[top_reg] = selected_handle;
+        } else {
+            unsigned int antecedent_voice =
+                GET_MASK(d->regs[NV_PAPU_FEAV], NV_PAPU_FEAV_VALUE);
+            assert(antecedent_voice != 0xFFFF);
+
+            uint32_t next_handle = voice_get_mask(
+                d, (uint16_t)antecedent_voice, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+            voice_set_mask(d, (uint16_t)selected_handle,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
+                           next_handle);
+            voice_set_mask(d, (uint16_t)antecedent_voice,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK,
+                           NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE,
+                           selected_handle);
+        }
 
         if (!locked) voice_lock(d, (uint16_t)selected_handle, false);
         break;
@@ -759,19 +775,27 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
 uint64_t mcpx_apu_vp_read(void *opaque, hwaddr addr, unsigned int size)
 {
-    (void)opaque; (void)size;
+    (void)size;
 
     switch (addr) {
     case NV1BA0_PIO_FREE:
+    {
         /* Free space in the voice-processor method FIFO. The XDK's
          * DirectSound polls this before every batch of methods, in some
          * thirty tight loops, each waiting for ">= N dwords free", and
-         * some of those N are computed from voice counts. Methods here are
-         * executed synchronously, so the queue really is always empty:
-         * answer with a size no batch can exceed rather than 0x80, which
-         * left a batch needing more than 32 dwords spinning forever with
-         * the guest lock held. */
-        return 0x1000;
+         * some of those N are computed from voice counts. Methods run
+         * synchronously while the front end is free-running, so an empty
+         * queue answers with the full 4096 bytes; while a trap holds
+         * methods in the queue (mcpx_apu_vp_write) the answer is the
+         * space actually left, so a batch too big for it waits for the
+         * trap to clear instead of spinning with the guest lock held. */
+        MCPXAPUState *d = opaque;
+        qemu_mutex_lock(&d->lock);
+        unsigned free_words = sizeof d->vp.pending / sizeof d->vp.pending[0]
+                              - d->vp.pending_count;
+        qemu_mutex_unlock(&d->lock);
+        return free_words * sizeof(uint32_t);
+    }
     default:
         break;
     }
@@ -784,8 +808,41 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
     MCPXAPUState *d = (MCPXAPUState *)opaque;
     (void)size;
 
-    /* Dispatch known methods through fe_method */
-    fe_method(d, (uint32_t)addr, (uint32_t)val);
+    /* Serialize whole methods with the voice processor under d->lock,
+     * and never let a method run while the front end is trapped: it
+     * would overwrite the FEDECMETH/FEDECPARAM pair the title's handler
+     * is about to read for the trapped method (an idle voice's number,
+     * in the case that matters), and the handler would then retire the
+     * wrong voice. Queue the method instead; the queue drains when the
+     * title returns the front end to free-running (mcpx_apu_write in
+     * apu_core.c calls mcpx_apu_vp_drain). A non-empty queue also queues,
+     * so methods always run in arrival order. */
+    qemu_mutex_lock(&d->lock);
+    if (((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+         == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) || d->vp.pending_count) {
+        unsigned i = d->vp.pending_count;
+        if (i < sizeof d->vp.pending / sizeof d->vp.pending[0]) {
+            d->vp.pending[i].method = (uint32_t)addr;
+            d->vp.pending[i].argument = (uint32_t)val;
+            d->vp.pending_count++;
+        } else {
+            fprintf(stderr, "  [APU] FE method queue full (%u), dropping "
+                            "method 0x%08X\n", i, (unsigned)addr);
+        }
+    } else {
+        fe_method(d, (uint32_t)addr, (uint32_t)val);
+    }
+    qemu_mutex_unlock(&d->lock);
+}
+
+void mcpx_apu_vp_drain(MCPXAPUState *d)
+{
+    qemu_mutex_lock(&d->lock);
+    for (unsigned i = 0; i < d->vp.pending_count; i++) {
+        fe_method(d, d->vp.pending[i].method, d->vp.pending[i].argument);
+    }
+    d->vp.pending_count = 0;
+    qemu_mutex_unlock(&d->lock);
 }
 
 /* ============================================================
@@ -1250,7 +1307,9 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
         }
     }
 
-    if (cbo >= ebo) {
+    /* EBO is inclusive: the sample AT ebo still belongs to the buffer, so
+     * the end is only reached once the cursor passes it. */
+    if (cbo > ebo) {
         if (stream) {
             g_apu_seg_done++;
             d->vp.ssl[v].ssl_seg += 1;
@@ -1270,7 +1329,13 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
                 cbo = lbo;
             } else {
                 cbo = ebo;
-                voice_off(d, (uint16_t)v);
+                /* Do not switch the voice off here: the resampler has not
+                 * yet held the final frame for its whole source period, so
+                 * an immediate off clips the tail of every one-shot (the
+                 * last 1.3 to 5.9 ms, measured). Latch the end instead;
+                 * voice_resample finishes the frame, and the frame switches
+                 * the voice off after mixing (mcpx_apu_vp_frame). */
+                d->vp.filters[v].rs_end = true;
             }
         }
     }
@@ -1308,6 +1373,7 @@ static int voice_get_samples(MCPXAPUState *d, uint32_t v, float samples[][2],
 static int rs_next_frame(MCPXAPUState *d, uint16_t v,
                          MCPXAPUVoiceFilter *filter, float out[2])
 {
+    if (filter->rs_end) return 0;
     if (filter->rs_pos >= filter->rs_have) {
         filter->rs_have = 0;
         filter->rs_pos = 0;
@@ -1340,6 +1406,15 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
       if (off < 0) off = getenv("RECOMP_APU_NO_RESAMPLE") ? 1 : 0;
       if (off) {
           int sample_count = 0;
+          /* The end latch replaces the immediate voice_off in
+           * voice_get_samples: under the bypass the samples were already
+           * delivered by the call that latched it, so switch the voice
+           * off here and report completion. */
+          if (filter->rs_end) {
+              filter->rs_end = false;
+              voice_off(d, v);
+              return -1;
+          }
           while (sample_count < requested_num) {
               int active = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                           NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE);
@@ -1362,7 +1437,10 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
 
     if (!filter->rs_primed) {
         if (!rs_next_frame(d, v, filter, filter->rs_prev)) return -1;
-        if (!rs_next_frame(d, v, filter, filter->rs_cur)) {
+        if (filter->rs_end) {
+            filter->rs_done = true;
+            filter->rs_last = true;
+        } else if (!rs_next_frame(d, v, filter, filter->rs_cur)) {
             filter->rs_cur[0] = filter->rs_prev[0];
             filter->rs_cur[1] = filter->rs_prev[1];
         }
@@ -1381,6 +1459,10 @@ static int voice_resample(MCPXAPUState *d, uint16_t v, float samples[][2],
             if (!rs_next_frame(d, v, filter, filter->rs_cur)) {
                 /* Out of source: hand back what was produced. */
                 return i > 0 ? i : -1;
+            }
+            if (filter->rs_end) {
+                filter->rs_done = true;
+                if (i + 1 < requested_num) filter->rs_last = true;
             }
             filter->rs_phase -= 1.0f;
         }
@@ -1464,7 +1546,7 @@ static void voice_process(MCPXAPUState *d,
             if (!active) return;
             int count = voice_resample(d, v, &samples[sample_count],
                                        NUM_SAMPLES_PER_FRAME - sample_count, rate);
-            if (count < 0) break;
+            if (count < 0 || d->vp.filters[v].rs_done) break;
             sample_count += count;
         }
     }
@@ -1726,6 +1808,13 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             } else {
                 /* Process voice directly (single-threaded) */
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);
+                /* A one-shot that reached its end during this frame is
+                 * switched off only now, after its final frame has been
+                 * mixed in full (see voice_get_samples). */
+                if (d->vp.filters[v].rs_done) {
+                    voice_off(d, v);
+                    d->vp.filters[v].rs_done = false;
+                }
             }
             d->regs[current] = d->regs[next];
         }
@@ -1769,6 +1858,7 @@ void mcpx_apu_vp_finalize(MCPXAPUState *d)
 
 void mcpx_apu_vp_reset(MCPXAPUState *d)
 {
+    d->vp.pending_count = 0;
     d->vp.ssl_base_page = 0;
     d->vp.hrtf_headroom = 0;
     memset(d->vp.ssl, 0, sizeof(d->vp.ssl));

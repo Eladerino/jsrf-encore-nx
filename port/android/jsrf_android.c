@@ -23,16 +23,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <android/log.h>
 #include "xiso.h"
 #include "../xbe_check.h"
+#include "../menu_dpad.h"
 
 #ifndef JSRF_VERSION
 #define JSRF_VERSION "dev"
 #endif
+
+/* The menu's Info page and the debug server name the build by this, as
+ * port/switch/jsrf_switch.c does on the Switch. */
+const char *recomp_version(void);
+const char *recomp_version(void) { return JSRF_VERSION; }
 
 #define TAG "JSRF"
 
@@ -46,6 +54,92 @@ static void mkdir_p(const char *path)
     mkdir(buf, 0755);
 }
 
+/* The custom tracks folder (the menu's Music page, PLAY A CUSTOM TRACK),
+ * made at start beside the settings with a note of what belongs there, as
+ * the Switch launcher does on the card. Written once: a folder the player
+ * has taken over is left alone. port/recomp_manual.c finds the folder from
+ * JSRF_SETTINGS_FILE (recomp_custom_tracks_dir). */
+static void custom_tracks_folder(const char *data)
+{
+    char dir[1024], path[1100];
+    FILE *f;
+    snprintf(dir, sizeof dir, "%s/custom_tracks", data);
+    mkdir_p(dir);
+    snprintf(path, sizeof path, "%s/README.txt", dir);
+    f = fopen(path, "r");
+    if (f) { fclose(f); return; }
+    f = fopen(path, "w");
+    if (!f) return;
+    fputs(
+"Custom tracks for JSRF Encore\n"
+"\n"
+"Put .adx files in this folder. They show up in the menu, under\n"
+"Music, in the CUSTOM TRACKS section, the next time you open it.\n"
+"This folder is Android/data/io.github.eladerino.jsrfencore/files/\n"
+"custom_tracks on the phone's storage. The game's menu can copy files\n"
+"in for you (MUSIC, then ADD CUSTOM TRACKS), and a computer reaches the\n"
+"folder over USB.\n"
+"\n"
+"Only real CRI ADX files work. The game decodes ADX itself, so an\n"
+"MP3 renamed to .adx will not play, and can raise the game's disc\n"
+"error. Convert your audio to ADX first. VGAudio (the VGAudioCli\n"
+"command line tool) encodes ADX and can write loop points.\n"
+"\n"
+"Loops come from the file itself, so set the loop when you convert;\n"
+"looping the whole track is the usual choice. Match the game's own\n"
+"files: 44.1 kHz, stereo, unencrypted.\n"
+"\n"
+"A pick plays through the game's own music changer, riding on the\n"
+"SET 01A stream, and lasts until the game changes the music itself.\n"
+"\n"
+"The name shown for a track (the NOW PLAYING banner) is the file\n"
+"name with the .adx removed and underscores shown as spaces, so\n"
+"name the file what you want shown.\n",
+        f);
+    fclose(f);
+}
+
+/* The mods folder (src/kernel/kernel_mods.c), the game folder's sibling, so
+ * files/mods beside files/game. Made at start with a note, written once, as
+ * the Switch launcher does on the card. The kernel reads the packs at path
+ * init, after this, so a folder made here is seen on the same launch. */
+static void mods_folder(const char *data)
+{
+    char dir[1024], path[1100];
+    FILE *f;
+    snprintf(dir, sizeof dir, "%s/mods", data);
+    mkdir_p(dir);
+    snprintf(path, sizeof path, "%s/README.txt", dir);
+    f = fopen(path, "r");
+    if (f) { fclose(f); return; }
+    f = fopen(path, "w");
+    if (!f) return;
+    fputs(
+"Mods for JSRF Encore\n"
+"\n"
+"This folder is Android/data/io.github.eladerino.jsrfencore/files/mods\n"
+"on the phone's storage. A computer reaches it over USB.\n"
+"\n"
+"Each folder in here is one mod pack. Inside a pack, lay files out\n"
+"the way the game folder is laid out, for example:\n"
+"\n"
+"  mods/My Graffiti/Media/Mark/TEX/grf_0_1.prs\n"
+"\n"
+"When the game reads a file, a pack's copy is read instead. The game\n"
+"folder is never changed, and a pack's files are only ever read.\n"
+"\n"
+"Packs are read when the game starts. To turn a pack off, move its\n"
+"folder out of mods and start the game again. Delete the whole mods\n"
+"folder to go back to the stock game.\n"
+"\n"
+"When two packs have the same file, the pack whose name comes later\n"
+"in the alphabet wins. Folders and files whose names start with a dot\n"
+"are skipped. The run log lists every file a pack replaces, in lines\n"
+"that start with [MODS].\n",
+        f);
+    fclose(f);
+}
+
 /* Lines from the Java side (JsrfActivity: which input devices it counts as
  * controllers). They come before the log is open -- the activity starts
  * before the engine -- so they wait here until jlog_start prints them. */
@@ -54,7 +148,10 @@ static char g_jlog[4096];
 static int  g_log_open;
 
 /* Logs/last-run.log, the one before it kept as previous-run.log. Both
- * streams append to the same file, unbuffered. */
+ * streams append to the same file, unbuffered. The two paths are kept:
+ * the menu's EXPORT LOGS row shares exactly these files. */
+static char g_log_last[1100], g_log_prev[1100];
+
 static void open_log(const char *data)
 {
     char logs[1024], last[1100], prev[1100];
@@ -63,6 +160,8 @@ static void open_log(const char *data)
     mkdir_p(logs);
     snprintf(last, sizeof last, "%s/last-run.log", logs);
     snprintf(prev, sizeof prev, "%s/previous-run.log", logs);
+    snprintf(g_log_last, sizeof g_log_last, "%s", last);
+    snprintf(g_log_prev, sizeof g_log_prev, "%s", prev);
     rename(last, prev);
     if ((f = fopen(last, "w")) != NULL) fclose(f);
     if (!freopen(last, "a", stdout) || !freopen(last, "a", stderr))
@@ -126,6 +225,78 @@ __attribute__((constructor(101))) static void android_env(void)
         setenv(k_env[i][0], k_env[i][1], 0);
 }
 
+/* options.txt, the file beside the settings file. The Encore menu writes it
+ * for every choice that takes hold at the next start (and for some that act
+ * at once, so the next start keeps them); the Switch launcher reads it back
+ * at boot, and up to 0.2.4 nothing here did, so those choices fell back to
+ * their defaults each time the app started. Same format as the Switch's:
+ * friendly names, '#' for a comment, raw RECOMP_ and JSRF_ lines passed
+ * through. scale is not read here: on Android it lives in the settings file
+ * (the RENDER SCALE row writes it there). Read in nv_android_main, before
+ * the engine starts, so it wins over k_env's defaults. */
+static const struct { const char *name, *var; int presence; } k_opts[] = {
+    { "widescreen",      "RECOMP_WIDESCREEN",      0 },
+    { "stretch",         "JSRF_WIDE_STRETCH",      0 },
+    { "aniso",           "RECOMP_GL_ANISO",        0 },
+    { "fps",             "RECOMP_FPS",             0 },
+    { "mute",            "RECOMP_MUTE",            0 },
+    { "profile",         "RECOMP_GL_PROFILE",      1 },
+    { "sample",          "JSRF_SAMPLE",            0 },
+    { "log_direct",      "JSRF_LOG_DIRECT",        0 },
+    { "log",             "JSRF_LOG",               0 },
+    { "fast_gpu",        "RECOMP_NV2A_FLUSH_ACK",  0 },
+    { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
+    { "show_fps",        "RECOMP_SHOW_FPS",        0 },
+    { "show_fps_ms",     "RECOMP_DK_FPS_MS",       0 },
+    { "show_fps_drw",    "RECOMP_DK_FPS_DRW",      0 },
+};
+
+static void read_options(const char *data)
+{
+    char path[1024], line[512], seen[1024];
+    size_t i, n = 0;
+    FILE *f;
+
+    snprintf(path, sizeof path, "%s/options.txt", data);
+    f = fopen(path, "r");
+    if (!f) {
+        fprintf(stderr, "[ANDROID] options.txt: none yet\n");
+        return;
+    }
+    seen[0] = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *k = line, *eq, *v, *end;
+        const char *what = NULL;
+        if (!memcmp(k, "\xEF\xBB\xBF", 3)) k += 3;   /* a UTF-8 mark */
+        while (*k == ' ' || *k == '\t') k++;
+        eq = strchr(k, '=');
+        if (*k == '#' || !eq || eq == k) continue;
+        for (end = eq; end > k && (end[-1] == ' ' || end[-1] == '\t'); end--) ;
+        *end = 0;
+        v = eq + 1;
+        while (*v == ' ' || *v == '\t') v++;
+        end = v + strcspn(v, "\r\n#");
+        while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        *end = 0;
+        if (!strcasecmp(k, "scale")) continue;        /* the settings file's */
+        for (i = 0; i < sizeof k_opts / sizeof k_opts[0]; i++)
+            if (!strcasecmp(k, k_opts[i].name)) break;
+        if (i < sizeof k_opts / sizeof k_opts[0]) {
+            if (k_opts[i].presence && (!*v || !strcmp(v, "0"))) unsetenv(k_opts[i].var);
+            else setenv(k_opts[i].var, v, 1);
+            what = k;
+        } else if (!strncmp(k, "RECOMP_", 7) || !strncmp(k, "JSRF_", 5)) {
+            if (!*v) unsetenv(k);
+            else setenv(k, v, 1);
+            what = k;
+        }
+        if (what && n + strlen(what) + strlen(v) + 3 < sizeof seen)
+            n += (size_t)snprintf(seen + n, sizeof seen - n, " %s=%s", what, v);
+    }
+    fclose(f);
+    fprintf(stderr, "[ANDROID] options.txt:%s\n", seen[0] ? seen : " (nothing set)");
+}
+
 struct host_call { int (*host)(void); int rc; };
 
 static void *host_thread(void *p)
@@ -154,6 +325,8 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
     snprintf(save, sizeof save, "%s/save", data);
     snprintf(cfg, sizeof cfg, "%s/settings", data);
     mkdir_p(save);
+    custom_tracks_folder(data);
+    mods_folder(data);
     { int s = cfg_get_int(cfg, "scale", 2);
       snprintf(scale, sizeof scale, "%d", s >= 1 && s <= 4 ? s : 2);
       setenv("RECOMP_GL_SCALE", scale, 0); }
@@ -163,8 +336,9 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
     if (cache) setenv("TMPDIR", cache, 1);
     if (chdir(game) != 0)
         fprintf(stderr, "[ANDROID] cannot enter %s: %s\n", game, strerror(errno));
-    fprintf(stderr, "[ANDROID] JSRF Unleashed %s\n[ANDROID] game: %s\n[ANDROID] data: %s\n",
+    fprintf(stderr, "[ANDROID] JSRF Encore %s\n[ANDROID] game: %s\n[ANDROID] data: %s\n",
             JSRF_VERSION, game, data);
+    read_options(data);
     jlog_start();
 
     call.host = host;
@@ -193,7 +367,7 @@ static volatile short g_touch_x, g_touch_y;
 static volatile int   g_touch_stick, g_touch_shown;
 
 JNIEXPORT void JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeTouch(JNIEnv *env, jclass cls, jint buttons,
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTouch(JNIEnv *env, jclass cls, jint buttons,
                                                        jint analog, jint x, jint y,
                                                        jboolean stick, jboolean shown)
 {
@@ -207,12 +381,63 @@ Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeTouch(JNIEnv *env, jclass cls, 
     g_touch_shown = shown ? 1 : 0;
 }
 
+/* ---- dpad steps while one of the game's own list menus is up ------------
+ *
+ * port/menu_dpad.h has the reasoning and the machine. The detection is
+ * recomp_manual.c's: it stamps the menu handlers it already wraps and
+ * answers here through a weak hook (declared weak, not defined, as
+ * encore_menu_touch below is -- a build without it reads "no menu").
+ * While a menu counts as open, the buttons below lose the d-pad bits the
+ * Java side derives from the stick and gain this machine's steps, and
+ * nv_window_touch_stick reports no stick, so the guest menu is driven by
+ * steps alone. The moment no menu is open, both functions are exactly
+ * what they were: the machine is reset and the stick is the stick.
+ * RECOMP_MENU_DPAD=0 turns the whole thing off. */
+int xbox_guest_list_menu_open(void) __attribute__((weak));
+
+static uint32_t menu_dpad_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u);
+}
+
+static int menu_dpad_active(void)
+{
+    static int off = -1;
+    if (off < 0) {
+        const char *e = getenv("RECOMP_MENU_DPAD");
+        off = (e && e[0] == '0') ? 1 : 0;
+    }
+    if (off) return 0;
+    return xbox_guest_list_menu_open && xbox_guest_list_menu_open();
+}
+
 /* Merged in by nv2a_gl.c's nv_window_keys; 1 while the controls show. */
 int nv_touch_keys(unsigned short *buttons, unsigned char *analog);
 int nv_touch_keys(unsigned short *buttons, unsigned char *analog)
 {
+    static menu_dpad steps;
+    static int was_open;
     int i, any = g_touch_shown || g_touch_buttons;
+    int open = menu_dpad_active();
     *buttons = g_touch_buttons;
+    if (open) {
+        unsigned bits = menu_dpad_poll(&steps,
+                                       g_touch_stick ? g_touch_x : 0,
+                                       g_touch_stick ? g_touch_y : 0,
+                                       menu_dpad_now_ms(), 1);
+        *buttons = (unsigned short)((*buttons & ~MENU_DPAD_ALL) | bits);
+    } else {
+        menu_dpad_poll(&steps, 0, 0, 0, 0);   /* reset while shut */
+    }
+    if (open != was_open) {
+        static int log = -1;
+        if (log < 0) log = getenv("RECOMP_MENU_DPAD_LOG") ? 1 : 0;
+        if (log) fprintf(stderr, "[DPADMENU] a list menu is %s: the on-screen stick %s\n",
+                         open ? "up" : "shut", open ? "steps the d-pad" : "is a stick again");
+        was_open = open;
+    }
     for (i = 0; i < 8; i++) {
         analog[i] = g_touch_analog[i];
         if (analog[i]) any = 1;
@@ -221,13 +446,80 @@ int nv_touch_keys(unsigned short *buttons, unsigned char *analog)
 }
 
 /* xinput_device.c: the on-screen stick moves the left stick, while a thumb
- * is on it (this replaces its weak "none"). */
+ * is on it (this replaces its weak "none"). While a list menu is up it
+ * reports no stick at all: the menu is stepped by nv_touch_keys' d-pad
+ * bits, and an analog feed alongside would move the cursor a second way. */
 int nv_window_touch_stick(short *x, short *y);
 int nv_window_touch_stick(short *x, short *y)
 {
+    if (menu_dpad_active()) return 0;
     if (!g_touch_stick) return 0;
     *x = g_touch_x;
     *y = g_touch_y;
+    return 1;
+}
+
+/* The touch camera (TouchPadView, the TOUCH CAMERA setting).
+ *
+ * Swipe: the look finger's drag, already turned into radians by the Java
+ * side, adds up here until the camera takes it (recomp_manual.c's
+ * nv_window_touch_look, once a frame). A double tap asks for the view
+ * straight behind. Stick: a right stick under the look finger, as the left
+ * one (xinput_device.c's nv_window_touch_rstick). */
+static pthread_mutex_t g_look_lock = PTHREAD_MUTEX_INITIALIZER;
+static float g_look_yaw, g_look_pitch;
+static int   g_look_flags;
+static volatile short g_rstick_x, g_rstick_y;
+static volatile int   g_rstick_on;
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTouchLook(JNIEnv *env, jclass cls,
+                                                                 jfloat dyaw, jfloat dpitch,
+                                                                 jboolean recentre)
+{
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_look_lock);
+    if (recentre) {
+        g_look_yaw = g_look_pitch = 0.0f;
+        g_look_flags = 2;
+    } else if (dyaw != 0.0f || dpitch != 0.0f) {
+        g_look_yaw += dyaw;
+        g_look_pitch += dpitch;
+        g_look_flags |= 1;
+    }
+    pthread_mutex_unlock(&g_look_lock);
+}
+
+int nv_window_touch_look(float *dyaw, float *dpitch);
+int nv_window_touch_look(float *dyaw, float *dpitch)
+{
+    int f;
+    pthread_mutex_lock(&g_look_lock);
+    f = g_look_flags;
+    *dyaw = g_look_yaw;
+    *dpitch = g_look_pitch;
+    g_look_yaw = g_look_pitch = 0.0f;
+    g_look_flags = 0;
+    pthread_mutex_unlock(&g_look_lock);
+    return f;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTouchRstick(JNIEnv *env, jclass cls,
+                                                                   jint x, jint y, jboolean on)
+{
+    (void)env; (void)cls;
+    g_rstick_x = (short)x;
+    g_rstick_y = (short)y;
+    g_rstick_on = on ? 1 : 0;
+}
+
+int nv_window_touch_rstick(short *x, short *y);
+int nv_window_touch_rstick(short *x, short *y)
+{
+    if (!g_rstick_on) return 0;
+    *x = g_rstick_x;
+    *y = g_rstick_y;
     return 1;
 }
 
@@ -236,14 +528,14 @@ int  nv2a_widescreen(void);
 void nv_window_request_widescreen(int on);
 
 JNIEXPORT jboolean JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeWidescreen(JNIEnv *env, jclass cls)
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeWidescreen(JNIEnv *env, jclass cls)
 {
     (void)env; (void)cls;
     return nv2a_widescreen() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeSetWidescreen(JNIEnv *env, jclass cls, jboolean on)
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeSetWidescreen(JNIEnv *env, jclass cls, jboolean on)
 {
     (void)env; (void)cls;
     nv_window_request_widescreen(on ? 1 : 0);
@@ -254,22 +546,152 @@ int  nv_window_pref_rstick_camera(void);
 void nv_window_request_rstick_camera(int on);
 
 JNIEXPORT jboolean JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeRstickCamera(JNIEnv *env, jclass cls)
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeRstickCamera(JNIEnv *env, jclass cls)
 {
     (void)env; (void)cls;
     return nv_window_pref_rstick_camera() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeSetRstickCamera(JNIEnv *env, jclass cls, jboolean on)
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeSetRstickCamera(JNIEnv *env, jclass cls, jboolean on)
 {
     (void)env; (void)cls;
     nv_window_request_rstick_camera(on ? 1 : 0);
 }
 
+/* The Encore menu (src/nv2a_dk/gl): opened by the on-screen gear, and
+ * while it is open the activity hands it every finger, as fractions of
+ * the view (0..1), instead of the pad. Weak, so a build without the
+ * menu still links and the gear falls back to the app's own settings. */
+int  xbox_MenuIsOpen(void) __attribute__((weak));
+void encore_menu_request_open(int on) __attribute__((weak));
+void encore_menu_touch(float fx, float fy, int down) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeHasMenu(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_menu_request_open && encore_menu_touch ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeMenuIsOpen(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return xbox_MenuIsOpen && xbox_MenuIsOpen() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeMenuOpen(JNIEnv *env, jclass cls, jboolean on)
+{
+    (void)env; (void)cls;
+    if (encore_menu_request_open) encore_menu_request_open(on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeMenuTouch(JNIEnv *env, jclass cls,
+                                                                 jfloat fx, jfloat fy, jboolean down)
+{
+    (void)env; (void)cls;
+    if (encore_menu_touch) encore_menu_touch(fx, fy, down ? 1 : 0);
+}
+
+/* The menu's TOUCH page (nv2a_dk_menu.c): whether MOVE AND RESIZE
+ * CONTROLS was tapped (taken once); the app reads the page's settings
+ * from the settings file each time the menu closes. */
+int encore_touch_edit_take(void) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTouchEditTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_touch_edit_take && encore_touch_edit_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+/* The menu's MUSIC page: whether ADD CUSTOM TRACKS was tapped (taken
+ * once), and the folder the engine reads them from
+ * (recomp_custom_tracks_dir, port/recomp_manual.c), which the app copies
+ * the picked files into. */
+int encore_tracks_import_take(void) __attribute__((weak));
+const char *recomp_custom_tracks_dir(void) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTracksImportTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_tracks_import_take && encore_tracks_import_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTracksDir(JNIEnv *env, jclass cls)
+{
+    const char *d = recomp_custom_tracks_dir ? recomp_custom_tracks_dir() : "";
+    (void)cls;
+    /* NewStringUTF takes Java's modified UTF-8, which has no four-byte
+     * characters: a path with one is left to the app's own default. */
+    for (const unsigned char *p = (const unsigned char *)d; *p; p++)
+        if (*p >= 0xF0) { d = ""; break; }
+    return (*env)->NewStringUTF(env, d);
+}
+
+/* The menu's GRAFFITI page: whether ADD GRAFFITI was tapped (taken
+ * once), and the folder the engine's importer reads the containers
+ * from (recomp_graffiti_import_dir, port/recomp_manual.c), which the
+ * app writes the picked pictures' containers into. Its own flag and
+ * folder, in ADD CUSTOM TRACKS' shape. */
+int encore_graffiti_import_take(void) __attribute__((weak));
+const char *recomp_graffiti_import_dir(void) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeGraffitiImportTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_graffiti_import_take && encore_graffiti_import_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeGraffitiImportDir(JNIEnv *env, jclass cls)
+{
+    const char *d = recomp_graffiti_import_dir ? recomp_graffiti_import_dir() : "";
+    (void)cls;
+    /* NewStringUTF takes Java's modified UTF-8, which has no four-byte
+     * characters: a path with one is left to the app's own default. */
+    for (const unsigned char *p = (const unsigned char *)d; *p; p++)
+        if (*p >= 0xF0) { d = ""; break; }
+    return (*env)->NewStringUTF(env, d);
+}
+
+/* The menu's FILE page: whether EXPORT LOGS was tapped (taken once),
+ * and the two log files it shares (open_log above keeps their paths).
+ * Its own flag, in ADD GRAFFITI's shape; the activity opens the share
+ * sheet for the paths when the menu closes. */
+int encore_log_export_take(void) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeLogExportTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_log_export_take && encore_log_export_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeLogExportPaths(JNIEnv *env, jclass cls)
+{
+    char both[2300];
+    const char *d;
+    (void)cls;
+    snprintf(both, sizeof both, "%s\n%s", g_log_last, g_log_prev);
+    d = both;
+    /* NewStringUTF takes Java's modified UTF-8, which has no four-byte
+     * characters: a path with one is left to the app's own default. */
+    for (const unsigned char *p = (const unsigned char *)d; *p; p++)
+        if (*p >= 0xF0) { d = ""; break; }
+    return (*env)->NewStringUTF(env, d);
+}
+
 /* A line for the log, from the Java side. */
 JNIEXPORT void JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeLog(JNIEnv *env, jclass cls, jstring line)
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeLog(JNIEnv *env, jclass cls, jstring line)
 {
     const char *s = (*env)->GetStringUTFChars(env, line, NULL);
     (void)cls;
@@ -286,7 +708,7 @@ Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeLog(JNIEnv *env, jclass cls, js
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeVersion(JNIEnv *env, jclass cls)
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeVersion(JNIEnv *env, jclass cls)
 {
     (void)cls;
     return (*env)->NewStringUTF(env, JSRF_VERSION);
@@ -295,14 +717,14 @@ Java_com_jumatt_jsrfunleashed_JsrfActivity_nativeVersion(JNIEnv *env, jclass cls
 /* ---- the setup screen's unpacker (SetupActivity) ------------------------- */
 
 JNIEXPORT jstring JNICALL
-Java_com_jumatt_jsrfunleashed_SetupActivity_nativeVersion(JNIEnv *env, jclass cls)
+Java_io_github_eladerino_jsrfencore_SetupActivity_nativeVersion(JNIEnv *env, jclass cls)
 {
     (void)cls;
     return (*env)->NewStringUTF(env, JSRF_VERSION);
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_jumatt_jsrfunleashed_SetupActivity_nativeProbe(JNIEnv *env, jclass cls, jstring path)
+Java_io_github_eladerino_jsrfencore_SetupActivity_nativeProbe(JNIEnv *env, jclass cls, jstring path)
 {
     const char *p = (*env)->GetStringUTFChars(env, path, NULL);
     int r = p ? xiso_probe(p) : 0;
@@ -315,7 +737,7 @@ Java_com_jumatt_jsrfunleashed_SetupActivity_nativeProbe(JNIEnv *env, jclass cls,
  * before unpacking it: null if it is, else what to tell the player -- not an
  * Xbox disc image (a zip...), another game's disc, another build of the game. */
 JNIEXPORT jstring JNICALL
-Java_com_jumatt_jsrfunleashed_SetupActivity_nativeCheckImage(JNIEnv *env, jclass cls, jstring path)
+Java_io_github_eladerino_jsrfencore_SetupActivity_nativeCheckImage(JNIEnv *env, jclass cls, jstring path)
 {
     const char *p = (*env)->GetStringUTFChars(env, path, NULL);
     char why[640], text[1300];
@@ -335,7 +757,7 @@ Java_com_jumatt_jsrfunleashed_SetupActivity_nativeCheckImage(JNIEnv *env, jclass
  * again), else what to tell the player. Another build starts and then
  * crashes a few seconds in. */
 JNIEXPORT jstring JNICALL
-Java_com_jumatt_jsrfunleashed_SetupActivity_nativeCheckGame(JNIEnv *env, jclass cls, jstring dir)
+Java_io_github_eladerino_jsrfencore_SetupActivity_nativeCheckGame(JNIEnv *env, jclass cls, jstring dir)
 {
     const char *d = (*env)->GetStringUTFChars(env, dir, NULL);
     char why[512], text[1100];
@@ -363,7 +785,7 @@ static int unpack_progress(void *ctx, uint64_t done, uint64_t total)
  * handed over as a descriptor) into `dest`; progress goes to this.onUnpackProgress(done, total), which
  * returns false to stop. null on success, else a sentence for the player. */
 JNIEXPORT jstring JNICALL
-Java_com_jumatt_jsrfunleashed_SetupActivity_nativeUnpack(JNIEnv *env, jobject self,
+Java_io_github_eladerino_jsrfencore_SetupActivity_nativeUnpack(JNIEnv *env, jobject self,
                                                          jstring iso, jstring dest)
 {
     const char *i = (*env)->GetStringUTFChars(env, iso, NULL);

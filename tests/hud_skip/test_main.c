@@ -226,6 +226,22 @@ int main(int argc, char **argv)
                              FAKE_ID_MAX) != 0u)
             fail("slotid: no table");
         printf("slotid: id resolves onto the node, fail closed\n");
+    } else if (!strcmp(name, "ready")) {
+        /* the plain piece skip (row 798): Deck and visible are not
+         * enough on their own -- until the host front-end reports
+         * ready, the game's piece draws, so the frames after
+         * character select with the menu never opened (front-end
+         * cold) show the game's HUD rather than none at all */
+        if (hud_piece_skip(3, 1, 0)) fail("ready: deck visible cold");
+        /* warm: the skip is as it always was */
+        if (!hud_piece_skip(3, 1, 1)) fail("ready: deck visible warm");
+        /* Classic never skips, warm or cold */
+        if (hud_piece_skip(0, 1, 1)) fail("ready: classic warm");
+        if (hud_piece_skip(0, 1, 0)) fail("ready: classic cold");
+        /* a hidden piece is not skipped either way */
+        if (hud_piece_skip(3, 0, 1)) fail("ready: hidden warm");
+        if (hud_piece_skip(3, 0, 0)) fail("ready: hidden cold");
+        printf("ready: the piece skip needs the host HUD ready\n");
     } else {
         fprintf(stderr, "unknown case %s\n", name);
         return 1;

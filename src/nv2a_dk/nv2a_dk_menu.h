@@ -17,8 +17,14 @@ enum {
     DK_MENU_SEC_NEXT = 1u << 9,  /* ZR: and on */
 };
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 int  xbox_MenuIsOpen(void);
 void xbox_MenuSetOpen(int on);
 void nv2a_dk_menu_input(uint32_t buttons);
+#ifdef __cplusplus
+}
+#endif
 
 #endif

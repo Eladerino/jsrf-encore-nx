@@ -394,6 +394,11 @@ typedef struct MCPXAPUVoiceFilter {
     float rs_prev[2], rs_cur[2];
     float rs_phase;
     int   rs_primed;
+    /* One-shot end handling (see voice_get_samples): rs_end latches when
+     * the play cursor passes the buffer end; the resampler then holds the
+     * final frame for its whole period (rs_last) and reports completion
+     * (rs_done) so the frame switches the voice off only after mixing. */
+    bool  rs_end, rs_last, rs_done;
 } MCPXAPUVoiceFilter;
 
 typedef struct VoiceWorkItem {
@@ -434,6 +439,11 @@ typedef struct MCPXAPUVPState {
     uint8_t submix_headroom[NUM_MIXBINS];
     float sample_buf[NUM_SAMPLES_PER_FRAME][2];
     uint64_t voice_locked[4];
+    /* Guest FE methods queued while the front end is trapped, in arrival
+     * order (see mcpx_apu_vp_write). PIO_FREE advertises 4096 bytes of
+     * arguments: one queue entry per method. */
+    struct { uint32_t method, argument; } pending[1024];
+    unsigned pending_count;
 
     struct {
         int current_entry;
@@ -530,6 +540,7 @@ struct MCPXAPUState {
 void mcpx_apu_vp_init(MCPXAPUState *d);
 void mcpx_apu_vp_finalize(MCPXAPUState *d);
 void mcpx_apu_vp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME]);
+void mcpx_apu_vp_drain(MCPXAPUState *d); /* takes d->lock itself */
 void mcpx_apu_vp_reset(MCPXAPUState *d);
 
 /* DSP functions (stubbed) */

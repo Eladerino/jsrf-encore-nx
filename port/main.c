@@ -1027,7 +1027,15 @@ static int host_main(void)
         if (!nv_window_prepare(win_w, win_h, "Jet Set Radio Future"))
             fprintf(stderr, "  [WIN] could not open a window; "
                             "running offscreen\n");
-        if (pthread_create(&guest, NULL, guest_thread_main, NULL) == 0) {
+        /* Give the guest its own large stack. Bionic's default is about
+         * 1 MiB, and the first open of the Encore menu (font atlas, skin
+         * unpack) runs inside present on whichever thread draws. */
+        pthread_attr_t guest_attr;
+        pthread_attr_init(&guest_attr);
+        pthread_attr_setstacksize(&guest_attr, 8u << 20);
+        int guest_rc = pthread_create(&guest, &guest_attr, guest_thread_main, NULL);
+        pthread_attr_destroy(&guest_attr);
+        if (guest_rc == 0) {
             while (!nv_window_should_close() && !g_guest_returned) {
                 nv_window_pump();
                 usleep(4000);       /* ~240 Hz; cheap, and keeps drags smooth */

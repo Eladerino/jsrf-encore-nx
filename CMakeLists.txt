@@ -107,6 +107,11 @@ if(NV2A_GL_MENU AND NOT (SWITCH AND XBOXRECOMP_DEKO3D))
     enable_language(CXX)
     add_subdirectory(src/menu)
 endif()
+# Android's Encore menu (src/nv2a_dk/gl): see src/nv2a_gl/CMakeLists.txt.
+if(NV2A_GL_ENCORE_MENU AND NOT (SWITCH AND XBOXRECOMP_DEKO3D))
+    enable_language(CXX)
+    add_subdirectory(src/nv2a_dk/gl)
+endif()
 
 # USB: MCPX OHCI host controllers. A title's XAPI is statically linked and
 # drives these registers directly, so a pad only exists if they do.

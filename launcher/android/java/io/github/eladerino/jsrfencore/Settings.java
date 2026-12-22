@@ -1,4 +1,4 @@
-package com.jumatt.jsrfunleashed;
+package io.github.eladerino.jsrfencore;
 
 import android.content.Context;
 

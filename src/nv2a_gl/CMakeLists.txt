@@ -34,6 +34,7 @@ set(NV2A_GL_SOURCES
     nv2a_gfx_thread.c
     nv2a_shader_cache.c
     nv2a_smaa.c                 # SMAA's sources and look-up textures (smaa/)
+    nv2a_post.c                 # CRT filter, vignette, anti-aliasing, sharpen: the window's pass
 )
 if(APPLE)
     # An AppKit window, so the frame can be watched rather than only dumped.
@@ -169,4 +170,26 @@ if(NV2A_GL_MENU)
     # xbox_menu itself is added from the top level, after this directory.
     target_link_libraries(xbox_nv2a_gl PUBLIC xbox_menu)
     message(STATUS "nv2a_gl: in-game menu (Dear ImGui) on")
+endif()
+
+# Android: JSRF Encore's own settings menu, the Switch's (src/nv2a_dk:
+# the menu core, its Dear ImGui front-end and the Deck HUD's shapes)
+# over this renderer's GL ES context, docked to the side of the screen.
+# The library is added from the top level, after this directory, as
+# xbox_menu is. It takes the place of src/menu, so the two are never on
+# together.
+if(ANDROID AND NV2A_GL_CONTEXT STREQUAL "sdl")
+    set(_nv2a_gl_encore_menu_default ON)
+else()
+    set(_nv2a_gl_encore_menu_default OFF)
+endif()
+option(NV2A_GL_ENCORE_MENU "nv2a_gl: JSRF Encore's settings menu (src/nv2a_dk front-end) on GL ES" ${_nv2a_gl_encore_menu_default})
+if(NV2A_GL_ENCORE_MENU)
+    if(NV2A_GL_MENU)
+        message(FATAL_ERROR "NV2A_GL_ENCORE_MENU replaces NV2A_GL_MENU: turn one off")
+    endif()
+    target_link_libraries(xbox_nv2a_gl PUBLIC xbox_encore_menu)
+    target_compile_definitions(xbox_nv2a_gl PRIVATE
+        XBOXRECOMP_MENU=1 XBOXRECOMP_DK_MENU=1 XBOXRECOMP_ENCORE_MENU=1)
+    message(STATUS "nv2a_gl: JSRF Encore settings menu on")
 endif()

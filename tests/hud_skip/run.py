@@ -17,7 +17,9 @@ not an input to the count decision either. slotid: the slot
 word is an object ID; hud_slot_resolve resolves it through the
 manager table onto the node, and every failure -- out of
 bounds, null entry, wrong node, no reader, no table -- fails
-closed.
+closed. ready: the plain piece skip (hud_piece_skip) needs the
+host HUD ready beside Deck and visible, so the game's piece
+draws until the front-end is warm.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -42,6 +44,7 @@ cases = {
     "cfirst": ["cfirst: count call 1 skips, trio call 1 through"],
     "cnovis": ["cnovis: visibility is not an input"],
     "slotid": ["slotid: id resolves onto the node, fail closed"],
+    "ready": ["ready: the piece skip needs the host HUD ready"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_skip-") as directory:

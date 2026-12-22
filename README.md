@@ -765,6 +765,14 @@ empty tables in their place.
   design and code come from, drawn with [Dear ImGui](https://github.com/ocornut/imgui)
   by Omar Cornut.
 - [SMAA](https://github.com/iryoku/smaa), the anti-aliasing filter.
+- **Dan**, whose on-screen controls for Phantom Tracks (`DsPad.java`) are
+  the design of the Android build's touch controls: the layout editor
+  (drag to move, pinch or Smaller and Bigger to size, Hide / show, Reset
+  all, Done, a layout for each way the phone is held), the Touch page's
+  opacity, size, swap sides and vibration, and the joystick's floating
+  type, size, push distance, dead zone, speed curve, follow and hide.
+  Used with his permission; JSRF Encore's own code
+  (`launcher/android/java/.../TouchPadView.java`, `TouchLayout.java`).
 - devkitPro and libnx, the homebrew toolchain and library the Switch build
   is made with.
 - The JSRF Encore banner and `.nro` icon are our own drawings, lettered in

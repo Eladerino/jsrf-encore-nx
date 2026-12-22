@@ -32,7 +32,11 @@
 #include "nv2a_psh.h"
 #include "nv2a_backend.h"
 #include "nv2a_shader_cache.h"
-#if defined(XBOXRECOMP_MENU)
+#include "nv2a_post.h"     /* the picture treatments, drawn in place of the window's blit */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+#include "encore_menu_gl.h"   /* Android: Encore's menu (src/nv2a_dk/gl), same entry points */
+#include "../jsrf_maps.h"
+#elif defined(XBOXRECOMP_MENU)
 #include "menu_sdl.h"   /* the in-game menu (src/menu), drawn over this window */
 #include "../jsrf_maps.h"
 #endif
@@ -1534,7 +1538,7 @@ static void pres_start(void);        /* the presenter, below */
 static void sdl_menu_init(void);     /* the menu bar, below */
 static int  sdl_cfg_get(const char *key, int def);   /* the settings file, below */
 #endif
-#if defined(XBOXRECOMP_MENU)
+#if defined(XBOXRECOMP_MENU) && !defined(XBOXRECOMP_ENCORE_MENU)
 static void sdl_menu_register(void);   /* this window's in-game menu rows, below */
 #endif
 int nv_window_pref_vsync(void);        /* the vsync preference, below */
@@ -1585,9 +1589,20 @@ static int gl_init(uint32_t w, uint32_t h)
         SDL_Rect usable;
         const char *e;
         (void)w; (void)h;
-        /* The stored picture's shape, unless the environment says (tests). */
+        /* The stored picture's shape, unless the environment says (tests).
+         * On Android the host itself turns the stored choice into
+         * RECOMP_WIDESCREEN before the engine starts (read_options in
+         * jsrf_android.c), so there the env var settles on/off only and
+         * must not suppress the picture: the stored picture still
+         * decides the shape. RECOMP_WIDE_ASPECT, a test's, keeps its
+         * precedence -- nv2a_set_picture honours it itself. */
+#if defined(__ANDROID__)
+        if (!getenv("RECOMP_WIDE_ASPECT"))
+            nv2a_set_picture(sdl_pref_picture(), sdl_screen_aspect(), 0);
+#else
         if (!getenv("RECOMP_WIDESCREEN") && !getenv("RECOMP_WIDE_ASPECT"))
             nv2a_set_picture(sdl_pref_picture(), sdl_screen_aspect(), 0);
+#endif
         if (nv2a_widescreen()) ww = (int)((float)wh * nv2a_wide_aspect() + 0.5f);
         if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.h > 0 && usable.w > 0) {
             int maxh = usable.h * 9 / 10, maxw = usable.w * 9 / 10;
@@ -1656,7 +1671,9 @@ static int gl_init(uint32_t w, uint32_t h)
     xbox_MenuInit(g_window, g_sdl_ctx,
                   (const char *)glGetString(GL_RENDERER),
                   (const char *)glGetString(GL_VERSION));
+#if !defined(XBOXRECOMP_ENCORE_MENU)
     sdl_menu_register();
+#endif
 #endif
 
     return gl_init_common(w, h);
@@ -1680,7 +1697,7 @@ void nv2a_set_picture(int pic, float screen, int apply);
 /* $XDG_CONFIG_HOME/jsrf-unleashed/settings (or JSRF_SETTINGS_FILE): lines of
  * key=value, shared with the launcher script, which keeps game_dir and
  * scale there. Only the keys this file owns are rewritten. */
-static void sdl_cfg_path(char *buf, size_t n)
+__attribute__((unused)) static void sdl_cfg_path(char *buf, size_t n)
 {
     const char *f = getenv("JSRF_SETTINGS_FILE"), *x = getenv("XDG_CONFIG_HOME"),
                *h = getenv("HOME");
@@ -1696,6 +1713,15 @@ static void sdl_cfg_path(char *buf, size_t n)
     else buf[0] = 0;
 }
 
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* Android: the Encore menu's settings file code (src/nv2a_dk/nv2a_dk_menu.c),
+ * so the window layer and the menu never write the file at the same time
+ * or keep two copies of the same code. */
+int  encore_cfg_get(const char *key, int def);
+void encore_cfg_set(const char *key, int val);
+static int  sdl_cfg_get(const char *key, int def) { return encore_cfg_get(key, def); }
+static void sdl_cfg_set(const char *key, int val) { encore_cfg_set(key, val); }
+#else
 static int sdl_cfg_get(const char *key, int def)
 {
     char path[1024], line[1200];
@@ -1749,6 +1775,7 @@ static void sdl_cfg_set(const char *key, int val)
         rename(tmp, path);
     }
 }
+#endif /* XBOXRECOMP_ENCORE_MENU */
 
 #if defined(__SWITCH__)
 /* On the Switch the launcher reads options.txt before the engine
@@ -1772,8 +1799,18 @@ int nv_window_pref_widescreen(void) { return sdl_cfg_get("widescreen", 0) != 0; 
  * rstick_locked= key from v0.3.0's short-lived locked mode reads as
  * tracking; nothing writes it any more. Asked every frame, so the file
  * is read once. */
-static volatile int g_rstick_cam = -1;
 int nv_window_pref_rstick_camera(void);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* The Encore menu (src/nv2a_dk/nv2a_dk_menu.c) owns these three
+ * preferences on Android, with the same keys in the same file; the
+ * window layer's own changes (F7, the app's settings) go through it,
+ * so the menu and the window never hold two different answers. */
+void nv2a_dk_menu_set_rstick_camera(int mode);
+void nv2a_dk_menu_set_rstick_ease(int on);
+void nv2a_dk_menu_set_nintendo_layout(int on);
+static void nv_window_set_rstick_camera(int mode) { nv2a_dk_menu_set_rstick_camera(mode); }
+#else
+static volatile int g_rstick_cam = -1;
 int nv_window_pref_rstick_camera(void)
 {
     if (g_rstick_cam < 0)
@@ -1789,11 +1826,15 @@ static void nv_window_set_rstick_camera(int mode)
     fprintf(stderr, "[WIN] the right stick: %s\n", g_rstick_cam == 2 ? "the camera, tracking"
                     : g_rstick_cam ? "the camera" : "the game's (camera off)");
 }
+#endif
 /* Whether the camera turn eases back behind the skater when the stick is
  * let go (port/recomp_manual.c): kept as rstick_easeback=, and off unless
  * turned on -- on the Switch the held view is the point (see there). */
-static volatile int g_rstick_ease = -1;
 int nv_window_pref_rstick_ease(void);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+static void nv_window_set_rstick_ease(int on) { nv2a_dk_menu_set_rstick_ease(on); }
+#else
+static volatile int g_rstick_ease = -1;
 int nv_window_pref_rstick_ease(void)
 {
     if (g_rstick_ease < 0) g_rstick_ease = sdl_cfg_get("rstick_easeback", 1) != 0;
@@ -1805,6 +1846,7 @@ static void nv_window_set_rstick_ease(int on)
     sdl_cfg_set("rstick_easeback", g_rstick_ease);
     fprintf(stderr, "[WIN] the camera eases back when released: %s\n", on ? "on" : "off");
 }
+#endif
 /* Asked for from another thread (the Android app's settings): done at the
  * next sdl_pump, by the thread that owns the window and the settings file. */
 static volatile int g_sdl_want_rcam = -1;
@@ -1821,8 +1863,11 @@ void nv_window_request_rstick_camera(int mode) { g_sdl_want_rcam = mode == 2 ? 2
  * file's nintendo_layout=, as with fps= and skipvol=; the input
  * layer and the menu's pad navigation ask every poll, so a change
  * in the menu applies at once. */
-static volatile int g_nintendo_layout = -1;
 int nv_window_pref_nintendo_layout(void);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+static void nv_window_set_nintendo_layout(int on) { nv2a_dk_menu_set_nintendo_layout(on); }
+#else
+static volatile int g_nintendo_layout = -1;
 int nv_window_pref_nintendo_layout(void)
 {
     if (g_nintendo_layout < 0) {
@@ -1842,6 +1887,7 @@ static void nv_window_set_nintendo_layout(int on)
     fprintf(stderr, "[WIN] the Nintendo layout (A/B, X/Y swapped): %s\n",
             on ? "on" : "off");
 }
+#endif
 
 /* The frame rate in the top-left corner (the menu's Display page): game
  * frames a second over the last half second, drawn by the menu's ImGui
@@ -2032,7 +2078,7 @@ static float sdl_screen_aspect(void)
 }
 
 /* F10 (round 4:3, 16:9, 21:9), Video > Picture on Windows, and the Android
- * app's widescreen switch (16:9 or 4:3). */
+ * app's widescreen switch (off, or back on at the stored picture). */
 static void sdl_set_picture(int pic)
 {
     nv2a_set_picture(pic, sdl_screen_aspect(), 1);
@@ -2258,9 +2304,9 @@ static void sdl_toggle_vsync(void)
     nv_window_set_vsync(!nv_window_pref_vsync());
 }
 
-#if defined(XBOXRECOMP_MENU)
+#if defined(XBOXRECOMP_MENU) && !defined(XBOXRECOMP_ENCORE_MENU)
 #include "menu.h"
-#include "jsrf_maps.h"
+#include "../jsrf_maps.h"
 
 /* The window's rows in the in-game menu: the settings the hotkeys above
  * own, offered there too. Each row points at the same state and saves
@@ -3064,9 +3110,18 @@ static void sdl_present(GLuint src_fbo, int sw, int sh)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, src_fbo);
-    glBlitFramebuffer(0, 0, sw, sh,
-                      (ww - dw) / 2, (wh - dh) / 2, (ww - dw) / 2 + dw, (wh - dh) / 2 + dh,
-                      GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    /* With any of the picture treatments on (CRT filter, vignette,
+     * anti-aliasing, sharpen: nv2a_post.c), the frame is drawn through them
+     * into the same rectangle; otherwise -- or on a device the pass's test
+     * card turned away -- the blit, as always. */
+    if (!nv2a_post_present(src_fbo, sw, sh, (ww - dw) / 2, (wh - dh) / 2, dw, dh, ww, wh))
+        glBlitFramebuffer(0, 0, sw, sh,
+                          (ww - dw) / 2, (wh - dh) / 2, (ww - dw) / 2 + dw, (wh - dh) / 2 + dh,
+                          GL_COLOR_BUFFER_BIT, GL_LINEAR);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    /* The picture's rect, top-left origin, for the redrawn HUD. */
+    encore_menu_set_pic_rect((ww - dw) / 2, (wh - dh) / 2, dw, dh);
+#endif
 #if defined(XBOXRECOMP_MENU)
     /* The frame rate in the corner: game frames over the last half
      * second, as text only when it changes. */
@@ -3514,7 +3569,13 @@ static void sdl_pump(void)
     if (g_sdl_want_wide >= 0) {
         int want = g_sdl_want_wide;
         g_sdl_want_wide = -1;
-        if (want != nv2a_widescreen()) sdl_set_picture(want ? 1 : 0);
+        if (want != nv2a_widescreen()) {
+            /* On brings back the stored picture -- a 21:9 chosen in
+             * the Encore menu included; with nothing stored it is
+             * 16:9, as the switch has always meant. Off is 4:3. */
+            int pic = want ? sdl_pref_picture() : 0;
+            sdl_set_picture(pic ? pic : 1);
+        }
     }
     if (g_sdl_want_rcam >= 0) {
         int want = g_sdl_want_rcam;
@@ -3559,8 +3620,10 @@ static void sdl_pump(void)
                 for (i = 0; i < 8; i++) g_sdl_kb_analog[i] = 0;
             }
 #if SDL_VERSION_ATLEAST(2, 0, 18)
-            /* 21:9 is the screen's own shape: moved to another screen, the
-             * window takes that one's. */
+            /* 21:9 follows the screen it is on: moved to another screen,
+             * the window takes that one's shape. (Android authors 21:9 at
+             * the fixed 2.333 -- nv2a_ultrawide_aspect -- so there this
+             * simply re-authors the same shape.) */
             if (ev.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED && sdl_picture_now() == 2
                 && !getenv("RECOMP_WIDE_ASPECT")) {
                 nv2a_set_picture(2, sdl_screen_aspect(), 0);
@@ -5821,6 +5884,20 @@ float nv2a_wide_squeeze(void) { return g_wide_s; }
 float nv2a_ultrawide_aspect(float screen);
 float nv2a_ultrawide_aspect(float screen)
 {
+#if defined(__ANDROID__)
+    /* 21:9 is authored at 21:9 exactly -- 2.333:1 on any phone, the
+     * contract PT's menu follows -- not at the screen's own shape.
+     * 2.333 is wider than every phone panel, so the presenter's
+     * contain-fit is always width-bound: the picture spans the full
+     * width of whatever surface the OS hands over, and any shortfall
+     * (a cutout strip, a smaller surface) degrades to bars above and
+     * below, never side margins. Authoring at the screen's own shape
+     * instead measured the panel one way (SDL_GetDesktopDisplayMode)
+     * and the surface another (SDL_GL_GetDrawableSize), and any
+     * divergence between the two became side bars. */
+    (void)screen;
+    return 21.0f / 9.0f;
+#endif
     if (screen >= 2.2f) return screen < 2.4f ? screen : 2.4f;
     return 64.0f / 27.0f;
 }
@@ -5843,6 +5920,10 @@ static float g_wide_anchor;  /* this draw's move to a screen edge, NDC (see wide
 static int g_wide_fill;      /* this draw is a quad filling the 4:3 view, widened (do_draw) */
 static Nv2aRenderState g_draw_rs;   /* the state this draw was given */
 static float g_wide_ext[4];  /* its x and y extent, for the draw log */
+/* The port's marker on the draws being walked (nv2a_gl_ws_tag). */
+static uint32_t g_ws_tag;
+#define WS_TAG_FRAMED 2u     /* a picture in a frame: squeezed with the frame */
+void nv2a_gl_ws_tag(uint32_t tag) { g_ws_tag = tag; }
 
 /* ---- the HUD at the screen's edges, in widescreen ---------------------------
  *
@@ -5870,7 +5951,14 @@ static float g_wide_ext[4];  /* its x and y extent, for the draw log */
 static int wide_hud_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char *v = getenv("RECOMP_WIDE_HUD"); on = !(v && v[0] == '0'); }
+    if (on < 0) {
+        /* RECOMP_WS_HUD is the Encore menu's HUD AT SCREEN EDGES row, the
+         * same switch on Android as on the Switch; RECOMP_WIDE_HUD, the
+         * GL renderer's own name, still says first. */
+        const char *v = getenv("RECOMP_WIDE_HUD");
+        if (!v) v = getenv("RECOMP_WS_HUD");
+        on = !(v && v[0] == '0');
+    }
     return on;
 }
 /* The content hash (tex_content) of the texture a stage is bound to, from
@@ -7470,7 +7558,10 @@ static void do_draw_body(void)
             int st;
             if (fx_full < 0) { const char *v = getenv("RECOMP_WIDE_FX_FULL");
                                fx_full = v ? atoi(v) != 0 : 1; }
-            for (st = 0; fx_full && st < 4; st++)
+            /* ...except the character select's rider preview, which samples
+             * the same rendered surface as the boost blur but sits in a
+             * frame. Only the marker tells the two apart. */
+            for (st = 0; fx_full && g_ws_tag != WS_TAG_FRAMED && st < 4; st++)
                 if (S.tex[st].enabled
                     && surface_find(S.tex[st].offset, S.tex[st].width,
                                     S.tex[st].height, 1) >= 0) {
@@ -11657,6 +11748,24 @@ static void fps_period_init(void)
         g_fps_period = (fps > 0.0) ? 1.0 / fps : 0.0;
 }
 
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* The Encore menu's rows on Android (src/nv2a_dk/gl/encore_menu_gl.cpp):
+ * the same state the desktop window's own menu holds, so a row there and
+ * a hotkey here never disagree. The cap applies at the next frame and is
+ * kept as fps= in the settings file, the line fps_period_init reads. */
+void nv2a_gl_set_fps_cap(int fps);
+void nv2a_gl_set_fps_cap(int fps)
+{
+    g_fps_period = fps > 0 ? 1.0 / fps : 0.0;
+    sdl_cfg_set("fps", fps);
+    fprintf(stderr, "[WIN] frame rate cap: %d\n", fps);
+}
+void nv2a_gl_set_show_fps(int on);
+void nv2a_gl_set_show_fps(int on) { nv_window_set_show_fps(on); }
+unsigned nv2a_gl_draws(void);
+unsigned nv2a_gl_draws(void) { return S.draws; }
+#endif
+
 /* How much of the wait before a frame is spun rather than slept: the part a
  * sleep cannot be trusted to deliver.
  *
@@ -13606,6 +13715,7 @@ void nv2a_gl_method(uint32_t method, uint32_t param)
          * stays the frame for a title that does not.
          */
         S.seen_flip_stall = 1;
+        g_ws_tag = 0;               /* a lost closing marker ends with its frame */
         int flip_drawn_slot = -1;   /* same-size surface drawn into since the last flip */
         /* Which surface the window shows for this frame.
          *
