@@ -27,3 +27,12 @@ with tempfile.TemporaryDirectory(prefix="graffiti-import-") as directory:
     tree.mkdir()
     env = dict(os.environ, GRFI_TEST_ROOT=str(tree))
     subprocess.run([exe], check=True, timeout=30, env=env)
+
+    # The guest-buffer contract (the 0.2.19 allocator fix) against
+    # the header's own acquire/release logic, mock allocator.
+    exe2 = str(work / "test_alloc.exe")
+    command2 = ["gcc", "-std=gnu11", "-Wall", "-Wextra", "-Iport",
+                "tests/graffiti_import/test_alloc.c",
+                "-o", exe2]
+    subprocess.run(command2, cwd=root, check=True)
+    subprocess.run([exe2], check=True, timeout=30, env=env)

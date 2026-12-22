@@ -520,4 +520,110 @@ static int grfi_ledger_add(const char *path, const char *hash_hex, int slot,
     return grfi_ledger_contains(path, hash_hex);
 }
 
+/* ---- the guest buffer contract --------------------------------------
+ * The wiring's two guest buffers (a 1 KB scratch and one staging
+ * buffer) are acquired through this contract, and the contract is
+ * the fix for the 0.2.17/0.2.18 boot freeze (Handoffs rows 662/663):
+ * the first wiring asked the game's operator new for a heap ADDRESS
+ * as the size (17,710,384 bytes = 0x010E3D30 on Brandon's phone),
+ * kept the block, and the graffiti section later died unable to
+ * find 7,855,104 bytes for tex_eng.dat. So:
+ *
+ *   - the staging request is the computed need -- the largest block
+ *     in the game's own writer table, read at runtime -- never a
+ *     pointer or anything derived from one;
+ *   - any size over the cap is refused BEFORE the allocator is
+ *     called, and the refusal is logged. The cap is 2 MiB: four
+ *     times the largest block in that table (0x80000), and a guest
+ *     heap address is at least 0x01000000, eight times the cap, so
+ *     no pointer can ever be a legal request;
+ *   - every allocation is freed on every return path: refusals call
+ *     nothing, a failed staging allocation frees a scratch taken by
+ *     the same call, growth frees the block it replaces, and the
+ *     release frees both exactly once;
+ *   - every request is named in a [GRFI] log line with its size.
+ *
+ * The buffers themselves are standing state in the wiring (bounded,
+ * reused by every run); acquire is idempotent against them, which
+ * the suite covers alongside the failure paths. */
+
+#define GRFI_SCRATCH_BYTES 0x400u
+#define GRFI_ALLOC_CAP     0x200000u
+
+struct grfi_alloc_ops {
+    uint32_t (*alloc)(void *ctx, uint32_t size);   /* 0 = failed */
+    void     (*release)(void *ctx, uint32_t ptr);
+    void     (*log)(void *ctx, const char *line);  /* one [GRFI] line */
+    void *ctx;
+};
+
+struct grfi_buffers {
+    uint32_t scratch;      /* GRFI_SCRATCH_BYTES once up */
+    uint32_t staging;      /* the staging block */
+    uint32_t staging_len;  /* its size */
+};
+
+static int grfi_buffers_acquire(const struct grfi_alloc_ops *ops,
+                                uint32_t need_stage,
+                                struct grfi_buffers *b)
+{
+    char line[128];
+    int fresh_scratch = 0;
+
+    if (need_stage == 0 || need_stage > GRFI_ALLOC_CAP) {
+        snprintf(line, sizeof line,
+                 "[GRFI] import refused: staging size %u over the cap %u",
+                 need_stage, GRFI_ALLOC_CAP);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    if (!b->scratch) {
+        snprintf(line, sizeof line, "[GRFI] alloc %u bytes (scratch)",
+                 GRFI_SCRATCH_BYTES);
+        ops->log(ops->ctx, line);
+        b->scratch = ops->alloc(ops->ctx, GRFI_SCRATCH_BYTES);
+        if (!b->scratch) {
+            ops->log(ops->ctx, "[GRFI] import skipped: scratch alloc failed");
+            return 0;
+        }
+        fresh_scratch = 1;
+    }
+    if (need_stage > b->staging_len) {
+        uint32_t p;
+        snprintf(line, sizeof line, "[GRFI] alloc %u bytes (staging)",
+                 need_stage);
+        ops->log(ops->ctx, line);
+        p = ops->alloc(ops->ctx, need_stage);
+        if (!p) {
+            snprintf(line, sizeof line,
+                     "[GRFI] import skipped: staging alloc of %u bytes failed",
+                     need_stage);
+            ops->log(ops->ctx, line);
+            if (fresh_scratch) {   /* second failed: free the first */
+                ops->release(ops->ctx, b->scratch);
+                b->scratch = 0;
+            }
+            return 0;
+        }
+        if (b->staging) ops->release(ops->ctx, b->staging);  /* growth */
+        b->staging = p;
+        b->staging_len = need_stage;
+    }
+    return 1;
+}
+
+static void grfi_buffers_release(const struct grfi_alloc_ops *ops,
+                                 struct grfi_buffers *b)
+{
+    if (b->staging) {
+        ops->release(ops->ctx, b->staging);
+        b->staging = 0;
+        b->staging_len = 0;
+    }
+    if (b->scratch) {
+        ops->release(ops->ctx, b->scratch);
+        b->scratch = 0;
+    }
+}
+
 #endif /* GRAFFITI_IMPORT_H */

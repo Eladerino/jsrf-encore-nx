@@ -3625,8 +3625,10 @@ extern void sub_00146BCD(void);   /* XCalculateSignatureUpdate */
 #pragma weak sub_00146BCD
 extern void sub_00146BE7(void);   /* XCalculateSignatureEnd */
 #pragma weak sub_00146BE7
-extern void sub_0004A8F0(void);   /* the game's operator new (__fastcall) */
+extern void sub_0004A8F0(void);   /* the game's operator new (__cdecl) */
 #pragma weak sub_0004A8F0
+extern void sub_0004A900(void);   /* the game's operator delete (__cdecl) */
+#pragma weak sub_0004A900
 
 #define GRFI_TITLE_VA 0x00230D9Cu  /* data_00230D9C: the title buffer */
 #define GRFI_SIZES_VA 0x002285B8u  /* data_002285B8: writer block sizes */
@@ -3652,17 +3654,27 @@ static int grfi_guest_ready(void)
 {
     return sub_0002D480 && sub_00146FA7 && sub_0014720A && sub_001455A3 &&
            sub_00146078 && sub_00145585 && sub_00145D84 && sub_00146C44 &&
-           sub_00146BCD && sub_00146BE7 && sub_0004A8F0;
+           sub_00146BCD && sub_00146BE7 && sub_0004A8F0 && sub_0004A900;
 }
 
-/* operator new is __fastcall (the size in ECX); guest_call_cdecl
- * covers the stack-called functions. The two buffers this allocates
- * are kept for the process: a 1 KB scratch and one staging buffer
- * the size of the largest save block, both bounded, both reused by
- * every run -- the game's heap holds far larger for far longer. */
-static uint32_t s_grfi_scratch;    /* 0x400 bytes */
-static uint32_t s_grfi_stage;
-static uint32_t s_grfi_stage_len;
+/* The two buffers the importer allocates are kept for the process:
+ * a 1 KB scratch and one staging buffer the size of the largest
+ * save block, both bounded, both reused by every run -- the game's
+ * heap holds far larger for far longer. Their acquire/release
+ * contract (the cap, the refusal, the failure frees) is
+ * grfi_buffers_acquire in graffiti_import.h, host-tested; the ops
+ * below are its guest side.
+ *
+ * operator new is __cdecl (decomp func_0004A8F0, ??2@YAPAXI@Z): the
+ * size is read from the guest stack, never from ECX. The first
+ * version of grfi_guest_new set ECX and pushed only a return
+ * address, so the callee consumed a stale stack dword as the size
+ * -- on Brandon's phone a heap pointer, 0x010E3D30 -- and the
+ * ~17 MB block it returned leaked on every boot that tried an
+ * import, until the graffiti section died loading tex_eng.dat.
+ * guest_call_cdecl is the tree's proven path for this shape; it is
+ * what every other call in this section already uses. */
+static struct grfi_buffers s_grfi_bufs;
 static char s_grfi_folder[64];     /* the last created save's folder */
 #define GRFI_OFF_ROOT   0x000u     /* "U:\" */
 #define GRFI_OFF_PATH   0x010u     /* the save path, then path + file name */
@@ -3671,36 +3683,50 @@ static char s_grfi_folder[64];     /* the last created save's folder */
 
 static uint32_t grfi_guest_new(uint32_t size)
 {
-    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    uint32_t sv[8], ret;
-    int top = g_fp_top;
+    uint32_t a[1];
     if (!sub_0004A8F0) return 0;
-    sv[0] = g_eax; sv[1] = g_ecx; sv[2] = g_edx; sv[3] = g_ebx;
-    sv[4] = g_esp; sv[5] = g_ebp; sv[6] = g_esi; sv[7] = g_edi;
-    g_ecx = size;
-    g_esp -= 4; *(uint32_t *)(m + g_esp) = 0x0004A8F0u;
-    sub_0004A8F0();
-    ret = g_eax;
-    g_eax = sv[0]; g_ecx = sv[1]; g_edx = sv[2]; g_ebx = sv[3];
-    g_esp = sv[4]; g_ebp = sv[5]; g_esi = sv[6]; g_edi = sv[7];
-    g_fp_top = top;
-    return ret;
+    a[0] = size;
+    return guest_call_cdecl(sub_0004A8F0, 0x0004A8F0u, 1, a);
 }
+
+static void grfi_guest_delete(uint32_t ptr)
+{
+    uint32_t a[1];
+    if (!ptr || !sub_0004A900) return;
+    a[0] = ptr;
+    guest_call_cdecl(sub_0004A900, 0x0004A900u, 1, a);
+}
+
+static uint32_t grfi_ops_alloc(void *ctx, uint32_t size)
+{
+    (void)ctx;
+    return grfi_guest_new(size);
+}
+
+static void grfi_ops_release(void *ctx, uint32_t ptr)
+{
+    (void)ctx;
+    grfi_guest_delete(ptr);
+}
+
+static void grfi_ops_log(void *ctx, const char *line)
+{
+    (void)ctx;
+    fprintf(stderr, "%s\n", line);
+}
+
+static const struct grfi_alloc_ops grfi_guest_ops = {
+    grfi_ops_alloc, grfi_ops_release, grfi_ops_log, NULL
+};
 
 static int grfi_buffers_up(uint32_t need_stage)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    if (!s_grfi_scratch) {
-        s_grfi_scratch = grfi_guest_new(0x400);
-        if (!s_grfi_scratch) return 0;
-        memcpy(m + s_grfi_scratch + GRFI_OFF_ROOT, "U:\\", 4);
-    }
-    if (need_stage > s_grfi_stage_len) {
-        uint32_t p = grfi_guest_new(need_stage);
-        if (!p) return 0;
-        s_grfi_stage = p;
-        s_grfi_stage_len = need_stage;
-    }
+    int had_scratch = s_grfi_bufs.scratch != 0;
+    if (!grfi_buffers_acquire(&grfi_guest_ops, need_stage, &s_grfi_bufs))
+        return 0;
+    if (!had_scratch)
+        memcpy(m + s_grfi_bufs.scratch + GRFI_OFF_ROOT, "U:\\", 4);
     return 1;
 }
 
@@ -3717,11 +3743,11 @@ static int grfi_save_probe(int slot, uint32_t disp)
 {
     uint32_t a[6];
     grfi_title(slot);
-    a[0] = s_grfi_scratch + GRFI_OFF_ROOT;
+    a[0] = s_grfi_bufs.scratch + GRFI_OFF_ROOT;
     a[1] = GRFI_TITLE_VA;
     a[2] = disp;
     a[3] = 0;
-    a[4] = s_grfi_scratch + GRFI_OFF_PATH;
+    a[4] = s_grfi_bufs.scratch + GRFI_OFF_PATH;
     a[5] = 0x104;
     return guest_call_cdecl(sub_00146FA7, 0x00146FA7u, 6, a) == 0;
 }
@@ -3734,7 +3760,7 @@ static void grfi_folder_of_path(char *out, size_t cap)
     char path[0x108];
     size_t i, n = 0, start = 0, end;
     for (i = 0; i < 0x104; i++) {
-        uint8_t ch = m[s_grfi_scratch + GRFI_OFF_PATH + i];
+        uint8_t ch = m[s_grfi_bufs.scratch + GRFI_OFF_PATH + i];
         if (!ch) break;
         path[n++] = (char)ch;
     }
@@ -3756,10 +3782,10 @@ static void grfi_path_append_name(void)
     uint32_t name_va = MEM32(GRFI_NAME_VA);
     size_t at = 0, i;
     if (!xbox_guest_span(name_va, 16u)) return;
-    while (at < 0x104 && m[s_grfi_scratch + GRFI_OFF_PATH + at]) at++;
+    while (at < 0x104 && m[s_grfi_bufs.scratch + GRFI_OFF_PATH + at]) at++;
     for (i = 0; i < 24 && at < 0x1C0; i++) {
         uint8_t ch = MEM8(name_va + (uint32_t)i);
-        m[s_grfi_scratch + GRFI_OFF_PATH + at++] = ch;
+        m[s_grfi_bufs.scratch + GRFI_OFF_PATH + at++] = ch;
         if (!ch) break;
     }
 }
@@ -3771,12 +3797,12 @@ static int grfi_sign_block(const uint8_t *data, uint32_t len, uint8_t out20[0x14
     a[0] = 0;
     ctx = guest_call_cdecl(sub_00146C44, 0x00146C44u, 1, a);
     if (!ctx) return 0;
-    memcpy(m + s_grfi_stage, data, len);
-    b[0] = ctx; b[1] = s_grfi_stage; b[2] = len;
+    memcpy(m + s_grfi_bufs.staging, data, len);
+    b[0] = ctx; b[1] = s_grfi_bufs.staging; b[2] = len;
     guest_call_cdecl(sub_00146BCD, 0x00146BCDu, 3, b);
-    c[0] = ctx; c[1] = s_grfi_scratch + GRFI_OFF_SIGOUT;
+    c[0] = ctx; c[1] = s_grfi_bufs.scratch + GRFI_OFF_SIGOUT;
     guest_call_cdecl(sub_00146BE7, 0x00146BE7u, 2, c);
-    memcpy(out20, m + s_grfi_scratch + GRFI_OFF_SIGOUT, 0x14);
+    memcpy(out20, m + s_grfi_bufs.scratch + GRFI_OFF_SIGOUT, 0x14);
     return 1;
 }
 
@@ -3784,13 +3810,13 @@ static int grfi_write_all(uint32_t handle, const uint8_t *data, uint32_t len)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     while (len) {
-        uint32_t chunk = len > s_grfi_stage_len ? s_grfi_stage_len : len;
+        uint32_t chunk = len > s_grfi_bufs.staging_len ? s_grfi_bufs.staging_len : len;
         uint32_t a[5];
-        memcpy(m + s_grfi_stage, data, chunk);
-        a[0] = handle; a[1] = s_grfi_stage; a[2] = chunk;
-        a[3] = s_grfi_scratch + GRFI_OFF_WRITTEN; a[4] = 0;
+        memcpy(m + s_grfi_bufs.staging, data, chunk);
+        a[0] = handle; a[1] = s_grfi_bufs.staging; a[2] = chunk;
+        a[3] = s_grfi_bufs.scratch + GRFI_OFF_WRITTEN; a[4] = 0;
         if (!guest_call_cdecl(sub_00146078, 0x00146078u, 5, a)) return 0;
-        if (MEM32(s_grfi_scratch + GRFI_OFF_WRITTEN) != chunk) return 0;
+        if (MEM32(s_grfi_bufs.scratch + GRFI_OFF_WRITTEN) != chunk) return 0;
         data += chunk;
         len -= chunk;
     }
@@ -3832,7 +3858,7 @@ static int grfi_import_one(const grfi_egt1 *egt, const grfi_block_sizes *sizes,
     grfi_path_append_name();
     {
         uint32_t a[7];
-        a[0] = s_grfi_scratch + GRFI_OFF_PATH;
+        a[0] = s_grfi_bufs.scratch + GRFI_OFF_PATH;
         a[1] = 0x40000000u; a[2] = 2; a[3] = 0; a[4] = 4; a[5] = 0x80; a[6] = 0;
         handle = guest_call_cdecl(sub_001455A3, 0x001455A3u, 7, a);
     }
@@ -3871,7 +3897,7 @@ fail:
     if (slot >= 0 && stage >= 1) {
         uint32_t a[2];
         grfi_title(slot);
-        a[0] = s_grfi_scratch + GRFI_OFF_ROOT;
+        a[0] = s_grfi_bufs.scratch + GRFI_OFF_ROOT;
         a[1] = GRFI_TITLE_VA;
         guest_call_cdecl(sub_0014720A, 0x0014720Au, 2, a);
     }
@@ -4051,19 +4077,37 @@ static int grfi_import_run(void)
 /* The boot import, retried until a run completes: a run that
  * could not get its guest buffers yet (the allocator is not ready
  * that early -- seen on PC, where the frame-180 run skips and a
- * later one works) is tried again every 300 frames. A completed
- * run (imported, nothing to import, or the size tables refused)
- * ends it. While the kill switch is off the check stays armed, so
- * turning GRAFFITI IMPORT on in the overlay imports without a
- * restart. Nothing here runs at any menu's entry. */
+ * later one works) is tried again every 300 frames, at most three
+ * tries; a third failure stops the boot import for the session
+ * with one log line (the 0.2.17/0.2.18 shape retried forever).
+ * A completed run (imported, nothing to import, or the size
+ * tables refused) ends it. While the kill switch is off the check
+ * stays armed, so turning GRAFFITI IMPORT on in the overlay
+ * imports without a restart; turning it off and on again also
+ * re-arms a stopped boot import. Nothing here runs at any
+ * menu's entry. */
 static void grfi_boot_check(void)
 {
     static int done;
     static int next_try;
+    static int tries;
+    static int stopped;
+    if (!grfi_enabled()) {
+        tries = 0;
+        if (stopped) { stopped = 0; done = 0; }
+        return;
+    }
     if (done || s_game_frames < 180) return;
     if (s_game_frames < next_try) return;
     next_try = s_game_frames + 300;
-    if (grfi_import_run()) done = 1;
+    if (grfi_import_run()) { done = 1; return; }
+    if (++tries >= 3) {
+        stopped = 1;
+        done = 1;
+        fprintf(stderr, "[GRFI] boot import: three tries without a "
+                        "completed run; stopping for this session "
+                        "(turn GRAFFITI IMPORT off and on to try again)\n");
+    }
 }
 
 /* ---- scan watchdog (row 552 check 4) ----
