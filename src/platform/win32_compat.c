@@ -994,6 +994,14 @@ HANDLE CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stackSize,
      * against, so the Switch build floors every thread at 4 MiB,
      * the size other Switch recomp ports settled on. */
     if (stackSize < 4u << 20) stackSize = 4u << 20;
+#elif defined(__ANDROID__)
+    /* Android: the same reasoning at bionic's own default. A game
+     * thread can also run the port's present (the GL driver, and the
+     * Encore menu with its font and skin loading, on its first open),
+     * which the guest's small stack size never accounted for; at the
+     * old 64 KB floor that first open overran the stack. Virtual
+     * reservation only: pages are touched as used. */
+    if (stackSize < 1u << 20) stackSize = 1u << 20;
 #endif
     if (stackSize)
         pthread_attr_setstacksize(&attr, stackSize < 65536 ? 65536 : stackSize);

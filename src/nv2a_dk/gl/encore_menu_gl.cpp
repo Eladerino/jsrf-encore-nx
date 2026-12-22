@@ -1,0 +1,476 @@
+/*
+ * encore_menu_gl.cpp -- hosts JSRF Encore's settings menu on Android.
+ *
+ * The menu itself is the Switch's: its core (nv2a_dk_menu.c: the
+ * pages, rows, settings files and the music, map and cheat state
+ * machines) and its Dear ImGui front-end (nv2a_dk_menu_imgui.cpp: the
+ * Graffiti look and the Deck and Classic HUDs).
+ * Both talk to their renderer through nv2a_dk_ui.h; on the Switch that
+ * is nv2a_dk.c, here it is this file, over nv2a_gl's GL ES context.
+ *
+ *   - Rendering: Dear ImGui's own OpenGL 3 backend (third_party/imgui),
+ *     drawn into the window's framebuffer just before the swap.
+ *   - Placement: docked to the right side, the game visible beside it
+ *     (dk_ui_menu_panel), the way Phantom Tracks' Android menu sits.
+ *   - Input: the pad reaches the core through xinput_device.c, as on the
+ *     Switch; the finger comes from the activity (encore_menu_touch) and
+ *     is queued, every down, move and up, for the front-end (dk_ui_pointer_events).
+ *   - Renderer settings the GL renderer has no counterpart for (the
+ *     Switch's dynamic scale and its GPU diagnostics) answer "off" and
+ *     ignore requests; Android leaves their rows out by name
+ *     (nv2a_dk_menu.c, pages_for_android).
+ */
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <SDL.h>
+#include <GLES3/gl3.h>
+
+#include "imgui.h"
+#include "imgui_impl_opengl3.h"
+
+#include "encore_menu_gl.h"
+extern "C" {
+#include "nv2a_dk_ui.h"
+#include "nv2a_dk_menu.h"
+#include "nv2a_dk_menu_state.h"
+}
+
+extern "C" {
+void nv2a_dk_menu_draw(void);
+void dk_imgui_menu_back(void);
+void xbox_music_mix_select(int mix) __attribute__((weak));
+int  nv_window_pref_show_fps(void) __attribute__((weak));
+/* The GL renderer's own state for the rows that share it (nv2a_gl.c). */
+void nv2a_gl_set_fps_cap(int fps) __attribute__((weak));
+void nv2a_gl_set_show_fps(int on) __attribute__((weak));
+unsigned nv2a_gl_draws(void) __attribute__((weak));
+void nv2a_set_smaa(int on) __attribute__((weak));
+/* The picture treatments' steps (src/nv2a_gl/nv2a_post.c). */
+int  nv2a_post_crt(void) __attribute__((weak));
+int  nv2a_post_vig(void) __attribute__((weak));
+int  nv2a_post_aa(void) __attribute__((weak));
+int  nv2a_post_sharp(void) __attribute__((weak));
+void nv2a_post_set_crt(int step) __attribute__((weak));
+void nv2a_post_set_vig(int step) __attribute__((weak));
+void nv2a_post_set_aa(int step) __attribute__((weak));
+void nv2a_post_set_sharp(int step) __attribute__((weak));
+}
+
+namespace {
+
+SDL_Window *g_win;
+std::atomic<int> g_fb_w{0}, g_fb_h{0};
+std::atomic<unsigned> g_frames{0};
+int g_pic[4];
+std::atomic<int> g_fps_on{-1};
+char g_dir[1024];
+
+/* The finger: fractions of the screen, packed so a reader sees one
+ * consistent sample. */
+/* The finger, as a queue of every down, move and up the activity saw,
+ * in order and timed, drained by the menu at the top of each frame. A
+ * single "where is it now" sample lost any tap that went down and up
+ * between two frames. Moves next to each other are merged (only the
+ * last matters between a down and an up); 256 is far more than a frame
+ * ever gathers. */
+struct TouchEv { float x, y; int down; double t; };
+std::mutex g_tmu;
+std::vector<TouchEv> g_tq;
+
+}  // namespace
+
+/* ── The front-end's backend (nv2a_dk_imgui_dk.h on the Switch) ─────── */
+
+static bool g_gl_ready = false;  // the backend's shader and buffers exist
+
+bool dk_imgui_backend_init(void)
+{
+    if (!ImGui_ImplOpenGL3_Init("#version 300 es")) {
+        fprintf(stderr, "[MENU] Encore menu: the OpenGL ES backend did not start\n");
+        return false;
+    }
+    /* The backend makes its shader and its vertex and index buffers
+     * in ImGui_ImplOpenGL3_NewFrame, which this menu never calls (the
+     * shared front-end has no backend NewFrame hook, deko3d needs
+     * none). Without them every draw ran with buffer 0 bound, so the
+     * GLES driver read ImGui's index offsets as client pointers and
+     * crashed on the first menu frame. Make them here, on the thread
+     * and context that draws the menu, and keep the menu shut if they
+     * cannot be made. */
+    if (!ImGui_ImplOpenGL3_CreateDeviceObjects()) {
+        fprintf(stderr, "[MENU] Encore menu: the OpenGL ES shader or buffers could not be made; menu off\n");
+        ImGui_ImplOpenGL3_Shutdown();
+        return false;
+    }
+    g_gl_ready = true;
+    ImGui::GetIO().BackendPlatformName = "jsrf_android";
+    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;
+    return true;
+}
+
+void dk_imgui_render(ImDrawData *d, int, int)
+{
+    if (!g_gl_ready) return;
+    ImGui_ImplOpenGL3_RenderDrawData(d);
+}
+
+
+/* ── Host hooks for the front-end (weak there) ─────────────────────── */
+
+static std::atomic<int> g_want_back{0};  // the phone's Back, for the draw thread
+
+extern "C" void dk_ui_menu_panel(int fb_w, int fb_h, float *x, float *y, float *w, float *h)
+{
+    /* Phantom Tracks' side panel: flush to the right edge, the full
+     * height, a little over half the width (62% since Dec 21, 2026:
+     * the owner asked for the menu out a bit further, so its bottom
+     * panes sit clear of the frame's cut corner; never narrower
+     * than the menu's own layout needs), the game left of it under
+     * a scrim. Upright, the panel takes the whole screen. */
+    if (fb_w <= fb_h) {
+        *x = 0.0f; *y = 0.0f; *w = float(fb_w); *h = float(fb_h);
+        return;
+    }
+    float pw = fb_w * 0.62f;
+    if (pw < fb_h * 0.95f) pw = fb_h * 0.95f;
+    if (pw > float(fb_w)) pw = float(fb_w);
+    *w = pw;
+    *h = float(fb_h);
+    *x = float(fb_w) - pw;
+    *y = 0.0f;
+}
+
+/* The touch panel's manners (Phantom Tracks' GameMenu): a scrim over
+ * the game, tabs and a close button that answer a tap, a footer that
+ * talks to a finger, not a pad, while no controller is connected. */
+extern "C" int dk_ui_touch_overlay(void) { return 1; }
+
+/* The touch panel's scale step, sized for a finger: the menu's 17 px
+ * body type lands near 15 dp on the phone's own screen (Android's
+ * reading size), so a row is a thumb's height. The display's density
+ * comes from SDL (Android's densityDpi / 160), corrected for a drawable
+ * that is smaller than the screen. Never under the old 1.5 step, and
+ * never so big that the panel's header, tabs, rows and footer stop
+ * fitting the height (about 470 menu pixels at u = 1). */
+extern "C" float dk_ui_touch_scale(int fb_w, int fb_h)
+{
+    static float density = -1.0f;
+    static int screen_short = 0;
+    if (density < 0.0f) {
+        float ddpi = 0.0f;
+        density = 0.0f;
+        if (SDL_GetDisplayDPI(0, &ddpi, nullptr, nullptr) == 0 && ddpi > 0.0f) density = ddpi / 160.0f;
+        SDL_DisplayMode m;
+        if (SDL_GetDesktopDisplayMode(0, &m) == 0) screen_short = m.w < m.h ? m.w : m.h;
+    }
+    const int fb_short = fb_w < fb_h ? fb_w : fb_h;
+    float u = fb_short >= 1000 ? 1.5f : 1.0f;
+    if (density > 0.0f) {
+        float d = density;
+        if (screen_short > 0 && fb_short > 0) d *= float(fb_short) / float(screen_short);
+        /* The type at 18 dp (it is 17 design pixels), so a row with
+         * its touch padding is about 40 dp and a row and its gap
+         * about 48 dp, a finger's width (0.2.8: 15 dp before was too
+         * small to hit). */
+        const float want = d * 18.0f / 17.0f;
+        if (want > u) u = want;
+    }
+    /* Never so large that the short side holds less than 370 design
+     * pixels (about five rows under the tabs on a phone held flat). */
+    const float fit = float(fb_short) / 370.0f;
+    if (u > fit) u = fit;
+    if (u < 1.0f) u = 1.0f;
+    return u;
+}
+
+static std::atomic<int> g_pad_seen{0};
+extern "C" int dk_ui_pad_connected(void) { return g_pad_seen.load(std::memory_order_relaxed); }
+
+/* The menu's side of the queue: up to max events, oldest first, in
+ * framebuffer pixels with their time in seconds; how many were taken. */
+extern "C" int dk_ui_pointer_events(float *x, float *y, int *down, double *t, int max)
+{
+    std::lock_guard<std::mutex> lk(g_tmu);
+    const int n = int(g_tq.size()) < max ? int(g_tq.size()) : max;
+    const float w = float(g_fb_w.load()), h = float(g_fb_h.load());
+    for (int i = 0; i < n; i++) {
+        x[i] = g_tq[i].x * w;
+        y[i] = g_tq[i].y * h;
+        down[i] = g_tq[i].down;
+        t[i] = g_tq[i].t;
+    }
+    g_tq.erase(g_tq.begin(), g_tq.begin() + n);
+    return n;
+}
+
+extern "C" void encore_menu_touch(float fx, float fy, int down)
+{
+    const double t = double(SDL_GetPerformanceCounter()) / double(SDL_GetPerformanceFrequency());
+    std::lock_guard<std::mutex> lk(g_tmu);
+    /* A move after a move: keep only the newer one. */
+    if (down && g_tq.size() >= 2 && g_tq.back().down && g_tq[g_tq.size() - 2].down) {
+        g_tq.back() = TouchEv{fx, fy, 1, t};
+        return;
+    }
+    if (g_tq.size() >= 256) g_tq.erase(g_tq.begin());
+    g_tq.push_back(TouchEv{fx, fy, down ? 1 : 0, t});
+}
+
+extern "C" void encore_menu_set_pic_rect(int x, int y, int w, int h)
+{
+    g_pic[0] = x; g_pic[1] = y; g_pic[2] = w; g_pic[3] = h;
+}
+
+/* ── nv2a_dk_ui.h over the GL renderer ─────────────────────────────── */
+
+extern "C" {
+
+int  dk_ui_fb_w(void) { return g_fb_w.load(); }
+int  dk_ui_fb_h(void) { return g_fb_h.load(); }
+void dk_ui_pic_rect(int *r)
+{
+    if (g_pic[2] > 0 && g_pic[3] > 0) { memcpy(r, g_pic, sizeof g_pic); return; }
+    r[0] = 0; r[1] = 0; r[2] = g_fb_w.load(); r[3] = g_fb_h.load();
+}
+
+int         dk_ui_scale_choice(void) { return 0; }
+float       dk_ui_scale_fixed(void) { return -1.0f; }
+/* The scale this run draws at (RECOMP_GL_SCALE, which the launcher sets
+ * from the settings file), for the INFO page. */
+const char *dk_ui_scale_name(void)
+{
+    static char name[8];
+    const char *e = getenv("RECOMP_GL_SCALE");
+    int v = e ? atoi(e) : 1;
+    snprintf(name, sizeof name, "%dX", v < 1 ? 1 : v);
+    return name;
+}
+int         dk_ui_fps_state(void)
+{
+    int v = g_fps_on.load();
+    if (v < 0) v = nv_window_pref_show_fps ? nv_window_pref_show_fps() : 0;
+    return v;
+}
+/* The counter's two extras, as on the Switch: off unless options.txt
+ * says show_fps_ms=1 / show_fps_drw=1 (the launcher maps those to these
+ * variables), set live by the rows. */
+static std::atomic<int> g_fps_ms{-1}, g_fps_drw{-1};
+static int env_on(const char *v) { const char *e = getenv(v); return e && atoi(e) != 0; }
+int         dk_ui_fps_ms_state(void)
+{
+    int v = g_fps_ms.load();
+    if (v < 0) { v = env_on("RECOMP_DK_FPS_MS"); g_fps_ms.store(v); }
+    return v;
+}
+int         dk_ui_fps_drw_state(void)
+{
+    int v = g_fps_drw.load();
+    if (v < 0) { v = env_on("RECOMP_DK_FPS_DRW"); g_fps_drw.store(v); }
+    return v;
+}
+int         dk_ui_aniso_index(void) { return 4; }
+/* Post-processing: the Switch's four picture treatments, the same steps
+ * and the same options.txt lines (RECOMP_DK_POST_*). The pass is the GL
+ * renderer's own (src/nv2a_gl/nv2a_post.c): it draws the game's frame
+ * through the filters in place of the window's blit, before the menu and
+ * the HUD overlay, and holds the steps; the rows read and set them there. */
+int         dk_ui_post_crt(void) { return nv2a_post_crt ? nv2a_post_crt() : 0; }
+void        dk_ui_set_post_crt(int v) { if (nv2a_post_set_crt) nv2a_post_set_crt(v); }
+int         dk_ui_post_vig(void) { return nv2a_post_vig ? nv2a_post_vig() : 0; }
+void        dk_ui_set_post_vig(int v) { if (nv2a_post_set_vig) nv2a_post_set_vig(v); }
+int         dk_ui_post_aa(void) { return nv2a_post_aa ? nv2a_post_aa() : 0; }
+void        dk_ui_set_post_aa(int v) { if (nv2a_post_set_aa) nv2a_post_set_aa(v); }
+int         dk_ui_post_sharp(void) { return nv2a_post_sharp ? nv2a_post_sharp() : 0; }
+void        dk_ui_set_post_sharp(int v) { if (nv2a_post_set_sharp) nv2a_post_set_sharp(v); }
+unsigned    dk_ui_frames(void) { return g_frames.load(); }
+unsigned    dk_ui_draws(void) { return nv2a_gl_draws ? nv2a_gl_draws() : 0; }
+
+/* The folder the settings file sits in (JSRF_SETTINGS_FILE, which the
+ * activity sets), with its slash. */
+const char *dk_ui_data_dir(void)
+{
+    if (!g_dir[0]) {
+        const char *f = getenv("JSRF_SETTINGS_FILE");
+        if (f && *f) {
+            snprintf(g_dir, sizeof g_dir, "%s", f);
+            char *slash = strrchr(g_dir, '/');
+            if (slash) slash[1] = '\0';
+            else g_dir[0] = '\0';
+        }
+        if (!g_dir[0]) snprintf(g_dir, sizeof g_dir, "./");
+    }
+    return g_dir;
+}
+
+void dk_ui_request_scale(int) {}
+void dk_ui_request_fps(int on)
+{
+    g_fps_on.store(on ? 1 : 0);
+    if (nv2a_gl_set_show_fps) nv2a_gl_set_show_fps(on);   // the counter itself, and show_fps= in the settings
+}
+void dk_ui_request_fps_ms(int on) { g_fps_ms.store(on ? 1 : 0); }
+void dk_ui_request_fps_drw(int on) { g_fps_drw.store(on ? 1 : 0); }
+void dk_ui_request_music(int mix)
+{
+    if (mix >= 0 && mix <= 18 && xbox_music_mix_select) xbox_music_mix_select(mix);
+}
+void dk_ui_request_fps_cap(int fps) { if (nv2a_gl_set_fps_cap) nv2a_gl_set_fps_cap(fps); }
+int  dk_ui_gpu_slow_ms(void) { return -1; }
+void dk_ui_request_gpu_slow_ms(int) {}
+int  dk_ui_hitch_ms(void) { return 0; }
+void dk_ui_request_hitch_ms(int) {}
+int  dk_ui_tex_every(void) { return 0; }
+void dk_ui_request_tex_every(int) {}
+int  dk_ui_nodraw(void) { return 0; }
+void dk_ui_request_nodraw(int) {}
+int  dk_ui_trace(void) { return 0; }
+void dk_ui_request_trace(int) {}
+int  dk_ui_at_prove(void) { return 0; }
+void dk_ui_request_at_prove(int) {}
+int  dk_ui_ez_test(void) { return 0; }
+void dk_ui_request_ez_test(int) {}
+
+/* ── The frame counter ─────────────────────────────────────────────────
+ * nv2a_gl hands over "N fps" twice a second (xbox_MenuCorner) when the
+ * counter is on; the Switch's two extras are added here: the longest
+ * frame since the last line (FRAME TIME), and the game's draws per frame
+ * (DRAWS). The ImGui overlay draws the line in the picture's corner. */
+namespace corner {
+std::mutex mu;
+char line[96];
+Uint64 last_ns, worst_ns;    // the frame gaps, measured at each present
+unsigned last_frames, last_draws;
+}
+
+static void corner_tick(void)
+{
+    Uint64 now = SDL_GetPerformanceCounter();
+    if (corner::last_ns) {
+        Uint64 gap = now - corner::last_ns;
+        if (gap > corner::worst_ns) corner::worst_ns = gap;
+    }
+    corner::last_ns = now;
+}
+
+/* ── menu_sdl.h's entry points, for nv2a_gl.c ──────────────────────── */
+
+int xbox_MenuInit(SDL_Window *window, void *, const char *gpu, const char *gl)
+{
+    g_win = window;
+    fprintf(stderr, "[MENU] Encore menu on GL ES (%s, %s)\n", gpu ? gpu : "?", gl ? gl : "?");
+    return 1;
+}
+
+int xbox_MenuEvent(const SDL_Event *ev)
+{
+    /* The phone's Back: opens the menu in game, shuts it when open. */
+    if ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP)
+        && (ev->key.keysym.scancode == SDL_SCANCODE_AC_BACK || ev->key.keysym.sym == SDLK_AC_BACK)) {
+        /* Handed to the thread that draws the menu (it owns the
+         * menu's state), where it opens a closed menu and otherwise
+         * steps back: a choice list first, then a dialog, then the
+         * menu itself, as Phantom Tracks' back() does. */
+        if (ev->type == SDL_KEYDOWN && !ev->key.repeat)
+            g_want_back.store(1, std::memory_order_release);
+        return 1;
+    }
+    /* While it is open, the keyboard is the menu's. */
+    if (xbox_MenuIsOpen() > 0 && (ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP))
+        return 1;
+    return 0;
+}
+
+void xbox_MenuFrame(void) {}
+
+/* Opening or closing from the activity's thread (the on-screen gear):
+ * applied here, on the thread that draws the menu and owns its state,
+ * since opening scans the custom tracks and seeds the pages. */
+static std::atomic<int> g_want_open{-1};
+void encore_menu_request_open(int on) { g_want_open.store(on ? 1 : 0, std::memory_order_release); }
+/* The pad's menu button (xinput_device.c's menu_button_tick, polled on
+ * the game's thread): a toggle, applied here like the gear's. */
+static std::atomic<int> g_want_toggle{0};
+void encore_menu_request_toggle(void) { g_want_toggle.store(1, std::memory_order_release); }
+
+void xbox_MenuDraw(void)
+{
+    int want = g_want_open.exchange(-1, std::memory_order_acq_rel);
+    if (want >= 0 && want != xbox_MenuIsOpen()) xbox_MenuSetOpen(want);
+    if (g_want_toggle.exchange(0, std::memory_order_acq_rel)) xbox_MenuSetOpen(!xbox_MenuIsOpen());
+    if (g_want_back.exchange(0, std::memory_order_acq_rel)) {
+        if (!xbox_MenuIsOpen()) xbox_MenuSetOpen(1);
+        else dk_imgui_menu_back();
+    }
+    /* Whether a controller is in, for the footer; looked at twice a
+     * second, not every frame. */
+    if ((g_frames.load() & 31u) == 0) {
+        int pad = 0;
+        for (int i = 0, n = SDL_NumJoysticks(); i < n && !pad; i++)
+            pad = SDL_IsGameController(i) ? 1 : 0;
+        g_pad_seen.store(pad, std::memory_order_relaxed);
+    }
+    int w = 0, h = 0;
+    if (g_win) SDL_GL_GetDrawableSize(g_win, &w, &h);
+    if (w <= 0 || h <= 0) return;
+    g_fb_w.store(w);
+    g_fb_h.store(h);
+    g_frames.fetch_add(1);
+    corner_tick();
+    /* One-time, on the first draw -- loading-screen time: warm the
+     * menu front-end (its ImGui context, the shared font, the
+     * backend's shaders), as the Switch's present() does. The GL
+     * menu never did, so until the first open the front-end was
+     * uninitialised: the overlay drew nothing while the port's
+     * catch already held the game's own HUD back, and the HUD was
+     * missing from character select on (Handoffs row 798).
+     * dk_imgui_menu_warm is itself guarded; this latch only keeps
+     * the call out of every later frame. */
+    static int s_menu_warmed;
+    if (!s_menu_warmed) {
+        s_menu_warmed = 1;
+        dk_imgui_menu_warm();
+    }
+    nv2a_dk_menu_draw();
+}
+
+void xbox_MenuBusy(const char *, int, int) {}
+void xbox_MenuCorner(const char *text)
+{
+    char buf[96];
+    buf[0] = 0;
+    if (text && *text) {
+        size_t n = (size_t)snprintf(buf, sizeof buf, "%s", text);
+        if (dk_ui_fps_ms_state() && n < sizeof buf) {
+            double ms = (double)corner::worst_ns * 1000.0 / (double)SDL_GetPerformanceFrequency();
+            n += (size_t)snprintf(buf + n, sizeof buf - n, "  %.1f MS", ms);
+        }
+        if (dk_ui_fps_drw_state() && n < sizeof buf) {
+            unsigned f = g_frames.load(), d = nv2a_gl_draws ? nv2a_gl_draws() : 0;
+            unsigned df = f - corner::last_frames, dd = d - corner::last_draws;
+            snprintf(buf + n, sizeof buf - n, "  %u DRAWS", df ? dd / df : 0u);
+            corner::last_frames = f;
+            corner::last_draws = d;
+        }
+    }
+    corner::worst_ns = 0;
+    std::lock_guard<std::mutex> lk(corner::mu);
+    memcpy(corner::line, buf, sizeof buf);
+}
+
+/* For the overlay (nv2a_dk_menu_imgui.cpp): the counter's line, empty
+ * when the counter is off. */
+int dk_ui_corner_text(char *out, size_t cap)
+{
+    if (!out || !cap) return 0;
+    std::lock_guard<std::mutex> lk(corner::mu);
+    snprintf(out, cap, "%s", corner::line);
+    return out[0] != 0;
+}
+
+}  // extern "C"

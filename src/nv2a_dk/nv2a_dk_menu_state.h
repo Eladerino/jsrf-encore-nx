@@ -44,7 +44,8 @@ typedef struct { const char *name; const DkRow *rows; int nrows; } DkPage;
 
 /* Modal actions. */
 enum { DK_ACT_NONE, DK_ACT_CHEAT_WARNING, DK_ACT_MAP_JUMP, DK_ACT_REDIRECT,
-       DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL };
+       DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL,
+       DK_ACT_RESTART_TITLE, DK_ACT_NOTICE };
 
 /* Row flavour flags (dk_menu_row_flags). */
 enum {
@@ -60,6 +61,7 @@ enum {
 const DkPage *dk_menu_pages(int *count);
 int  dk_menu_page(void);
 void dk_menu_set_page(int p);
+unsigned dk_menu_open_serial(void);
 int  dk_menu_focus_row(void);          /* the page's remembered focus row */
 void dk_menu_set_focus_row(int row);
 int  dk_menu_row_nchoices(const DkRow *r);
@@ -93,6 +95,7 @@ int  dk_menu_look(void);
  * into the renderer's command buffer. Renderer thread, called from
  * nv2a_dk_menu_draw() while the menu is open. */
 void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h);
+void dk_imgui_menu_back(void);
 
 /* The NOW PLAYING banner's frame, for when the menu is shut: runs
  * a front-end frame holding only the banner. Self-gating: with no
@@ -107,6 +110,14 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h);
  * first open. A no-op once the front-end is up (the same
  * g_init/g_broken guard the frame path uses). Renderer thread. */
 void dk_imgui_menu_warm(void);
+
+/* Whether the host HUD can draw: the front-end's one-time init
+ * has run (warmed at the first present, or by the first open) and
+ * it is not broken. The port's HUD catch (port/recomp_manual.c)
+ * leaves the game's own pieces alone only while this holds, so a
+ * front-end that warms late never leaves the screen with no HUD
+ * at all. Renderer thread. */
+int dk_imgui_overlay_ready(void);
 
 #ifdef __cplusplus
 }

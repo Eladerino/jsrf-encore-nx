@@ -86,11 +86,14 @@ void xbox_music_mix_select(int set)
  * report: mic.adx is "Rockin' the Mic" by the stem's literal
  * reading; the other candidate, "Humming the Bassline", then
  * exists only inside the set streams. Custom tracks are not in
- * this table at all: their display name is the file name itself,
- * minus .adx, with underscores shown as spaces. A song from a mods
- * pack takes the name in its name file, or the pack's name, never
- * the stock name; a name file beside a custom track wins over its
- * file name (xbox_song_name_file in kernel_mods.c). */
+ * this table at all: their display name comes from the Encore
+ * Studio titles dictionary staged beside them (titles.txt, the
+ * reader below) when it names the file, then from a name file
+ * beside the track, and otherwise from the file name itself,
+ * verbatim -- the whole leaf, .adx and underscores as they are.
+ * A song from a mods pack takes the name in its name file, or
+ * the pack's name, never the stock name (xbox_song_name_file in
+ * kernel_mods.c). */
 extern void recomp_now_playing_publish(const char *artist, const char *title);
 
 typedef struct { const char *stem; const char *artist; const char *title; } NpName;
@@ -152,10 +155,18 @@ static const NpName k_np_names[] = {
     { "dj_demo1", "Jet Set Radio Future", "DJ Demo" },
 };
 /* The BGM table's ids (the Music page's track list) onto the same
- * stems: district assignments fire by id, everything else by leaf. */
+ * stems: district assignments fire by id, everything else by leaf.
+ * Ids 0x0A and 0x0B are not Music page rows: they are the two ids in
+ * func_00117350's 10-19 family that the game's own table
+ * (data_001D3878) resolves to a file -- clear.adx and g_over.adx,
+ * started by func_00117060, which never records a current track.
+ * W2's leg publishes that family's starts through notify_id, so
+ * they resolve here; ids 12-19 have no table entry, start no file,
+ * and stay unpublished. */
 typedef struct { uint32_t id; const char *stem; } NpId;
 static const NpId k_np_ids[] = {
-    { 0x00, "title" },   { 0x1A, "set_04" },  { 0x1E, "g_park" },
+    { 0x00, "title" },   { 0x0A, "clear" },   { 0x0B, "g_over" },
+    { 0x1A, "set_04" },  { 0x1E, "g_park" },
     { 0x1F, "aisle10" }, { 0x20, "answer" },  { 0x21, "baby_t" },
     { 0x22, "birthday" },{ 0x23, "bokfresh" },{ 0x24, "bounce" },
     { 0x25, "buttrfly" },{ 0x26, "concept" }, { 0x27, "dealer" },
@@ -217,14 +228,201 @@ void xbox_now_playing_notify_id(uint32_t id)
         }
 }
 
-/* A custom file started sounding: its name is its file name, minus
- * the extension, with underscores shown as spaces. */
+/* ── Track titles: the Encore Studio dictionary ─────────────────────
+ * Encore Studio stages a plain-text dictionary beside the custom
+ * tracks: titles.txt in the same folder as the served file, naming
+ * the tracks the user titled there. The format is the mix.txt
+ * dialect: a "jsrf-titles 1" version line, then one [track] section
+ * per entry holding file=<leaf> and title=<display name>; artist=
+ * is carried in the format but ignored by this reader (v1 publishes
+ * the title alone), and unknown keys and sections are ignored.
+ *
+ * The table loads lazily at the first custom notify, is parsed once
+ * into a fixed static array and is cached for the session -- no
+ * read at all in a session with no custom fires, and no heap. It is
+ * consulted on the custom path only: base-game fires resolve
+ * through the compiled table above and never see it, so a card
+ * entry naming a base leaf is inert by construction.
+ *
+ * Every failure degrades to the file-name fallback in
+ * xbox_now_playing_notify_custom below. Structural corruption (a
+ * missing or different version line, a file over 256 KB, a key
+ * before the first section, a line that is neither a section nor
+ * key=value) makes the whole table count as absent. An entry-level
+ * problem skips just that entry: no file= or no title=, a file=
+ * with a path separator or over the 95-byte leaf limit, a title
+ * over 191 bytes (the publish buffer's cap, so a name is never
+ * truncated mid-word). A duplicate leaf keeps the first entry. At
+ * most 64 entries are kept, the game's own custom-track cap.
+ *
+ * The lookup key is the full leaf, folded the way every leaf
+ * comparison in this file folds: ASCII case only, the rest
+ * byte-exact. Studio writes the table entry and the staged file's
+ * name from the same library name, so the two agree byte for byte
+ * apart from case. */
+#define NP_TITLES_MAX        64
+#define NP_TITLES_LEAF_MAX   95     /* bytes, .adx included */
+#define NP_TITLES_TITLE_MAX  191    /* bytes; the publish buffer holds 192 */
+#define NP_TITLES_FILE_MAX   (256 * 1024)
+
+typedef struct { char file[NP_TITLES_LEAF_MAX + 1];
+                 char title[NP_TITLES_TITLE_MAX + 1]; } NpTitleEntry;
+static NpTitleEntry s_np_titles[NP_TITLES_MAX];
+static int s_np_titles_n;
+static int s_np_titles_tried;
+static char s_np_titles_buf[NP_TITLES_FILE_MAX + 1];
+
+static void np_titles_fold(char *s)
+{
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c >= 'A' && c <= 'Z') *s = (char)(c - 'A' + 'a');
+    }
+}
+
+static char *np_titles_trim(char *s)
+{
+    char *e = s + strlen(s);
+    while (*s == ' ' || *s == '\t') s++;
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+    return s;
+}
+
+/* Stash one parsed entry, or drop it per the rules above. The
+ * caller's pending buffers are oversized on purpose: an over-long
+ * value still reads over its cap here, never truncated into
+ * validity. */
+static void np_titles_add(const char *file, const char *title)
+{
+    char folded[NP_TITLES_LEAF_MAX + 1];
+    int i;
+    if (!file[0] || !title[0]) return;
+    if (strchr(file, '/') || strchr(file, '\\')) return;
+    if (strlen(file) > NP_TITLES_LEAF_MAX) return;
+    if (strlen(title) > NP_TITLES_TITLE_MAX) return;
+    snprintf(folded, sizeof folded, "%s", file);
+    np_titles_fold(folded);
+    for (i = 0; i < s_np_titles_n; i++)
+        if (!strcmp(s_np_titles[i].file, folded)) return;   /* first wins */
+    if (s_np_titles_n >= NP_TITLES_MAX) return;
+    snprintf(s_np_titles[s_np_titles_n].file,
+             sizeof s_np_titles[0].file, "%s", folded);
+    snprintf(s_np_titles[s_np_titles_n].title,
+             sizeof s_np_titles[0].title, "%s", title);
+    s_np_titles_n++;
+}
+
+static void np_titles_parse(char *buf)
+{
+    char *p = buf, *line, *next = NULL;
+    char file[512] = "", title[512] = "";
+    int version = 0, section_seen = 0, in_track = 0;
+
+    if (!strncmp(p, "\xEF\xBB\xBF", 3)) p += 3;   /* a BOM is not a version */
+    for (line = p; line; line = next) {
+        char *t, *eq;
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        t = line + strlen(line);
+        if (t > line && t[-1] == '\r') *--t = 0;   /* CRLF reads as LF */
+        t = np_titles_trim(line);
+        if (!version) {
+            if (strcmp(t, "jsrf-titles 1")) { s_np_titles_n = 0; return; }
+            version = 1;
+            continue;
+        }
+        if (!t[0] || t[0] == '#') continue;
+        if (t[0] == '[') {
+            if (in_track) np_titles_add(file, title);
+            file[0] = title[0] = 0;
+            section_seen = 1;
+            in_track = !strcmp(t, "[track]");
+            continue;
+        }
+        eq = strchr(t, '=');
+        if (!eq || !section_seen) { s_np_titles_n = 0; return; }
+        if (!in_track) continue;
+        *eq = 0;
+        if (!strcmp(np_titles_trim(t), "file"))
+            snprintf(file, sizeof file, "%s", np_titles_trim(eq + 1));
+        else if (!strcmp(np_titles_trim(t), "title"))
+            snprintf(title, sizeof title, "%s", np_titles_trim(eq + 1));
+        /* artist= is a later version's; sha256= is Studio's drift
+         * check, never the game's; both, and every unknown key,
+         * are ignored here. */
+    }
+    if (!version) { s_np_titles_n = 0; return; }
+    if (in_track) np_titles_add(file, title);
+}
+
+static void np_titles_load(const char *dir, size_t dir_len)
+{
+    char path[1024];
+    FILE *f;
+    size_t n;
+    s_np_titles_tried = 1;
+    if (dir_len + sizeof "/titles.txt" > sizeof path) return;
+    memcpy(path, dir, dir_len);
+    memcpy(path + dir_len, "/titles.txt", sizeof "/titles.txt");
+    f = fopen(path, "rb");
+    if (!f) return;
+    n = fread(s_np_titles_buf, 1, NP_TITLES_FILE_MAX, f);
+    if (n == NP_TITLES_FILE_MAX && fgetc(f) != EOF) {
+        fclose(f);
+        return;   /* over the size cap: the table counts as absent */
+    }
+    fclose(f);
+    s_np_titles_buf[n] = 0;
+    np_titles_parse(s_np_titles_buf);
+    if (s_np_titles_n)
+        fprintf(stderr, "[NP] titles.txt: %d track titles\n", s_np_titles_n);
+}
+
+/* The Studio-entered title for the custom file at path, or NULL.
+ * The first call loads the table from path's folder. */
+static const char *np_titles_lookup(const char *path)
+{
+    const char *sep = NULL, *p;
+    char leaf[NP_TITLES_LEAF_MAX + 1];
+    size_t ln;
+    int i;
+    for (p = path; *p; p++)
+        if (*p == '/' || *p == '\\') sep = p;
+    if (!s_np_titles_tried) {
+        if (sep) np_titles_load(path, (size_t)(sep - path));
+        else s_np_titles_tried = 1;
+    }
+    if (!sep || !s_np_titles_n) return NULL;
+    ln = strlen(sep + 1);
+    if (!ln || ln > NP_TITLES_LEAF_MAX) return NULL;
+    memcpy(leaf, sep + 1, ln + 1);
+    np_titles_fold(leaf);
+    for (i = 0; i < s_np_titles_n; i++)
+        if (!strcmp(s_np_titles[i].file, leaf))
+            return s_np_titles[i].title;
+    return NULL;
+}
+
+/* A custom file started sounding. Its name resolves in this order:
+ * the Encore Studio titles dictionary staged beside it, a name
+ * file beside the track, and otherwise the file name itself,
+ * verbatim -- the whole leaf, .adx and underscores as they are.
+ * That fallback is the owner's rule, and a deliberate change from
+ * the shipped build, which cleaned it (extension stripped,
+ * underscores shown as spaces). */
 void xbox_now_playing_notify_custom(const char *path)
 {
-    const char *leaf, *dot;
+    const char *leaf;
     char disp[160];
-    size_t i, n;
+    size_t n;
     if (!path) return;
+    {
+        const char *t = np_titles_lookup(path);
+        if (t) {
+            recomp_now_playing_publish(NULL, t);   /* no artist in v1 */
+            return;
+        }
+    }
     {
         char artist[96], title[160];
         if (xbox_song_name_file(path, artist, sizeof artist, title, sizeof title)) {
@@ -236,10 +434,9 @@ void xbox_now_playing_notify_custom(const char *path)
     { const char *back = strrchr(path, '\\');
       if (!leaf || (back && back > leaf)) leaf = back; }
     leaf = leaf ? leaf + 1 : path;
-    dot = strrchr(leaf, '.');
-    n = dot ? (size_t)(dot - leaf) : strlen(leaf);
+    n = strlen(leaf);
     if (n >= sizeof disp) n = sizeof disp - 1;
-    for (i = 0; i < n; i++) disp[i] = leaf[i] == '_' ? ' ' : leaf[i];
+    memcpy(disp, leaf, n);
     disp[n] = 0;
     recomp_now_playing_publish(NULL, disp);   /* no artist: the file name alone */
 }
@@ -280,7 +477,11 @@ int xbox_custom_track_armed(void)
     return __atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE);
 }
 
-#if defined(__SWITCH__)
+/* This claim and the DJ mix's rewrite below run in every POSIX build
+ * (the Switch, Android, Linux and macOS); they were the Switch's alone,
+ * and on Android the Music page's mix and custom picks then fired the
+ * game's own SET 01A. Windows has its own NtCreateFile and neither. */
+#if !defined(_WIN32)
 /* Claim the arm for this open, if it names the carrier stream. The
  * claim is a compare-exchange, so two racing opens cannot both take
  * it; a non-matching open never spends it. Caller guarantees out_n
@@ -321,7 +522,7 @@ static int switch_custom_track_take(const char *path, char *out, size_t out_n)
 }
 #endif
 
-#if defined(__SWITCH__)
+#if !defined(_WIN32)
 /* DJ mixes are whole streams. Redirect only an exact leaf-name match, keep
  * its directory, and leave the default area selection untouched at set 0. */
 static int switch_music_override_path(const char *path, char out[MAX_PATH])
@@ -1265,7 +1466,6 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     uint64_t io_t0_ = io_now_us();
 
     const char* xbox_path = get_xbox_path(ObjectAttributes);
-#if defined(__SWITCH__)
     char music_path[MAX_PATH];
     if (switch_music_override_path(xbox_path, music_path))
         xbox_path = music_path;
@@ -1277,16 +1477,13 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     char custom_path[MAX_PATH];
     int use_custom = !(CreateOptions & XBOX_FILE_DIRECTORY_FILE)
         && switch_custom_track_take(xbox_path, custom_path, sizeof custom_path);
-#endif
     extern int g_xbox_translate_want_dir;
     g_xbox_translate_want_dir = (CreateOptions & XBOX_FILE_DIRECTORY_FILE) ? 1 : 0;
     BOOL tr = xbox_path && xbox_translate_path(xbox_path, host_path, MAX_PATH);
-#if defined(__SWITCH__)
     if (use_custom) {
         snprintf(host_path, MAX_PATH, "%s", custom_path);
         tr = TRUE;
     }
-#endif
     g_xbox_translate_want_dir = 0;
     if (!tr) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_FILE, "NtCreateFile: path translation failed");
@@ -1325,9 +1522,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
          * write either. A custom track keeps its own host path. */
         char mod_path[MAX_PATH];
         int use_mod = CreateDisposition == XBOX_FILE_OPEN
-#if defined(__SWITCH__)
             && !use_custom
-#endif
             && xbox_mods_lookup(host_path, mod_path, sizeof mod_path);
         if (use_mod) {
             if ((flags & O_ACCMODE) != O_RDONLY)
@@ -1987,4 +2182,29 @@ NTSTATUS __stdcall xbox_NtQuerySymbolicLinkObject(
     if (ReturnedLength)
         *ReturnedLength = (ULONG)strlen(target);
     return STATUS_SUCCESS;
+}
+
+/* NtDeleteFile for the port's own code: one file, or one empty folder. */
+int xbox_delete_path(const char *xbox_path)
+{
+    XBOX_ANSI_STRING name;
+    XBOX_OBJECT_ATTRIBUTES oa;
+    name.Buffer = (PCHAR)xbox_path;
+    name.Length = (USHORT)strlen(xbox_path);
+    name.MaximumLength = (USHORT)(name.Length + 1);
+    memset(&oa, 0, sizeof oa);
+    oa.ObjectName = &name;
+    return NT_SUCCESS(xbox_NtDeleteFile(&oa));
+}
+
+/* Where a guest path lives on the host, for the port's own file work. */
+int xbox_host_path(const char *xbox_path, char *out, size_t cap)
+{
+#if defined(_WIN32)
+    WCHAR host[MAX_PATH];
+    return xbox_translate_path(xbox_path, host, MAX_PATH) &&
+           WideCharToMultiByte(CP_ACP, 0, host, -1, out, (int)cap, NULL, NULL) > 0;
+#else
+    return xbox_translate_path(xbox_path, out, (DWORD)cap);
+#endif
 }

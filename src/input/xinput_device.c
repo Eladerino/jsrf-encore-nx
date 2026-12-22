@@ -125,6 +125,15 @@ __attribute__((weak)) int nv_window_touch_stick(short *x, short *y)
     return 0;
 }
 
+/* The Android app's on-screen right stick (TOUCH CAMERA: Stick): 1, and
+ * where it is, while a thumb is on it. Weak "none" as above. */
+__attribute__((weak)) int nv_window_touch_rstick(short *x, short *y);
+__attribute__((weak)) int nv_window_touch_rstick(short *x, short *y)
+{
+    (void)x; (void)y;
+    return 0;
+}
+
 /* The window's Nintendo-layout preference (nv2a_gl): 1 when the face
  * buttons are to reach the game by their printed Switch names rather
  * than by Xbox position. A weak definition that says "off", which the
@@ -172,6 +181,8 @@ static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes
     {
         short tx = 0, ty = 0;
         if (nv_window_touch_stick(&tx, &ty)) { axes[0] = tx; axes[1] = ty; }
+        tx = ty = 0;
+        if (nv_window_touch_rstick(&tx, &ty)) { axes[2] = tx; axes[3] = ty; }
     }
     return 1;
 }
@@ -518,8 +529,19 @@ void xbox_InputInit(void)
  * is shut, -1 when there is none. Linked in through the renderer. */
 extern int xbox_MenuIsOpen(void);
 #endif
-#if defined(__SWITCH__) && defined(XBOXRECOMP_MENU)
+/* The Switch, and Android with the Encore menu (XBOXRECOMP_ENCORE_MENU):
+ * there a pad's Back or Select opens the same menu the gear does. */
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
 extern void xbox_MenuSetOpen(int on);
+#if defined(XBOXRECOMP_ENCORE_MENU) && !defined(__SWITCH__)
+/* Android: the pad is polled on the game's thread, and the menu's
+ * state belongs to the thread that draws it, so the toggle is handed
+ * over (src/nv2a_dk/gl/encore_menu_gl.cpp) and applied there. */
+extern void encore_menu_request_toggle(void);
+#define MENU_TOGGLE() encore_menu_request_toggle()
+#else
+#define MENU_TOGGLE() xbox_MenuSetOpen(!xbox_MenuIsOpen())
+#endif
 
 /* The menu's button, watched on player one's polls: Minus, which SDL
  * calls Back. A tap toggles the menu, a half-second hold toggles it
@@ -543,14 +565,14 @@ static void menu_button_tick(SDL_GameController *c)
         fired = 0;
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
          && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
-            xbox_MenuSetOpen(!xbox_MenuIsOpen());
+            MENU_TOGGLE();
             fired = 1;
         }
     } else if (down && !fired && now - down_at >= 500) {
-        xbox_MenuSetOpen(!xbox_MenuIsOpen());
+        MENU_TOGGLE();
         fired = 1;
     } else if (!down && was_down && !fired) {
-        xbox_MenuSetOpen(!xbox_MenuIsOpen());
+        MENU_TOGGLE();
     }
     was_down = down;
 }
@@ -581,10 +603,10 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     memset(analog, 0, sizeof analog);
     memset(axes, 0, sizeof axes);
 
-#if defined(__SWITCH__) && defined(XBOXRECOMP_MENU)
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
     if (dwPort == 0) menu_button_tick(g_pads[0]);
 #endif
-#if defined(__SWITCH__) && defined(XBOXRECOMP_DK_MENU)
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_DK_MENU)
     if (xbox_MenuIsOpen() > 0) {
         SDL_GameController *c = g_pads[dwPort];
         uint32_t keys = 0;
@@ -644,7 +666,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) out |= XBOX_GAMEPAD_DPAD_RIGHT;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))      out |= XBOX_GAMEPAD_START;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK))       out |= XBOX_GAMEPAD_BACK;
-#if defined(__SWITCH__) && defined(XBOXRECOMP_MENU)
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
             out &= ~(WORD)XBOX_GAMEPAD_BACK;   /* Minus is the menu's button */
 #endif
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))  out |= XBOX_GAMEPAD_LEFT_THUMB;

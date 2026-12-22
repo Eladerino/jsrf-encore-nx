@@ -1543,6 +1543,13 @@ int nv2a_pb_exec_indices(uint32_t subch, uint32_t method, const uint32_t *w, uin
 
 void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
 {
+    /* The port's own marker (ws_inject_tag in port/recomp_manual.c), not a
+     * software method: trapping it would raise an interrupt the title has
+     * no handler for. */
+    if (subch == 0 && method == 0x0100 && (param & 0xFFFFFF00u) == 0x57534200u) {
+        nv2a_gl_ws_tag(param & 0xFFu);
+        return;
+    }
     if (method == 0x0100 && param) {
         extern void xbox_nv2a_software_method(uint32_t subch, uint32_t param);
         g_swm_count[param < 16 ? param : 16]++;

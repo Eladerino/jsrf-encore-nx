@@ -224,6 +224,12 @@ void mcpx_apu_write(void *opaque, hwaddr addr, uint64_t val,
     case NV_PAPU_FECTL:
     case NV_PAPU_SECTL:
         qatomic_set(&d->regs[addr], (uint32_t)val);
+        /* Returning the front end to free-running releases the FE methods
+         * queued while it was trapped (mcpx_apu_vp_write, apu_vp.c). */
+        if (addr == NV_PAPU_FECTL
+            && ((uint32_t)val & NV_PAPU_FECTL_FEMETHMODE)
+               == NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)
+            mcpx_apu_vp_drain(d);
         /* Starting the APU has to start the frame thread.
          *
          * The thread idles on pause_requested, which init sets and only the

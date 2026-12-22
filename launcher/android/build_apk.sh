@@ -17,7 +17,7 @@
 # in the work folder, which is fine for testing -- but Android only installs
 # an update over an app signed with the same key.
 #
-# Writes <out dir>/JSRF-Unleashed-android-arm64.apk; the work is kept in
+# Writes <out dir>/JSRF-Encore-android-arm64.apk; the work is kept in
 # <out dir>/android-work.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -68,14 +68,15 @@ echo "== resources, code, package"
 R="$W/res"
 rm -rf "$R" "$W/assets" "$W/gen" "$W/classes" "$W/dex" "$W/apk"
 cp -R "$here/res" "$R"
-ICON="$repo/launcher/icon/AppIcon.iconset/icon_256x256.png"
+# Encore's own Side B icon (docs/branding), the same image as the Switch .nro.
+ICON="$repo/port/switch/icon.jpg"
 for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
     mkdir -p "$R/mipmap-${d%%:*}"
     out="$R/mipmap-${d%%:*}/ic_launcher.png"
     if command -v sips >/dev/null 2>&1; then
         sips -z "${d##*:}" "${d##*:}" "$ICON" --out "$out" > /dev/null
     else
-        python3 -c "import sys;from PIL import Image;Image.open(sys.argv[1]).resize((int(sys.argv[2]),)*2,Image.LANCZOS).save(sys.argv[3])" \
+        python3 -c "import sys;from PIL import Image;Image.open(sys.argv[1]).convert('RGB').resize((int(sys.argv[2]),)*2,Image.LANCZOS).save(sys.argv[3])" \
             "$ICON" "${d##*:}" "$out" 2>/dev/null || cp "$ICON" "$out"
     fi
 done
@@ -111,9 +112,9 @@ if [ ! -f "$KS" ]; then
     [ -z "${JSRF_KEYSTORE:-}" ] || { echo "no keystore at $KS"; exit 1; }
     head -c 24 /dev/urandom | base64 | tr -d '\n' > "$PASS"
     keytool -genkeypair -keystore "$KS" -alias jsrf -keyalg RSA -keysize 4096 -validity 36500 \
-            -dname "CN=JSRF Unleashed (test)" -storepass:file "$PASS" -keypass:file "$PASS" > /dev/null 2>&1
+            -dname "CN=JSRF Encore (test)" -storepass:file "$PASS" -keypass:file "$PASS" > /dev/null 2>&1
 fi
-APK="$OUT/JSRF-Unleashed-android-arm64.apk"
+APK="$OUT/JSRF-Encore-android-arm64.apk"
 # The key's password is the keystore's (a PKCS12 keystore has only the one);
 # naming the same file for --key-pass as well would read its second line.
 "$BT/apksigner" sign --ks "$KS" --ks-key-alias jsrf --ks-pass "file:$PASS" \

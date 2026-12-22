@@ -45,7 +45,7 @@ Studio builds:
   and 4 is 1024x256.
 - **Songs.** `Media/Z_ADX/BGM/<stock name>.adx`, a CRI ADX file under the
   name of the stock song it replaces. A plain text file beside it,
-  `<stock name>.txt`, names the song for the NOW PLAYING banner and the Deck
+  `<stock name>.txt`, names the song on the Deck HUD's
   tape: the title on the first line, the artist on the second (optional),
   UTF-8. Without one, the pack's folder name is shown, never the stock
   song's name. A `.txt` beside a track in `custom_tracks` names it the same
@@ -54,6 +54,45 @@ Studio builds:
 A pack can only replace a file the game already opens. A new file under a
 new name is not found, because the game asks for its files by name and
 folder listings are not redirected.
+
+## Adding your own graffiti (the graffiti-import folder)
+
+Separate from packs: `mods/graffiti-import/` holds EGT1 tag containers,
+one per tag, and Encore's importer turns each into a real graffiti save
+with the game's own save and signature machinery. On Android, the
+overlay's GRAFFITI page (ADD GRAFFITI) writes them there from pictures
+picked on the phone; on a computer, Encore Studio's "Add as my own tag"
+writes the same containers. The import runs when the game starts and
+again each time the Garage graffiti list opens, so a tag added while the
+game runs joins the list with no relaunch. A ledger beside the settings
+file records each imported container's hash, so nothing is imported
+twice; taking a tag back out is the game's own graffiti editor's job.
+The game caps graffiti saves at 280 in all, from every source.
+
+The EGT1 container, in order:
+
+| Offset | Size | What |
+| --- | --- | --- |
+| 0 | 4 | the letters `EGT1` |
+| 4 | 2 | version, little-endian, 1 |
+| 6 | 1 | size class: 0 SS, 1 S, 2 M, 3 L, 4 XL |
+| 7 | 1 | reserved, 0 |
+| 8 | 2 | canvas width, little-endian |
+| 10 | 2 | canvas height, little-endian |
+| 12 | 1 | name length N (0 to 64), then N bytes of UTF-8 name |
+| 12+N | 4 | payload length, little-endian |
+| 16+N | payload | the canvas as DXT3 (BC2), row-major blocks, no header |
+| end | 32 | SHA-256 of the payload |
+
+The canvas is fixed by the class: SS and S are 128x128, M is 384x256, L
+is 512x256, XL is 1024x256, so the payload length is fixed per class
+too. The picture sits inside the canvas with transparent margins,
+never cropped or stretched. The name is the tag's display name as its
+maker chose it; the game names the save itself (GRAFFITInnn), so the
+importer keeps the name only as part of the container. Encore's
+importer signs saves with the game's own signature functions under
+Encore's key, which is all zeros, so an imported tag's save verifies
+under Encore, not under the original game.
 
 ## Still to prove on a Switch
 

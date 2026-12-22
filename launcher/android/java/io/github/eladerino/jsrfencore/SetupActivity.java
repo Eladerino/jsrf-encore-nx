@@ -1,11 +1,14 @@
-package com.jumatt.jsrfunleashed;
+package io.github.eladerino.jsrfencore;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
 import android.util.Log;
 import android.view.View;
 import android.view.WindowInsets;
@@ -16,6 +19,17 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.SequenceInputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
  * The first screen. If the game is in the app's folder (game/, with
@@ -75,7 +89,7 @@ public class SetupActivity extends Activity {
         String other = nativeCheckGame(gameDir().getAbsolutePath());
         if (other != null) {
             if (mStatus == null) showSetup();
-            status("These files won't work with JSRF Unleashed.\n\n" + other
+            status("These files won't work with JSRF Encore.\n\n" + other
                    + "\n\nReplace the files in " + gameDir().getAbsolutePath() + " with a standalone US disc's.");
             return;
         }
@@ -90,7 +104,7 @@ public class SetupActivity extends Activity {
         col.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("JSRF Unleashed");
+        title.setText("JSRF Encore");
         title.setTextSize(28);
         col.addView(title);
 
@@ -100,7 +114,9 @@ public class SetupActivity extends Activity {
         body.setText("This plays your own copy of Jet Set Radio Future: the standalone US disc. "
                 + "Nothing of the game comes with the app.\n\n"
                 + "Choose the disc image (.iso) of your copy: it is unpacked once into the app, "
-                + "which needs about 3 GB of free space.\n\n"
+                + "which needs about 3 GB of free space. A zip of the extracted game folder "
+                + "works too, also split into parts (.part00, .part01 and so on): choose all "
+                + "the parts at once.\n\n"
                 + "Or copy the extracted game folder (the one with default.xbe and Media in it) "
                 + "from a computer over USB, named \"game\", into:\n"
                 + "Android/data/" + getPackageName() + "/files/\n\n"
@@ -109,7 +125,7 @@ public class SetupActivity extends Activity {
         col.addView(body);
 
         mPick = new Button(this);
-        mPick.setText("Choose the disc image (.iso)");
+        mPick.setText("Choose the disc image (.iso) or zip");
         mPick.setOnClickListener(v -> pickIso());
         col.addView(mPick);
 
@@ -161,15 +177,172 @@ public class SetupActivity extends Activity {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);   /* a zip in parts */
         startActivityForResult(i, PICK_ISO);
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request != PICK_ISO || result != RESULT_OK || data == null || data.getData() == null)
+        if (request != PICK_ISO || result != RESULT_OK || data == null) return;
+        List<Uri> picked = new ArrayList<>();
+        ClipData clip = data.getClipData();
+        if (clip != null)
+            for (int k = 0; k < clip.getItemCount(); k++) picked.add(clip.getItemAt(k).getUri());
+        else if (data.getData() != null)
+            picked.add(data.getData());
+        if (picked.isEmpty()) return;
+        List<Part> parts = new ArrayList<>();
+        boolean zip = picked.size() > 1;
+        for (Uri u : picked) {
+            Part p = describe(u);
+            parts.add(p);
+            if (ZipParts.isZipName(p.name)) zip = true;
+        }
+        if (zip) unpackZip(parts);
+        else unpack(picked.get(0));
+    }
+
+    /* ---- a zip of the extracted folder, whole or in parts ---- */
+
+    private static final class Part implements Comparable<Part> {
+        final Uri uri;
+        final String name;
+        final long size;
+        Part(Uri uri, String name, long size) { this.uri = uri; this.name = name; this.size = size; }
+        @Override public int compareTo(Part o) { return ZipParts.compare(name, o.name); }
+    }
+
+    private Part describe(Uri u) {
+        String name = u.getLastPathSegment();
+        long size = -1;
+        try (Cursor c = getContentResolver().query(u,
+                new String[] { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                if (!c.isNull(0)) name = c.getString(0);
+                if (!c.isNull(1)) size = c.getLong(1);
+            }
+        } catch (Exception e) {
+            /* keep what the address says */
+        }
+        return new Part(u, name == null ? "" : name, size);
+    }
+
+    /** The picked parts, one after the other, counting what has been read. */
+    private final class Joined extends FilterInputStream {
+        long done;
+        final long total;
+        Joined(List<Part> parts, long total) throws IOException {
+            super(join(parts));
+            this.total = total;
+        }
+        @Override public int read() throws IOException {
+            int b = super.read();
+            if (b >= 0) done++;
+            return b;
+        }
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (mCancel) throw new IOException("stopped");
+            int n = super.read(b, off, len);
+            if (n > 0) done += n;
+            return n;
+        }
+    }
+
+    private InputStream join(List<Part> parts) throws IOException {
+        List<InputStream> ins = new ArrayList<>();
+        for (Part p : parts) {
+            InputStream in = getContentResolver().openInputStream(p.uri);
+            if (in == null) throw new IOException("could not open " + p.name);
+            ins.add(in);
+        }
+        return new SequenceInputStream(Collections.enumeration(ins));
+    }
+
+    private void unpackZip(final List<Part> parts) {
+        Collections.sort(parts);
+        String gap = ZipParts.missing(namesOf(parts));
+        if (gap != null) {
+            status(gap);
             return;
-        unpack(data.getData());
+        }
+        long total = 0;
+        for (Part p : parts) total = p.size < 0 || total < 0 ? -1 : total + p.size;
+        long free = getExternalFilesDir(null).getUsableSpace();
+        if (total > 0 && free < total + 200L * 1024 * 1024) {
+            status(String.format("Not enough free space: unpacking needs about %.1f GB, "
+                                 + "and there is %.1f GB.", (total + 200e6) / 1e9, free / 1e9));
+            return;
+        }
+        final File dest = gameDir();
+        final File tmp = new File(dest.getParentFile(), "game.unpacking");
+        deleteTree(tmp);
+        mBusy = true;
+        mCancel = false;
+        mPick.setEnabled(false);
+        mCheck.setEnabled(false);
+        mBar.setProgress(0);
+        mBar.setVisibility(View.VISIBLE);
+        status("Unpacking the zip... (a few minutes; keep the app open)");
+        final long all = total;
+        new Thread(() -> {
+            String err = null;
+            File root = null;
+            try (Joined in = new Joined(parts, all); ZipInputStream z = new ZipInputStream(in)) {
+                byte[] buf = new byte[1 << 16];
+                long said = 0;
+                ZipEntry e;
+                while ((e = z.getNextEntry()) != null) {
+                    File out = ZipParts.target(tmp, e.getName());
+                    if (out == null) continue;                 /* a name that would leave the folder */
+                    if (e.isDirectory()) {
+                        out.mkdirs();
+                        continue;
+                    }
+                    File dir = out.getParentFile();
+                    if (dir != null) dir.mkdirs();
+                    try (OutputStream o = new FileOutputStream(out)) {
+                        int n;
+                        while ((n = z.read(buf)) > 0) o.write(buf, 0, n);
+                    }
+                    if (in.done - said > (8 << 20)) {
+                        said = in.done;
+                        onUnpackProgress(in.done, all);
+                    }
+                }
+                root = ZipParts.gameRoot(tmp);
+                if (root == null)
+                    err = "The zip was unpacked, but it has no default.xbe and Media in it: "
+                        + "it is not this game, or a part is missing.";
+            } catch (Exception ex) {
+                err = mCancel ? "Stopped." : "Could not unpack the zip: " + ex.getMessage()
+                        + (parts.size() > 1 ? " (are all the parts there, and whole?)" : "");
+            }
+            if (err == null) {
+                String wrong = nativeCheckGame(root.getAbsolutePath());
+                if (wrong != null) err = wrong;
+            }
+            if (err == null) {
+                deleteTree(dest);
+                if (!root.renameTo(dest)) err = "Could not move the unpacked game into place.";
+            }
+            deleteTree(tmp);
+            final String message = err;
+            runOnUiThread(() -> {
+                mBusy = false;
+                mBar.setVisibility(View.GONE);
+                mPick.setEnabled(true);
+                mCheck.setEnabled(true);
+                if (message == null) startGame();
+                else status(message);
+            });
+        }, "jsrf-unzip").start();
+    }
+
+    private static List<String> namesOf(List<Part> parts) {
+        List<String> n = new ArrayList<>();
+        for (Part p : parts) n.add(p.name);
+        return n;
     }
 
     private void unpack(Uri uri) {

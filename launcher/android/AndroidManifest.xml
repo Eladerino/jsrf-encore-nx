@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- JSRF Unleashed for Android. Built by build_apk.sh (aapt2, javac, d8; no
+<!-- JSRF Encore for Android. Built by build_apk.sh (aapt2, javac, d8; no
      Gradle): the version, minimum and target SDK are passed to aapt2 there. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.jumatt.jsrfunleashed"
+    package="io.github.eladerino.jsrfencore"
     android:installLocation="auto">
 
     <!-- The renderer needs OpenGL ES 3.0 (it takes 3.2 where there is one). -->
@@ -47,5 +47,14 @@
             android:alwaysRetainTaskState="true"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:preferMinimalPostProcessing="true" />
+
+        <!-- EXPORT LOGS: serves the two log files, by name only, to the
+             share sheet (other apps refuse file:// on modern Android).
+             Not exported; each share grants a one-off read. -->
+        <provider
+            android:name=".LogShareProvider"
+            android:authorities="io.github.eladerino.jsrfencore.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>
