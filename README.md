@@ -60,6 +60,15 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   yet played) shifts or brings in the camera when a wall would cut into the
   edge of the picture, for the game's own camera and right-stick turns
   alike. Half pipe, scene and graffiti cameras are left as they are.
+- **Button remapping.** The Controller page's BUTTONS section sets each of
+  the game's seven jobs (jump, boost dash, trick, turn round, camera, spray
+  and pause) to one or two buttons: pick a row, press the button. A button
+  that is already busy trades places, so nothing can be left without one,
+  and RESET BUTTONS puts them all back. L and R do nothing in the original
+  game, so they are free to use. The game's own prompts are pictures of an
+  Xbox pad and do not change; each row says which Xbox button it is. On a
+  phone these rows are for a connected controller; the on-screen buttons
+  keep their jobs. Not yet tried on a console or a phone.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. A NOW PLAYING banner names each new song.
