@@ -40,6 +40,7 @@
 #include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
 #include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
 #include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
+#include "../../port/voice_fix.h"  /* D3: the voice fix's runtime (recomp_manual.c) */
 #include "../../port/stick_feel.h" /* D2: the stick shaping's runtime (xinput_device.c) */
 
 /* The engine pieces the rows drive. */
@@ -197,6 +198,7 @@ static int s_loc_cache = -1;
 static int s_quick_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
 static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
+static int s_vfix_cache;   /* D3: defined with the voice row, below */
 static int s_dz_cache, s_orig_cache, s_cspd_cache, s_cix_cache, s_ciy_cache;   /* D2: defined with the stick rows, below */
 
 static void cfg_set(const char *key, int val)
@@ -216,6 +218,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "menu_duck")) s_duck_cache = -1;
     if (!strcmp(key, "mute_background")) s_mbg_cache = -1;
     if (!strcmp(key, "muted")) s_mute_cache = -1;
+    if (!strcmp(key, "voice_fix")) s_vfix_cache = -1;
     if (!strcmp(key, "stick_deadzone")) s_dz_cache = -1;
     if (!strcmp(key, "stick_original")) s_orig_cache = -1;
     if (!strcmp(key, "cam_speed")) s_cspd_cache = -1;
@@ -2275,6 +2278,29 @@ static void audio_seed(void)
     if (encore_audio_set_mute_background) encore_audio_set_mute_background(mbg_get(0));
     if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
 }
+/* ── Yoyo and NT 3000 voices (D3) ──────────────────────────────────
+ * One row in the AUDIO section at the foot of the Music page. On
+ * (the default): NT 3000 speaks with his own bank, pv_yoyob.dat --
+ * the boot write and the path-builder wrap live in
+ * port/recomp_manual.c, and the value pushed here is the one the
+ * boot check acts on. Off: the stock game, both riders on Yoyo's
+ * bank. The write happens once, a few seconds into a start, so a
+ * change here applies from the next start. */
+__attribute__((weak)) void encore_voice_fix_set_enabled(int on);
+__attribute__((weak)) int  encore_voice_fix_enabled(void);
+static int s_vfix_cache = -1;
+static int  vfix_get(intptr_t a)
+{ (void)a; if (s_vfix_cache < 0) s_vfix_cache = cfg_get("voice_fix", 1) != 0; return s_vfix_cache; }
+static void vfix_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_vfix_cache = on; cfg_set("voice_fix", on);
+  if (encore_voice_fix_set_enabled) encore_voice_fix_set_enabled(on); }
+/* Push the stored value at menu open, like the audio rows: the
+ * boot check acts on the file's value even if the row is never
+ * touched (its own default matches, but the file may not). */
+static void voice_fix_seed(void)
+{
+    if (encore_voice_fix_set_enabled) encore_voice_fix_set_enabled(vfix_get(0));
+}
 static const DkRow k_music_rows[] = {
     SECTION("MUSIC"),
     CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
@@ -2331,6 +2357,7 @@ static const DkRow k_music_rows[] = {
     CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open. FULL keeps it as it is; HALF turns it down under the menu; OFF silences it until the menu closes. Applies at once. Kept in the settings file.", duck_get, duck_set, k_duck_choices),
     CHECK("MUTE", "Silence ALL of the game's audio, music and sound effects alike. Applies at once: the gain glides to silence, and back when you turn it off. Kept in the settings file and in options.txt, where it seeds the next start.", mute_get, mute_set),
     CHECK("MUTE IN BACKGROUND", "On phones and computers: when the app is in the background -- another app in front, the game minimised -- the sound stops, and comes back when you return. On the Switch the game is never in the background, so the row changes nothing there. Applies at once; kept in the settings file.", mbg_get, mbg_set),
+    CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 is Yoyo's twin, and the game gives him Yoyo's voice bank to speak with -- then takes the bank away when he leaves after the chapter 7 garage, and Yoyo is silent for the rest of the game. On: NT 3000 speaks with his own bank, pv_yoyob.dat, which every disc carries unused, and Yoyo keeps his voice to the end. If your disc has no pv_yoyob.dat, nothing changes and the game says so in its log. Applies from the next start; kept in the settings file.", vfix_get, vfix_set),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -2836,6 +2863,7 @@ void xbox_MenuSetOpen(int on)
         snap_focus();
         menu_pause_set_enabled(pause_get(0));   /* D1: the hold acts on the row's stored value */
         audio_seed();                           /* D5: the gain stage acts on the stored values */
+        voice_fix_seed();                       /* D3: the boot check acts on the stored value */
         stick_seed();                           /* D2: the pad bridge acts on the stored values */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
@@ -2931,6 +2959,7 @@ static void reset_apply(void)
     duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
     mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
+    vfix_set(0, 1);         /* D3: FIX YOYO AND NT 3000 VOICES on */
     /* Stick feel (D2): the rows' own defaults, through their setters. */
     dz_set(0, STICK_DZ_DEFAULT + 1);   /* STICK DEAD ZONE: the platform default, not ORIGINAL */
     cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */
