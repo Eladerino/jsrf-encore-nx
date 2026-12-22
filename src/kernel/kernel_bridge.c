@@ -3890,10 +3890,12 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
         g_fs_base = tib;
     }
 
+#if defined(__SWITCH__)
     { extern void sw_thread_raise(const char *what)
           __attribute__((weak));
       if (sw_thread_raise && vblank_ns_on())
           sw_thread_raise("timer"); }
+#endif
 
     for (;;) {
         long long now;

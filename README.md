@@ -294,6 +294,10 @@ builds the engine and lays out a folder ready for `sdmc:/switch/jsrf-encore/`.
 The generated code, the game files and the built `.nro` stay on your
 machine and must never be added to this repository.
 
+On a Mac, [`tools/macos/build.sh`](tools/macos/build.sh) makes the app from
+your own disc the same way; [docs/mac.md](docs/mac.md) has the steps. It has
+not been run on a Mac yet.
+
 - To match the shipped generated code exactly, run passes 1 to 3 of the
   [regen chain](tools/regen/README.md) over `port/recomp/gen` after the
   recompile step. `SKIP_RECOMP=1` then reuses it for engine-only rebuilds.

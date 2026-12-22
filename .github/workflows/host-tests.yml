@@ -4,7 +4,7 @@
 # nothing from a game: the host suites under tests/ use their own fixtures,
 # and pytest tools/ checks the recompiler on hand-written snippets.
 #
-# What it does not do: build the Switch or Android program. Those builds
+# What it does not do: build the Switch, Android or Mac program. Those builds
 # need code generated from the player's own copy of the game, which never
 # goes to GitHub, so they stay on the player's machine.
 name: Host tests
@@ -79,3 +79,14 @@ jobs:
           printf '#include "recomp_types.h"\nint main(void){return 0;}\n' > /tmp/probe.c
           gcc   -fsyntax-only -Wall -Itemplates/runtime /tmp/probe.c
           clang -fsyntax-only -Wall -Itemplates/runtime /tmp/probe.c
+
+  # The Mac build has code no Linux machine compiles (the window, Metal, the
+  # sound output, the launcher), so it is compiled on one, without the game.
+  mac:
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mac engine and launcher compile
+        run: bash tools/macos/check_compile.sh

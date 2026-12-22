@@ -51,7 +51,9 @@ int nv2a_gfx_gl_dxt_ok(int dxt, const void *blocks, const Nv2aSampler *s);
 int nv2a_gfx_gl_vbufs_max(void);
 
 /* On the Switch, which core the worker runs on (port/switch). */
+#if defined(__SWITCH__)
 extern void sw_thread_pin(const char *what, unsigned id, int core) __attribute__((weak));
+#endif
 
 /* ---- the ring -------------------------------------------------------------- */
 
@@ -864,7 +866,9 @@ static void run_one(const Hdr *h)
 static int SDLCALL worker(void *arg)
 {
     (void)arg;
+#if defined(__SWITCH__)
     if (sw_thread_pin) sw_thread_pin("gl", 0, 0);
+#endif
     if (!g_ctx_take()) { __atomic_store_n(&g_took, -1, __ATOMIC_SEQ_CST); return 0; }
     __atomic_store_n(&g_took, 1, __ATOMIC_SEQ_CST);
     for (;;) {
