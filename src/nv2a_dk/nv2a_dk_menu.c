@@ -994,6 +994,26 @@ int dk_menu_tape_track(void) { return tape_get(0); }
 static int  loc_get(intptr_t a) { (void)a; if (s_loc_cache < 0) s_loc_cache = cfg_get("hud_location", 1) != 0; return s_loc_cache; }
 static void loc_set(intptr_t a, int on) { (void)a; cfg_set("hud_location", !!on); }
 int dk_menu_hud_location(void) { return loc_get(0); }
+/* ── Brightness (D4) ───────────────────────────────────────────────
+ * The settings file's brightness key holds hundredths (70..150);
+ * the value is pushed live into port/recomp_manual.c, where the
+ * gamma wrap's captured ramp lives, and both renderers' post
+ * passes read the pair every frame. At 100 with an identity ramp
+ * the passes are skipped entirely. */
+__attribute__((weak)) void  encore_brightness_set(float b);
+__attribute__((weak)) float encore_brightness_value(void);
+static const char *k_bright_choices[] = { "0.70", "0.75", "0.80", "0.85", "0.90", "0.95", "1.00", "1.05", "1.10", "1.15", "1.20", "1.25", "1.30", "1.35", "1.40", "1.45", "1.50" };
+static int s_bright_cache = -1;
+static int  bright_centi(void) { if (s_bright_cache < 0) s_bright_cache = cfg_get("brightness", 100); return s_bright_cache < 70 ? 70 : s_bright_cache > 150 ? 150 : s_bright_cache; }
+static int  bright_get(intptr_t a) { (void)a; return (bright_centi() - 70 + 2) / 5; }
+static void bright_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 16) i = 16; s_bright_cache = 70 + i * 5; cfg_set("brightness", s_bright_cache);
+  if (encore_brightness_set) encore_brightness_set(s_bright_cache / 100.0f); }
+/* Push the stored value at menu open, like the audio rows. */
+static void brightness_seed(void)
+{
+    if (encore_brightness_set) encore_brightness_set(bright_centi() / 100.0f);
+}
 static const DkRow k_graphics_rows[] = {
     SECTION("PICTURE"),
     CHOICE("WIDESCREEN", "4:3 shows the game's picture at its own shape, with black bars at the sides. STRETCH fills the whole screen with the 4:3 picture stretched to fit. TRUE WIDE shows more of the scene at the sides with nothing stretched. Split screen and some setup screens are not fully tested yet. 4:3 and STRETCH apply at once; a change to or from TRUE WIDE applies from the next start. Kept in the settings file and options.txt.", wide_get, wide_set, k_wide_choices),
@@ -1005,6 +1025,7 @@ static const DkRow k_graphics_rows[] = {
 #else
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level. The renderer's samplers are built with it, so it applies from the next start. Kept in options.txt. Your options.txt aniso choice is honoured until you change this.", aniso_get, aniso_set, k_aniso_choices),
 #endif
+    CHOICE("BRIGHTNESS", "How bright the picture is: a curve over the whole picture that keeps black at black and white at white and lifts or drops everything between. 1.00 is the game as it has always looked. The game's own gamma ramp, if it ever asks for one that is not the plain ramp, is applied under this. Applies at once; kept in the settings file.", bright_get, bright_set, k_bright_choices),
     SECTION("POST-PROCESSING"),
     CHOICE("CRT FILTER", "The texture of a CRT television over the picture: fine dark lines between the picture's rows and the colour grille a tube's mask makes, stronger towards MAX. Applies at once; kept in options.txt.", postcrt_get, postcrt_set, k_post_choices),
     CHOICE("VIGNETTE", "The picture's corners and edges fall off into shadow, as a tube's light does; the middle is untouched. Stronger towards MAX. Applies at once; kept in options.txt.", postvig_get, postvig_set, k_post_choices),
@@ -2816,6 +2837,7 @@ void xbox_MenuSetOpen(int on)
         menu_pause_set_enabled(pause_get(0));   /* D1: the hold acts on the row's stored value */
         audio_seed();                           /* D5: the gain stage acts on the stored values */
         voice_fix_seed();                       /* D3: the boot check acts on the stored value */
+        brightness_seed();                      /* D4: the post passes act on the stored value */
         stick_seed();                           /* D2: the pad bridge acts on the stored values */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
@@ -2906,6 +2928,7 @@ static void reset_apply(void)
     mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
     vfix_set(0, 1);         /* D3: FIX YOYO AND NT 3000 VOICES on */
+    bright_set(0, 6);       /* D4: BRIGHTNESS 1.00 */
     /* Stick feel (D2): the rows' own defaults, through their setters. */
     dz_set(0, STICK_DZ_DEFAULT + 1);   /* STICK DEAD ZONE: the platform default, not ORIGINAL */
     cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */

@@ -3830,6 +3830,7 @@ static const char kPostFsGlsl[] =
     "    vec4 u_vig;\n"
     "    vec4 u_grade;\n"
     "    vec4 u_fx;\n"
+    "    vec4 u_lut[256];\n"   /* D4: the game ramp, when not identity */
     "};\n"
     "void main() {\n"
     "    vec3 c = texture(image, vUv).rgb;\n"
@@ -3887,10 +3888,19 @@ static const char kPostFsGlsl[] =
     "                  (lp.y - 0.5 * u_dst.w) / (u_dst.w * u_vig.z));\n"
     "    float r = clamp(length(q), 0.0, 1.0);\n"
     "    c *= 1.0 - (1.0 - u_vig.x) * pow(r, u_vig.y);\n"
+    "    if (u_grade.w > 0.5) {\n"
+    "        c.r = u_lut[int(clamp(c.r, 0.0, 1.0) * 255.99)].r;\n"
+    "        c.g = u_lut[int(clamp(c.g, 0.0, 1.0) * 255.99)].g;\n"
+    "        c.b = u_lut[int(clamp(c.b, 0.0, 1.0) * 255.99)].b;\n"
+    "    }\n"
+    "    if (u_grade.z != 0.0) c = pow(max(c, vec3(0.0)), vec3(u_grade.z));\n"
     "    outColor = vec4(c, 1.0);\n"
     "}\n";
 
 static int        s_post_state;        /* 0 untried, 1 ready, -1 failed for the session */
+static float      s_post_bright_exp;   /* D4: the curve's exponent, 0 = no curve */
+static int        s_post_ramp_on;      /* D4: apply the captured game ramp */
+static uint8_t    s_post_ramp[768];    /* D4: the ramp, red then green then blue */
 static DkShader   s_post_vs, s_post_fs;
 static DkMemBlock s_post_desc;         /* one image descriptor, then one sampler descriptor */
 static DkGpuAddr  s_post_imgdesc_gpu, s_post_sampdesc_gpu;
@@ -3971,7 +3981,26 @@ static int post_present(DkSurf *s, const DkImageRect *dst)
     };
     static const DkVtxBufferState buffers[1] = { { 24, 0 } };
 
-    if (!crt && !vig && !aa && !sharp) return 0;
+    /* D4: the pass also runs for BRIGHTNESS alone, or for a
+     * captured game ramp that is not the identity (the state lives
+     * in port/recomp_manual.c; weak, absent means 1.00/identity).
+     * At 1.00 with an identity ramp -- the default -- post_present
+     * declines exactly as before and the blit is recorded as
+     * shipped. */
+    {
+        extern float    encore_brightness_value(void) __attribute__((weak));
+        extern int      encore_game_ramp_identity(void) __attribute__((weak));
+        extern void     encore_game_ramp_copy(uint8_t out[768]) __attribute__((weak));
+        float bright = encore_brightness_value ? encore_brightness_value() : 1.0f;
+        int ramp_ident = encore_game_ramp_identity ? encore_game_ramp_identity() : 1;
+        if (!crt && !vig && !aa && !sharp && bright == 1.0f && ramp_ident) return 0;
+        s_post_bright_exp = bright != 1.0f ? 1.0f / bright : 0.0f;
+        s_post_ramp_on = !ramp_ident;
+        if (s_post_ramp_on && encore_game_ramp_copy)
+            encore_game_ramp_copy(s_post_ramp);
+        else
+            s_post_ramp_on = 0;
+    }
     if (!post_init()) return 0;
 
     /* The descriptor names the picture's image. Surfaces are pooled:
@@ -4015,9 +4044,9 @@ static int post_present(DkSurf *s, const DkImageRect *dst)
     vp = data_alloc((uint32_t)sizeof verts, 16, &v_gpu);
     if (!vp) return 0;
     memcpy(vp, verts, sizeof verts);
-    ubo = (float *)data_alloc(256, DK_UNIFORM_BUF_ALIGNMENT, &u_gpu);
+    ubo = (float *)data_alloc(256 + 4096, DK_UNIFORM_BUF_ALIGNMENT, &u_gpu);
     if (!ubo) return 0;
-    memset(ubo, 0, 256);
+    memset(ubo, 0, 256 + 4096);
     ubo[0] = x0; ubo[1] = y0; ubo[2] = (float)dst->width; ubo[3] = (float)dst->height;
     ubo[4] = 2.0f * fh / 720.0f;
     ubo[5] = k_post_crt_tab[crt][0];
@@ -4028,6 +4057,17 @@ static int post_present(DkSurf *s, const DkImageRect *dst)
     ubo[10] = POST_VIG_RAD;
     ubo[12] = k_post_grade_tab[crt][0];
     ubo[13] = k_post_grade_tab[crt][1];
+    ubo[14] = s_post_bright_exp;   /* D4: u_grade.z, the curve's exponent */
+    ubo[15] = s_post_ramp_on ? 1.0f : 0.0f;   /* D4: u_grade.w, the ramp switch */
+    if (s_post_ramp_on) {          /* D4: u_lut[256] follows the block's five vec4s */
+        int i;
+        for (i = 0; i < 256; i++) {
+            ubo[20 + i * 4 + 0] = s_post_ramp[i] / 255.0f;
+            ubo[20 + i * 4 + 1] = s_post_ramp[256 + i] / 255.0f;
+            ubo[20 + i * 4 + 2] = s_post_ramp[512 + i] / 255.0f;
+            ubo[20 + i * 4 + 3] = 1.0f;
+        }
+    }
     ubo[16] = 1.0f / (float)s->pw;
     ubo[17] = 1.0f / (float)s->ph;
     ubo[18] = aa ? 1.0f : 0.0f;
@@ -4058,7 +4098,7 @@ static int post_present(DkSurf *s, const DkImageRect *dst)
     dkCmdBufBindVtxBufferState(s_cmd, buffers, 1);
     vb.addr = v_gpu; vb.size = (uint32_t)sizeof verts;
     dkCmdBufBindVtxBuffers(s_cmd, 0, &vb, 1);
-    ub.addr = u_gpu; ub.size = 256;
+    ub.addr = u_gpu; ub.size = 256 + 4096;
     dkCmdBufBindUniformBuffers(s_cmd, DkStage_Fragment, 0, &ub, 1);
     dkCmdBufDraw(s_cmd, DkPrimitive_TriangleStrip, 4, 1, 0, 0);
     full_rect(s_fb_w, s_fb_h);

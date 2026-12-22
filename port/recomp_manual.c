@@ -75,6 +75,7 @@ typedef void (*recomp_func_t)(void);
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
 #include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
 #include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
+#include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -3451,6 +3452,47 @@ WS_HOLD43(sub_0011AC50)   /* character select */
 WS_HOLD43(sub_0007D100)   /* VS setup */
 WS_HOLD43(sub_0007CFE0)   /* graffiti select */
 
+/* ---- D4: BRIGHTNESS and the captured game ramp --------------------
+ * The row's value and the ramp the gamma wrap below captures, for
+ * the renderers' post passes (port/brightness.h has the maths).
+ * The brightness is kept in hundredths so it crosses threads as
+ * one atomic int; RECOMP_BRIGHTNESS seeds it, the row pushes it. */
+static uint8_t  s_game_ramp[768];           /* red, green, blue tables */
+static volatile int s_game_ramp_ident = 1;  /* identity until a ramp says otherwise */
+static volatile unsigned s_game_ramp_ver;   /* bumps when a different ramp lands */
+static int s_game_ramp_said;                /* the one-time non-identity log */
+static volatile int s_brightness_centi = -1; /* -1 = unpushed */
+
+void encore_brightness_set(float b)
+{
+    int c = (int)(b * 100.0f + (b >= 0.0f ? 0.5f : -0.5f));
+    if (c < 70) c = 70;
+    if (c > 150) c = 150;
+    __atomic_store_n(&s_brightness_centi, c, __ATOMIC_RELEASE);
+}
+
+float encore_brightness_value(void)
+{
+    int c = __atomic_load_n(&s_brightness_centi, __ATOMIC_ACQUIRE);
+    if (c < 0) {
+        const char *e = getenv("RECOMP_BRIGHTNESS");
+        float b = e ? (float)atof(e) : 1.0f;    /* the row defaults to 1.00 */
+        if (b < 0.70f) b = 0.70f;
+        if (b > 1.50f) b = 1.50f;
+        c = (int)(b * 100.0f + 0.5f);
+        __atomic_store_n(&s_brightness_centi, c, __ATOMIC_RELEASE);
+    }
+    return c / 100.0f;
+}
+
+int encore_game_ramp_identity(void)
+{ return __atomic_load_n(&s_game_ramp_ident, __ATOMIC_ACQUIRE); }
+
+unsigned encore_game_ramp_version(void)
+{ return __atomic_load_n(&s_game_ramp_ver, __ATOMIC_ACQUIRE); }
+
+void encore_game_ramp_copy(uint8_t out[768]) { memcpy(out, s_game_ramp, 768); }
+
 /* ---- sub_0018E584: D3D's DAC gamma-ramp upload (CMiniport, runs in the
  * vblank DPC via sub_00193D10 when a SetGammaRamp is pending): writes the
  * 256-entry red, green and blue tables (768 bytes at the argument) to the
@@ -3476,6 +3518,27 @@ void sub_0018E584(void)
             }
             fprintf(stderr, "\n");
             fflush(stderr);
+        }
+    }
+    {   /* D4: capture the ramp for the renderers, logged or not: a
+         * different table bumps the version, and the first one that
+         * is not the identity is said once -- it should be identity
+         * in normal play, so a real one is worth a line. */
+        uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+        uint32_t p = GARG(1);
+        if (xbox_guest_span(p, 0x300u)) {
+            const uint8_t *r = m + p;
+            if (memcmp(r, s_game_ramp, 0x300) != 0) {
+                int ident = brightness_ramp_is_identity(r);
+                memcpy(s_game_ramp, r, 0x300);
+                __atomic_store_n(&s_game_ramp_ident, ident, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&s_game_ramp_ver, 1u, __ATOMIC_ACQ_REL);
+                if (!ident && !s_game_ramp_said) {
+                    s_game_ramp_said = 1;
+                    fprintf(stderr, "[GAMMA] non-identity ramp captured; the post pass applies it (D4)\n");
+                    fflush(stderr);
+                }
+            }
         }
     }
     sub_0018E584_gen();
