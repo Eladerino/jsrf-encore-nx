@@ -8765,6 +8765,20 @@ int xbox_hud_style(void)
 void xbox_hud_set_style(int style)
 { __atomic_store_n(&s_hud_style, style == 0 ? 0 : 3, __ATOMIC_RELEASE); }
 
+/* Whether the redrawn HUD can draw (nv2a_dk_menu_imgui.cpp). A weak "no"
+ * for builds without that front end: defined, not only declared, because the
+ * Mac's linker refuses a weak symbol nothing defines. */
+__attribute__((weak)) int dk_imgui_overlay_ready(void);
+__attribute__((weak)) int dk_imgui_overlay_ready(void) { return 0; }
+
+/* The style to leave the game's own HUD out for: the player's pick, but
+ * Classic while the redrawn HUD cannot draw. Every catch asks this, or a
+ * piece is left out with nothing in its place. */
+static int hud_skip_style(void)
+{
+    return dk_imgui_overlay_ready() ? xbox_hud_style() : 0;
+}
+
 /* A 4-byte field at off lies inside an object checked with need. */
 static int hud_field_ok(uint32_t off, uint32_t need)
 { return need >= 4u && off <= need - 4u; }
@@ -9410,12 +9424,6 @@ static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
     s_stat.ok = 1;
 }
 
-/* The host front-end's readiness (nv2a_dk_menu_imgui.cpp): weak,
- * so a build without the front-end linked keeps the game's HUD --
- * the catch then never skips a piece, which is the fail-safe
- * (Handoffs row 798). */
-__attribute__((weak)) int dk_imgui_overlay_ready(void);
-
 static void hud_caught(int piece)
 {
     static int id_valid;
@@ -9504,8 +9512,7 @@ static void hud_caught(int piece)
                 s_trio.tricks, s_trio.tricks_case, s_cnt_trio_skip, s_cnt_count_skip,
                 s_cnt_name_skip, s_stat.ok, s_snap.item);
     }
-    skip = hud_piece_skip(xbox_hud_style(), visible,
-                          dk_imgui_overlay_ready && dk_imgui_overlay_ready());
+    skip = hud_piece_skip(xbox_hud_style(), visible, hud_skip_style() != 0);
     /* The boost icon has no piece of its own in the kit: it goes only
      * while the redrawn meter it belongs to is fresh and visible. */
     if (skip && piece == HUD_BOOST
@@ -9996,7 +10003,7 @@ static void hud_name_caught(void)
                            lang, buf, sizeof buf, &len, &bad)
         : HUD_NAME_FAIL;
     visible = hud_name_visible(bits, fade);
-    skip = hud_name_skip(xbox_hud_style(), identity_ok, verdict);
+    skip = hud_name_skip(hud_skip_style(), identity_ok, verdict);
     if (hud_logging())
         fprintf(stderr, "[HUD] name node %08X id %u kind %d lang %d "
                 "verdict %d len %u bad %02X identity %d visible %d "
@@ -10124,7 +10131,7 @@ static void hud_trio_caught(void)
      * the guest would draw and the host would not is exactly the
      * duplication the replacement exists to remove. Only the host
      * draw gates on visible, through the snapshot the reader reads. */
-    if (hud_trio_skip(xbox_hud_style(), identity_ok, life_call)) {
+    if (hud_trio_skip(hud_skip_style(), identity_ok, life_call)) {
         s_cnt_trio_skip++;
         hud_census_emit(SC_TRIO, "skip");
         g_esp += 8; return;   /* ret 4 */
@@ -10212,7 +10219,7 @@ static void hud_count_caught(void)
      * skips like any other call -- the deliberate contrast with
      * the trio, whose call-1-through answers the census's +0x29
      * byte write, a write this node does not have. */
-    if (hud_count_skip(xbox_hud_style(), identity_ok, s_trio.tricks_valid)) {
+    if (hud_count_skip(hud_skip_style(), identity_ok, s_trio.tricks_valid)) {
         s_cnt_count_skip++;
         hud_census_emit(SC_COUNT, "skip");
         g_esp += 8; return;   /* ret 4 */
@@ -10457,7 +10464,7 @@ static void hud_soul_caught(void)
         __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
     }
     if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
-    if (xbox_hud_style() != 0 && ok && state < HUD_SOUL_DONE) {
+    if (hud_skip_style() != 0 && ok && state < HUD_SOUL_DONE) {
         s_cnt_soul_skip++;
         hud_census_soul(node, arg, 1, no, state, fade, ses, found, ok, "skip");
         g_esp += 8; return;   /* ret 4 */
@@ -10474,7 +10481,7 @@ static void hud_title_caught(void)
 {
     double now = jsrf_now();
     if (hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == s_hud_lk[LK_DRAW_PASS]
-        && xbox_hud_style() != 0 && now >= s_snap.multi_until
+        && hud_skip_style() != 0 && now >= s_snap.multi_until
         && hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
         s_cnt_title_skip++;
         g_esp += 8; return;   /* ret 4 */
@@ -10662,7 +10669,7 @@ static void hud_tags_caught(void)
      * goes -- but only the player's own completion popup (B6): the
      * stamp the completion wrap left names it, and any other count on
      * this node (the police, a partner's) stays the game's own. */
-    if (xbox_hud_style() != 0 && tag && player) {
+    if (hud_skip_style() != 0 && tag && player) {
         s_cnt_tags_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -10843,7 +10850,7 @@ static void hud_timer_caught(void)
                     secs, mode, ok ? "taken" : "the game's", s_cnt_timer_skip);
         }
     }
-    if (xbox_hud_style() != 0 && ok) {
+    if (hud_skip_style() != 0 && ok) {
         s_cnt_timer_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -10884,7 +10891,7 @@ static void hud_place_caught(void)
                     take ? "taken" : ok ? "agrees, lap not taken" : "the game's", s_cnt_place_skip);
         }
     }
-    if (xbox_hud_style() != 0 && take) {
+    if (hud_skip_style() != 0 && take) {
         s_cnt_place_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -10920,7 +10927,7 @@ static void hud_lap_caught(void)
                     take ? "taken" : ok ? "agrees, place not taken" : "the game's", s_cnt_lap_skip);
         }
     }
-    if (xbox_hud_style() != 0 && take) {
+    if (hud_skip_style() != 0 && take) {
         s_cnt_lap_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
