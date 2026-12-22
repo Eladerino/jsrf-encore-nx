@@ -87,7 +87,10 @@ void xbox_music_mix_select(int set)
  * reading; the other candidate, "Humming the Bassline", then
  * exists only inside the set streams. Custom tracks are not in
  * this table at all: their display name is the file name itself,
- * minus .adx, with underscores shown as spaces. */
+ * minus .adx, with underscores shown as spaces. A song from a mods
+ * pack takes the name in its name file, or the pack's name, never
+ * the stock name; a name file beside a custom track wins over its
+ * file name (xbox_song_name_file in kernel_mods.c). */
 extern void recomp_now_playing_publish(const char *artist, const char *title);
 
 typedef struct { const char *stem; const char *artist; const char *title; } NpName;
@@ -190,6 +193,13 @@ void xbox_now_playing_notify_leaf(const char *leaf)
     }
     stem[i] = 0;
     {
+        char artist[96], title[160];
+        if (xbox_mods_song_name(stem, artist, sizeof artist, title, sizeof title)) {
+            recomp_now_playing_publish(artist[0] ? artist : NULL, title);
+            return;
+        }
+    }
+    {
         const NpName *np = np_name_for_stem(stem);
         if (np) recomp_now_playing_publish(np->artist, np->title);
         else recomp_now_playing_publish("Jet Set Radio Future", "BGM");
@@ -215,6 +225,13 @@ void xbox_now_playing_notify_custom(const char *path)
     char disp[160];
     size_t i, n;
     if (!path) return;
+    {
+        char artist[96], title[160];
+        if (xbox_song_name_file(path, artist, sizeof artist, title, sizeof title)) {
+            recomp_now_playing_publish(artist[0] ? artist : NULL, title);
+            return;
+        }
+    }
     leaf = strrchr(path, '/');
     { const char *back = strrchr(path, '\\');
       if (!leaf || (back && back > leaf)) leaf = back; }

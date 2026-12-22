@@ -149,6 +149,8 @@ static void file_set(const char *path, const char *key, const char *val, int dro
 static int s_warn_cache = -1;
 static int s_np_cache = -1;
 static int s_vsync_cache = -1;
+static int s_tape_cache = -1;
+static int s_loc_cache = -1;
 static int s_quick_cache = -1;
 
 static void cfg_set(const char *key, int val)
@@ -160,6 +162,8 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "cheat_warnings")) s_warn_cache = -1;
     if (!strcmp(key, "now_playing")) s_np_cache = -1;
     if (!strcmp(key, "vsync")) s_vsync_cache = -1;
+    if (!strcmp(key, "tape_label")) s_tape_cache = -1;
+    if (!strcmp(key, "hud_location")) s_loc_cache = -1;
     if (!strcmp(key, "quick_start")) s_quick_cache = -1;
 }
 
@@ -822,6 +826,20 @@ static void hudstyle_set(intptr_t a, int i)
     setenv("RECOMP_DK_HUD", v, 1);
     options_set_int("RECOMP_DK_HUD", style);
 }
+/* The Deck's tape label: the rider (SIDE B until the port can read one)
+ * or the track playing, from the same names the kernel publishes.
+ * The settings file's tape_label key is the store; the overlay reads it
+ * every frame, so it is cached like the other per-frame rows. */
+static const char *k_tape_choices[] = { "RIDER", "TRACK" };
+static int  tape_get(intptr_t a)
+{ (void)a; if (s_tape_cache < 0) s_tape_cache = cfg_get("tape_label", 1) ? 1 : 0; return s_tape_cache; }
+static void tape_set(intptr_t a, int i) { (void)a; cfg_set("tape_label", i ? 1 : 0); }
+int dk_menu_tape_track(void) { return tape_get(0); }
+/* The Deck's location strip, bottom left: the area you are skating in.
+ * The settings file's hud_location key, read every frame, so cached. */
+static int  loc_get(intptr_t a) { (void)a; if (s_loc_cache < 0) s_loc_cache = cfg_get("hud_location", 1) != 0; return s_loc_cache; }
+static void loc_set(intptr_t a, int on) { (void)a; cfg_set("hud_location", !!on); }
+int dk_menu_hud_location(void) { return loc_get(0); }
 static const DkRow k_graphics_rows[] = {
     SECTION("PICTURE"),
     CHOICE("WIDESCREEN", "4:3 shows the game's picture at its own shape, with black bars at the sides. STRETCH fills the whole screen with the 4:3 picture stretched to fit. TRUE WIDE shows more of the scene at the sides with nothing stretched. Split screen and some setup screens are not fully tested yet. 4:3 and STRETCH apply at once; a change to or from TRUE WIDE applies from the next start. Kept in the settings file and options.txt.", wide_get, wide_set, k_wide_choices),
@@ -838,6 +856,8 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("SHARPEN", "Adds edge definition back to the picture, sharpening detail against a softened copy of itself; the dose is stronger towards HIGH. Applies at once; kept in options.txt.", postsharp_get, postsharp_set, k_post_sharp_choices),
     SECTION("HUD"),
     CHOICE("HUD STYLE (EXPERIMENTAL)", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and your rider's name on the label (SIDE B until the port can read it). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; split screen and anything the port cannot read safely stay CLASSIC. The rest of the HUD stays the game's for now. Still being tested on the console. Applies at once; kept in options.txt.", hudstyle_get, hudstyle_set, k_hud_choices),
+    CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. RIDER is your rider's name, or SIDE B. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
+    CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
 };
 
 /* Controller */
@@ -1623,7 +1643,7 @@ static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_g
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
 static const char *np_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME APPEARS IN A SMALL PANEL ABOVE THE HEALTH BAR, THE ARTIST OVER THE TITLE, AND IS GONE IN A FEW SECONDS; A NAME TOO LONG FOR THE PANEL SCROLLS THROUGH IT, LOOPS TWICE, AND IS GONE. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS ITS FILE NAME, WITH UNDERSCORES AS SPACES, SO NAME THE FILE WHAT YOU WANT SHOWN. THE BAR NEEDS THE GAME-ASSETS SKIN'S ART AND FONT, LIKE THE MENU: WITHOUT THEM IT STAYS AWAY RATHER THAN SHOW IN THE WRONG DRESS."); return buf; }
+{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS ITS FILE NAME, WITH UNDERSCORES AS SPACES, SO NAME THE FILE WHAT YOU WANT SHOWN. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
 static const DkRow k_music_rows[] = {
     SECTION("MUSIC"),
     CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
@@ -1640,8 +1660,8 @@ static const DkRow k_music_rows[] = {
     INFO("CUSTOM STATUS", "What the custom folder holds, and what you have latched.", custom_status),
     INFO("ABOUT CUSTOM TRACKS", "What a custom track is, and the rules its file has to follow.", custom_about),
     SECTION("NOW PLAYING"),
-    CHECK("SHOW TRACK NAMES", "Show the name of each track you chose as it starts, in a small panel above the health bar.", np_get, np_set),
-    INFO("ABOUT NOW PLAYING", "When the banner appears, and where its names come from.", np_about),
+    CHECK("SHOW TRACK NAMES", "Publish the name of each track you chose as it starts, for the DECK HUD's tape label. Off: no names are published, and the tape reads SIDE B.", np_get, np_set),
+    INFO("ABOUT NOW PLAYING", "Where the tape label's names come from.", np_about),
     /* The two summary rows lead the section they summarise: under
      * the last district head they read as Benten-cho's own, and the
      * head above SHIBUYA-CHO was otherwise empty (a JUMP stop with
@@ -2118,6 +2138,8 @@ static void reset_apply(void)
     postaa_set(0, 0);
     postsharp_set(0, 0);
     hudstyle_set(0, 1);      /* DECK, the HUD default; CLASSIC the only other choice */
+    tape_set(0, 1);          /* TAPE LABEL: TRACK */
+    loc_set(0, 1);           /* SHOW LOCATION on */
     /* Controller */
     rcam_set_mode(1);       /* CAMERA */
     /* The fresh-install values since 1d20c66 (ease back on, hold view
@@ -2262,9 +2284,9 @@ void nv2a_dk_menu_input(uint32_t buttons)
 void nv2a_dk_menu_draw(void)
 {
     if (!xbox_MenuIsOpen()) {
-        /* The menu is shut, but the NOW PLAYING banner may still
-         * have something to show: it lives in the front-end's
-         * overlay frame, which self-gates when there is nothing. */
+        /* The menu is shut, but the HUD and the area banner live
+         * in the front-end's overlay frame, which self-gates when
+         * there is nothing to show. */
         dk_imgui_overlay_frame(dk_ui_fb_w(), dk_ui_fb_h());
         return;
     }

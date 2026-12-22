@@ -347,7 +347,7 @@ void plate(const char *label, ImVec2 size, ImVec4 bg, ImVec4 fg)
  * shadow under), the rule under the title is a sprayed stroke that
  * drips, the tabs and the HELP mark are the HUD's slanted plates
  * with a corner cut, section heads sit on the HUD's black label
- * strip with its three bar marks, the focused row is a sprayed band
+ * strip (bare since option 6), the focused row is a sprayed band
  * in the HUD's yellow, read-outs sit on a black strip in cyan like
  * the race timer, and long pages get a JUMP strip that ZL and ZR
  * step through. CLASSIC never reaches any of this. */
@@ -496,23 +496,20 @@ void hk_shape(ImDrawList *dl, const ImVec2 *p, int n, float k, ImVec4 ct, ImVec4
         dl->PrimWriteVtx(p[i], uv, u32(mix(ct, cb, y1 > y0 ? (p[i].y - y0) / (y1 - y0) : 0.0f)));
 }
 
-/* The black strip every HUD label sits on (the area name's), with
- * three white bar marks at its head: the game's own way of framing a
- * line of text, drawn as a shape. Returns where the text starts. */
+/* The black strip every HUD label sits on (the area name's), drawn
+ * as a shape. It carried three white bar marks at its head until
+ * the owner's pick (Dec 21, 2026, sheet rows 511/513): the slashes
+ * stayed on the Deck tape tab only (and left that too on Dec 22), so
+ * the strip is bare and the caller closes up the space. Returns where the text starts. */
 float hk_strip(ImDrawList *dl, float x, float y, float w, float h, float u)
 {
     ImVec2 p[4], s[4];
-    const float lean = h * 0.30f, m = h / 18.0f;  /* the bar marks scale with the strip */
+    const float lean = h * 0.30f, m = h / 18.0f;  /* the text inset scales with the strip */
     hk_para(p, x, y, w, h, lean);
     for (int i = 0; i < 4; i++) s[i] = ImVec2(p[i].x + 1.6f * u, p[i].y + 1.6f * u);
     dl->AddConvexPolyFilled(s, 4, u32(kHkShadow));
     dl->AddConvexPolyFilled(p, 4, u32(kHkStrip));
-    for (int i = 0; i < 3; i++) {
-        ImVec2 q[4];
-        hk_para(q, x + (5.0f + i * 3.6f) * m * u, y + h * 0.22f, 1.7f * m * u, h * 0.56f, h * 0.56f * 0.30f);
-        dl->AddConvexPolyFilled(q, 4, u32(kHkWhite));
-    }
-    return x + (5.0f + 3 * 3.6f + 3.0f) * m * u;
+    return x + 5.0f * m * u;
 }
 
 /* The Remade HUD's spray can, the one beside its can counter
@@ -810,21 +807,14 @@ void build_menu(int fb_w, int fb_h)
     if (graffiti) {
         /* The frame: the HUD's tile cut (top right and bottom left)
          * at the window's scale, keylined in ink with its drop
-         * shadow, and the strip's three white bar marks along the
-         * top edge, short of the cut (the badge holds the left
-         * corner). Upright: a lean this wide would push the
-         * panes off their columns. Drawn first, so every row and
-         * pane sits on it. */
+         * shadow (the badge holds the left corner). Upright: a lean
+         * this wide would push the panes off their columns. Drawn
+         * first, so every row and pane sits on it. */
         const ImVec2 wp = ImGui::GetWindowPos(), ws = ImGui::GetWindowSize();
         ImVec2 fr[6];
         const int n = hk_cut(fr, wp.x, wp.y, ws.x, ws.y, 0.0f, 22.0f * u);
         wdl->PushClipRectFullScreen();
         hk_shape(wdl, fr, n, 2.5f * u, kHkFrameT, kHkFrameB);
-        for (int i = 0; i < 3; i++) {
-            ImVec2 q[4];
-            hk_para(q, wp.x + ws.x - (64.0f - i * 7.0f) * u, wp.y + 8.0f * u, 3.4f * u, 12.0f * u, 3.6f * u);
-            wdl->AddConvexPolyFilled(q, 4, u32(kHkWhite));
-        }
         wdl->PopClipRect();
     }
 
@@ -840,7 +830,7 @@ void build_menu(int fb_w, int fb_h)
              * yellow. */
             ImVec2 hp = ImGui::GetCursorScreenPos();
             const float ts = 40.0f * u;
-            title_x = hp.x + (dk_menu_skin_ok() ? 104.0f * u : 0.0f);
+            title_x = hp.x + (dk_menu_skin_ok() ? 96.0f * u : 0.0f);
             float w1 = hk_letter(wdl, ImVec2(title_x, hp.y), "JSRF ", ts, u32(kHkWhite), u);
             hk_letter(wdl, ImVec2(title_x + w1 + 4.0f * u, hp.y), "ENCORE", ts, u32(kHkYelT), u);
             const float sw = letter_w("SETTINGS", 15.0f * u, u);
@@ -864,9 +854,9 @@ void build_menu(int fb_w, int fb_h)
             float th = ImGui::GetTextLineHeight();
             ImGui::PopFont();
             float ty = hp.y + (th - 27.0f * u) * 0.5f;
-            float w1 = dk_menu_draw_game_text(wdl, ImVec2(hp.x + 104.0f * u, ty),
+            float w1 = dk_menu_draw_game_text(wdl, ImVec2(hp.x + 96.0f * u, ty),
                                               "JSRF ", 27.0f * u, u32(kTitle));
-            dk_menu_draw_game_text(wdl, ImVec2(hp.x + 104.0f * u + w1 + 2.0f * u, ty),
+            dk_menu_draw_game_text(wdl, ImVec2(hp.x + 96.0f * u + w1 + 2.0f * u, ty),
                                    "ENCORE", 27.0f * u, u32(kEncoreYel));
             ImGui::SetCursorPosY(y0 + th + 6.0f * u);
         } else {
@@ -1081,15 +1071,16 @@ void build_menu(int fb_w, int fb_h)
     }
     /* The badge sticker: drawn last in the header stack, so it
      * sits over the panel corner and the spray band the way the
-     * approved mock has it. Its size is the mock's (96x78 at the
-     * 720p scale step). */
+     * approved mock has it. Its size is the mock's shape at a
+     * touch under the mock's size (88x71.5 at the 720p scale
+     * step; the owner, Dec 21, 2026: a touch smaller). */
     if (dk_menu_skin_ok()) {
         ImVec2 uv0, uv1;
         dk_menu_skin_sprite_uv(DK_SPR_BADGE, uv0, uv1);
         ImVec2 wp = ImGui::GetWindowPos();
         wdl->AddImage(dk_menu_skin_atlas_ref(),
                       ImVec2(wp.x + 6.0f * u, wp.y + 3.0f * u),
-                      ImVec2(wp.x + 102.0f * u, wp.y + 81.0f * u), uv0, uv1);
+                      ImVec2(wp.x + 94.0f * u, wp.y + 74.5f * u), uv0, uv1);
     }
     /* ── GRAFFITI: the JUMP strip, display only (ZL/ZR do the
      * stepping, above). A small HUD plate per section, black, the
@@ -1130,7 +1121,15 @@ void build_menu(int fb_w, int fb_h)
 
     /* ── The body: rows and help on their own sub-panels ── */
     const float footer_h = 38.0f * u;
-    const float body_h = ImGui::GetContentRegionAvail().y - footer_h - 6.0f * u;
+    /* The frame's bottom-left corner is cut on the diagonal
+     * (22u); whatever ends at the body's bottom left must clear
+     * it. The window padding is a raw 20x16 px, which at a large
+     * scale step is only a few units, so reserve what the
+     * diagonal still needs (nothing where it already clears). */
+    const float cut_need = 26.0f * u - (ImGui::GetStyle().WindowPadding.x
+                                      + ImGui::GetStyle().WindowPadding.y);
+    const float cut_res = cut_need > 0.0f ? cut_need : 0.0f;
+    const float body_h = ImGui::GetContentRegionAvail().y - footer_h - 6.0f * u - cut_res;
     const float rows_w = ImGui::GetContentRegionAvail().x * 0.60f;
     /* A core modal (map jump confirm, cheat warning, ...) is armed.
      * Sampled here, after page handling: landing on the Cheats page
@@ -1304,14 +1303,14 @@ void build_menu(int fb_w, int fb_h)
                 g_jump_row = -1;
             }
             if (r->kind == DK_R_SECTION && graffiti) {
-                /* The head on the HUD's black label strip, three
-                 * bar marks at its head and the name lettered white,
-                 * as the HUD frames the area's name. */
+                /* The head on the HUD's black label strip, bare
+                 * since option 6, and the name lettered white, as
+                 * the HUD frames the area's name. */
                 ImGui::Dummy(ImVec2(0.0f, 8.0f * u));
                 const float hs = 15.0f * u, sh = 22.0f * u;
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const float lw = letter_w(r->label, hs, u);
-                const float tx = hk_strip(dl, p.x, p.y, (5.0f + 3 * 3.6f + 3.0f) * (sh / u / 18.0f) * u + lw + 12.0f * u,
+                const float tx = hk_strip(dl, p.x, p.y, 5.0f * (sh / u / 18.0f) * u + lw + 12.0f * u,
                                           sh, u);
                 letter(dl, ImVec2(tx, p.y + (sh - hs) * 0.5f), r->label, hs, u32(kHkWhite), u);
                 ImGui::Dummy(ImVec2(0.0f, sh + 9.0f * u));
@@ -1327,11 +1326,12 @@ void build_menu(int fb_w, int fb_h)
                      * shipped "//" prefix (build H): the slashes
                      * are a code-comment tell, and a game's menu
                      * does not comment on itself. The fallback
-                     * below prints its own "//" and is untouched.
-                     * Coverage is checked on the label alone, which
-                     * can only widen it. The advance is the text
-                     * path's line height, so the rules below land
-                     * where they always land. */
+                     * below dropped its own "//" with the owner's
+                     * option 6 pick (Dec 21, 2026), so the two
+                     * paths agree. Coverage is checked on the
+                     * label alone, which can only widen it. The
+                     * advance is the text path's line height, so
+                     * the rules below land where they always land. */
                     ImGui::PushFont(nullptr, 20.0f * u);
                     float lh = ImGui::GetTextLineHeight();
                     ImGui::PopFont();
@@ -1339,8 +1339,6 @@ void build_menu(int fb_w, int fb_h)
                     ImGui::Dummy(ImVec2(0.0f, lh));
                 } else {
                     ImGui::PushFont(nullptr, 20.0f * u);  // a step up the type scale: heads over rows
-                    ImGui::TextColored(kCyan, "//");
-                    ImGui::SameLine(0.0f, 6.0f * u);
                     ImGui::TextColored(kMagenta, "%s", r->label);
                     ImGui::PopFont();
                 }
@@ -2303,157 +2301,20 @@ void build_menu(int fb_w, int fb_h)
 
 }  // namespace
 
-/* ── NOW PLAYING: the track-name banner ─────────────────────────────
- * When a chosen track starts (a custom file, the DJ mix's stream, a
- * district assignment), the kernel publishes its artist and title
- * (kernel_file.c); this is the banner that shows them: a small panel
- * stacked above the health/spray cluster at the top right -- the
- * health bar's own width, right-aligned with it, 4 px clear of its
- * top at 720p -- the skin's message-panel art washed as the panel
- * with a cyan cap on its top edge, the artist small in cyan over
- * the title in the game's font. This is Direction B of the restyle
- * concepts, picked (Nov 5) from the mocked directions: the
- * earlier centre bar was a proof of idea, and of the letterbox, the
- * above-the-health-bar panel and the spray-tag ribbon he chose
- * this one, with the panel exactly the health bar's width.
- *
- * A title that fits the panel's inner box stands still for 3.5 s.
- * A longer one scrolls through it from right to left, clipped to
- * the inner box -- and loops: three passes in all, with a 0.45 s
- * empty beat between passes (a refinement: a single pass
- * was easy to miss in the seconds an area entry takes). A custom
- * file has no artist: the panel shrinks to the title alone.
- * Scroll speed 230 px/s at 720p, scaled with the frame height, as
- * in the bar this replaces; the naming table's worst title (47
- * characters, ~635 px at the title's ink) takes ~4.3 s a pass,
- * ~13.7 s for the three passes and two beats.
- *
- * The banner is drawn from two frame paths: while the menu is open,
- * dk_imgui_menu_frame advances its clock but does not draw it (the
- * menu's own panel owns the top of the screen then); while the menu
- * is shut, dk_imgui_overlay_frame runs a frame for it alone. It
- * fails closed like the skin: without the skin's art and font there
- * is no banner, rather than one in the wrong dress -- the one
- * exception is a line the game font's page cannot spell (its
- * coverage is codes 0x21..0x74), which keeps the caller's normal
- * text path, the skin's own rule for such strings. */
-static struct {
-    unsigned seen;
-    double t0;
-    char artist[96];
-    char title[192];
-    int active;
-} s_npui;
-
-/* The front-end's cyan (kCyan, #2FD4E8) as a literal: this section
- * sits past the anonymous namespace's close, where the file's
- * u32(ImVec4) helper is ambiguous with libnx's u32 typedef. */
-static const ImU32 kNpCyan = IM_COL32(47, 212, 232, 255);
-
-/* The game font's page is uppercase; the published names are not. */
-static void np_upper(char *dst, size_t n, const char *src)
-{
-    size_t i;
-    for (i = 0; src[i] && i + 1 < n; i++) {
-        char c = src[i];
-        dst[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
-    }
-    dst[i] = 0;
-}
-
-/* Left edge of a redrawn HUD's top-right block this frame (0: none drawn).
- * hud_style_draw sets it before the banner lays out, so the banner can
- * stay clear of pieces that are not where the game's own bar was. */
-static float s_hud_top_x;
-
-static void now_playing_update(int fb_w, int fb_h, int draw)
-{
-    char abuf[96], tbuf[192];
-    unsigned seq = dk_menu_nowplaying_poll(abuf, sizeof abuf,
-                                           tbuf, sizeof tbuf);
-    double now = ImGui::GetTime();
-    if (seq && seq != s_npui.seen) {
-        s_npui.seen = seq;
-        np_upper(s_npui.artist, sizeof s_npui.artist, abuf);
-        np_upper(s_npui.title, sizeof s_npui.title, tbuf);
-        s_npui.t0 = now;
-        s_npui.active = 1;
-    }
-    if (!s_npui.active) return;
-    if (!dk_menu_skin_ok()) { s_npui.active = 0; return; }  /* fail closed */
-
-    float W = (float)fb_w, H = (float)fb_h;
-    float s = H / 720.0f;
-    /* The panel, as fractions of the frame so it tracks the HUD at
-     * any frame size: the health bar's own x-extent (794..1170 of
-     * 1280), its top at 3/720, ending 4 px clear of the bar's top
-     * (63/720). Two lines tall with an artist, one without. */
-    float x1 = 0.9140625f * W, x0 = x1 - 0.29375f * W;
-    float y0 = 0.0041667f * H;
-    int two = s_npui.artist[0] != 0;
-    float bh = (two ? 56.0f : 34.0f) * s;
-    /* A redrawn HUD puts its health bar higher, in the band this panel
-     * uses, and the panel (on the foreground list) would cover it: end
-     * the panel just short of that block instead. */
-    if (s_hud_top_x > 0.0f && x1 > s_hud_top_x - 8.0f * s) {
-        x1 = s_hud_top_x - 8.0f * s;
-        x0 = x1 - 0.29375f * W;
-    }
-    float pad = 14.0f * s;
-    float ink_t = 18.0f * s, ink_a = 11.0f * s;
-    float speed = 230.0f * s;
-
-    int tcov = dk_menu_game_text_covered(s_npui.title);
-    float tw = tcov
-        ? dk_menu_game_text_width(s_npui.title, ink_t)
-        : ImGui::GetFont()->CalcTextSizeA(ink_t * 1.35f, 1e9f, 0.0f,
-                                          s_npui.title).x;
-    float win = (x1 - x0) - 2.0f * pad;   /* the title's inner box */
-    double age = now - s_npui.t0, life;
-    float tx = x0 + pad;
-    int show_title = 1;
-    if (tw <= win) {
-        life = 3.5;                       /* a fitting title stands */
-    } else {
-        /* Three passes: the traverse, an empty beat, twice more. */
-        double pass = (double)(tw + win) / (double)speed;
-        double cycle = pass + 0.45;
-        life = 3.0 * pass + 2.0 * 0.45;
-        double ct = age - (double)(int)(age / cycle) * cycle;
-        if (ct <= pass)
-            tx = x0 + pad + win - (float)(ct * (double)speed);
-        else
-            show_title = 0;               /* the beat between passes */
-    }
-    if (age >= life) { s_npui.active = 0; return; }
-    if (!draw) return;
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    dk_menu_draw_panel_wash(dl, ImVec2(x0, y0), ImVec2(x1, y0 + bh),
-                            0.92f, 4.0f * s);
-    dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x1, y0 + 3.0f * s),
-                      kNpCyan);
-    dl->PushClipRect(ImVec2(x0 + pad, y0), ImVec2(x1 - pad, y0 + bh),
-                     true);
-    if (two) {
-        ImVec2 ap(x0 + pad, y0 + 7.0f * s);
-        if (dk_menu_game_text_covered(s_npui.artist))
-            dk_menu_draw_game_text(dl, ap, s_npui.artist, ink_a,
-                                   kNpCyan);
-        else
-            dl->AddText(ImGui::GetFont(), ink_a * 1.35f, ap,
-                        kNpCyan, s_npui.artist);
-    }
-    if (show_title) {
-        ImVec2 tp(tx, y0 + (two ? 23.0f : 8.0f) * s);
-        if (tcov)
-            dk_menu_draw_game_text(dl, tp, s_npui.title, ink_t,
-                                   IM_COL32(255, 255, 255, 255));
-        else
-            dl->AddText(ImGui::GetFont(), ink_t * 1.35f, tp,
-                        IM_COL32(255, 255, 255, 255), s_npui.title);
-    }
-    dl->PopClipRect();
-}
+/* ── NOW PLAYING: the track-name banner was REMOVED (Dec 21, 2026,
+ * the owner's word: lose the old blue now-playing popup, on all
+ * versions). The kernel still publishes each chosen track's artist
+ * and title (kernel_file.c), and dk_menu_nowplaying_poll still
+ * feeds the DECK HUD's tape label in hud_style_draw below; only
+ * this panel's presentation is gone.
+ * ── THE AREA NAME BANNER: REMOVED the same day, also on the owner's
+ * word (lose the blue banner on entering an area, on all versions).
+ * It showed the published area name in the same panel dress,
+ * centred at the top, for three seconds on each entry into play.
+ * Its whole publish chain went with it (the SHOW AREA NAMES row and
+ * its area_names setting, xbox_area_banner_poll, dk_menu_area_poll):
+ * nothing else read it. The Deck HUD's location strip is a separate
+ * path (xbox_hud_area, the SHOW LOCATION row) and stays. */
 
 /* FLAG -- INIT TIMING (needs a hardware A/B): everything init()
  * does -- the ImGui context, the pl shared-font load, the backend's
@@ -2491,7 +2352,19 @@ void dk_ui_pic_rect(int *r);
 __attribute__((weak)) int xbox_hud_style(void);
 __attribute__((weak)) void xbox_hud_read(int *show, float *health, int *cans, int *cap, float *speed,
                                          int *boosting);
+__attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
+                                               int *show_combo, uint32_t *base, uint32_t *mult,
+                                               uint32_t *accum, uint32_t *total, float *fade,
+                                               int *finished, int *show_tricks, uint32_t *tricks);
+__attribute__((weak)) void xbox_hud_read_name(int *show, char *buf, size_t cap,
+                                              float *fade, float *slide);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
+__attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
+__attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
+__attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
+__attribute__((weak)) int xbox_hud_area(char *out, size_t n);
+__attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
+                                              int *place, int *lap, int *laps);
 }
 
 static int hud_pending(void)
@@ -2501,7 +2374,43 @@ static int hud_pending(void)
     if (!xbox_hud_style || !xbox_hud_read || !xbox_hud_style())
         return 0;
     xbox_hud_read(show, &hp, &cans, &cap, &speed, &boosting);
-    return show[0] || show[1] || show[2];
+    if (show[0] || show[1] || show[2])
+        return 1;
+    if (xbox_hud_read_soul) {
+        /* The soul piece stays up through the pickup's camera spin,
+         * while the rest of the HUD can be hidden. */
+        int sh, no;
+        float out;
+        xbox_hud_read_soul(&sh, &no, &out);
+        if (sh) return 1;
+    }
+    if (xbox_hud_read_race) {
+        /* a race's timer, place and lap can be live with the rest hidden */
+        int st, sr, pl, lp, lps;
+        float t;
+        xbox_hud_read_race(&st, &t, &sr, &pl, &lp, &lps);
+        if (st || sr) return 1;
+    }
+    if (xbox_hud_read_score) {
+        /* A combo, or a finished combo's count, can be the only piece
+         * live: it still needs frames. */
+        int sh_score, sh_combo, fin, sh_tricks;
+        uint32_t score, base, mult, accum, total, tricks;
+        float fade;
+        xbox_hud_read_score(&sh_score, &score, &sh_combo, &base, &mult,
+                            &accum, &total, &fade, &fin, &sh_tricks, &tricks);
+        if (sh_score || sh_combo || sh_tricks)
+            return 1;
+    }
+    if (xbox_hud_read_name) {
+        /* The trick's name can outlive the strip it rides under. */
+        int sh;
+        char nm[64];
+        float f, sl;
+        xbox_hud_read_name(&sh, nm, sizeof nm, &f, &sl);
+        if (sh) return 1;
+    }
+    return 0;
 }
 
 static void hud_style_draw(int fb_w, int fb_h, float dt)
@@ -2513,7 +2422,6 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     HkBuf b = { verts, 0, HK_MAX_VERTS, 0 };
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
-    s_hud_top_x = 0.0f;
     if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()))
         return;
     memset(&s, 0, sizeof s);
@@ -2528,9 +2436,42 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     s.show_health = show[0]; s.health_trail = trail;
     s.show_cans = show[1];
     s.show_speed = show[2];
+    if (xbox_hud_read_score) {
+        int fin;
+        xbox_hud_read_score(&s.show_score, &s.score, &s.show_combo,
+                            &s.combo_base, &s.combo_mult, &s.combo_accum,
+                            &s.combo_total, &s.combo_fade, &fin,
+                            &s.show_tricks, &s.tricks);
+        s.combo_finished = fin;
+    }
+    if (xbox_hud_read_name)
+        xbox_hud_read_name(&s.show_name, s.name, sizeof s.name,
+                           &s.name_fade, &s.name_slide);
+    if (xbox_hud_read_soul)
+        xbox_hud_read_soul(&s.show_soul, &s.soul_no, &s.soul_out);
+    if (xbox_hud_read_item)
+        xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
+    if (xbox_hud_read_tags)
+        xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total, &s.tags_left, &s.tags_pulse);   /* under the deck */
+    if (style == 3 && xbox_hud_area && dk_menu_hud_location())
+        s.show_area = xbox_hud_area(s.area, sizeof s.area);           /* bottom left */
+    if (xbox_hud_read_race)
+        xbox_hud_read_race(&s.show_timer, &s.timer_s, &s.show_race, &s.race_pos, &s.lap, &s.laps);
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */
+    if (style == 3 && dk_menu_tape_track()) {
+        /* The last song the kernel named stays on the tape until the
+         * next one: the kernel names a song when it starts, not while
+         * it plays, so there is no "stopped" to clear it on. */
+        char artist[96], title[192];
+        if (dk_menu_nowplaying_poll(artist, sizeof artist, title, sizeof title)) {
+            /* title first: the label is narrow, and the song is what
+             * the player looks for; the artist runs past after it */
+            if (artist[0]) snprintf(s.tape, sizeof s.tape, "%s - %s", title, artist);
+            else snprintf(s.tape, sizeof s.tape, "%s", title);
+        }
+    }
     if (style == 3) {
         /* the Deck's motion (reels, heal spray, hit jolt, lamp flash,
          * BOOST! pop, low health pulse) carries over between frames */
@@ -2548,15 +2489,6 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     if (!b.n)
         return;
     for (i = 0; i < b.n; i++) { b.v[i].x += float(pic[0]); b.v[i].y += float(pic[1]); }
-    {
-        /* The banner's band is the top 1/12 of the frame. */
-        const float band = float(fb_h) / 12.0f;
-        float left = 0.0f;
-        for (i = 0; i < b.n; i++)
-            if (b.v[i].y < band && b.v[i].x > fb_w * 0.5f && (left == 0.0f || b.v[i].x < left))
-                left = b.v[i].x;
-        s_hud_top_x = left;
-    }
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
     dl->PrimReserve(b.n, b.n);
@@ -2593,12 +2525,7 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
     g_hold_r = buttons & DK_MENU_RIGHT ? g_hold_r + io.DeltaTime : 0.0f;
     feed_input(io, buttons);
     ImGui::NewFrame();
-    /* No redrawn HUD under the settings menu. */
-    s_hud_top_x = 0.0f;
     build_menu(fb_w, fb_h);
-    /* The banner's clock runs while the menu is open, but the menu's
-     * own panel owns the top of the screen: advance, do not draw. */
-    now_playing_update(fb_w, fb_h, 0);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
 }
@@ -2606,14 +2533,9 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
 void dk_imgui_overlay_frame(int fb_w, int fb_h)
 {
     if (g_broken || !g_init) return;
-    /* Self-gate before any frame begins: a live banner, or a publish
-     * not yet seen, is the only reason to run one. */
-    {
-        char abuf[96], tbuf[192];
-        unsigned seq = dk_menu_nowplaying_poll(abuf, sizeof abuf,
-                                               tbuf, sizeof tbuf);
-        if (!s_npui.active && (!seq || seq == s_npui.seen) && !hud_pending()) return;
-    }
+    /* Self-gate before any frame begins: a live HUD is the only
+     * reason to run one. */
+    if (!hud_pending()) return;
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2(float(fb_w), float(fb_h));
     {
@@ -2631,7 +2553,6 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     }
     ImGui::NewFrame();
     hud_style_draw(fb_w, fb_h, io.DeltaTime);
-    now_playing_update(fb_w, fb_h, 1);
     ImGui::Render();
     dk_imgui_render(ImGui::GetDrawData(), fb_w, fb_h);
 }

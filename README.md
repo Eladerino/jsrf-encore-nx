@@ -109,8 +109,13 @@ In v0.6.0, with bounded hardware testing in development builds:
   sprayed speed band. Deck is the default, and it
   is what resetting the settings returns to. Classic, the game's own
   display, is the other option. Those are the two HUD styles offered.
-  Both have been captured on real hardware. Score, combo, trick, timer,
-  race and soul pieces stay the game's own. Damage and low health, split
+  With SHOW TRACK NAMES on, the tape's label shows the song playing
+  (TAPE LABEL, Graphics page); it reads SIDE B until a song is named.
+  Deck names the area you are skating in, bottom left (SHOW LOCATION).
+  Both have been captured on real hardware. Deck also draws its own
+  score, combo, trick count, graffiti soul popup, area tag count and,
+  in races, the timer, place and lap; those are NOT TESTED on hardware
+  yet. Damage and low health, split
   screen and dialogue are NOT TESTED hands on in this pre-release. [ReJet](https://github.com/Rossybergg/ReJet) by Rossybergg
   set the bar for presentation here, and earlier HUD exploration in this
   project was heavily inspired by its Velocity and other HUD work. Full

@@ -15,7 +15,10 @@
  *   - names starting with '.' and loose files in mods/ are ignored, but a
  *     loose Media folder counts as a pack that every named pack beats;
  *   - matching ignores case;
- *   - with no mods folder nothing changes.
+ *   - with no mods folder nothing changes;
+ *   - a replaced song shows its name file's title and artist, or the pack's
+ *     name, never the stock song's; a stock song keeps its own name; a
+ *     custom track's name file wins over its file name.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -27,8 +30,11 @@
 void xbox_log(int level, const char *subsystem, const char *fmt, ...)
 { (void)level; (void)subsystem; (void)fmt; }
 const char *xbox_LookupSymbolicLink(const char *link) { (void)link; return NULL; }
+static char s_np[256];
 void recomp_now_playing_publish(const char *artist, const char *title)
-{ (void)artist; (void)title; }
+{ snprintf(s_np, sizeof s_np, "%s|%s", artist ? artist : "", title ? title : ""); }
+void xbox_now_playing_notify_leaf(const char *leaf);
+void xbox_now_playing_notify_custom(const char *path);
 
 static char s_root[512], s_game[512], s_save[512], s_mods[512];
 
@@ -195,6 +201,34 @@ int main(int argc, char **argv)
     {   char p[512]; struct stat st;
         snprintf(p, sizeof p, "%s/TitleData/slot.dat", s_save);
         assert(stat(p, &st) == 0 && st.st_size == 0); }
+
+    /* Song names: Bravo replaces song.adx with no name file, so its pack
+     * name shows. A name file (BOM, CRLF, trailing space) names it. */
+    put(s_game, "Media/Z_ADX/BGM/concept.adx", "stock concept");
+    xbox_path_init(s_game, s_save);
+    xbox_now_playing_notify_leaf("song.adx");
+    assert(!strcmp(s_np, "|Bravo"));
+    xbox_now_playing_notify_leaf("concept");
+    assert(!strcmp(s_np, "Hideki Naganuma|The Concept of Love"));
+    put(s_mods, "Bravo/Media/Z_ADX/BGM/song.txt", "\xEF\xBB\xBFMy Own Song  \r\nSome Artist\r\n");
+    put(s_mods, "Charlie/Media/Z_ADX/BGM/CONCEPT.ADX", "charlie concept");
+    put(s_mods, "Charlie/Media/Z_ADX/BGM/CONCEPT.txt", "Only A Title");
+    xbox_path_init(s_game, s_save);
+    xbox_now_playing_notify_leaf("SONG");
+    assert(!strcmp(s_np, "Some Artist|My Own Song"));
+    xbox_now_playing_notify_leaf("concept.adx");
+    assert(!strcmp(s_np, "|Only A Title"));
+    {   char p[512];
+        snprintf(p, sizeof p, "%s/custom_tracks/Late_Night_Tag.adx", s_root);
+        xbox_now_playing_notify_custom(p);
+        assert(!strcmp(s_np, "|Late Night Tag"));
+        put(s_root, "custom_tracks/Late_Night_Tag.txt", "Late Night Tag\nDJ Somebody");
+        xbox_now_playing_notify_custom(p);
+        assert(!strcmp(s_np, "DJ Somebody|Late Night Tag"));
+        put(s_root, "custom_tracks/Late_Night_Tag.txt", "\n");
+        xbox_now_playing_notify_custom(p);
+        assert(!strcmp(s_np, "|Late Night Tag"));
+    }
 
     printf("mods folder: all checks passed\n");
     return 0;
