@@ -68,7 +68,7 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   out (from the next start).
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
-  folder. A NOW PLAYING banner names each new song.
+  folder. The Deck HUD's tape names each new song.
 - **Mods folder.** Packs in `mods/` beside the game folder stand in for
   the game's own files, read-only, so graffiti and song packs need no
   change to your game folder. Song and graffiti packs have both worked

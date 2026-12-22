@@ -47,7 +47,7 @@ final class CustomTracks {
     /** The name a picked file gets in the folder: its own, ending .adx
      *  (the menu lists nothing else), with characters a FAT card refuses
      *  and control characters as underscores, and cut short enough for the
-     *  menu's list. The menu shows it with underscores as spaces. */
+     *  menu's list. */
     static String leafFor(String name) {
         String stem = name == null ? "" : name.trim();
         if (stem.toLowerCase(Locale.ROOT).endsWith(".adx")) stem = stem.substring(0, stem.length() - 4);

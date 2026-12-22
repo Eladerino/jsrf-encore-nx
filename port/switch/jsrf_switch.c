@@ -378,9 +378,8 @@ static void drop_custom_tracks_readme(const char *dir)
 "A pick plays through the game's own music changer, riding on the\n"
 "SET 01A stream, and lasts until the game changes the music itself.\n"
 "\n"
-"The name shown for a track (the NOW PLAYING banner) is the file\n"
-"name with the .adx removed and underscores shown as spaces, so\n"
-"name the file what you want shown.\n",
+"The name on the Deck HUD's tape is the title Encore Studio gave the\n"
+"track, or else the file name exactly as it is.\n",
         f);
     fclose(f);
 }
