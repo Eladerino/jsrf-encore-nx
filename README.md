@@ -66,6 +66,15 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Quick Start.** An option on the Controller page, off by default: Start
   or A hurries the graffiti warning before the title instead of waiting it
   out (from the next start).
+- **Button remapping.** The Controller page's BUTTONS section sets each of
+  the game's seven jobs (jump, boost dash, trick, turn round, camera, spray
+  and pause) to one or two buttons: pick a row, press the button. A button
+  that is already busy trades places, so nothing can be left without one,
+  and RESET BUTTONS puts them all back. L and R do nothing in the original
+  game, so they are free to use. The game's own prompts are pictures of an
+  Xbox pad and do not change; each row says which Xbox button it is. On a
+  phone these rows are for a connected controller; the on-screen buttons
+  keep their jobs. Not yet tried on a console or a phone.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. The Deck HUD's tape names each new song.

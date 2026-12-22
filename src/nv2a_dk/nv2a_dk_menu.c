@@ -38,6 +38,7 @@
 #include "nv2a_dk_menu_state.h"
 #include "../jsrf_maps.h"
 #include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
+#include "../input/pad_remap.h"
 #include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
 #include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
 #include "../../port/voice_fix.h"  /* D3: the voice fix's runtime (recomp_manual.c) */
@@ -443,9 +444,58 @@ static void rcam_set_hold(int on)
     cfg_set("rstick_holdview", s_rcam_hold);
 }
 
+/* The button map (src/input/pad_remap.h): the settings file's pad_map line.
+ * Only the renderer's thread changes s_padmap, through the rows; the game's
+ * thread reads s_padroute, the same map packed into one word. No line is
+ * the plain pad, so a card that never remapped plays exactly as before. */
+static PadMap s_padmap;
+static PadRoute s_padroute;      /* 0 until the file has been read: no real route is 0 */
+
+static void padmap_load(void)
+{
+    char path[1024], line[1200];
+    FILE *f;
+    if (__atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE)) return;
+    pad_map_default(&s_padmap);
+    cfg_path(path, sizeof path);
+    if (path[0] && (f = fopen(path, "r")) != NULL) {
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "pad_map=", 8)) pad_map_parse(&s_padmap, line + 8);
+        fclose(f);
+    }
+    __atomic_store_n(&s_padroute, pad_route_from_map(&s_padmap), __ATOMIC_RELEASE);
+}
+
+static void padmap_store(void)
+{
+    char path[1024], val[160];
+    __atomic_store_n(&s_padroute, pad_route_from_map(&s_padmap), __ATOMIC_RELEASE);
+    cfg_path(path, sizeof path);
+    pad_map_format(&s_padmap, val, sizeof val);
+    file_set(path, "pad_map", val, pad_map_is_default(&s_padmap));
+    fprintf(stderr, "[MENU] buttons: %s\n", val);
+}
+
+PadRoute nv_window_pref_pad_route(void)
+{
+    PadRoute r = __atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE);
+    if (r) return r;
+    padmap_load();
+    return __atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE);
+}
+
+static void padmap_note_clear(void);
+static void padmap_reset(void)
+{
+    pad_map_default(&s_padmap);
+    padmap_note_clear();
+    padmap_store();
+}
+
 static void layout_set(int on)
 {
     s_layout = on ? 1 : 0;
+    padmap_note_clear();   /* it named buttons that have just traded places */
     cfg_set("nintendo_layout", s_layout);
     options_set_int("nintendo_layout", s_layout);   /* the env stands over the file */
     if (on) setenv("RECOMP_NINTENDO_LAYOUT", "1", 1);
@@ -469,7 +519,8 @@ enum { ACT_NONE = DK_ACT_NONE, ACT_CHEAT_WARNING = DK_ACT_CHEAT_WARNING,
        ACT_MAP_JUMP = DK_ACT_MAP_JUMP, ACT_REDIRECT = DK_ACT_REDIRECT,
        ACT_REBUILD_PACK = DK_ACT_REBUILD_PACK, ACT_WARNINGS_OFF = DK_ACT_WARNINGS_OFF,
        ACT_RESET_ALL = DK_ACT_RESET_ALL, ACT_RESTART_TITLE = DK_ACT_RESTART_TITLE,
-       ACT_NOTICE = DK_ACT_NOTICE };
+       ACT_NOTICE = DK_ACT_NOTICE, ACT_RESET_BUTTONS = DK_ACT_RESET_BUTTONS,
+       ACT_BIND = DK_ACT_BIND };
 static volatile int s_modal_action;
 static volatile uint32_t s_modal_param;
 static char s_modal_title[48];
@@ -491,7 +542,8 @@ void xbox_MenuSetOpen(int on);   /* defined with the entry points, below */
 /* The row model itself (DkRow, DkPage and the DK_R_* kinds) is
  * shared with the front-end: nv2a_dk_menu_state.h. */
 enum { R_SECTION = DK_R_SECTION, R_INFO = DK_R_INFO, R_CHECK = DK_R_CHECK,
-       R_CHOICE = DK_R_CHOICE, R_BUTTON = DK_R_BUTTON, R_SLIDER = DK_R_SLIDER };
+       R_CHOICE = DK_R_CHOICE, R_BUTTON = DK_R_BUTTON, R_SLIDER = DK_R_SLIDER,
+       R_BIND = DK_R_BIND };
 
 #define SECTION(lbl)            { lbl, R_SECTION, NULL, 0, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 #define SECTION_NS(lbl)         { lbl, R_SECTION, NULL, 0, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, DK_ROW_F_NEXTSTART }
@@ -1196,6 +1248,176 @@ static void fov_seed(void)
 {
     if (encore_fov_set) encore_fov_set(fov_value());
 }
+
+/* The BUTTONS rows. A row is a job the game has, not a button on the pad,
+ * and carries the Xbox button the game's prompts draw for it, so a player
+ * who moved JUMP can still read an A prompt. What each one does is SEGA's
+ * manual; the rows leave out Black and White, which it says are not used,
+ * and the stick clicks and Back, which it does not explain. */
+static char s_bind_tip[PAD_ACT_COUNT][720];
+static const char *const k_bind_what[PAD_ACT_COUNT] = {
+    "Jump: hold longer to jump higher. In the game's menus it is also OK. The game's prompts show it as the Xbox A button.",
+    "Boost dash, for ten spray cans, and the item in VS mode. In the game's menus it is also go back. The game's prompts show it as the Xbox B button.",
+    "Tricks in the air and on a grind, and the hand plant at a ramp's edge. The game's prompts show it as the Xbox X button.",
+    "Turn round to skate backwards, and tricks. The game's prompts show it as the Xbox Y button.",
+    "Put the camera straight behind you; in a fight, look at your rivals. The game's prompts show it as the Xbox L trigger.",
+    "Spray graffiti, and talk to people. The game's prompts show it as the Xbox R trigger.",
+    "Pause. The game's prompts show it as the Xbox Start button.",
+};
+static const char *const k_bind_job[PAD_ACT_COUNT] = {
+    "JUMP", "BOOST DASH", "TRICK", "TURN ROUND", "CAMERA BEHIND", "SPRAY / TALK", "PAUSE" };
+
+const char *dk_menu_bind_name(int src)
+{
+#if defined(ANDROID)
+    static const char *const k[PAD_SRC_COUNT] = { "", "A", "B", "X", "Y", "LB", "RB", "LT", "RT",
+                                                  "L3", "R3", "START" };
+#else
+    static const char *const k[PAD_SRC_COUNT] = { "", "B", "A", "Y", "X", "L", "R", "ZL", "ZR",
+                                                  "LEFT STICK CLICK", "RIGHT STICK CLICK", "+" };
+#endif
+    return src > 0 && src < PAD_SRC_COUNT ? k[src] : "";
+}
+/* A saved seat as the button to show, and back: the layout's swap is its
+ * own inverse. */
+static int bind_turn(int src) { return nv_window_pref_nintendo_layout() ? pad_src_nintendo(src) : src; }
+int dk_menu_bind_src(intptr_t act, int slot)
+{
+    if (act < 0 || act >= PAD_ACT_COUNT || slot < 0 || slot >= PAD_SLOTS) return 0;
+    padmap_load();
+    return bind_turn(s_padmap.src[act][slot]);
+}
+
+/* A row's help: what the last change did, if it was this row's, then the
+ * job, then how the row works. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+#define BIND_HOW "Needs a controller connected; the on-screen buttons keep their own jobs. " \
+                 "Tap a button's box to change it, or use left, right and A. "
+#else
+#define BIND_HOW "Left and right pick the first or the second button; A changes it. "
+#endif
+static void bind_tip(int act, const char *note)
+{
+    snprintf(s_bind_tip[act], sizeof s_bind_tip[act],
+             "%s%s%s\n\n" BIND_HOW
+             "A button does one job at a time, so one that is busy elsewhere trades places. "
+             "Applies at once; kept in the settings file.",
+             note ? note : "", note ? "\n\n" : "", k_bind_what[act]);
+}
+static void padmap_note_clear(void)
+{
+    int a;
+    for (a = 0; a < PAD_ACT_COUNT; a++) bind_tip(a, NULL);
+}
+
+/* The prompt. The renderer's thread asks and the game's thread, which
+ * polls the pad, answers: one word each way. */
+static int s_cap_ask;       /* 1 begin, -1 call off */
+static int s_cap_answer;    /* a PAD_SRC_*, or -1 for none; 0 while waiting */
+static int s_cap_live;      /* the prompt is up, for the menu button */
+static uint32_t s_cap_left = PAD_CAP_MS;
+static PadCapture s_cap;    /* the game thread's own */
+static int s_bind_act, s_bind_slot;
+
+int nv2a_dk_menu_capture(int port, uint16_t held, uint32_t now)
+{
+    /* Any player may be holding the pad that opened the menu, so every
+     * port's buttons count as one pad's. */
+    static uint16_t by_port[4];
+    uint16_t down = 0;
+    int i, ask, got;
+    by_port[port & 3] = held;
+    for (i = 0; i < 4; i++) down |= by_port[i];
+    ask = __atomic_exchange_n(&s_cap_ask, 0, __ATOMIC_ACQ_REL);
+    if (ask > 0) pad_capture_begin(&s_cap, down, now);
+    else if (ask < 0) s_cap.state = PAD_CAP_IDLE;
+    if (s_cap.state == PAD_CAP_IDLE) return 0;
+    got = pad_capture_step(&s_cap, down, now);
+    if (s_cap.state == PAD_CAP_LISTEN)
+        __atomic_store_n(&s_cap_left, PAD_CAP_MS - (now - s_cap.at), __ATOMIC_RELAXED);
+    if (got) __atomic_store_n(&s_cap_answer, got, __ATOMIC_RELEASE);
+    return s_cap.state != PAD_CAP_IDLE;
+}
+
+int nv2a_dk_menu_capture_cancel(void)
+{
+    if (!__atomic_exchange_n(&s_cap_live, 0, __ATOMIC_ACQ_REL)) return 0;
+    __atomic_store_n(&s_cap_ask, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_cap_answer, -1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int dk_menu_bind_left(void)
+{ return (int)((__atomic_load_n(&s_cap_left, __ATOMIC_RELAXED) + 999u) / 1000u); }
+
+void dk_menu_bind_start(const DkRow *r, int slot)
+{
+    char body[200];
+    int act = (int)r->arg, cur = dk_menu_bind_src(act, slot);
+    if (act < 0 || act >= PAD_ACT_COUNT) return;
+    s_bind_act = act;
+    s_bind_slot = slot;
+    if (cur && dk_menu_bind_src(act, 1))
+        snprintf(body, sizeof body, "Press the button to use. Pressing %s again takes it off this job.",
+                 dk_menu_bind_name(cur));
+    else
+        snprintf(body, sizeof body, "Press the button to use.");
+    __atomic_store_n(&s_cap_answer, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_cap_left, PAD_CAP_MS, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_cap_live, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_cap_ask, 1, __ATOMIC_RELEASE);
+    modal_open(ACT_BIND, 0, k_bind_job[act], body);
+}
+
+int dk_menu_bind_poll(void)
+{
+    char note[200];
+    const char *nm;
+    int got = __atomic_exchange_n(&s_cap_answer, 0, __ATOMIC_ACQ_REL), other, did, had = 0, act = s_bind_act;
+    if (!got) return 0;
+    __atomic_store_n(&s_cap_live, 0, __ATOMIC_RELEASE);
+    modal_close();
+    if (got < 0) return 1;
+    nm = dk_menu_bind_name(got);
+    pad_map_find(&s_padmap, bind_turn(got), &had);   /* where a traded button will land */
+    did = pad_map_bind(&s_padmap, act, s_bind_slot, bind_turn(got), &other);
+    padmap_note_clear();
+    switch (did) {
+    case PAD_BIND_SWAPPED:
+        snprintf(note, sizeof note, "%s is now on %s. %s was using it, so it has %s instead.", nm, k_bind_job[act],
+                 k_bind_job[other], dk_menu_bind_name(dk_menu_bind_src(other, had)));
+        break;
+    case PAD_BIND_TAKEN:
+        snprintf(note, sizeof note, "%s is now on %s. %s keeps its other button.", nm, k_bind_job[act],
+                 k_bind_job[other]);
+        break;
+    case PAD_BIND_CLEARED:
+        snprintf(note, sizeof note, "%s is off this job.", nm);
+        break;
+    case PAD_BIND_KEPT:
+        snprintf(note, sizeof note, "Nothing changed: %s is this job's only button.", nm);
+        break;
+    case PAD_BIND_REFUSED:
+        snprintf(note, sizeof note, "Nothing changed: %s is the only button %s has. Give that one another first.",
+                 nm, k_bind_job[other]);
+        break;
+    default:
+        snprintf(note, sizeof note, "%s is now on %s.", nm, k_bind_job[act]);
+        break;
+    }
+    bind_tip(act, note);
+    if (did != PAD_BIND_KEPT && did != PAD_BIND_REFUSED) padmap_store();
+    return 1;
+}
+
+static void buttons_reset_run(intptr_t a)
+{ (void)a; modal_open(ACT_RESET_BUTTONS, 0, "RESET BUTTONS",
+    "Put every button back on the job it starts with?\n\nNINTENDO LAYOUT and the other settings stay as they are."); }
+/* A prompt nobody can answer is a ten-second wait, so where the front end
+ * can tell (the touch builds) the rows are grey until a controller is in. */
+extern int dk_ui_pad_connected(void) __attribute__((weak));
+static int bind_on(intptr_t a) { (void)a; return !dk_ui_pad_connected || dk_ui_pad_connected(); }
+#define BIND(lbl, act) { lbl, R_BIND, s_bind_tip[act], act, bind_on, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
@@ -1214,6 +1436,15 @@ static const DkRow k_controller_rows[] = {
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+    SECTION("BUTTONS"),
+    BIND("JUMP / OK (XBOX A)", PAD_ACT_JUMP),
+    BIND("BOOST DASH / BACK (XBOX B)", PAD_ACT_DASH),
+    BIND("TRICK (XBOX X)", PAD_ACT_TRICK),
+    BIND("TURN ROUND / TRICK (XBOX Y)", PAD_ACT_TURN),
+    BIND("CAMERA BEHIND (XBOX L)", PAD_ACT_CAMERA),
+    BIND("SPRAY / TALK (XBOX R)", PAD_ACT_SPRAY),
+    BIND("PAUSE (XBOX START)", PAD_ACT_PAUSE),
+    BUTTON("RESET BUTTONS", "Put every button above back on the job it starts with. A confirmation is asked first. NINTENDO LAYOUT stays as it is: it swaps A with B and X with Y whatever they are set to.", buttons_reset_run, NULL),
     SECTION("STICKS"),
     CHOICE("STICK DEAD ZONE", "How far a stick moves before the skater answers. On the Xbox the game itself deadened a square quarter of every stick, each axis on its own, so slow diagonals snapped to the axes. Here the zone is round and the travel beyond it is stretched over what is left, so the skater starts moving the moment the zone ends and full push is still full push. ORIGINAL is the game's own feel exactly, square zone and all. Applies at once; kept in the settings file.", dz_get, dz_set, k_dz_choices),
     CHOICE("CAMERA STICK SPEED", "How fast Encore's right-stick camera turns (RIGHT-STICK CAMERA, above): 100% is the speed it has always had, 50% half as fast, 200% twice. The camera's own dead zone and curve do not change. Applies at once; kept in the settings file.", cspd_get, cspd_set, k_cspd_choices),
@@ -2913,11 +3144,14 @@ int xbox_MenuIsOpen(void)
 
 void xbox_MenuSetOpen(int on)
 {
+    nv2a_dk_menu_capture_cancel();
     if (on) {
 #if defined(XBOXRECOMP_ENCORE_MENU)
         pages_for_android();
 #endif
         maps_init();
+        padmap_load();
+        padmap_note_clear();
         __atomic_store_n(&s_music_choice, xbox_music_mix_override(), __ATOMIC_RELEASE);
         __atomic_store_n(&s_track_choice, track_get(0), __ATOMIC_RELEASE);
         custom_scan();
@@ -3015,6 +3249,7 @@ static void reset_apply(void)
     camwalls_set(0, 0);
     layout_set(0);          /* nintendo_layout=0 */
     quick_set(0, 0);        /* quick start off */
+    padmap_reset();         /* no pad_map line: every button on its own job */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
     /* Cheats */
     warn_set(0, 1);         /* cheat_warnings back on */
@@ -3123,6 +3358,9 @@ static void modal_confirm(void)
     }
     case ACT_RESET_ALL:
         reset_apply();
+        break;
+    case ACT_RESET_BUTTONS:
+        padmap_reset();
         break;
     default:
         break;
