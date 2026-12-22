@@ -9468,6 +9468,12 @@ static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
     s_stat.ok = 1;
 }
 
+/* The host front-end's readiness (nv2a_dk_menu_imgui.cpp): weak,
+ * so a build without the front-end linked keeps the game's HUD --
+ * the catch then never skips a piece, which is the fail-safe
+ * (Handoffs row 798). */
+__attribute__((weak)) int dk_imgui_overlay_ready(void);
+
 static void hud_caught(int piece)
 {
     static int id_valid;
@@ -9556,7 +9562,8 @@ static void hud_caught(int piece)
                 s_trio.tricks, s_trio.tricks_case, s_cnt_trio_skip, s_cnt_count_skip,
                 s_cnt_name_skip, s_stat.ok, s_snap.item);
     }
-    skip = xbox_hud_style() != 0 && visible;
+    skip = hud_piece_skip(xbox_hud_style(), visible,
+                          dk_imgui_overlay_ready && dk_imgui_overlay_ready());
     /* The boost icon has no piece of its own in the kit: it goes only
      * while the redrawn meter it belongs to is fresh and visible. */
     if (skip && piece == HUD_BOOST

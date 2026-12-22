@@ -2740,6 +2740,15 @@ void dk_imgui_menu_warm(void)
     }
 }
 
+/* The host HUD's readiness, for the port's catch: init has run
+ * and the front-end is not broken. dk_imgui_overlay_frame
+ * returns early on the same pair; this is that gate, readable
+ * from outside (Handoffs row 798). */
+int dk_imgui_overlay_ready(void)
+{
+    return g_init && !g_broken;
+}
+
 /* ---- The HUD styles --------------------------------------------------------
  * HUD STYLE REFINED, REMADE or DECK: the pieces the port caught the game drawing
  * this moment (port/recomp_manual.c, which also left the originals out),
@@ -3010,6 +3019,7 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
 void dk_imgui_menu_frame(uint32_t, int, int) {}
 void dk_imgui_menu_back(void) {}
 void dk_imgui_menu_warm(void) {}
+int dk_imgui_overlay_ready(void) { return 0; }
 void dk_imgui_overlay_frame(int, int) {}
 
 #endif

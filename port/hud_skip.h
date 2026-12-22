@@ -55,6 +55,19 @@ static inline int hud_trio_skip(int style, int identity_ok,
     return style != 0 && identity_ok && life_call >= 2;
 }
 
+/* The plain piece skip's host gate (Handoffs row 798, decomps.md
+ * B.2): the game's health, gauge, spray and boost pieces are left
+ * out only when the redrawn HUD is actually going to draw in their
+ * place -- a non-Classic style, the piece visible, AND the host
+ * front-end initialised. Until the front-end is warm the guest
+ * piece draws: on Android nothing warmed it before the first menu
+ * open, so the catch suppressed the game's HUD while the overlay
+ * drew nothing, and the HUD was missing after character select. */
+static inline int hud_piece_skip(int style, int visible, int host_ready)
+{
+    return style != 0 && visible && host_ready;
+}
+
 /* B5: the count draw's pixel branch. The decomp groups passes
  * 0/3/5/8 into one identical pixel branch (B2b store read): those
  * are the only arguments that can put the guest count on screen.

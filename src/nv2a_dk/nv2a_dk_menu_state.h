@@ -111,6 +111,14 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h);
  * g_init/g_broken guard the frame path uses). Renderer thread. */
 void dk_imgui_menu_warm(void);
 
+/* Whether the host HUD can draw: the front-end's one-time init
+ * has run (warmed at the first present, or by the first open) and
+ * it is not broken. The port's HUD catch (port/recomp_manual.c)
+ * leaves the game's own pieces alone only while this holds, so a
+ * front-end that warms late never leaves the screen with no HUD
+ * at all. Renderer thread. */
+int dk_imgui_overlay_ready(void);
+
 #ifdef __cplusplus
 }
 #endif

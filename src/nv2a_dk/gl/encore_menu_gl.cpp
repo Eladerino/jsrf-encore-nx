@@ -422,6 +422,20 @@ void xbox_MenuDraw(void)
     g_fb_h.store(h);
     g_frames.fetch_add(1);
     corner_tick();
+    /* One-time, on the first draw -- loading-screen time: warm the
+     * menu front-end (its ImGui context, the shared font, the
+     * backend's shaders), as the Switch's present() does. The GL
+     * menu never did, so until the first open the front-end was
+     * uninitialised: the overlay drew nothing while the port's
+     * catch already held the game's own HUD back, and the HUD was
+     * missing from character select on (Handoffs row 798).
+     * dk_imgui_menu_warm is itself guarded; this latch only keeps
+     * the call out of every later frame. */
+    static int s_menu_warmed;
+    if (!s_menu_warmed) {
+        s_menu_warmed = 1;
+        dk_imgui_menu_warm();
+    }
     nv2a_dk_menu_draw();
 }
 
