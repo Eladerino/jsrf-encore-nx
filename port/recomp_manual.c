@@ -5846,15 +5846,20 @@ static void boot_hurry_note_pad(uint32_t port, const XBOX_INPUT_STATE *ps)
     *was = down;
 }
 
+static void cskip_note_pad(uint32_t port, const XBOX_INPUT_STATE *s);   /* hold Start to skip, below */
 void sub_001C3E14(void)
 {
     uint32_t h = GARG(1), st = GARG(2); uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     XBOX_INPUT_STATE s;
     static uint16_t last_btn; static uint8_t last_a;
     if ((h & 0xFFFF0000u) != XPP_HANDLE_BASE || !st) { g_eax = 0x57; g_esp += 12; return; }
-    if (!pad_read(h & 3, &s)) { g_eax = 0x48F; g_esp += 12; return; }   /* ERROR_DEVICE_NOT_CONNECTED */
+    if (!pad_read(h & 3, &s)) {   /* ERROR_DEVICE_NOT_CONNECTED */
+        cskip_note_pad(h & 3, NULL);
+        g_eax = 0x48F; g_esp += 12; return;
+    }
     if ((h & 3) == 0) rcam_note_pad(&s);
     boot_hurry_note_pad(h & 3, &s);
+    cskip_note_pad(h & 3, &s);
     *(uint32_t *)(m + st) = s.dwPacketNumber;
     *(uint16_t *)(m + st + 4) = s.Gamepad.wButtons;
     memcpy(m + st + 6, s.Gamepad.bAnalogButtons, 8);
@@ -5886,6 +5891,247 @@ void sub_001C3E85(void)
 void sub_001C3EBD(void)
 {
     g_eax = 0; g_esp += 4 + 4;
+}
+
+/* ---- hold Start to skip a cutscene (port/cutscene_skip.c) ------------------
+ *
+ * Not in the original game. Its cutscenes (the story scenes, and the
+ * fly-over that opens an area) are tasks whose update ends them early on a
+ * press of A or Start, but only once the cutscene's seen bit is set, so a
+ * first viewing can't be skipped. With this, holding Start for 0.6 s during
+ * a cutscene sets that bit and shows the update one Start press: the game's
+ * own skip ends it, with its own fade, and the flow goes on as after any
+ * skip. A tap does what it always did.
+ *
+ * The facts and the US addresses come from ReJet (Rossybergg's PC loader for
+ * the PAL disc, which has the same skip: its docs/PROGRESS.md, Alpha 9, and
+ * SUBSYSTEMS.md, "Cutscenes", with its table of US addresses); the code is
+ * this port's own.
+ *   sub_00023790  the cutscene task's update: slot 4 (0x1C4BB8) of its class
+ *   0x1F347C      the seen bits, 512 (the progress object 0x1EFFB0 + 0x34CC,
+ *                 the object the story-flag banks below sit in too)
+ *   0x251EE8      the active pad's buttons pressed this frame: Start 0x01,
+ *                 A 0x04 (the update tests the two together)
+ *   +0x8C         the cutscene's number in the task, on the PAL disc. Not
+ *                 confirmed on this disc: ReJet found some of the game's
+ *                 structures a word apart on the US one. So it is logged once
+ *                 a cutscene, a bit is set only for a number under 512 that
+ *                 held still through the hold, and a bit set for a skip the
+ *                 game did not take is put back (cutscene_skip.h).
+ * The hold comes from the pad as XInputGetState hands it to the game (any
+ * pad), not from the game's own words: ReJet gives 0x251EE0 as the held
+ * buttons, while this file's menu fix finds the held d-pad at 0x251EE0 + 4
+ * (menu_stick_mute), so which word holds Start is open. The first hold in
+ * each cutscene logs all four words; a console run settles it.
+ *
+ * On Android the pad state XInputGetState hands over is the merged host
+ * state (src/input/xinput_device.c): a paired controller's Start read fresh
+ * from SDL each poll, and the on-screen controls' START pill, which
+ * TouchPadView holds in its buttons word for exactly as long as the finger
+ * is down (a tap is stretched to 0.1 s there, far short of this hold). Both
+ * are levels, not events, so a held Plus reads held at every cutscene
+ * update in either scheme; the Encore menu is on Back, which is masked out
+ * of the game's state, and Start is never taken from the game.
+ *
+ * RECOMP_CUTSCENE_SKIP=0 (options.txt; the Controller page's CUTSCENE SKIP
+ * row sets it live) turns it off: no prompt, no skip, no log. Absent or 1
+ * is on. [CUTSKIP] lines in the log say what it did and saw. */
+#include "cutscene_skip.h"
+
+#define CS_UPDATE       0x00023790u  /* the cutscene task's update */
+#define CS_SLOT_UPDATE  0x10u        /* its place in the class's table: slot 4 */
+#define CS_NUMBER       0x8Cu        /* the cutscene's number in the task (PAL's place) */
+#define CS_SEEN         0x001F347Cu  /* the seen bits */
+#define CS_SEEN_WORDS   (CSKIP_SEEN_BITS / 32u)
+#define CS_PAD          0x00251EE0u  /* the active pad's words; +8 pressed this frame */
+#define CS_PAD_PRESSED  (CS_PAD + 8u)
+#define CS_BTN_START    0x01u
+
+static uint32_t s_cskip_pads;       /* Start held, a bit per port, as last read */
+static int s_cskip_on_flag = -1;    /* -1: not read from the environment yet */
+static CskipScene s_cskip[CSKIP_SCENES];
+/* For the overlay's thread: the cutscene last updated, in milliseconds of
+ * jsrf_now, and its bar in thousandths. */
+static struct { uint32_t began_ms, last_ms, fill, flags; } s_cskip_pub;
+#define CSKIP_PUB_SHOW 1u
+#define CSKIP_PUB_SEEN 2u
+static uint32_t s_cskip_seen[CS_SEEN_WORDS];    /* the seen bits as last looked at */
+static int s_cskip_seen_have;
+static uint32_t s_cskip_last_number;             /* the number of the cutscene updated last */
+
+static int cskip_on(void)
+{
+    int on = __atomic_load_n(&s_cskip_on_flag, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *e = getenv("RECOMP_CUTSCENE_SKIP");
+        int want = !(e && e[0] == '0'), unread = -1;
+        /* Only over "not read": a menu change made meanwhile stands. */
+        __atomic_compare_exchange_n(&s_cskip_on_flag, &unread, want, 0,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        on = __atomic_load_n(&s_cskip_on_flag, __ATOMIC_RELAXED);
+    }
+    return on;
+}
+/* The menu's CUTSCENE SKIP row (src/nv2a_dk/nv2a_dk_menu.c). */
+int xbox_cutscene_skip(void) { return cskip_on(); }
+void xbox_cutscene_skip_set(int on) { __atomic_store_n(&s_cskip_on_flag, on ? 1 : 0, __ATOMIC_RELAXED); }
+
+static void cskip_note_pad(uint32_t port, const XBOX_INPUT_STATE *s)
+{
+    uint32_t bit = 1u << (port & 3u);
+    if (s && (s->Gamepad.wButtons & XBOX_GAMEPAD_START))
+        __atomic_or_fetch(&s_cskip_pads, bit, __ATOMIC_RELAXED);
+    else
+        __atomic_and_fetch(&s_cskip_pads, ~bit, __ATOMIC_RELAXED);
+}
+
+/* The prompt for the overlay (nv2a_dk_menu_imgui.cpp): its strength, 0 to
+ * hide it, the bar's fill, and whether the cutscene was seen before (a tap
+ * already skips it). Read on the renderer's thread. */
+float xbox_cutscene_prompt(float *fill, int *seen)
+{
+    uint32_t flags = __atomic_load_n(&s_cskip_pub.flags, __ATOMIC_ACQUIRE);
+    double now = jsrf_now();
+    float f;
+    if (!(flags & CSKIP_PUB_SHOW) || !cskip_on()) return 0.0f;
+    f = (float)__atomic_load_n(&s_cskip_pub.fill, __ATOMIC_RELAXED) / 1000.0f;
+    if (fill) *fill = f;
+    if (seen) *seen = (flags & CSKIP_PUB_SEEN) != 0;
+    return cskip_alpha(now - __atomic_load_n(&s_cskip_pub.began_ms, __ATOMIC_RELAXED) / 1000.0,
+                       now - __atomic_load_n(&s_cskip_pub.last_ms, __ATOMIC_RELAXED) / 1000.0, f, 1);
+}
+
+/* Bits of the seen bits that changed since they were last looked at: the
+ * game's own end sets the bit of the cutscene it ends, so this is how a
+ * console run shows which bit goes with which number (the number of the
+ * cutscene updated last, given as number). A save loading changes many at
+ * once: that is one line. */
+static void cskip_seen_diff(const uint8_t *m, const char *when, uint32_t number)
+{
+    const uint32_t *w = (const uint32_t *)(m + CS_SEEN);
+    uint32_t i, n = 0;
+    if (s_cskip_seen_have)
+        for (i = 0; i < CS_SEEN_WORDS; i++)
+            n += (uint32_t)__builtin_popcount(w[i] ^ s_cskip_seen[i]);
+    if (n > 8) {
+        fprintf(stderr, "[CUTSKIP] t=%.2f %u seen bits changed %s (a save loaded?)\n", jsrf_now(), n, when);
+    } else if (n) {
+        for (i = 0; i < CS_SEEN_WORDS; i++) {
+            uint32_t d = w[i] ^ s_cskip_seen[i];
+            while (d) {
+                uint32_t b = (uint32_t)__builtin_ctz(d);
+                d &= d - 1u;
+                fprintf(stderr, "[CUTSKIP] t=%.2f seen bit %u %s %s (the cutscene updated last: number %u at +0x8C)\n",
+                        jsrf_now(), i * 32u + b, (w[i] >> b) & 1u ? "set" : "cleared", when, number);
+            }
+        }
+    }
+    memcpy(s_cskip_seen, w, sizeof s_cskip_seen);
+    s_cskip_seen_have = 1;
+}
+
+/* Before one of the cutscene's updates: the hold, and on the update it
+ * completes, the seen bit. 1: show this update a Start press. */
+static int cskip_before(uint8_t *m, uint32_t self, uint32_t *number_out)
+{
+    double now = jsrf_now();
+    uint32_t cls, number, word, mask, *seen;
+    int held = __atomic_load_n(&s_cskip_pads, __ATOMIC_RELAXED) != 0, fresh, was, feed = 0;
+    CskipScene *s;
+    *number_out = 0;
+    if (!xbox_guest_span(self, CS_NUMBER + 4u)) return 0;
+    cls = *(const uint32_t *)(m + self);
+    /* Only a task whose own class has this update in slot 4: the layout
+     * the number is read from is that class's. */
+    if (!xbox_guest_span(cls + CS_SLOT_UPDATE, 4u)
+        || *(const uint32_t *)(m + cls + CS_SLOT_UPDATE) != CS_UPDATE) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "[CUTSKIP] t=%.2f update called for %08X, whose class %08X has not got it in slot 4: left alone\n",
+                    now, self, cls);
+        return 0;
+    }
+    number = *(const uint32_t *)(m + self + CS_NUMBER);
+    *number_out = number;
+    seen = (uint32_t *)(m + CS_SEEN);
+    cskip_seen_diff(m, "between cutscene updates", s_cskip_last_number);
+    s_cskip_last_number = number;
+    s = cskip_scene(s_cskip, self, now, number, held, &fresh);
+    if (fresh && xbox_guest_span(self, 0xA0u)) {
+        const uint32_t *f = (const uint32_t *)(m + self + 0x80u);
+        fprintf(stderr, "[CUTSKIP] t=%.2f cutscene task %08X (class %08X): number %u at +0x8C, seen bit %s%s; "
+                "+80..+9C %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                now, self, cls, number,
+                cskip_seen_bit(number, &word, &mask) ? ((seen[word] & mask) ? "set" : "clear") : "none (past 511)",
+                s->hold.latched ? ", Start held from before (let go first)" : "",
+                f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+    }
+    if (held && !(s->logged & CSKIP_LOG_WORDS)) {
+        const uint32_t *p = (const uint32_t *)(m + CS_PAD);
+        s->logged |= CSKIP_LOG_WORDS;
+        fprintf(stderr, "[CUTSKIP] t=%.2f Start held: the pad's words at 0x251EE0 +0 %08X +4 %08X +8 %08X +C %08X "
+                "(Start is 0x01 in the held word)\n", now, p[0], p[1], p[2], p[3]);
+    }
+    if (cskip_put_back(s) && cskip_seen_bit(s->bit_n, &word, &mask)) {
+        seen[word] &= ~mask;
+        s_cskip_seen[word] = seen[word];
+        fprintf(stderr, "[CUTSKIP] t=%.2f the game did not take the skip in %d updates: seen bit %u put back\n",
+                now, CSKIP_TAKE_FRAMES, s->bit_n);
+    }
+    if (cskip_step(&s->hold, held)) {
+        if (!cskip_number_ok(&s->number) || !cskip_seen_bit(number, &word, &mask)) {
+            fprintf(stderr, "[CUTSKIP] t=%.2f skip refused: the number at +0x8C reads %u (%s)\n", now, number,
+                    number >= CSKIP_SEEN_BITS ? "past the seen bits"
+                    : s->number.changes > 1 ? "it keeps changing, so it is not the number"
+                    : "it changed during the hold");
+        } else {
+            was = (seen[word] & mask) != 0;
+            seen[word] |= mask;
+            s_cskip_seen[word] = seen[word];
+            cskip_fired(s_cskip, s, number, was);
+            feed = 1;
+            fprintf(stderr, "[CUTSKIP] t=%.2f skip: Start held %d updates; seen bit %u set (it was %s), "
+                    "the update shown a Start press (pressed word %08X)\n",
+                    now, CSKIP_HOLD_FRAMES, number, was ? "set already" : "clear",
+                    *(const uint32_t *)(m + CS_PAD_PRESSED));
+        }
+    }
+    {
+        uint32_t flags = cskip_prompt_show(s) ? CSKIP_PUB_SHOW : 0u;
+        if (cskip_seen_bit(number, &word, &mask) && (seen[word] & mask)) flags |= CSKIP_PUB_SEEN;
+        __atomic_store_n(&s_cskip_pub.began_ms, (uint32_t)(s->began * 1000.0), __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cskip_pub.last_ms, (uint32_t)(now * 1000.0), __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cskip_pub.fill, (uint32_t)(cskip_fill(&s->hold) * 1000.0f), __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cskip_pub.flags, flags, __ATOMIC_RELEASE);
+    }
+    return feed;
+}
+
+extern void sub_00023790_gen(void);
+void sub_00023790(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t self = g_ecx, number = 0, *pressed = (uint32_t *)(m + CS_PAD_PRESSED), had = 0;
+    int feed;
+    if (!cskip_on()) {
+        /* Off: the game's update alone. What the log knew of the seen
+         * bits is dropped, so turning it on again starts afresh. */
+        __atomic_store_n(&s_cskip_pub.flags, 0u, __ATOMIC_RELEASE);
+        s_cskip_seen_have = 0;
+        sub_00023790_gen();
+        return;
+    }
+    feed = cskip_before(m, self, &number);
+    if (feed) {
+        /* One update sees Start pressed; the bit is taken off again after,
+         * unless the pad had pressed it itself, so nothing else that reads
+         * the word this frame sees a press that wasn't made. */
+        had = *pressed & CS_BTN_START;
+        *pressed |= CS_BTN_START;
+    }
+    sub_00023790_gen();
+    if (feed && !had) *pressed &= ~CS_BTN_START;
+    cskip_seen_diff(m, "by the cutscene's update", number);
 }
 
 /* ---- DirectSound DSP doorbell (sub_001A1769) ----------------------------
