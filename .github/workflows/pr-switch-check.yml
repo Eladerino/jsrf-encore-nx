@@ -1,0 +1,26 @@
+# One-off: the open pull requests' engines through the Switch compiler. Lives
+# on this branch only.
+name: Switch compile of open PRs
+on:
+  push:
+    branches: [ci/switch-compile]
+permissions:
+  contents: read
+jobs:
+  switch:
+    runs-on: ubuntu-24.04
+    container: devkitpro/devkita64
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [refs/heads/main, refs/pull/59/head, refs/pull/60/head, refs/pull/74/head, refs/pull/75/head, refs/pull/76/head]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          path: pr
+      - run: |
+          cp tools/switch/check_compile.sh pr/tools/switch/
+          bash pr/tools/switch/check_compile.sh
