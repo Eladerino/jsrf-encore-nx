@@ -54,6 +54,20 @@ static inline int stick_guest_deadzone(int original)
     return original ? STICK_STOCK_DEADZONE : 0;
 }
 
+/* The boot-order rule for ORIGINAL STICK (row 967 fix 4): the
+ * game's input setup writes the dead-zone property once, at boot,
+ * through the SetProperty wrap in port/recomp_manual.c, which reads
+ * encore_stick_original() -- before the menu has ever opened to
+ * push the saved value into the bridge. The getter therefore
+ * resolves the saved key itself on first use, in the menu's own
+ * order: the RECOMP_STICK_ORIGINAL variable stands over the
+ * settings file. This is the resolution, over plain values, so it
+ * can be checked on a computer (tests/stick_feel, case bootread). */
+static inline int stick_original_saved(int env_set, int env_val, int saved_val)
+{
+    return env_set ? env_val != 0 : saved_val != 0;
+}
+
 /* One round dead zone with rescale, in float stick units (-1..1).
  * Inside the zone (or at rest): 0. At the zone's edge: first_live.
  * At the rim (magnitude 1, and beyond, at the corners): exactly
@@ -146,6 +160,12 @@ void encore_stick_set_deadzone(int pct);
 void encore_stick_set_original(int on);
 int  encore_stick_deadzone(void);
 int  encore_stick_original(void);
+/* The right stick as the pad reported it, before stick_shape_axes
+ * shaped it (row 967 fix 4): Encore's right-stick camera applies
+ * its own dead zone and curve, so it reads the raw axes, not the
+ * shaped ones the game gets. 0 when no pad poll has noted them
+ * yet, in which case the caller falls back to the state's axes. */
+int  encore_stick_raw_right(short *x, short *y);
 void encore_stick_set_cam_speed(int pct);
 void encore_stick_set_cam_invert(int x, int y);
 int  encore_stick_cam_speed(void);
