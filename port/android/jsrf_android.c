@@ -32,6 +32,7 @@
 #include "xiso.h"
 #include "../xbe_check.h"
 #include "../menu_dpad.h"
+#include "../save_backup.h"
 
 #ifndef JSRF_VERSION
 #define JSRF_VERSION "dev"
@@ -248,6 +249,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "show_fps",        "RECOMP_SHOW_FPS",        0 },
     { "show_fps_ms",     "RECOMP_DK_FPS_MS",       0 },
     { "show_fps_drw",    "RECOMP_DK_FPS_DRW",      0 },
+    { "save_backups",    "JSRF_SAVE_BACKUPS",      0 },
 };
 
 static void read_options(const char *data)
@@ -338,6 +340,26 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
     fprintf(stderr, "[ANDROID] JSRF Encore %s\n[ANDROID] game: %s\n[ANDROID] data: %s\n",
             JSRF_VERSION, game, data);
     read_options(data);
+    /* Launch-time save backups (port/save_backup.h): the Switch boot
+     * snapshot's Android port. After the log is open and options.txt
+     * is read, before the engine thread exists, so the files are the
+     * ones the last run left -- the setup screen has finished with
+     * them and the game has not touched them yet. Every launch comes
+     * through here, the setup screen's already-set-up fast path
+     * included, so every launch is covered. save_backups=0 in
+     * options.txt turns it off (read_options maps it to
+     * JSRF_SAVE_BACKUPS, as the Switch launcher's table does). One
+     * log line; the result never steers the boot. */
+    { const char *e = getenv("JSRF_SAVE_BACKUPS");
+      if (!e || strcmp(e, "0")) {
+          char stamp[24], report[320];
+          time_t now = time(NULL);
+          struct tm tmv;
+          gmtime_r(&now, &tmv);
+          strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+          save_backup_run(data, stamp, 5, report, sizeof report);
+          fprintf(stderr, "[SAVEBAK] %s\n", report);
+      } }
     jlog_start();
 
     call.host = host;
