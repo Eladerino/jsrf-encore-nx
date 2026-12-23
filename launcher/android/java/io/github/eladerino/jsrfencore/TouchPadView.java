@@ -214,7 +214,7 @@ final class TouchPadView extends View {
     /** The TOUCH page's settings, from the settings file (each time the menu closes). */
     void loadSettings() {
         Context c = getContext();
-        mOpacity = clampStep(Settings.get(c, "touch_opacity", 1), OPACITY.length);
+        mOpacity = clampStep(Settings.get(c, "touch_opacity", 3), OPACITY.length);
         mSize = clampStep(Settings.get(c, "touch_size", 1), SIZE.length);
         mSwap = Settings.get(c, "touch_swap", 0) != 0;
         mVibrate = Settings.get(c, "touch_vibrate", 1) != 0;
@@ -516,7 +516,9 @@ final class TouchPadView extends View {
 
     /* ---- drawing --------------------------------------------------------- */
 
-    /* The Opacity setting: 60% (its default) draws as it always has. */
+    /* The Opacity setting: strengths are scaled against the 60% step
+     * the artwork was tuned at; the default step is 25% (row 965:
+     * the controls start much fainter; a saved choice still wins). */
     private float alpha(float a) {
         return Math.min(1f, a * OPACITY[mOpacity] / 0.6f);
     }

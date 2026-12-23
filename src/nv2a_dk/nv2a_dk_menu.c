@@ -1498,7 +1498,7 @@ enum { TK_SHOW, TK_OPACITY, TK_SIZE, TK_SWAP, TK_VIBRATE, TK_FLOAT, TK_SSIZE, TK
 /* base: what the first choice is stored as (look speed is kept 1..5). */
 static const TouchKey k_touch_keys[TK_COUNT] = {
     [TK_SHOW]    = { "touch", 1, 0 },
-    [TK_OPACITY] = { "touch_opacity", 1, 0 },
+    [TK_OPACITY] = { "touch_opacity", 3, 0 },
     [TK_SIZE]    = { "touch_size", 1, 0 },
     [TK_SWAP]    = { "touch_swap", 0, 0 },
     [TK_VIBRATE] = { "touch_vibrate", 1, 0 },
