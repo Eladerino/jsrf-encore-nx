@@ -1407,6 +1407,44 @@ static void bridge_ExAllocatePoolWithTag(void)
     g_eax = xbox_va;
 }
 
+/* ── [DSLOOP]: who is looping inside the DirectSound lock (row 1032) ──
+ *
+ * The 22-second Garage freeze has been narrowed to a shape, not a culprit:
+ * one thread holds the title's DirectSound critical section (guest
+ * 0x001BA050) for the whole stall while it cycles KfRaiseIrql/KfLowerIrql
+ * (~100k calls, row 1025's counts), and the audio thread waits on the
+ * section the whole time. Three guest routines fit that shape --
+ * CDirectSound::CommitDeferredSettings (0x0019F2A4),
+ * CMcpxAPU::ServiceDeferredCommandsLow (0x001A21ED), and the SgeHeap
+ * Alloc/MapBuffer path -- and the counts cannot tell them apart, because
+ * the answer is the call chain above the raise, which only the looping
+ * thread itself can read.
+ *
+ * So the raise bridge reads it. When THIS thread has owned that one
+ * section for over a second, at most twice a second it scans its own
+ * guest stack the way kthread_note_wait scans a wait site -- words in
+ * the title's code range, the recorded direct caller first -- and prints
+ * the chain. One line names the routine; that is the whole point of it.
+ *
+ * Pure logging. The gate is the section table's own record for this one
+ * address, reached through the per-thread cached lookup the take path
+ * already pays for: an owner compare and, only when this thread is the
+ * owner, a timestamp compare. A raise on any other thread, or a take
+ * younger than a second, costs those compares and nothing else -- no
+ * clock read until the owner matches, no scan, no print. Nothing here
+ * waits, changes state the guest can see, or throttles anything.
+ *
+ * The 3D voice count that was asked to ride along is not in the line:
+ * no live count exists on this side of the APU boundary (the voice
+ * state is the voice processor's own device struct, and the counters
+ * exported from it are cumulative event totals, not a live count).
+ * Adding one means new plumbing in apu_vp.c read from the looping
+ * thread -- a change with its own risk, not a diagnostic -- so it waits
+ * for its own row. Declared here, defined beside the section table it
+ * reads, below; its state lives down there with it, so the cut-out host
+ * test of that block (tests/cs_lean) keeps building. */
+static void dsloop_note_raise(void);
+
 /* ── KfRaiseIrql / KfLowerIrql (ordinals 160, 161, fastcall: level in cl)
  * Not STACK_ARG(0), for the reason ObfDereferenceObject gives: the level never
  * reaches the stack. Read from there, a thread's IRQL became the low byte of
@@ -1414,6 +1452,10 @@ static void bridge_ExAllocatePoolWithTag(void)
  * so it nearly always sat at DISPATCH_LEVEL or above. */
 static void bridge_KfRaiseIrql(void)
 {
+    /* Row 1032: let the DSLOOP witness look, once, at whether this is
+     * the DirectSound-lock loop. It returns without a sound unless this
+     * thread has held that one section for over a second. */
+    dsloop_note_raise();
     /* On an exempt thread a raise keeps nothing out: the timer thread's
      * DPCs are kept away only by the guest lock, which that thread does not
      * hold. Counted, so draw_behind can say how often it happens. */
@@ -1538,6 +1580,68 @@ static volatile long g_gcs_waiting;
 /* When the dispatcher took this call, for the wait record (defined beside
  * gcs_caller, for the same reason). */
 static long long gcs_entered_ms(void);
+
+/* The DSLOOP witness (declared with the raise bridge, far above). Reads
+ * only the section table's record for the one DirectSound section and,
+ * on the rare firing path, this thread's own guest stack. Its state
+ * lives here, inside the block tests/cs_lean cuts out, so that host
+ * build stays whole. */
+#define DSLOOP_CS 0x001BA050u
+static RECOMP_TLS unsigned long t_dsloop_raises;
+static volatile long long g_dsloop_last_ms;
+
+static void dsloop_note_raise(void)
+{
+    int h;
+    unsigned long me;
+    long long now, held;
+
+    /* One call per raise on this thread, from the raise bridge: this is
+     * the thread's ordinal 160 count, current call included. */
+    t_dsloop_raises++;
+    h = gcs_find_lean(DSLOOP_CS);
+    if (h < 0) return;
+    me = (unsigned long)GetCurrentThreadId();
+    if (g_gcs[h].owner != me) return;
+    now = (long long)GetTickCount64();
+    held = now - g_gcs[h].since;
+    if (held <= 1000) return;
+    if (now - g_dsloop_last_ms < 500) return;
+    g_dsloop_last_ms = now;
+
+    /* The chain above this raise, scanned the way kthread_note_wait
+     * scans a wait site: the dispatcher's recorded caller first, then
+     * words in the title's code range from the guest stack, bounded by
+     * the stack top when known and by the scan length otherwise.
+     * Approximate by construction, like the wait chain -- a stale word
+     * can look like a frame -- so it is a chain to check against the
+     * three candidate routines, not a proven backtrace. */
+    {
+        uint32_t chain[9];
+        int n = 0, i;
+        uint32_t sp = g_esp;
+        uint32_t top = xbox_current_thread_stack_top();
+
+        chain[n++] = gcs_caller();
+        if (sp && g_xbox_code_hi) {
+            for (i = 1; i <= 64 && n < 9; i++) {
+                uint32_t addr = sp + (uint32_t)i * 4u;
+                uint32_t word;
+                if (top && addr >= top) break;
+                word = BRIDGE_MEM32(addr);
+                if (word >= g_xbox_code_lo && word < g_xbox_code_hi)
+                    chain[n++] = word;
+            }
+        }
+        fprintf(stderr, "  [DSLOOP] tid %lu held %lld ms, ordinal 160 "
+                        "calls %lu, chain:",
+                me, held, t_dsloop_raises);
+        for (i = 0; i < n; i++)
+            fprintf(stderr, " 0x%08X", chain[i]);
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
+}
 
 void xbox_guest_cs_report(void)
 {
