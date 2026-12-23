@@ -155,23 +155,7 @@ public class JsrfActivity extends SDLActivity
     private void applyFrameRate(Surface surface) {
         if (surface == null) return;
         if (Build.VERSION.SDK_INT >= 30) {
-            /* Row 967 fix (5): on API 31+ ask with the change strategy
-             * that always applies the rate; on 30 the two-argument
-             * call is all there is. Either call is wrapped: a device
-             * that refuses it (an OEM build without the method, an
-             * argument it dislikes) keeps its own cadence -- the game
-             * runs either way, and an uncaught throw here would take
-             * the whole surface callback down with it. */
-            try {
-                if (FrameRate.useAlwaysChange(Build.VERSION.SDK_INT)) {
-                    surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
-                            Surface.CHANGE_FRAME_RATE_ALWAYS);
-                } else {
-                    surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
-                }
-            } catch (RuntimeException | LinkageError refused) {
-                /* The surface keeps its own cadence. */
-            }
+            surface.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
             return;
         }
         Display display = getWindowManager().getDefaultDisplay();
