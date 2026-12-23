@@ -3150,8 +3150,10 @@ __attribute__((weak)) int recomp_vblank_hurry(void) { return 1; }
  * waits a slice on s_mp_cv instead of letting the guest run on, and
  * the caller presents again -- the menu over the last frame -- so
  * the game thread sleeps inside its present hook while the host
- * keeps drawing. The APU is never touched here: its tick and its
- * threads run on, so the music plays through the hold. */
+ * keeps drawing. The APU thread runs on through the hold; what it
+ * makes of it is its own business (row 991: reading
+ * menu_pause_is_held, it freezes its guest voices and ramps its
+ * output to 0, so the music pauses with the game). */
 extern int xbox_MenuIsOpen(void) __attribute__((weak));
 /* Row 967 fix (3): while the guest is held, its own pad polls do not
  * run, so the menu's pad state and the window's events would go

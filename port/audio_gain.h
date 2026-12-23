@@ -18,6 +18,13 @@
  *    layer reports focus, and a backgrounded app goes silent.
  *  - MUTE is a live gain of 0 through this same stage, not a
  *    restart switch.
+ *  - The menu pause hold (row 991) stands over everything: while
+ *    PAUSE GAME IN MENU holds the guest, this stage's target is 0,
+ *    so the output ramps to silence over the same 10 ms and back up
+ *    on release. MUSIC WHILE MENU OPEN applies only when the game
+ *    is not held -- a held game is not a game running behind the
+ *    menu. The voice freeze that goes with it lives in apu_core.c
+ *    (the voice processor is not stepped while held).
  *  - The gain is ramped over 10 ms, so a change never clicks: at
  *    the output's 48 kHz, one sample may move the gain by at most
  *    1/480 of full scale.
@@ -33,11 +40,14 @@ enum { AUDIO_DUCK_FULL = 0, AUDIO_DUCK_HALF = 1, AUDIO_DUCK_OFF = 2 };
 #define AUDIO_GAIN_RAMP_SAMPLES 480    /* 10 ms at that rate */
 
 /* The target gain from the settings and the moment: volume first,
- * then the menu duck, with mute and a muted background as hard
- * zeroes that stand over both. */
+ * then the menu duck, with mute, a muted background and the menu
+ * pause hold as hard zeroes that stand over both. The hold's zero
+ * is what makes MUSIC WHILE MENU OPEN apply only when the game is
+ * not held (row 991). */
 static inline float audio_gain_target(int volume_pct, int muted,
                                       int menu_open, int duck,
-                                      int background, int mute_in_background)
+                                      int background, int mute_in_background,
+                                      int held)
 {
     float g;
     if (volume_pct < 0) volume_pct = 0;
@@ -49,6 +59,7 @@ static inline float audio_gain_target(int volume_pct, int muted,
     }
     if (muted) g = 0.0f;
     if (background && mute_in_background) g = 0.0f;
+    if (held) g = 0.0f;
     return g;
 }
 

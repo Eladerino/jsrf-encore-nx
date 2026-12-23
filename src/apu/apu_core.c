@@ -27,6 +27,7 @@
 #include "fpconv.h"
 #include "../../port/audio_gain.h"  /* D5: the output gain stage */
 #include "../../port/lazy_cfg.h"     /* row 967 fix 2: first-use resolution of the D5 values */
+#include "../../port/menu_pause.h"  /* D1/row 991: the menu pause hold */
 
 /* ============================================================
  * Globals
@@ -62,8 +63,21 @@ volatile int g_audio_muted = 0;  /* 0 = audio enabled */
  * ramped over 10 ms so a change never clicks. The AUDIO rows push
  * their values through the setters below; the window layer pushes
  * focus through encore_audio_set_background. MUTE is a live gain of
- * 0 through this stage -- the RECOMP_MUTE variable only seeds it. */
+ * 0 through this stage -- the RECOMP_MUTE variable only seeds it.
+ *
+ * Row 991: the menu pause hold is a final zero at this same stage.
+ * While the guest is held, encore_audio_target passes the hold as
+ * audio_gain_target's held input, so the output ramps to silence
+ * over the stage's own 10 ms and back up on release -- and the
+ * voices themselves freeze (se_frame does not step the voice
+ * processor while held), which is what stops the stream voice
+ * looping its buffered second under the menu. */
 extern int xbox_MenuIsOpen(void) __attribute__((weak));
+/* Row 991: the menu pause hold, owned by kernel_bridge.c
+ * (port/menu_pause.h). Weak, like the menu query above: a build or
+ * host context without the bridge simply never holds. */
+extern int menu_pause_is_held(void) __attribute__((weak));
+static int encore_apu_held(void) { return menu_pause_is_held ? menu_pause_is_held() : 0; }
 static volatile int s_gain_volume = -1;      /* 0..100; -1 = unpushed (100) */
 static volatile int s_gain_duck = -1;        /* AUDIO_DUCK_*; -1 = half */
 static volatile int s_gain_mute_bg = -1;     /* -1 = on */
@@ -110,7 +124,8 @@ static float encore_audio_target(void)
                              gain_lazy(&s_gain_duck, "menu_duck",
                                        AUDIO_DUCK_HALF, AUDIO_DUCK_FULL, AUDIO_DUCK_OFF),
                              __atomic_load_n(&s_gain_background, __ATOMIC_ACQUIRE),
-                             gain_lazy(&s_gain_mute_bg, "mute_background", 1, 0, 1));
+                             gain_lazy(&s_gain_mute_bg, "mute_background", 1, 0, 1),
+                             encore_apu_held());
 }
 
 /* ============================================================
@@ -805,7 +820,17 @@ static void se_frame(MCPXAPUState *d)
     memset(mixbins, 0, sizeof(mixbins));
 
     { static int no_vp = -1; if (no_vp < 0) no_vp = getenv("RECOMP_APU_NO_VP") ? 1 : 0;
-      if (!no_vp) mcpx_apu_vp_frame(d, mixbins); }
+      /* Row 991: while the menu pause holds the guest, the voices
+       * freeze -- the voice processor is not stepped, so play
+       * positions, envelopes and the stream voice stand where they
+       * were. (The guest's ADX server is starved of its vblank tick
+       * by the same hold; an unstepped stream voice cannot loop its
+       * buffered second under the menu.) The DSP and monitor frames
+       * below keep running: the output ramps to 0 through the gain
+       * stage and the sink keeps its cadence. On release the voices
+       * resume from the same sample. */
+      if (!no_vp && !menu_pause_apu_freeze(encore_apu_held()))
+          mcpx_apu_vp_frame(d, mixbins); }
     mcpx_apu_dsp_frame(d, mixbins);
     mcpx_apu_monitor_frame(d);
 

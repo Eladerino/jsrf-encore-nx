@@ -13,8 +13,18 @@
  *    thread waits on a condition variable while the host keeps
  *    drawing the menu over the last frame.
  *  - While held, vblank interrupts are swallowed: not queued, not
- *    delivered late. The APU is never touched -- it keeps running,
- *    so the music plays.
+ *    delivered late.
+ *  - The APU's guest voices freeze while held (row 991): the voice
+ *    processor is not stepped, so play positions, envelopes and the
+ *    stream voice stand where they were, and the output ramps to 0
+ *    over 10 ms through the D5 gain stage (audio_gain.h's held
+ *    input). The APU thread keeps running -- it produces the ramp
+ *    and then silence -- so the sink never starves; on release the
+ *    voices resume from the same sample and the gain ramps back.
+ *    As first built, D1 left the APU running under the menu and the
+ *    stream voice looped its buffered second; row 991 is the
+ *    revision, and MUSIC WHILE MENU OPEN applies only when the
+ *    game is not held.
  *  - The freeze watchdog is told the hold is deliberate, so it does
  *    not report [FROZEN] for a picture that stopped on purpose.
  *  - On release the vblank grid is re-anchored the way the tick
@@ -40,6 +50,16 @@ static inline int menu_pause_should_hold(int menu_open, int row_on)
 static inline int menu_pause_vblank_deliver(int held)
 {
     return !held;
+}
+
+/* Row 991: while the guest is held, the APU's guest voices freeze.
+ * The APU runtime (src/apu/apu_core.c) gates its voice-processor
+ * step on this decision, and the output stage takes the same moment
+ * as its held input (audio_gain.h), so the freeze's two halves --
+ * voices standing still, output ramping to 0 -- always agree. */
+static inline int menu_pause_apu_freeze(int held)
+{
+    return held != 0;
 }
 
 /* The guest clock the tick keeps: a grid of period_ns-spaced due
