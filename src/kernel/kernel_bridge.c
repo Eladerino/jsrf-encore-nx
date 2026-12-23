@@ -3257,16 +3257,26 @@ int menu_pause_hold_after_present(void)
      * window's events and the pad the menu reads -- because the
      * guest's own polls, which normally do both, are what is held. */
     menu_pause_host_service();
-    /* Wait one slice on the condition variable: closing the menu (or
-     * turning the row off) broadcasts and wakes this at once; the
-     * timeout bounds the re-check if a wake is ever missed. */
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    ts.tv_nsec += 25 * 1000 * 1000;
-    if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
-    pthread_mutex_lock(&s_mp_mu);
-    pthread_cond_timedwait(&s_mp_cv, &s_mp_mu, &ts);
-    pthread_mutex_unlock(&s_mp_mu);
-    if (menu_pause_should_hold_now()) return 1;
+    /* The service itself may have closed the menu (its pad read is
+     * how a closing press lands): do not then sleep a slice on a
+     * hold that is already over (Review 2). */
+    if (menu_pause_should_hold_now()) {
+        /* Wait one slice on the condition variable: closing the
+         * menu (or turning the row off) broadcasts and wakes this
+         * at once; the timeout bounds the re-check if a wake is
+         * ever missed. The deadline is CLOCK_REALTIME because
+         * s_mp_cv is a default-clock condition variable: this code
+         * used to compute it from CLOCK_MONOTONIC, which made the
+         * deadline always in the past, so the wait never slept at
+         * all and the hold re-presented flat out (Review 2). */
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 25 * 1000 * 1000;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+        pthread_mutex_lock(&s_mp_mu);
+        pthread_cond_timedwait(&s_mp_cv, &s_mp_mu, &ts);
+        pthread_mutex_unlock(&s_mp_mu);
+        if (menu_pause_should_hold_now()) return 1;
+    }
     __atomic_store_n(&s_mp_held, 0, __ATOMIC_RELEASE);
     menu_pause_reanchor_grid();
     fprintf(stderr, "  [MENU-PAUSE] released; %lu vblank(s) swallowed, clock re-anchored\n",

@@ -552,6 +552,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags,
 /* ======================================================================== */
 
 #include <SDL.h>
+#include <pthread.h>   /* the menu poll lock, below */
 #if defined(XBOXRECOMP_DK_MENU)
 #include "../nv2a_dk/nv2a_dk_menu.h"
 #endif
@@ -681,6 +682,20 @@ extern void encore_menu_request_toggle(void);
 #define MENU_TOGGLE() xbox_MenuSetOpen(!xbox_MenuIsOpen())
 #endif
 
+/* One lock for the menu's pad watch (Review 2, on row 967 fix 3):
+ * menu_button_tick's statics and the BUTTONS capture state behind
+ * menu_pad_latch are plain statics written for one caller, and the
+ * menu-pause hold's host service is a second one, on the
+ * presenting thread -- a Minus release both callers saw fired
+ * MENU_TOGGLE twice (on the Switch: closed, then reopened at
+ * once), and a capture begin could land between the other
+ * caller's begin and step. Every entry into either function
+ * takes this lock: the guest's poll at the top of
+ * xbox_InputGetState, and menu_pause_host_poll_pad. */
+static pthread_mutex_t s_menu_poll_mu = PTHREAD_MUTEX_INITIALIZER;
+static void menu_poll_lock(void)   { pthread_mutex_lock(&s_menu_poll_mu); }
+static void menu_poll_unlock(void) { pthread_mutex_unlock(&s_menu_poll_mu); }
+
 /* The menu's button, watched on player one's polls: Minus, which SDL
  * calls Back. A tap toggles the menu, a half-second hold toggles it
  * while held, and L+R+Minus toggles it at once; the press is the
@@ -790,8 +805,10 @@ static void menu_pad_latch(DWORD dwPort)
 void menu_pause_host_poll_pad(void)
 {
     if (host_pad_off()) return;
+    menu_poll_lock();
     menu_button_tick(g_pads[0]);
     if (xbox_MenuIsOpen() > 0) menu_pad_latch(0);
+    menu_poll_unlock();
 }
 #endif
 #endif
@@ -813,13 +830,23 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     stick_raw_poll_begin((int)dwPort);
 
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
-    if (dwPort == 0) menu_button_tick(g_pads[0]);
+    if (dwPort == 0) {
+        menu_poll_lock();
+        menu_button_tick(g_pads[0]);
+        menu_poll_unlock();
+    }
 #endif
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_DK_MENU)
     if (xbox_MenuIsOpen() > 0) {
+#if defined(XBOXRECOMP_MENU)
+        menu_poll_lock();
+#endif
         menu_pad_latch(dwPort);
         g_controller_connected[dwPort] = TRUE;
         pState->dwPacketNumber = ++g_packet[dwPort];
+#if defined(XBOXRECOMP_MENU)
+        menu_poll_unlock();
+#endif
         return ERROR_SUCCESS;
     }
 #endif
