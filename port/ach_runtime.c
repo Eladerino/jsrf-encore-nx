@@ -153,60 +153,105 @@ void ach_on_map_jump(void)
  * included, so this does not wait on either feature's switch. */
 void ach_player_invalidate(void)
 {
-    s_player_va = 0;
+    ach_player_clear();
 }
 
-/* Row 1026 check 1: the clear above is not enough on its own. The
- * camera wrap runs on its own calls, and during Now Loading it can
- * still be looking at the old stage's camera object, whose character
- * is the player the load is tearing down: left alone it would store
- * that player straight back into s_player_va after stage_note
- * dropped it. So a mission load (recomp_manual.c's mission_hook, the
- * .bin/.dat load point) raises this flag, the first flow step of the
- * new stage (sub_00051FC0) drops it, and the camera wrap's re-point
- * goes through ach_player_set, which refuses to store while the
- * flag is up. */
+/* Row 1026 check 1, reworked by row 1039 (b): the clear above is
+ * not enough on its own. The camera wrap runs on its own calls, and
+ * during Now Loading it can still be looking at the old stage's
+ * camera object, whose character is the player the load is tearing
+ * down: left alone it would store that player straight back into
+ * s_player_va after stage_note dropped it, or after the free hook
+ * dropped it when the pages went.
+ *
+ * So a mission load (recomp_manual.c's mission_hook, the .bin/.dat
+ * load point) opens a window, and the camera wrap's re-point goes
+ * through ach_player_set. The first version closed the window at
+ * the next flow step -- but the flow step runs every frame, Now
+ * Loading included, so the window covered about a frame and neither
+ * the teardown nor the loading screens. Now the window closes only
+ * when a NEW player is seen: a store of the address dropped at load
+ * begin is refused while its pages are still unreadable (that is
+ * the stale camera, pointing at the torn-down player), and any
+ * other store -- a different address, or the same address after its
+ * pages were committed again, which is a new player standing where
+ * the old one was -- is accepted and closes the window. A stage
+ * with no player yet simply leaves the window open and the pointer
+ * at zero. The bitmap (xbox_guest_readable) is the backstop either
+ * way: every reader checks it, so even a store that slips through
+ * cannot be read on a dead page. */
 static int s_ach_loading;
+static uint32_t s_ach_dropped_va;
 
 void ach_load_begin(void)
 {
-    s_ach_loading = 1;
-}
-
-void ach_load_step(void)
-{
-    s_ach_loading = 0;
+    uint32_t dropped = ach_player_get();
+    __atomic_store_n(&s_ach_dropped_va, dropped, __ATOMIC_RELAXED);
+    if (!__atomic_exchange_n(&s_ach_loading, 1, __ATOMIC_ACQ_REL))
+        fprintf(stderr, "[ACH] load begin: player %08X dropped, game frame %u\n",
+                dropped, s_game_frames);
 }
 
 int ach_load_in_progress(void)
 {
-    return s_ach_loading;
+    return __atomic_load_n(&s_ach_loading, __ATOMIC_ACQUIRE);
 }
 
 void ach_player_set(uint32_t who)
 {
-    if (s_ach_loading) return;
-    s_player_va = who;
+    if (__atomic_load_n(&s_ach_loading, __ATOMIC_ACQUIRE)) {
+        uint32_t dropped =
+            __atomic_load_n(&s_ach_dropped_va, __ATOMIC_RELAXED);
+        if (who && who == dropped &&
+            !xbox_guest_readable(who, ACHP_PLAYER_SPAN))
+            return;   /* the stale camera: its player is still gone */
+        if (who) {
+            __atomic_store_n(&s_ach_loading, 0, __ATOMIC_RELEASE);
+            fprintf(stderr, "[ACH] load end: new player %08X, game frame %u\n",
+                    who, s_game_frames);
+        }
+    }
+    __atomic_store_n(&s_player_va, who, __ATOMIC_RELEASE);
 }
 
-/* Row 1026 check 2, belt and braces: a stage can also lose its
- * player without a mission load (a map jump, a garage exit, a
- * retry), and then nothing calls ach_player_invalidate. The kernel
- * free paths (NtFreeVirtualMemory's decommit and release, and
- * MmFreeContiguousMemory, in src/kernel) call this with the range
- * they are about to unmap; when it covers the player object's first
- * page, the pointer dies with the mapping instead of pointing into
- * it. A zero size stands for the one page at the base: a free takes
- * at least that much. A spurious drop costs nothing -- the camera
- * wrap re-points on its next call -- while a missed one is the row
- * 1014 fault, so the hook errs on the side of dropping. */
+/* Row 1026 check 2, belt and braces, reworked by row 1039 (a): a
+ * stage can also lose its player without a mission load (a map
+ * jump, a garage exit, a retry), and then nothing calls
+ * ach_player_invalidate. The kernel paths that take a guest page's
+ * access away (NtFreeVirtualMemory's decommit and release,
+ * MmFreeContiguousMemory, and MmSetAddressProtect to PAGE_NOACCESS
+ * or a guard page, in src/kernel) call this with the range they are
+ * unmapping or protecting; when it overlaps the player object --
+ * the WHOLE object, [va, va + ACHP_PLAYER_SPAN): the tick reads to
+ * +0x10B8 and the read that crashed sits at +0x1060, so watching
+ * only the first page left the second page's free invisible -- the
+ * pointer dies with the mapping instead of pointing into it.
+ *
+ * A zero size is an empty range and drops nothing: a decommit with
+ * *RegionSize 0 unmaps nothing either (the POSIX shim's
+ * protect_within_host_pages skips it, and the Windows in-view path
+ * protects no page for it), so there is nothing to drop for; every
+ * path that does unmap passes a real size.
+ *
+ * A spurious drop costs nothing -- the camera wrap re-points on its
+ * next call -- while a missed one is the row 1014 fault, so the
+ * hook errs on the side of dropping. The frees that change no
+ * protection (ExFreePool, MmFreeSystemMemory and the other
+ * xbox_HeapFree callers) are deliberately not hooked: their blocks
+ * stay readable in the bitmap, and a block reused under the pointer
+ * is the game's own live object by then, which the camera wrap
+ * re-points away from on its next call; a spurious credit is the
+ * worst they can feed the tick. */
 void ach_player_free_hook(uint32_t base, uint32_t size)
 {
-    uint32_t va = s_player_va;
-    uint64_t lo = base, hi = lo + (size ? size : 0x1000u);
-    if (!va) return;
-    if (lo < (uint64_t)va + 0x1000u && (uint64_t)va < hi)
-        s_player_va = 0;
+    uint32_t va = ach_player_get();
+    uint64_t lo = base, hi = lo + size;
+    if (!va || !size) return;
+    if (lo < (uint64_t)va + ACHP_PLAYER_SPAN && (uint64_t)va < hi) {
+        ach_player_clear();
+        fprintf(stderr, "[ACH] player %08X dropped: free of %08X + %X overlaps it, game frame %u\n",
+                va, base, size, s_game_frames);
+    }
 }
 
 static int achr_gmvar459(void)
@@ -339,14 +384,14 @@ static int achr_area_index(void)
 
 static void achr_frame(ach_frame *f)
 {
-    uint32_t va = s_player_va;
+    uint32_t va = ach_player_get();
     memset(f, 0, sizeof *f);
     f->skater = -1;
     f->area = achr_area_index();
     f->hud_style = -1;      /* no proven reader yet (D1) */
     f->health_tenths = -1;  /* no proven reader yet (B7) */
     f->ending = achr_gmvar459();
-    if (!va || !xbox_guest_span(va, ACHP_PLAYER_SPAN)) return;
+    if (!va || !xbox_guest_readable(va, ACHP_PLAYER_SPAN)) return;
     f->skater = (int)achp_rd32(va + ACHP_P_SKATER);
     {
         uint32_t g, p;

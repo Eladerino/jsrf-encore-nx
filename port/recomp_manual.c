@@ -90,7 +90,6 @@ static void ach_probe_spray(uint32_t player);
 void ach_on_map_jump(void);
 void ach_player_invalidate(void);
 void ach_load_begin(void);
-void ach_load_step(void);
 int ach_load_in_progress(void);
 void ach_player_set(uint32_t who);
 void ach_player_free_hook(uint32_t base, uint32_t size);
@@ -1163,6 +1162,17 @@ static void cri_census(uint32_t va)
  * it starts a grind -- and log the player's position every 0.2 s for 5 s
  * after. */
 static float s_player_pos[3];
+/* The live player object's guest address, cached here by the camera
+ * wrap for the achievements wiring (ach_probe.c / ach_runtime.c,
+ * included at the end of this file) and read by the robo and spray
+ * diagnostics below. Its writers (the camera wrap's ach_player_set,
+ * the stage-load invalidate, the kernel free hook) and its readers
+ * (the 1 Hz tick, the probe) are serialised by the one guest lock:
+ * every guest thread runs its kernel calls under it, and the tick
+ * does not drop it mid-read. The ach wiring still goes through
+ * __atomic loads and stores, and each reader works from the one
+ * value it loads, so no reader can catch the pointer half-dropped
+ * (row 1039). */
 static uint32_t s_player_va;
 static uint32_t robo_rail(const uint8_t *m, uint32_t h)
 {
@@ -1230,8 +1240,9 @@ static void jsrf_robo_log(uint32_t va)
     nrails = t27 ? 2 : 5;
     cw = (const uint32_t *)(m + comp);
     cf = (const float *)(m + comp);
-    if (ride_cur < ride_n && now >= ride_t[ride_cur] && s_player_va
-        && xbox_guest_span(s_player_va, ACHP_PLAYER_SPAN)) {   /* row 1026 check 3: the span check the tick and probe already had */
+    uint32_t player_va = __atomic_load_n(&s_player_va, __ATOMIC_ACQUIRE);
+    if (ride_cur < ride_n && now >= ride_t[ride_cur] && player_va
+        && xbox_guest_readable(player_va, ACHP_PLAYER_SPAN)) {   /* row 1039: readable, not just in range (was row 1026 check 3's span check) */
         int rr = ride_rail[ride_cur], rp = ride_pt[ride_cur];
         uint32_t rl = rr >= 0 && rr < nrails ? robo_rail(m, cw[1 + rr]) : 0;
         ride_cur++;
@@ -1239,7 +1250,7 @@ static void jsrf_robo_log(uint32_t va)
             uint32_t pts = *(const uint32_t *)(m + rl + 4), n = *(const uint32_t *)(m + rl + 0x28), lo = 0;
             if (n && n < 64 && xbox_guest_span(pts, n * 24u)) {
                 const float *P = (const float *)(m + pts);
-                float *pl = (float *)((uint8_t *)g_xbox_mem_offset + s_player_va + 0xCA4);
+                float *pl = (float *)((uint8_t *)g_xbox_mem_offset + player_va + 0xCA4);
                 if (rp >= 0) lo = (uint32_t)(rp < (int)n ? rp : (int)n - 1);
                 else
                     for (k = 1; k < (int)n; k++)
@@ -2658,7 +2669,7 @@ void recomp_mission_redirect_toggle(void)
 static void mission_hook(const char *what)
 {
     static int init; static uint32_t from[4], to[4]; static double after; static int npairs;
-    ach_load_begin();   /* Achievements: no player re-point until the flow steps in the new stage (row 1026 check 1) */
+    ach_load_begin();   /* Achievements: the load window opens -- no player re-point until a new player is seen (row 1039) */
     static uint32_t said[32]; static int nsaid;
     uint32_t *arg = (uint32_t *)((uint8_t *)g_xbox_mem_offset + g_esp + 4);
     uint32_t id = *arg; int i, seen = 0;
@@ -3394,7 +3405,6 @@ void sub_00051FC0(void)
     static int init = -1, log_on; static double t; static uint32_t id, last_state = 0xFFFFFFFFu;
     static uint32_t map_want, map_flow, map_state = 0xFFFFFFFFu;
     static double map_state_at;
-    ach_load_step();    /* Achievements: the first flow step of the new stage ends the load window (row 1026 check 1) */
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     uint32_t flow = g_ecx;
     if (init < 0) {
@@ -7488,9 +7498,10 @@ void sub_0003FEC0(void)
                * commits a part when the player is inside its six planes --
                * sub_0004A6F0, dot(plane point - P, normal) >= 0 for all six --
                * and the part does not already hold the player's design +0xC9C). */
-              if (s_player_va && xbox_guest_span(s_player_va, ACHP_PLAYER_SPAN)) {   /* row 1026 check 3 */
-                  const uint32_t *pl = (const uint32_t *)(m + s_player_va);
-                  const float *P = (const float *)(m + s_player_va + 0xCA4);
+              uint32_t player_va = __atomic_load_n(&s_player_va, __ATOMIC_ACQUIRE);
+              if (player_va && xbox_guest_readable(player_va, ACHP_PLAYER_SPAN)) {   /* row 1039: readable, not just in range (was row 1026 check 3's span check) */
+                  const uint32_t *pl = (const uint32_t *)(m + player_va);
+                  const float *P = (const float *)(m + player_va + 0xCA4);
                   uint32_t np = q[0x98 / 4], pa = q[0x94 / 4], i2, mask = 0;
                   static uint32_t lastkey[128]; static double lastt[128];
                   float best = 1e9f;

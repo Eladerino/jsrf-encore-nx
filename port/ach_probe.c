@@ -46,6 +46,28 @@ static uint32_t achp_rd32(uint32_t va)
     return *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + va);
 }
 
+/* The cached player pointer (recomp_manual.c's s_player_va) is
+ * written by the camera wrap's re-point (ach_player_set), the
+ * stage-load invalidate and the kernel free hook, and read by the
+ * tick, this probe and the robo/spray diagnostics. Every access in
+ * this wiring goes through these two. The writers run under the one
+ * guest lock, as do the kernel calls that feed them, and the readers
+ * run on the game thread under the same lock, so a reader cannot
+ * catch the pointer half-dropped; the atomics keep that true even
+ * for a reader outside the lock, and a reader works from the one
+ * value it loads here (row 1039). The page truth behind the pointer
+ * is xbox_guest_readable (xbox_memory_layout.h): a span check alone
+ * cannot see a decommitted page. */
+static uint32_t ach_player_get(void)
+{
+    return __atomic_load_n(&s_player_va, __ATOMIC_ACQUIRE);
+}
+
+static void ach_player_clear(void)
+{
+    __atomic_store_n(&s_player_va, 0, __ATOMIC_RELEASE);
+}
+
 /* ---- the save block ------------------------------------------------ */
 
 static int s_achp_blank = -1;   /* -1 unknown, 0 real, 1 swapped-blank */
@@ -143,13 +165,13 @@ static void achp_player_read(void)
     static uint32_t last[8];
     static int have;
     static uint32_t last_va;
-    uint32_t va = s_player_va, cur[8];
+    uint32_t va = ach_player_get(), cur[8];
     static const uint32_t off[8] = {
         ACHP_P_STATE, ACHP_P_COMBO, ACHP_P_GRIND, ACHP_P_WALLRIDES,
         ACHP_P_POLE, ACHP_P_PIPEAIRS, ACHP_P_HANDPLANTS, ACHP_P_SKATER
     };
     int i, changed = 0;
-    if (!va || !xbox_guest_span(va, ACHP_PLAYER_SPAN)) return;
+    if (!va || !xbox_guest_readable(va, ACHP_PLAYER_SPAN)) return;
     for (i = 0; i < 8; i++) cur[i] = achp_rd32(va + off[i]);
     if (have && va == last_va)
         for (i = 0; i < 8; i++) if (cur[i] != last[i]) changed = 1;
@@ -203,12 +225,17 @@ static void ach_probe_spot(uint32_t id)
     if (!achp_on()) return;
     /* s_player_va is zeroed when a stage load begins (row 1014), so
      * after a teardown this reads the no-skater sentinel, never the
-     * torn-down player's pages, on the same guard as the tick. */
-    fprintf(stderr, "[ACHP] spot done: id %08X (owner range 115E..1162 is the popup set) skater %u (t=%.2f)\n",
-            id,
-            (s_player_va && xbox_guest_span(s_player_va, ACHP_PLAYER_SPAN))
-                ? achp_rd32(s_player_va + ACHP_P_SKATER) : 0xFFFFFFFFu,
-            jsrf_now());
+     * torn-down player's pages, on the same guard as the tick: one
+     * atomic load, and the pages must be readable, not just in
+     * range (row 1039). */
+    {
+        uint32_t va = ach_player_get();
+        fprintf(stderr, "[ACHP] spot done: id %08X (owner range 115E..1162 is the popup set) skater %u (t=%.2f)\n",
+                id,
+                (va && xbox_guest_readable(va, ACHP_PLAYER_SPAN))
+                    ? achp_rd32(va + ACHP_P_SKATER) : 0xFFFFFFFFu,
+                jsrf_now());
+    }
     fflush(stderr);
 }
 
@@ -225,7 +252,7 @@ static void ach_probe_spray(uint32_t player)
     static int have;
     uint32_t team, colour;
     if (!achp_on()) return;
-    if (!player || !xbox_guest_span(player, ACHP_PLAYER_SPAN)) return;
+    if (!player || !xbox_guest_readable(player, ACHP_PLAYER_SPAN)) return;
     team = achp_rd32(player + ACHP_P_TEAM);
     colour = achp_rd32(player + ACHP_P_COLOUR);
     if (have && player == last_va && team == last_team && colour == last_colour) return;
