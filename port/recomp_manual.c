@@ -84,6 +84,7 @@ typedef void (*recomp_func_t)(void);
 #include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
 #include "achievements.h"         /* Achievements stage 2: the rules and storage (pure; guest wiring in ach_runtime.c, included at the end) */
 #include "nv2a_wide.h"            /* Widescreen menus: the marks' codec (src/nv2a_gl) */
+#include "widescreen_menus.h"    /* Widescreen menus: the game's half (the plain menus, the parts) */
 static void ach_probe_tick(void);
 static void ach_probe_spot(uint32_t id);
 static void ach_probe_spray(uint32_t player);
@@ -3672,8 +3673,17 @@ static int ws_hold_on(void)
     return nv2a_ws_hold43_on() && nv2a_ws_true_wide();
 }
 
+static int wide_menus_on(void);
+
 static void ws_hold43(const char *site)
 {
+    /* Widescreen menus: with RECOMP_WIDE_MENUS on the hold stands down --
+     * the menus are laid out or filled for the wide screen instead of
+     * held at 4:3. PR #53's band is what makes this safe on deko3d: its
+     * 128 and 512 render targets count as boost only while a boost is
+     * live, so the character select's preview isn't squeezed twice. */
+    if (wide_menus_on())
+        return;
     if (!ws_hold_on())
         return;
     s_ws_hold_until = pad_now() + 0.05;
@@ -3732,7 +3742,21 @@ void sub_00077730(void)
     sub_00077730_gen();
 }
 
-WS_HOLD43(sub_0011AC50)   /* character select */
+/* Character select is a hold site AND a plain menu
+ * (port/widescreen_menus.h): the stamp and the hold stay (the hold
+ * stands down under RECOMP_WIDE_MENUS, in ws_hold43 above), and its
+ * frames are filled like the other plain menus'. */
+void sub_0011AC50(void)
+{
+    int began;
+    list_menu_stamp();
+    ws_hold43("sub_0011AC50");
+    began = widescreen_menus_fill((const uint8_t *)g_xbox_mem_offset,
+                                  WIDE_PLAIN_CHARACTERS, g_ecx, 0,
+                                  wide_menus_on() && nv2a_wide_scene());
+    sub_0011AC50_gen();
+    widescreen_menus_fill_end(began);
+}
 WS_HOLD43(sub_0007D100)   /* VS setup */
 WS_HOLD43(sub_0007CFE0)   /* graffiti select */
 
@@ -8205,7 +8229,7 @@ static int ws_inject_tag(uint32_t id)
  * nv2a_wide.h): NO_OPERATION carrying the menus magic beside the boost
  * tag's, written the same way and intercepted the same way by both
  * executors, which read the whole value. */
-static int ws_inject_mark(unsigned piece, int side, unsigned flags)
+int ws_inject_mark(unsigned piece, int side, unsigned flags)
 {
     uint32_t w[2];
     w[0] = (1u << 18) | 0x0100u;
@@ -8244,6 +8268,116 @@ static void ws_mark_hud(void)
     if (ws_inject_words(w, 2) > 0) ws_hud_marks++;
     else ws_hud_mark_fail++;
 }
+
+/* ---- Widescreen menus: the plain menus' side fill -------------------
+ * (port/widescreen_menus.h, ported from spriteice/JSRF-PC at cb69b65,
+ * GPL-2.0-or-later; see NOTICE.) The menus that move nothing -- save and
+ * load, Roboy's garage menus, the loading screens, VS setup -- get the
+ * side fill instead of a layout: each one's draw marks its frame before
+ * it draws (widescreen_menus_fill), and the renderer fits the frame's
+ * full-screen art into the 4:3 screen in its own shape and carries the
+ * column just inside each 4:3 edge out across that side. The mark is
+ * the frame's: it has no end, and holds until the frame is shown. */
+static int wm_menus_active(void)
+{
+    return wide_menus_on() && nv2a_wide_scene();
+}
+
+#define WM_FILL_WRAP(va, plain) \
+    void sub_##va(void) \
+    { \
+        int began = widescreen_menus_fill((const uint8_t *)g_xbox_mem_offset, \
+                                          plain, g_ecx, 0, wm_menus_active()); \
+        sub_##va##_gen(); \
+        widescreen_menus_fill_end(began); \
+    }
+/* One per line as well as inside the macro: the pipeline's manual_scan
+ * finds wrapped functions by these declarations, and emits each body as
+ * sub_X_gen only if it sees one. */
+extern void sub_0011DD10_gen(void);
+WM_FILL_WRAP(0011DD10, WIDE_PLAIN_SAVE)          /* save and load */
+extern void sub_0011C070_gen(void);
+WM_FILL_WRAP(0011C070, WIDE_PLAIN_GARAGE)        /* Roboy's garage menu */
+extern void sub_0011FEB0_gen(void);
+WM_FILL_WRAP(0011FEB0, WIDE_PLAIN_SYSTEM)        /* the garage's system menu */
+extern void sub_0011CF10_gen(void);
+WM_FILL_WRAP(0011CF10, WIDE_PLAIN_OPTIONS)       /* the garage's options menu */
+extern void sub_0011D740_gen(void);
+WM_FILL_WRAP(0011D740, WIDE_PLAIN_PRACTICE)      /* the garage's practice menu */
+extern void sub_0011F7D0_gen(void);
+WM_FILL_WRAP(0011F7D0, WIDE_PLAIN_MUSIC)         /* the garage's music menu */
+extern void sub_0011C750_gen(void);
+WM_FILL_WRAP(0011C750, WIDE_PLAIN_TEST_RUN)      /* the garage's test run menu */
+extern void sub_0011A490_gen(void);
+WM_FILL_WRAP(0011A490, WIDE_PLAIN_COURSE)        /* the test run's course screen */
+extern void sub_00066550_gen(void);
+WM_FILL_WRAP(00066550, WIDE_PLAIN_LOADING)       /* the loading screen */
+extern void sub_00066660_gen(void);
+WM_FILL_WRAP(00066660, WIDE_PLAIN_LOADING_HELD)  /* the loading screen held under a message box */
+extern void sub_00071100_gen(void);
+WM_FILL_WRAP(00071100, WIDE_PLAIN_VS)            /* VS mode's setup screen */
+
+/* sub_00127080: the garage's graffiti menu's draw (class 0x1DA300, slot
+ * +0xC; one argument, the pass, ret 4), filled on its pass 9 in its
+ * states 4 and 8 only (graffiti select's 3D scene, shown wide, draws in
+ * the others). */
+extern void sub_00127080_gen(void);
+void sub_00127080(void)
+{
+    int began = widescreen_menus_fill((const uint8_t *)g_xbox_mem_offset,
+                                      WIDE_PLAIN_GRAFFITI, g_ecx, GARG(1),
+                                      wm_menus_active());
+    sub_00127080_gen();
+    widescreen_menus_fill_end(began);
+}
+
+/* sub_00047690: the models' draw (class 0x1CAA8C, slot +0x14, the model
+ * in ecx, two arguments it passes on; it pops them), which every 3D
+ * model in the game goes through. While a plain menu draws, its
+ * animated models' moving rectangles are found from their animations
+ * (widescreen_menus_sliders_begin), and the node functions below mark
+ * each sliding node as it is drawn. */
+extern void sub_00047690_gen(void);
+void sub_00047690(void)
+{
+    int sliders = widescreen_menus_sliders_begin((const uint8_t *)g_xbox_mem_offset,
+                                                 xbox_guest_ram(), g_ecx, GARG(1));
+    sub_00047690_gen();
+    widescreen_menus_sliders_end(sliders);
+}
+
+/* The node functions, one for each way the models' draw can draw a node
+ * (the table at 0x1FA1B0, by the model's mode: sub_0005BE50 for 0,
+ * sub_0005BD80 for 1, the fixed-function pass, sub_0005BF00 for 3,
+ * sub_0005C840 for 4, sub_0005C990 for 5, a vertex program's, and
+ * sub_0005CB90 for 6; 2's is empty), all cdecl, ret, with the model at
+ * +4 and the node at +8, which the pose's walk calls for each node with
+ * a mesh. While a plain menu's animated model draws, a node that its
+ * animation slides along x (widescreen_menus_slider), one of the moving
+ * rectangles, is drawn between marks of its own: stretched across the
+ * whole width, over the filled sides. */
+static void wm_node(void (*body)(void), uint32_t via)
+{
+    unsigned piece = 0;
+    int marked = 0;
+    if (widescreen_menus_slider(GARG(1), GARG(2), via, &piece) == NV2A_WIDE_HUD_OVER)
+        marked = widescreen_menus_mark(piece, NV2A_WIDE_HUD_OVER);
+    body();
+    widescreen_menus_unmark(piece, marked);
+}
+#define WM_NODE_WRAP(va) void sub_##va(void) { wm_node(sub_##va##_gen, 0x##va##u); }
+extern void sub_0005BE50_gen(void);
+WM_NODE_WRAP(0005BE50)
+extern void sub_0005BD80_gen(void);
+WM_NODE_WRAP(0005BD80)
+extern void sub_0005BF00_gen(void);
+WM_NODE_WRAP(0005BF00)
+extern void sub_0005C840_gen(void);
+WM_NODE_WRAP(0005C840)
+extern void sub_0005C990_gen(void);
+WM_NODE_WRAP(0005C990)
+extern void sub_0005CB90_gen(void);
+WM_NODE_WRAP(0005CB90)
 
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
@@ -10561,8 +10695,10 @@ static void cheats_restart_step(uint32_t flow, uint32_t mission)
  * picture spilled out of its squeezed frame. The blur samples the same
  * texture, so the pass has to say which draw it is, and it says so in the
  * push buffer: this function only queues the quad, and the GPU's thread
- * draws it after the function has returned. The deko3d build shows this
- * screen at 4:3 (Hold43) and needs no marker. */
+ * draws it after the function has returned. On deko3d the screen was
+ * held at 4:3 (Hold43) and needed no marker; with widescreen menus on
+ * the hold stands down, so it is tagged there too -- ws_squeeze_set
+ * already leaves a tagged 512 paste squeezed. */
 #define WS_TAG_FRAMED 2u     /* nv2a_gl.c has the same number */
 extern void sub_00050690_gen(void);
 #pragma weak sub_00050690_gen
@@ -10570,10 +10706,8 @@ void sub_00050690(void)
 {
     int tagged = 0;
     if (!sub_00050690_gen) { g_esp += 4 + 4; return; }
-#if !defined(JSRF_DEKO3D)
     if (nv2a_wide_scene() && xbox_guest_span(g_esp, 8u) && MEM32(g_esp + 4u) == 0x14u)
         tagged = ws_inject_tag(WS_TAG_FRAMED) > 0;
-#endif
     sub_00050690_gen();
     if (tagged) ws_inject_tag(0);
 }

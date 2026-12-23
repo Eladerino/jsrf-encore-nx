@@ -440,6 +440,7 @@ if(ANDROID)
         draw_behind.c
         camera_walls.c
         cutscene_skip.c
+        widescreen_menus.c
         resource_load.c
         xbe_check.c
         rcam_turn.c
@@ -456,6 +457,7 @@ else()
         draw_behind.c
         camera_walls.c
         cutscene_skip.c
+        widescreen_menus.c
         resource_load.c
         xbe_check.c
         rcam_turn.c
