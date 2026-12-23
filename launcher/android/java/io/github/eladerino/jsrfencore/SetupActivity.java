@@ -40,9 +40,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.SequenceInputStream;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -279,8 +282,10 @@ public class SetupActivity extends Activity {
                 + "Or copy the extracted game folder (the one with default.xbe and Media in it) "
                 + "from a computer over USB, named \"game\", into:\n"
                 + "Android/data/" + getPackageName() + "/files/\n\n"
-                + "Your saves are kept in that folder too, so uninstalling the app deletes them: "
-                + "copy game/UDATA somewhere to keep them.");
+                + "Your saves live in that folder too, in game/UDATA and game/TDATA. Picking a "
+                + "disc image again does not lose them: they are carried into the new copy, and "
+                + "a backup is put in files/save-backups first. Uninstalling the app deletes "
+                + "everything, so keep a copy of game/UDATA somewhere if you might uninstall.");
         panel.addView(body);
         col.addView(panel);
 
@@ -501,10 +506,8 @@ public class SetupActivity extends Activity {
                 String wrong = nativeCheckGame(root.getAbsolutePath());
                 if (wrong != null) err = wrong;
             }
-            if (err == null) {
-                deleteTree(dest);
-                if (!root.renameTo(dest)) err = "Could not move the unpacked game into place.";
-            }
+            if (err == null)
+                err = SaveGuard.installTree(root, dest, backupsRoot(), stamp());
             deleteTree(tmp);
             final String message = err;
             runOnUiThread(() -> {
@@ -569,10 +572,8 @@ public class SetupActivity extends Activity {
             if (err == null && !isGame(tmp))
                 err = "The image was unpacked, but it has no default.xbe and Media in it: "
                     + "it is not this game.";
-            if (err == null) {
-                deleteTree(dest);
-                if (!tmp.renameTo(dest)) err = "Could not move the unpacked game into place.";
-            }
+            if (err == null)
+                err = SaveGuard.installTree(tmp, dest, backupsRoot(), stamp());
             if (err != null) deleteTree(tmp);
             final String message = err;
             runOnUiThread(() -> {
@@ -622,10 +623,16 @@ public class SetupActivity extends Activity {
         }
     }
 
+    /** Where the save backups go: files/save-backups, beside game/. */
+    private File backupsRoot() {
+        return new File(gameDir().getParentFile(), "save-backups");
+    }
+
+    private static String stamp() {
+        return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+    }
+
     static void deleteTree(File f) {
-        File[] kids = f.listFiles();
-        if (kids != null)
-            for (File k : kids) deleteTree(k);
-        f.delete();
+        SaveGuard.deleteTree(f);
     }
 }
