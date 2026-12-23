@@ -127,8 +127,10 @@ static void case_late(void)
  * take in one sample), stepped in 32-sample VP frames -- a VP
  * frame is 32 samples; 256 is the output chunk the monitor frame
  * hands the sink -- behind the gate apu_core.c uses, and the D5
- * stage fed the target apu_core.c computes. The gate decides once
- * per VP frame, as se_frame does; the stage ramps per sample.
+ * stage fed the target apu_core.c computes. The hold is sampled
+ * once per VP frame, as se_frame samples it into s_frame_held,
+ * and that one sample feeds both the gate and the target; the
+ * stage ramps per sample.
  *
  * What this proves (Review 2, row 991 item 4): the freeze does not
  * engage while the gain is still ramping, so the fade has a signal
@@ -153,6 +155,7 @@ static int16_t fake_wave(long i)
 typedef struct {
     AudioGain gain;
     int held;
+    int held_frame;             /* the hold, sampled once per VP frame */
     int frozen;                 /* the gate, sampled per VP frame */
     long pos;                   /* voice position, in samples */
     long retire_passes;         /* retire-only passes while frozen */
@@ -169,15 +172,24 @@ static void fake_run(FakePipeline *fp, long samples, long *sample_no,
         float target;
         int step;
         if (*sample_no % VP_FRAME == 0) {
-            fp->frozen = old_gate ? fp->held
-                                  : menu_pause_apu_freeze(fp->held,
+            /* se_frame samples the hold once, at the top of the
+             * frame, and both the voice gate and (through the
+             * monitor frame) the gain target read that one value
+             * for the whole frame -- so the model latches it too.
+             * Feeding the target the live flag instead would let
+             * the gain ramp for up to a frame against a still
+             * gated input on release, a step the real pipeline
+             * cannot take. */
+            fp->held_frame = fp->held;
+            fp->frozen = old_gate ? fp->held_frame
+                                  : menu_pause_apu_freeze(fp->held_frame,
                                                           fp->gain.cur == 0.0f);
             if (!fp->frozen) fp->pos += VP_FRAME;
             else fp->retire_passes++;
         }
         buf[0] = buf[1] = fp->frozen ? 0 : fake_wave(*sample_no);
         target = audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1,
-                                   fp->held);
+                                   fp->held_frame);
         audio_gain_apply(&fp->gain, buf, 1, target);
         step = buf[0] - fp->prev_out;
         if (step < 0) step = -step;
@@ -213,10 +225,14 @@ static void case_freeze(void)
     CHECK(fp.pos == 64);
 
     /* The hold engages. From the half duck the ramp has half its
-     * span to run: silence at exactly 240 samples (the full 10 ms
-     * ramp is 480 from full scale). Until then the gate must stay
-     * open -- the voices keep playing under the fade -- and the
-     * output must reach 0 by the ramp, never by a cut. */
+     * span to run: silence at half the 480-sample ramp (240), plus
+     * at most one step of the slope's float rounding -- the stage
+     * moves cur by the inexact 1/480f each sample, so the iterated
+     * subtraction can land a sample late; its contract is the
+     * per-sample bound and the exact landing, not the count.
+     * Until silence the gate must stay open -- the voices keep
+     * playing under the fade -- and the output must reach 0 by
+     * the ramp, never by a cut. */
     fp.held = 1;
     pos_at_hold = fp.pos;
     fp.max_step = 0;
@@ -230,7 +246,8 @@ static void case_freeze(void)
                 samples_to_silence = i + 1;
         }
     }
-    CHECK(samples_to_silence == AUDIO_GAIN_RAMP_SAMPLES / 2);
+    CHECK(samples_to_silence >= AUDIO_GAIN_RAMP_SAMPLES / 2);
+    CHECK(samples_to_silence <= AUDIO_GAIN_RAMP_SAMPLES / 2 + 1);
     CHECK(!froze_early);                /* never froze over a live gain */
     CHECK(fp.frozen && fp.gain.cur == 0.0f);
     CHECK(fp.pos > pos_at_hold);        /* the voices played through the fade */
@@ -263,8 +280,10 @@ static void case_freeze(void)
 
     /* Control: the gate as first built -- freeze the moment the
      * hold engages -- cuts the wave at the first VP frame while
-     * the gain is still at the duck: a step in the thousands, the
-     * click this case exists to catch. */
+     * the gain is still at the duck: a step more than ten times
+     * the clean-edge bound, the click this case exists to catch.
+     * (The wave's phase at the cut sets the exact size; the bound
+     * multiple is what the control proves.) */
     {
         FakePipeline old;
         long m = 0;
@@ -273,7 +292,7 @@ static void case_freeze(void)
         old.held = 1;
         old.max_step = 0;
         fake_run(&old, 512, &m, 1);
-        CHECK(old.max_step > 10000);
+        CHECK(old.max_step > 10 * EDGE);
     }
     printf("freeze: no freeze until the fade lands, no click at the edge, stops retire, resume on release\n");
 }
