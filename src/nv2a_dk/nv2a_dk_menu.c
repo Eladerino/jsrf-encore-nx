@@ -2360,6 +2360,18 @@ static void tracks_import_run(intptr_t a)
 int encore_tracks_import_take(void);
 int encore_tracks_import_take(void) { return __atomic_exchange_n(&s_tracks_import, 0, __ATOMIC_ACQ_REL); }
 
+/* NAME CUSTOM TRACKS, the same way: the app lists the folder's songs and
+ * takes a title and an artist for each (encore_tracks_name_take). */
+static volatile int s_tracks_name;
+static void tracks_name_run(intptr_t a)
+{
+    (void)a;
+    __atomic_store_n(&s_tracks_name, 1, __ATOMIC_RELEASE);
+    xbox_MenuSetOpen(0);
+}
+int encore_tracks_name_take(void);
+int encore_tracks_name_take(void) { return __atomic_exchange_n(&s_tracks_name, 0, __ATOMIC_ACQ_REL); }
+
 /* ADD GRAFFITI is its own page (the GRAFFITI page, below), not a
  * MUSIC row: it closes the menu and asks the app for the phone's
  * picker through its own flag, in ADD CUSTOM TRACKS' shape
@@ -2705,7 +2717,8 @@ static const DkRow k_music_rows[] = {
     INFO("ABOUT TRACKS", "How a track pick takes effect.", track_about),
     SECTION("CUSTOM TRACKS"),
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker: pick one or more .adx files and they are copied into the custom_tracks folder. Open this menu again to play them. A file that is not ADX is left out, and the app says so.", tracks_import_run, NULL),
+    BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker: pick one or more .adx files, or a zip of them. The app then asks what each song is called, and copies them into the custom_tracks folder. Open this menu again to play them. A file that is not ADX is left out, and the app says so.", tracks_import_run, NULL),
+    BUTTON("NAME CUSTOM TRACKS", "Closes this menu and lists your custom tracks, the one playing first: tap one to change its title and artist, or to hear it. The name shows here and on the Deck HUD's tape.", tracks_name_run, custom_avail),
 #endif
     CHOICEA("PLAY A CUSTOM TRACK", "Play one of your own .adx files from the custom_tracks folder in the app folder. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment and runs until the game changes the music itself. Picking a custom track also resets the DJ mix to USE AREA MIX. This session only.", custom_get, custom_set, s_custom_names, 0, custom_avail),
     INFO("CUSTOM STATUS", "What the custom folder holds, and what you have latched.", custom_status),

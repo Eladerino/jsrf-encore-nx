@@ -93,8 +93,11 @@ static void custom_tracks_folder(const char *data)
 "A pick plays through the game's own music changer, riding on the\n"
 "SET 01A stream, and lasts until the game changes the music itself.\n"
 "\n"
-"The name on the Deck HUD's tape is the title Encore Studio gave the\n"
-"track, or else the file name exactly as it is.\n",
+"The name on the Deck HUD's tape is the one you gave the track (MUSIC,\n"
+"then NAME CUSTOM TRACKS). It is kept beside the track in a text file of\n"
+"the same name, song.txt for song.adx: the title on the first line, the\n"
+"artist on the second. Without one it is the title Encore Studio gave\n"
+"the track, or else the file name exactly as it is.\n",
         f);
     fclose(f);
 }
@@ -653,6 +656,50 @@ Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTracksDir(JNIEnv *e
     for (const unsigned char *p = (const unsigned char *)d; *p; p++)
         if (*p >= 0xF0) { d = ""; break; }
     return (*env)->NewStringUTF(env, d);
+}
+
+/* The MUSIC page's NAME CUSTOM TRACKS (taken once), and what its screen
+ * asks of the engine: the custom track playing now, that one has a new
+ * name, and the game's sound held at nothing while a song is heard. */
+int encore_tracks_name_take(void) __attribute__((weak));
+int recomp_custom_track_playing(char *leaf, size_t n) __attribute__((weak));
+void recomp_custom_track_renamed(const char *leaf) __attribute__((weak));
+void encore_audio_hold(int on) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTracksNameTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_tracks_name_take && encore_tracks_name_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTrackPlaying(JNIEnv *env, jclass cls)
+{
+    char leaf[128] = "";
+    (void)cls;
+    if (recomp_custom_track_playing) recomp_custom_track_playing(leaf, sizeof leaf);
+    /* No four-byte characters in NewStringUTF: "" is only not knowing. */
+    for (const unsigned char *p = (const unsigned char *)leaf; *p; p++)
+        if (*p >= 0xF0) { leaf[0] = 0; break; }
+    return (*env)->NewStringUTF(env, leaf);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTrackRenamed(JNIEnv *env, jclass cls, jstring leaf)
+{
+    const char *s = leaf ? (*env)->GetStringUTFChars(env, leaf, NULL) : NULL;
+    (void)cls;
+    if (!s) return;
+    if (recomp_custom_track_renamed) recomp_custom_track_renamed(s);
+    (*env)->ReleaseStringUTFChars(env, leaf, s);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeHoldSound(JNIEnv *env, jclass cls, jboolean on)
+{
+    (void)env; (void)cls;
+    if (encore_audio_hold) encore_audio_hold(on == JNI_TRUE);
 }
 
 /* The menu's GRAFFITI page: whether ADD GRAFFITI was tapped (taken

@@ -25,6 +25,7 @@ const char *dk_ui_scale_name(void) { return "1X"; }
 const char *dk_ui_data_dir(void) { return "."; }
 const char *recomp_version(void) { return "test"; }
 const char *recomp_custom_track_name(void) { return ""; }
+void recomp_custom_track_label(const char *leaf, char *out, size_t n) { (void)leaf; if (n) out[0] = 0; }
 /* The Android tree's menu asks for these too, so the suite links there as well. */
 Z(recomp_cheat_full_cans) Z(recomp_cheat_full_health) Z(recomp_cheat_no_damage_state)
 Z(recomp_cheat_no_damage_toggle) Z(recomp_cheat_player_pose) Z(recomp_cheat_position_restore)

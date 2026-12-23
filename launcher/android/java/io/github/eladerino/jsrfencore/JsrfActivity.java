@@ -70,6 +70,14 @@ public class JsrfActivity extends SDLActivity
      * once), and the folder the engine reads custom tracks from. */
     static native boolean nativeTracksImportTake();
     static native String nativeCustomTracksDir();
+    /* The same page's NAME CUSTOM TRACKS (taken once); the file name of the
+     * custom track playing now, or ""; word that one has a new name, so the
+     * Deck takes it at once; and the game's sound held at nothing while a
+     * song is heard in the naming screen. */
+    static native boolean nativeTracksNameTake();
+    static native String nativeCustomTrackPlaying();
+    static native void nativeCustomTrackRenamed(String leaf);
+    static native void nativeHoldSound(boolean on);
     static native boolean nativeGraffitiImportTake();
     static native String nativeGraffitiImportDir();
     /* The menu's FILE page: whether EXPORT LOGS was tapped (taken once),
@@ -83,6 +91,7 @@ public class JsrfActivity extends SDLActivity
     private TouchPadView mPad;
     private InputManager mInput;
     private String mPadsSaid = "";
+    private TrackNamer mNamer;      /* the naming screens, while they are up */
 
     @Override
     protected String[] getLibraries() {
@@ -198,6 +207,7 @@ public class JsrfActivity extends SDLActivity
     @Override
     protected void onPause() {
         if (mPad != null) mPad.reset();
+        if (mNamer != null) mNamer.pause();
         super.onPause();
     }
 
@@ -318,10 +328,12 @@ public class JsrfActivity extends SDLActivity
         updateCamera();
         boolean edit = nativeTouchEditTake();
         boolean tracks = nativeTracksImportTake();
+        boolean names = nativeTracksNameTake();
         boolean graffiti = nativeGraffitiImportTake();
         boolean logs = nativeLogExportTake();
         if (edit) mPad.startEditing();
         else if (tracks) pickTracks();
+        else if (names) nameTracks();
         else if (graffiti) pickGraffiti();
         else if (logs) shareLogs();
     }
@@ -375,8 +387,8 @@ public class JsrfActivity extends SDLActivity
     }
 
     /** The phone's file picker, several at once. ADX has no file type of
-     *  its own to ask for, so every file is offered, and only what reads as
-     *  ADX is kept (CustomTracks). */
+     *  its own to ask for, so every file is offered: .adx files and zips of
+     *  them are taken (TrackImport), and then each song is named. */
     private void pickTracks() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -408,41 +420,105 @@ public class JsrfActivity extends SDLActivity
             picked.add(data.getData());
         if (picked.isEmpty()) return;
         final File dir = tracksDir();
-        Toast.makeText(this, picked.size() == 1 ? "Adding the track..." : "Adding " + picked.size() + " tracks...",
-                Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Reading what you picked...", Toast.LENGTH_SHORT).show();
         /* Off the main thread: a file from a cloud drive is downloaded as
          * it is read. */
         new Thread(() -> {
-            int added = 0;
-            StringBuilder left = new StringBuilder();
-            for (Uri u : picked) {
-                String name = displayName(u);
-                CustomTracks.Result r;
-                try (InputStream in = getContentResolver().openInputStream(u)) {
-                    r = in == null ? new CustomTracks.Result(null, "it could not be opened")
-                                   : CustomTracks.copy(in, name, dir);
-                } catch (Exception e) {
-                    r = new CustomTracks.Result(null, "it could not be copied ("
-                            + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()) + ")");
+            TrackImport in = null;
+            String why = null;
+            try {
+                in = new TrackImport(new File(dir, ".import"));
+                for (Uri u : picked) {
+                    String name = displayName(u);
+                    try (InputStream raw = getContentResolver().openInputStream(u)) {
+                        if (raw == null) in.left.add(name + ": it could not be opened");
+                        else in.read(raw, name, dir.getUsableSpace());
+                    } catch (Exception e) {
+                        in.left.add(name + ": it could not be opened");
+                    }
                 }
-                if (r.saved != null) added++;
-                else left.append("\n").append(name).append(": ").append(r.why);
+            } catch (java.io.IOException e) {
+                why = e.getMessage();
             }
-            final int n = added;
-            final String why = left.toString();
+            final TrackImport got = in;
+            final String failed = why;
             /* Counts only: logs end up in public issues, and a file's name
              * is the player's own. */
-            nativeLog("[CUSTOM] app: " + n + " of " + picked.size() + " picked file(s) added to the custom_tracks folder");
-            runOnUiThread(() -> tracksAdded(n, why));
+            nativeLog("[CUSTOM] app: " + picked.size() + " picked file(s), " + (got == null ? 0 : got.songs.size())
+                + " song(s) to name, " + (got == null ? 0 : got.left.size()) + " left out");
+            runOnUiThread(() -> tracksRead(got, failed, dir));
         }, "JSRF custom tracks").start();
     }
 
-    /** What the picker's files came to, said once the copy is done. */
+    /** The songs are in the waiting folder: name them, then add them. */
+    private void tracksRead(final TrackImport in, String failed, final File dir) {
+        if (isFinishing() || isDestroyed()) { if (in != null) in.clear(); return; }
+        int room = TrackImport.room(dir);
+        if (in == null) { tracksAdded(0, "\n" + failed); return; }
+        if (in.songs.isEmpty()) { in.clear(); tracksAdded(0, lines(in.left)); return; }
+        if (room == 0) {
+            in.clear();
+            dialog().setTitle("Custom tracks")
+                .setMessage("The custom tracks folder is full: it holds " + TrackImport.TRACKS_MAX + " songs. Nothing was added.")
+                .setPositiveButton("OK", null).show();
+            return;
+        }
+        mNamer = new TrackNamer(this, in.songs, true, room, new TrackNamer.Done() {
+            @Override public void done() {
+                mNamer = null;
+                new Thread(() -> {
+                    final int n = in.add(dir);
+                    nativeLog("[CUSTOM] app: " + n + " song(s) added to the custom_tracks folder");
+                    runOnUiThread(() -> tracksAdded(n, lines(in.left)));
+                }, "JSRF custom tracks").start();
+            }
+            @Override public void cancelled() { mNamer = null; in.clear(); }
+            @Override public void named(TrackImport.Song s) { }
+            @Override public void holdSound(boolean on) { nativeHoldSound(on); }
+        });
+        mNamer.show();
+    }
+
+    private static String lines(List<String> l) {
+        StringBuilder b = new StringBuilder();
+        for (String s : l) b.append("\n").append(s);
+        return b.toString();
+    }
+
+    /** NAME CUSTOM TRACKS: the songs in the folder, the one playing first. */
+    private void nameTracks() {
+        final File dir = tracksDir();
+        final List<TrackImport.Song> songs = TrackImport.list(dir);
+        if (songs.isEmpty()) {
+            Toast.makeText(this, "No custom tracks yet", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String now = nativeCustomTrackPlaying();
+        for (int k = 0; k < songs.size(); k++)
+            if (songs.get(k).leaf.equals(now)) { songs.add(0, songs.remove(k)); break; }
+        mPad.reset();
+        mNamer = new TrackNamer(this, songs, false, 0, new TrackNamer.Done() {
+            @Override public void done() { mNamer = null; }
+            @Override public void cancelled() { mNamer = null; }
+            @Override public void named(TrackImport.Song s) {
+                try {
+                    SongNames.write(dir, s.leaf, s.title, s.artist);
+                    nativeCustomTrackRenamed(s.leaf);
+                } catch (java.io.IOException e) {
+                    Toast.makeText(JsrfActivity.this, "The name could not be saved: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            }
+            @Override public void holdSound(boolean on) { nativeHoldSound(on); }
+        });
+        mNamer.show();
+    }
+
+    /** What the picker's files came to, said once the songs are in. */
     private void tracksAdded(int added, String left) {
         if (isFinishing() || isDestroyed()) return;
-        String done = added == 0 ? "No track was added."
-            : added == 1 ? "1 track added: it is on the menu's MUSIC page, under CUSTOM TRACKS."
-            : added + " tracks added: they are on the menu's MUSIC page, under CUSTOM TRACKS.";
+        String done = added == 0 ? "No song was added."
+            : added == 1 ? "1 song added. Play it from the menu: MUSIC, then PLAY A CUSTOM TRACK."
+            : added + " songs added. Play them from the menu: MUSIC, then PLAY A CUSTOM TRACK.";
         if (left.isEmpty()) {
             Toast.makeText(this, done, Toast.LENGTH_LONG).show();
             return;

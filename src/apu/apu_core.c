@@ -94,6 +94,11 @@ static int s_frame_held;
 void encore_audio_set_volume(int pct) { __atomic_store_n(&s_gain_volume, pct < 0 ? 0 : pct > 100 ? 100 : pct, __ATOMIC_RELEASE); }
 void encore_audio_set_duck(int duck)  { __atomic_store_n(&s_gain_duck, duck, __ATOMIC_RELEASE); }
 void encore_audio_set_mute_background(int on) { __atomic_store_n(&s_gain_mute_bg, on ? 1 : 0, __ATOMIC_RELEASE); }
+/* The game's sound held at nothing while the phone's naming screen plays
+ * a song: apart from MUTE, whose value it leaves alone. */
+static volatile int s_gain_hold;
+void encore_audio_hold(int on);
+void encore_audio_hold(int on)        { __atomic_store_n(&s_gain_hold, on ? 1 : 0, __ATOMIC_RELEASE); }
 void encore_audio_set_muted(int on)   { __atomic_store_n(&s_gain_muted, on ? 1 : 0, __ATOMIC_RELEASE); }
 void encore_audio_set_background(int on) { __atomic_store_n(&s_gain_background, on ? 1 : 0, __ATOMIC_RELEASE); }
 
@@ -125,7 +130,7 @@ static int gain_lazy(volatile int *slot, const char *key, int def, int lo, int h
 static float encore_audio_target(void)
 {
     return audio_gain_target(gain_lazy(&s_gain_volume, "volume", 100, 0, 100),
-                             encore_audio_muted(),
+                             encore_audio_muted() || __atomic_load_n(&s_gain_hold, __ATOMIC_ACQUIRE),
                              xbox_MenuIsOpen ? xbox_MenuIsOpen() > 0 : 0,
                              gain_lazy(&s_gain_duck, "menu_duck",
                                        AUDIO_DUCK_HALF, AUDIO_DUCK_FULL, AUDIO_DUCK_OFF),

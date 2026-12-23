@@ -378,7 +378,9 @@ static void drop_custom_tracks_readme(const char *dir)
 "A pick plays through the game's own music changer, riding on the\n"
 "SET 01A stream, and lasts until the game changes the music itself.\n"
 "\n"
-"The name on the Deck HUD's tape is the title Encore Studio gave the\n"
+"The name on the Deck HUD's tape is the one in a text file beside the\n"
+"track, song.txt for song.adx: the title on the first line, the artist\n"
+"on the second. Without one it is the title Encore Studio gave the\n"
 "track, or else the file name exactly as it is.\n",
         f);
     fclose(f);
