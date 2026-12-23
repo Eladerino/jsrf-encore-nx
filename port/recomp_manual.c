@@ -80,6 +80,7 @@ typedef void (*recomp_func_t)(void);
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
 #include "lazy_cfg.h"               /* row 967 fix 2: first-use resolution of the D rows' values */
+#include "recomp_neg_cache.h"     /* row 999 item 2: the lookup miss cache (Android) */
 #include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
 #include "achievements.h"         /* Achievements stage 2: the rules and storage (pure; guest wiring in ach_runtime.c, included at the end) */
 static void ach_probe_tick(void);
@@ -349,12 +350,27 @@ static void manual_sub_001A308E(void)
 
 static recomp_func_t hud_producer_hook(uint32_t va);   /* the HUD styles, at the end */
 
+#if defined(__ANDROID__)
+/* Row 999 item 2: the miss cache for the walk below (recomp_neg_cache.h
+ * has the shape and the safety argument). Android only, like the
+ * measured problem. Consulted after hud_producer_hook -- a remembered
+ * "no" must never shadow the hook -- and stored into only on the
+ * full-walk miss return at the bottom, downstream of the manual_on
+ * gate, so the first store happens after the environment has fixed
+ * what the walk consults. */
+static uint32_t s_neg_cache[RECOMP_NEG_CACHE_SLOTS];
+#endif
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
     {
         recomp_func_t h = hud_producer_hook(xbox_va);
         if (h) return h;
     }
+#if defined(__ANDROID__)
+    if (recomp_neg_cache_hit(s_neg_cache, xbox_va))
+        return (recomp_func_t)0;
+#endif
     /*
      * TODO: Add your overrides here. Examples:
      *
@@ -426,6 +442,9 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
         }
     }
 
+#if defined(__ANDROID__)
+    recomp_neg_cache_store(s_neg_cache, xbox_va);
+#endif
     (void)xbox_va;
     return (recomp_func_t)0;
 }
