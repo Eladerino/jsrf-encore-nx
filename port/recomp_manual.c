@@ -3475,6 +3475,27 @@ static void music_district_step(uint32_t flow, double state_at, double now)
     }
 }
 static void cheats_restart_step(uint32_t flow, uint32_t mission);   /* Cheats batch 1, below */
+/* The flow's current mission is the title's (0x5A): the deko3d
+ * culling gate below reads it. wide_menus_on is defined with the
+ * widescreen menus' wrappers, far below; the flow gate and the
+ * culling gate both read it. */
+static int s_wm_title_mission;
+static int wide_menus_on(void);
+/* Side culling at rebuild frequency: the WIDE CULLING setting, or --
+ * on deko3d, under widescreen menus -- the title's mission, whose
+ * attract city is drawn wide and can drop pieces at the sides with
+ * culling off. The shared camera-set path below reads the same gate:
+ * there the setting alone decides, as before. */
+static int wm_culling_on(void)
+{
+    if (nv2a_ws_culling_on())
+        return 1;
+#if defined(JSRF_DEKO3D)
+    return wide_menus_on() && s_wm_title_mission;
+#else
+    return 0;
+#endif
+}
 extern void sub_00051FC0_gen(void);
 extern void sub_00078CC0(void);
 void sub_00051FC0(void)
@@ -3588,9 +3609,18 @@ void sub_00051FC0(void)
           if (st != 93 && st != 94) {
               static int title_wide = -1;
               int want;
-              if (title_wide < 0) title_wide = getenv("JSRF_WIDE_TITLE") ? 1 : 0;
+              if (title_wide < 0) {
+                  const char *e = getenv("JSRF_WIDE_TITLE");
+                  title_wide = e ? (e[0] == '0' ? 0 : 1) : 2;   /* 2: unset */
+              }
+              s_wm_title_mission = (mi == 0x5Au);
+              /* Widescreen menus: the title's mission is a wide scene
+               * too -- its bars are marked across and its press-start
+               * pack is laid out (port/widescreen_menus.h) -- unless
+               * JSRF_WIDE_TITLE=0 keeps the title 4:3. */
 #if defined(JSRF_DEKO3D)
-              want = (mi != 0x5Au) || title_wide;
+              want = (mi != 0x5Au) || title_wide == 1
+                  || (title_wide != 0 && wide_menus_on());
               /* Hold43: a hold site stamps a 50 ms window; while it is
                * fresh the screen stays 4:3 whatever the mission says.
                * The write below is unconditional: the gate as written
@@ -3610,7 +3640,8 @@ void sub_00051FC0(void)
                   fprintf(stderr, "[WS] widescreen again\n");
               }
 #else
-              want = (mi != 0x5Au) || title_wide;
+              want = (mi != 0x5Au) || title_wide == 1
+                  || (title_wide != 0 && wide_menus_on());
               if (want != s_wide_scene_said) {
                   s_wide_scene_said = want;
                   nv2a_set_wide_scene(want);
@@ -7793,7 +7824,7 @@ static void ws_cull_summary(void)
 static void ws_cull_widen_in_place(void)
 {
     s_cull_rebuilds++;
-    if (nv2a_ws_culling_on() && nv2a_ws_true_wide() && !getenv("JSRF_WIDE_NOPROJ")) {
+    if (wm_culling_on() && nv2a_ws_true_wide() && !getenv("JSRF_WIDE_NOPROJ")) {
         float *f = (float *)((uint8_t *)g_xbox_mem_offset + 0x264E78u);
         float tan0 = f[5];
         s_cull_eligible++;
@@ -7916,7 +7947,7 @@ static void ws_widen_culling(uint32_t cam)
     sub_00153A90();
     g_eax = sv_eax; g_ecx = sv_ecx; g_edx = sv_edx;
     f = (float *)(m + 0x264E78u);
-    if (!nv2a_ws_culling_on()) {
+    if (!wm_culling_on()) {
         /* Default off is the control behaviour exactly: no widening at
          * rebuild frequency, and the side planes widened here, at a
          * camera set, as they were before the opt-in existed. */
@@ -8337,13 +8368,56 @@ void sub_00127080(void)
  * animated models' moving rectangles are found from their animations
  * (widescreen_menus_sliders_begin), and the node functions below mark
  * each sliding node as it is drawn. */
+/* A part drawn through this wrapper while another part's wrapper is
+ * open -- the pause menu's models' draw is one of the parts' draws --
+ * runs as it is: the outer call owns the marks. */
+static int s_wm_model_open;
+extern void sub_00047690_gen(void);
+
+/* The logo's two copies (WIDE_MENU_EXTEND): the body once with the
+ * LEFT_HALF mark up (the move across the frame), the body once with
+ * RIGHT_HALF up (back again), so the two halves land side by side. The
+ * first call goes through guest_call_cdecl: it saves and restores the
+ * registers, and the body returns with the stack as it found it. If
+ * the move is 0 the halves would land on top of each other, and the
+ * draw runs once, unmarked. */
+static void wm_extend(unsigned piece)
+{
+    uint32_t args[2];
+    int marked = nv2a_wide_half_move(nv2a_wide_squeeze()) > 0.0f
+              && widescreen_menus_mark(piece, NV2A_WIDE_HUD_LEFT_HALF);
+    if (!marked) { sub_00047690_gen(); return; }
+    memcpy(args, (const uint8_t *)g_xbox_mem_offset + g_esp + 4, sizeof args);
+    guest_call_cdecl(sub_00047690_gen, 0x00047690u, 2, args);
+    widescreen_menus_unmark(piece, marked);
+    marked = widescreen_menus_mark(piece, NV2A_WIDE_HUD_RIGHT_HALF);
+    sub_00047690_gen();
+    widescreen_menus_unmark(piece, marked);
+}
+
 extern void sub_00047690_gen(void);
 void sub_00047690(void)
 {
-    int sliders = widescreen_menus_sliders_begin((const uint8_t *)g_xbox_mem_offset,
-                                                 xbox_guest_ram(), g_ecx, GARG(1));
-    sub_00047690_gen();
-    widescreen_menus_sliders_end(sliders);
+    const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
+    unsigned piece;
+    int side, marked, sliders;
+    if (s_wm_model_open) { sub_00047690_gen(); return; }
+    side = widescreen_menus_part(mem, g_ecx, &piece);
+    if (side == NV2A_WIDE_HUD_NONE) {
+        sliders = widescreen_menus_sliders_begin(mem, xbox_guest_ram(), g_ecx, GARG(1));
+        sub_00047690_gen();
+        widescreen_menus_sliders_end(sliders);
+        return;
+    }
+    s_wm_model_open = 1;
+    if (side == WIDE_MENU_EXTEND)
+        wm_extend(piece);
+    else {
+        marked = widescreen_menus_mark(piece, side);
+        sub_00047690_gen();
+        widescreen_menus_unmark(piece, marked);
+    }
+    s_wm_model_open = 0;
 }
 
 /* The node functions, one for each way the models' draw can draw a node
@@ -8378,6 +8452,41 @@ extern void sub_0005C990_gen(void);
 WM_NODE_WRAP(0005C990)
 extern void sub_0005CB90_gen(void);
 WM_NODE_WRAP(0005CB90)
+
+/* sub_0007DA30: the title's draw (class 0x1CCEF8; one argument, ret 4),
+ * by its state (+0x44): the scene is widened from its first frame (the
+ * flow's gate, above; JSRF_WIDE_TITLE=0 keeps the title 4:3). Widened,
+ * in every state but the city's, the bars it draws go across, between
+ * marks (widescreen_menus_title_bars): its opening parks its tall bars
+ * just past the 4:3 edges and sweeps them in, so stretched across they
+ * come in from the screen's edges; the rest is drawn as it is, and the
+ * city, another object's, fills the sides. */
+extern void sub_0007DA30_gen(void);
+void sub_0007DA30(void)
+{
+    int bars;
+    widescreen_menus_title((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now());
+    bars = widescreen_menus_title_bars((const uint8_t *)g_xbox_mem_offset, g_ecx,
+                                       nv2a_wide_scene())
+        && widescreen_menus_mark(WIDE_MENU_PIECE_BARS, NV2A_WIDE_HUD_BARS);
+    sub_0007DA30_gen();
+    widescreen_menus_unmark(WIDE_MENU_PIECE_BARS, bars);
+}
+
+/* sub_0007D8B0: the title's state 6 draw (this in ecx, ret), the city
+ * with the top-left "please press start", its pack's model 1, which
+ * goes to the left edge, and the logo at the bottom right, its pack's
+ * model 0, which goes to the right edge (widescreen_menus_part, through
+ * the models' draw). */
+extern void sub_0007D8B0_gen(void);
+void sub_0007D8B0(void)
+{
+    int began = widescreen_menus_title_press_begin((const uint8_t *)g_xbox_mem_offset,
+                                                   g_ecx, nv2a_wide_scene());
+    sub_0007D8B0_gen();
+    widescreen_menus_title_press_end(began);
+}
+
 
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
