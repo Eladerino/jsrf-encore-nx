@@ -8649,6 +8649,51 @@ void sub_0003D5D0(void)
     sub_0003D5D0_gen();
 }
 
+/* ---- Widescreen menus: the result screens ----------------------------
+ * Their own step, as the plan has them: the choice and the race time,
+ * each marked to the right edge under the banner. */
+
+/* A result screen's part's draw (widescreen_menus_result): between
+ * marks for the right edge for its draw. */
+static void wm_result(int which, void (*gen)(void))
+{
+    unsigned piece = widescreen_menus_results[which].piece;
+    int began = widescreen_menus_result((const uint8_t *)g_xbox_mem_offset, which, g_ecx,
+                                        MEM32(g_esp + 4), nv2a_wide_scene());
+    int marked = began && widescreen_menus_mark(piece, NV2A_WIDE_HUD_RIGHT);
+    gen();
+    widescreen_menus_unmark(piece, marked);
+    widescreen_menus_result_end(which, began);
+}
+/* sub_0010F670: the result screen's choice's draw (class 0x1D24F0): the
+ * return to title and restart icons, the grey static bar and its label. */
+extern void sub_0010F670_gen(void);
+void sub_0010F670(void)
+{
+    wm_result(WIDE_RESULT_CHOICE, sub_0010F670_gen);
+}
+/* sub_0010EC10: the race time's draw (class 0x1D23F0), the result
+ * screen's under the banner (modes 4 and 6) and the race HUD's timer
+ * (modes 2 and 3), which isn't moved. The result screen's is marked as
+ * the choice is and, for its draw only, its mode's places moved right
+ * so its right end comes under the banner's
+ * (widescreen_menus_result_time_begin), then put back as they were. */
+extern void sub_0010EC10_gen(void);
+void sub_0010EC10(void)
+{
+    uint8_t *mem = (uint8_t *)g_xbox_mem_offset;
+    uint32_t self = g_ecx;
+    WideTimePlaces places;
+    int began = widescreen_menus_result(mem, WIDE_RESULT_TIME, self, MEM32(g_esp + 4),
+                                        nv2a_wide_scene());
+    int marked = began && widescreen_menus_mark(WIDE_MENU_PIECE_TIME, NV2A_WIDE_HUD_RIGHT);
+    int moved = began && widescreen_menus_result_time_begin(mem, self, &places);
+    sub_0010EC10_gen();
+    widescreen_menus_result_time_end(mem, &places, moved);
+    widescreen_menus_unmark(WIDE_MENU_PIECE_TIME, marked);
+    widescreen_menus_result_end(WIDE_RESULT_TIME, began);
+}
+
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
  * changed. A failure also logs its first occurrence at once: a silent
