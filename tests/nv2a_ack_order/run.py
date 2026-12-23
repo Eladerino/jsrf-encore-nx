@@ -9,8 +9,6 @@ real unit (copy completes, then the commit stores GET and broadcasts
 under the publish lock, the waiter's check and wait under that same
 lock) wakes the waiter at once. refused: a commit whose copy did not
 complete does not move GET; the completed copy after it does.
-forced: after 100 refused copies of one target GET is released
-anyway and logged (row 967 fix 7); the count restarts per target.
 Requires GCC on PATH. CC, when set, is the compiler.
 """
 import os
@@ -26,7 +24,6 @@ cases = {
     "old": ["old: waiter slept"],
     "new": ["new: waiter woke in"],
     "refused": ["refused: a failed copy leaves GET unmoved"],
-    "forced": ["forced: GET released after 100 refused copies of one target"],
 }
 
 with tempfile.TemporaryDirectory(prefix="nv2a_ack_order-") as directory:

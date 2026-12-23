@@ -29,42 +29,19 @@
  * that lands in between, and sleep anyway -- the lost wake above.
  * The guest itself reads GET from the register word, which is the
  * store commit makes under the lock.
- *
- * One release valve (row 967 fix 7): a copy that is refused forever
- * would pin GET forever with it, and the title would spin in D3D's
- * make-space wait for the rest of the run. After
- * NV2A_GET_PUBLISH_REFUSAL_LIMIT refused copies of the SAME target,
- * commit releases GET to that target anyway and logs it. The count
- * is per target: while PUT still moves, the title is still writing,
- * not spinning, and each new target restarts the count.
  */
 #ifndef JSRF_NV2A_GET_PUBLISH_H
 #define JSRF_NV2A_GET_PUBLISH_H
 
 #include <pthread.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <time.h>
-
-/* Row 967 fix (7): how many refused copies of one target GET waits
- * through before it is released anyway. The ack thread retries the
- * copy every lap (about a millisecond plus the walk), and a merely
- * full snapshot table clears within a lap or two once the walk
- * runs -- so 100 straight refusals of the same target is a stuck
- * snapshot allocation, not a transient. 100 laps also lands the
- * release at about the freeze watchdog's one-second scale, the
- * rescue that currently ends these waits, so the release is never
- * later than the rescue it replaces. */
-#define NV2A_GET_PUBLISH_REFUSAL_LIMIT 100
 
 typedef struct {
     pthread_mutex_t mu;
     pthread_cond_t  cv;
     volatile uint32_t *reg;   /* the DMA_GET word (a plain word in tests) */
     uint32_t published;       /* the last GET value published under mu */
-    uint32_t refused_target;  /* the target the refusals below are counting */
-    unsigned refused;         /* consecutive refused copies of refused_target */
-    unsigned forced_releases; /* GET releases the refusal limit has forced */
 } Nv2aGetPublish;
 
 static inline void nv2a_get_publish_init(Nv2aGetPublish *s, volatile uint32_t *reg)
@@ -73,59 +50,23 @@ static inline void nv2a_get_publish_init(Nv2aGetPublish *s, volatile uint32_t *r
     pthread_cond_init(&s->cv, NULL);
     s->reg = reg;
     s->published = reg ? *reg : 0;
-    s->refused_target = 0;
-    s->refused = 0;
-    s->forced_releases = 0;
 }
 
 /* Publish GET = v after the copy of the segment it covers completed.
  * copy_ok == 0 publishes nothing and wakes nobody: GET keeps the value
- * the last completed copy earned -- up to the refusal limit, after
- * which GET is released to v anyway (and logged), so a copy that can
- * never complete cannot pin the ring for the rest of the run.
- * Returns the published value. */
+ * the last completed copy earned. Returns the published value. */
 static inline uint32_t nv2a_get_publish_commit(Nv2aGetPublish *s, uint32_t v, int copy_ok)
 {
     uint32_t now;
-    int forced = 0;
     pthread_mutex_lock(&s->mu);
     if (copy_ok) {
         if (s->reg) __atomic_store_n(s->reg, v, __ATOMIC_RELEASE);
         s->published = v;
-        s->refused = 0;
         pthread_cond_broadcast(&s->cv);
-    } else if (v == s->published) {
-        s->refused = 0;   /* nothing to free: GET is already there */
-    } else {
-        if (s->refused && s->refused_target == v) s->refused++;
-        else { s->refused_target = v; s->refused = 1; }
-        if (s->refused >= NV2A_GET_PUBLISH_REFUSAL_LIMIT) {
-            if (s->reg) __atomic_store_n(s->reg, v, __ATOMIC_RELEASE);
-            s->published = v;
-            s->refused = 0;
-            s->forced_releases++;
-            forced = 1;
-            pthread_cond_broadcast(&s->cv);
-        }
     }
     now = s->published;
     pthread_mutex_unlock(&s->mu);
-    if (forced)
-        fprintf(stderr, "  [NV2A] GET released to 0x%X after %d refused copies: "
-                        "the copy never completed, and a pinned GET leaves the "
-                        "game spinning in its make-space wait\n",
-                v, NV2A_GET_PUBLISH_REFUSAL_LIMIT);
     return now;
-}
-
-/* How many times the refusal limit has forced a GET release. */
-static inline unsigned nv2a_get_publish_forced_releases(Nv2aGetPublish *s)
-{
-    unsigned n;
-    pthread_mutex_lock(&s->mu);
-    n = s->forced_releases;
-    pthread_mutex_unlock(&s->mu);
-    return n;
 }
 
 static inline uint32_t nv2a_get_publish_value(Nv2aGetPublish *s)
