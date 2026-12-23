@@ -23,6 +23,17 @@ final class FrameRate {
         return Math.abs(rate - target) < 0.5f;
     }
 
+    /** Whether the three-argument setFrameRate (with a change
+     *  strategy) exists and should be used: API 31 added it. With
+     *  CHANGE_FRAME_RATE_ALWAYS the surface takes the requested rate
+     *  even when nothing about the content changes, which is what a
+     *  game running at a steady 60 Hz wants; below 31 only the
+     *  two-argument call exists. Pure, so the host test can pin the
+     *  boundary (row 967 fix 5). */
+    static boolean useAlwaysChange(int sdkInt) {
+        return sdkInt >= 31;
+    }
+
     /** The index into the parallel mode arrays of the mode to prefer,
      *  or -1 for none. widths/heights in pixels, rates in Hz. */
     static int chooseMode(int[] widths, int[] heights, float[] rates,

@@ -13,6 +13,10 @@ public class FrameRateTest {
         if (want != got) throw new AssertionError(what + ": want " + want + ", got " + got);
     }
 
+    private static void is(boolean want, boolean got, String what) {
+        if (want != got) throw new AssertionError(what + ": want " + want + ", got " + got);
+    }
+
     public static void main(String[] args) {
         /* A 120 Hz phone whose current mode is its 90 Hz one: the 60 Hz
          * mode at the same resolution wins over the 120 Hz one. */
@@ -54,6 +58,15 @@ public class FrameRateTest {
                 new int[]{1080},
                 new float[]{119.88f},
                 2400, 1080), "119.88 counts as 120");
+
+        /* The setFrameRate overload boundary (row 967 fix 5): the
+         * three-argument call with CHANGE_FRAME_RATE_ALWAYS exists
+         * from API 31; API 30, which introduced setFrameRate, gets
+         * the two-argument call. */
+        is(false, FrameRate.useAlwaysChange(29), "API 29 has no setFrameRate at all");
+        is(false, FrameRate.useAlwaysChange(30), "API 30: two-argument call");
+        is(true,  FrameRate.useAlwaysChange(31), "API 31: CHANGE_FRAME_RATE_ALWAYS");
+        is(true,  FrameRate.useAlwaysChange(35), "API 35: CHANGE_FRAME_RATE_ALWAYS");
 
         System.out.println("FrameRateTest: all cases pass");
     }
