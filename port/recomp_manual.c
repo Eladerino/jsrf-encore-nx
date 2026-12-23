@@ -79,6 +79,7 @@ typedef void (*recomp_func_t)(void);
 #include "voice_stop_wait.h"     /* G1/G2 (row 988): the DirectSound stop-pending wait */
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
+#include "lazy_cfg.h"               /* row 967 fix 2: first-use resolution of the D rows' values */
 #include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
 #include "achievements.h"         /* Achievements stage 2: the rules and storage (pure; guest wiring in ach_runtime.c, included at the end) */
 static void ach_probe_tick(void);
@@ -3617,7 +3618,8 @@ WS_HOLD43(sub_0007CFE0)   /* graffiti select */
  * The row's value and the ramp the gamma wrap below captures, for
  * the renderers' post passes (port/brightness.h has the maths).
  * The brightness is kept in hundredths so it crosses threads as
- * one atomic int; RECOMP_BRIGHTNESS seeds it, the row pushes it. */
+ * one atomic int; RECOMP_BRIGHTNESS seeds it, the saved brightness
+ * under it, and the row pushes it. */
 static uint8_t  s_game_ramp[768];           /* red, green, blue tables */
 static volatile int s_game_ramp_ident = 1;  /* identity until a ramp says otherwise */
 static volatile unsigned s_game_ramp_ver;   /* bumps when a different ramp lands */
@@ -3637,10 +3639,20 @@ float encore_brightness_value(void)
     int c = __atomic_load_n(&s_brightness_centi, __ATOMIC_ACQUIRE);
     if (c < 0) {
         const char *e = getenv("RECOMP_BRIGHTNESS");
-        float b = e ? (float)atof(e) : 1.0f;    /* the row defaults to 1.00 */
-        if (b < 0.70f) b = 0.70f;
-        if (b > 1.50f) b = 1.50f;
-        c = (int)(b * 100.0f + 0.5f);
+        if (e) {
+            float b = (float)atof(e);
+            if (b < 0.70f) b = 0.70f;
+            if (b > 1.50f) b = 1.50f;
+            c = (int)(b * 100.0f + 0.5f);
+        } else {
+            /* The saved brightness, on first use: a restart acts
+             * on the file before the menu has ever opened (the
+             * default is the same 1.00 the variable's absence
+             * always meant). */
+            c = lazy_cfg_int(NULL, "brightness", 100);
+            if (c < 70) c = 70;
+            if (c > 150) c = 150;
+        }
         __atomic_store_n(&s_brightness_centi, c, __ATOMIC_RELEASE);
     }
     return c / 100.0f;
@@ -3750,8 +3762,10 @@ int encore_voice_fix_enabled(void)
 {
     int v = __atomic_load_n(&s_voice_fix_row, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        const char *e = getenv("RECOMP_VOICE_FIX");
-        v = e ? atoi(e) != 0 : 1;           /* the row defaults ON */
+        /* The variable, else the saved voice_fix, else ON -- on
+         * first use, so a saved OFF acts from this start, not
+         * from the first menu open. */
+        v = lazy_cfg_int("RECOMP_VOICE_FIX", "voice_fix", 1) != 0;
         __atomic_store_n(&s_voice_fix_row, v, __ATOMIC_RELEASE);
     }
     return v;
@@ -9511,7 +9525,8 @@ static void rcam_wall_post(uint8_t *m, uint32_t cam)
 
 /* ---- D8: FIELD OF VIEW --------------------------------------------------
  * The row's value lives here (port/fov_scale.h has the maths); the
- * menu pushes it through encore_fov_set, RECOMP_FOV seeds it. The
+ * menu pushes it through encore_fov_set, and an unpushed value's
+ * first use resolves RECOMP_FOV, then the saved fov. The
  * scaling itself is done on the camera device the camera was last
  * set on (s_cam_dev), at this hook, which already sees the published
  * eye: after the game publishes, the device's angle (+0x48) and its
@@ -9539,8 +9554,7 @@ int encore_fov_value(void)
 {
     int d = __atomic_load_n(&s_fov_deg, __ATOMIC_ACQUIRE);
     if (d < 0) {
-        const char *e = getenv("RECOMP_FOV");
-        d = jsrf_fov_clamp(e ? atoi(e) : FOV_STOCK);
+        d = jsrf_fov_clamp(lazy_cfg_int("RECOMP_FOV", "fov", FOV_STOCK));
         __atomic_store_n(&s_fov_deg, d, __ATOMIC_RELEASE);
     }
     return d;

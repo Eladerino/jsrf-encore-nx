@@ -1,0 +1,41 @@
+"""Compile the first-use setting resolution (port/lazy_cfg.h) and
+drive it without the game, and without opening any menu.
+
+saved: a settings file holding non-default values is found by the
+exact calls the engine getters make (volume and brightness among
+them) on first use alone. defaults: no file, the defaults come
+back. env: a RECOMP_ variable still wins over the file. The file
+is read by a stand-in encore_cfg_get running the menu core's own
+scan (stub_cfg.c). Requires GCC on PATH. CC, when set, is the
+compiler.
+"""
+import os
+import pathlib
+import shlex
+import subprocess
+import tempfile
+
+root = pathlib.Path(__file__).resolve().parents[2]
+cc = shlex.split(os.environ.get("CC", "gcc"))
+
+cases = {
+    "saved": ["saved: first use finds the file's values, no menu open"],
+    "defaults": ["defaults: no file, the defaults the engine always used"],
+    "env": ["env: the RECOMP_ variable still wins over the file"],
+}
+
+with tempfile.TemporaryDirectory(prefix="lazy_cfg-") as directory:
+    exe = str(pathlib.Path(directory) / "test.exe")
+    subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Iport",
+                         "tests/lazy_cfg/test_main.c",
+                         "tests/lazy_cfg/stub_cfg.c", "-o", exe],
+                   cwd=root, check=True)
+    for name, logs in cases.items():
+        run = subprocess.run([exe, name], capture_output=True, text=True, timeout=10)
+        if run.returncode != 0:
+            raise SystemExit(f"{name}: exit {run.returncode}\n{run.stdout}{run.stderr}")
+        for line in logs:
+            if line not in run.stdout:
+                raise SystemExit(f"{name}: no '{line}' in the output:\n{run.stdout}")
+        print(run.stdout.strip())
+print("lazy_cfg: all", len(cases), "cases pass")

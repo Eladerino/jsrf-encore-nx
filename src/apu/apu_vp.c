@@ -23,6 +23,7 @@
 #include <string.h>
 #include "fpconv.h"
 #include "../../port/hrir_decode.h"  /* D9: the HRIR tap format, and the 3D sound switch */
+#include "../../port/lazy_cfg.h"     /* row 967 fix 2: first-use resolution of the row's value */
 
 /* #define DEBUG_MCPX */
 
@@ -324,7 +325,8 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
  * The gate below reads g_config.audio.hrtf, the xemu config stub
  * in apu_shim.h -- a per-file static, so the switch has to live in
  * this file, the one whose copy the gate reads. RECOMP_APU_HRTF
- * seeds it (the value, not merely its presence); the AUDIO row
+ * seeds it (the value, not merely its presence), the saved hrtf_3d
+ * under it; the AUDIO row
  * pushes it live through the setter and writes the variable too,
  * so the row and the variable agree. Off by default. */
 static volatile int s_hrtf_row = -1;   /* -1 = unpushed */
@@ -339,8 +341,10 @@ int encore_hrtf_enabled(void)
 {
     int v = __atomic_load_n(&s_hrtf_row, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        const char *e = getenv("RECOMP_APU_HRTF");
-        v = e ? atoi(e) != 0 : 0;           /* off by default */
+        /* The menu's own order -- the variable, else the saved
+         * hrtf_3d, else off -- resolved on first use, so the saved
+         * value acts before the menu has ever opened. */
+        v = lazy_cfg_int("RECOMP_APU_HRTF", "hrtf_3d", 0) != 0;
         __atomic_store_n(&s_hrtf_row, v, __ATOMIC_RELEASE);
         g_config.audio.hrtf = v != 0;
     }

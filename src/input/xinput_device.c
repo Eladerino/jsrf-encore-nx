@@ -114,10 +114,7 @@ static int input_script(DWORD port, XBOX_INPUT_STATE *pState)
  * is zeroed at its source by the SetProperty wrap in
  * port/recomp_manual.c; ORIGINAL STICK turns both halves off. */
 #include "../../port/stick_feel.h"
-/* The menu core's settings reader (src/nv2a_dk/nv2a_dk_menu.c),
- * weak for the builds that link no menu core: with no settings
- * file the saved ORIGINAL STICK reads as its default, off. */
-extern int encore_cfg_get(const char *key, int def) __attribute__((weak));
+#include "../../port/lazy_cfg.h"   /* row 967 fix 2: first-use resolution of the rows' values (declares the weak encore_cfg_get) */
 static volatile int s_stick_dz = -1;       /* percent; -1 = unpushed */
 static volatile int s_stick_orig = -1;     /* -1 = unpushed */
 static volatile int s_cam_speed = -1;      /* percent; -1 = unpushed */
@@ -136,11 +133,10 @@ int encore_stick_deadzone(void)
 {
     int v = __atomic_load_n(&s_stick_dz, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        const char *e = getenv("RECOMP_STICK_DEADZONE");
 #if defined(__ANDROID__)
-        v = e ? atoi(e) : 10;   /* Android pads: the plan's default */
+        v = lazy_cfg_int("RECOMP_STICK_DEADZONE", "stick_deadzone", 10);   /* Android pads: the plan's default */
 #else
-        v = e ? atoi(e) : 12;   /* the Switch (and elsewhere): 12 */
+        v = lazy_cfg_int("RECOMP_STICK_DEADZONE", "stick_deadzone", 12);   /* the Switch (and elsewhere): 12 */
 #endif
         if (v < 0) v = 0;
         if (v > 40) v = 40;
@@ -152,14 +148,15 @@ int encore_stick_original(void)
 {
     int v = __atomic_load_n(&s_stick_orig, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        /* First use resolves the saved key itself (port/stick_feel.h):
-         * the SetProperty wrap asks at boot, before the menu's first
-         * open could push the value, and the guest dead-zone property
-         * it writes from this answer is the one the stock game keeps
-         * for the whole run. */
-        const char *e = getenv("RECOMP_STICK_ORIGINAL");
-        int saved = encore_cfg_get ? encore_cfg_get("stick_original", 0) : 0;
-        v = stick_original_saved(e != NULL, e ? atoi(e) : 0, saved);
+        /* First use resolves the saved key itself, through
+         * port/lazy_cfg.h (the same resolution port/stick_feel.h's
+         * stick_original_saved spells out: the RECOMP_ variable
+         * stands over the settings file): the SetProperty wrap asks
+         * at boot, before the menu's first open could push the
+         * value, and the guest dead-zone property it writes from
+         * this answer is the one the stock game keeps for the
+         * whole run (D2). */
+        v = lazy_cfg_int("RECOMP_STICK_ORIGINAL", "stick_original", 0) != 0;
         __atomic_store_n(&s_stick_orig, v, __ATOMIC_RELEASE);
     }
     return v;
@@ -168,8 +165,7 @@ int encore_stick_cam_speed(void)
 {
     int v = __atomic_load_n(&s_cam_speed, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        const char *e = getenv("RECOMP_CAM_SPEED");
-        v = e ? atoi(e) : 100;
+        v = lazy_cfg_int("RECOMP_CAM_SPEED", "cam_speed", 100);
         if (v < 50) v = 50;
         if (v > 200) v = 200;
         __atomic_store_n(&s_cam_speed, v, __ATOMIC_RELEASE);
@@ -180,9 +176,8 @@ static int encore_stick_cam_inv(void)
 {
     int v = __atomic_load_n(&s_cam_inv, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        const char *x = getenv("RECOMP_CAM_INVERT_X");
-        const char *y = getenv("RECOMP_CAM_INVERT_Y");
-        v = (x && atoi(x) ? 1 : 0) | (y && atoi(y) ? 2 : 0);
+        v = (lazy_cfg_int("RECOMP_CAM_INVERT_X", "cam_invert_x", 0) ? 1 : 0)
+          | (lazy_cfg_int("RECOMP_CAM_INVERT_Y", "cam_invert_y", 0) ? 2 : 0);
         __atomic_store_n(&s_cam_inv, v, __ATOMIC_RELEASE);
     }
     return v;

@@ -26,6 +26,7 @@
 #include "apu_xaudio2.h"
 #include "fpconv.h"
 #include "../../port/audio_gain.h"  /* D5: the output gain stage */
+#include "../../port/lazy_cfg.h"     /* row 967 fix 2: first-use resolution of the D5 values */
 
 /* ============================================================
  * Globals
@@ -80,23 +81,36 @@ static int encore_audio_muted(void)
 {
     int m = __atomic_load_n(&s_gain_muted, __ATOMIC_ACQUIRE);
     if (m < 0) {
-        const char *v = getenv("RECOMP_MUTE");
-        m = v ? atoi(v) != 0 : 0;
+        m = lazy_cfg_int("RECOMP_MUTE", "muted", 0) != 0;
         __atomic_store_n(&s_gain_muted, m, __ATOMIC_RELEASE);
     }
     return m;
 }
+/* An unpushed D5 value's first use: the saved setting, resolved
+ * once through port/lazy_cfg.h, so a restart acts on the file
+ * before the menu has ever opened. A push through the setters
+ * above lands first and is never overwritten by this: it only
+ * runs while the slot still says unpushed. */
+static int gain_lazy(volatile int *slot, const char *key, int def, int lo, int hi)
+{
+    int v = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = lazy_cfg_int(NULL, key, def);
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        __atomic_store_n(slot, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
 static float encore_audio_target(void)
 {
-    int vol = __atomic_load_n(&s_gain_volume, __ATOMIC_ACQUIRE);
-    int duck = __atomic_load_n(&s_gain_duck, __ATOMIC_ACQUIRE);
-    int mbg = __atomic_load_n(&s_gain_mute_bg, __ATOMIC_ACQUIRE);
-    return audio_gain_target(vol < 0 ? 100 : vol,
+    return audio_gain_target(gain_lazy(&s_gain_volume, "volume", 100, 0, 100),
                              encore_audio_muted(),
                              xbox_MenuIsOpen ? xbox_MenuIsOpen() > 0 : 0,
-                             duck < 0 ? AUDIO_DUCK_HALF : duck,
+                             gain_lazy(&s_gain_duck, "menu_duck",
+                                       AUDIO_DUCK_HALF, AUDIO_DUCK_FULL, AUDIO_DUCK_OFF),
                              __atomic_load_n(&s_gain_background, __ATOMIC_ACQUIRE),
-                             mbg < 0 ? 1 : mbg);
+                             gain_lazy(&s_gain_mute_bg, "mute_background", 1, 0, 1));
 }
 
 /* ============================================================
