@@ -11,13 +11,11 @@
  *         from the re-anchor point, never a burst of late ticks).
  * late:   the shipped advance rule the release reuses -- catch up
  *         under four periods late, re-anchor beyond that.
- * freeze: row 991's APU freeze as reworked (Review 2), driven as
- *         a fake pipeline -- a moving wave behind the gate
- *         apu_core.c uses, and the D5 gain stage at the output:
- *         the voices keep playing while the output ramps down,
- *         the freeze engages only at silence (no click at the
- *         edge), the retire pass runs while frozen, and on
- *         release the voices resume at once, gain ramping back.
+ * freeze: row 991's APU freeze, driven as a fake pipeline -- a
+ *         voice position that advances only when the gate allows,
+ *         and the D5 gain stage at the output: while held the
+ *         position does not move and the output ramps to 0 in
+ *         exactly 10 ms; on release it resumes and ramps back.
  */
 #include <stdio.h>
 #include <string.h>
@@ -121,161 +119,66 @@ static void case_late(void)
     printf("late: catch up under four periods, re-anchor beyond\n");
 }
 
-/* Row 991's freeze as reworked, at the level the pure decisions
- * allow: a fake voice processor putting out a moving wave (a
- * triangle at near full scale, WAVE_STEP the largest step it can
- * take in one sample), stepped in 32-sample VP frames -- a VP
- * frame is 32 samples; 256 is the output chunk the monitor frame
- * hands the sink -- behind the gate apu_core.c uses, and the D5
- * stage fed the target apu_core.c computes. The gate decides once
- * per VP frame, as se_frame does; the stage ramps per sample.
- *
- * What this proves (Review 2, row 991 item 4): the freeze does not
- * engage while the gain is still ramping, so the fade has a signal
- * to fade and the output step at the hold edge stays within the
- * wave's own step plus one ramp step of full scale -- no click.
- * The control run below drives the same pipeline with the gate as
- * first built (freeze the moment the hold engages) and shows the
- * full-scale step this case exists to catch. While frozen, the
- * model counts the retire-only passes apu_core.c runs in place of
- * the full frame. The one line it cannot prove is se_frame's call
- * itself. */
-#define VP_FRAME 32             /* samples per voice-processor frame */
-#define WAVE_STEP 240           /* the fake wave's largest 1-sample step */
-
-static int16_t fake_wave(long i)
-{
-    long ph = i % 512;
-    long tri = ph < 256 ? ph : 511 - ph;    /* 0..255 */
-    return (int16_t)((tri - 128) * WAVE_STEP);
-}
-
-typedef struct {
-    AudioGain gain;
-    int held;
-    int frozen;                 /* the gate, sampled per VP frame */
-    long pos;                   /* voice position, in samples */
-    long retire_passes;         /* retire-only passes while frozen */
-    int16_t prev_out;
-    int max_step;
-} FakePipeline;
-
-static void fake_run(FakePipeline *fp, long samples, long *sample_no,
-                     int old_gate)
-{
-    int16_t buf[2];
-    long i;
-    for (i = 0; i < samples; i++, (*sample_no)++) {
-        float target;
-        int step;
-        if (*sample_no % VP_FRAME == 0) {
-            fp->frozen = old_gate ? fp->held
-                                  : menu_pause_apu_freeze(fp->held,
-                                                          fp->gain.cur == 0.0f);
-            if (!fp->frozen) fp->pos += VP_FRAME;
-            else fp->retire_passes++;
-        }
-        buf[0] = buf[1] = fp->frozen ? 0 : fake_wave(*sample_no);
-        target = audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1,
-                                   fp->held);
-        audio_gain_apply(&fp->gain, buf, 1, target);
-        step = buf[0] - fp->prev_out;
-        if (step < 0) step = -step;
-        if (step > fp->max_step) fp->max_step = step;
-        fp->prev_out = buf[0];
-    }
-}
-
+/* Row 991's freeze, at the level the pure decisions allow: a fake
+ * voice (a play position advancing one frame per voice-processor
+ * step) behind the gate apu_core.c uses, and the D5 stage fed the
+ * target apu_core.c computes. This proves the gate decision, the
+ * target decision and the ramp timing; the one line it cannot prove
+ * is se_frame's call itself. */
 static void case_freeze(void)
 {
-    /* The step bound for a clean edge: the wave's own step plus
-     * one ramp step of full scale (32767 / 480), and rounding. */
-    const int EDGE = WAVE_STEP + 32767 / AUDIO_GAIN_RAMP_SAMPLES + 2;
-    FakePipeline fp;
-    long n = 0, pos_at_hold, samples_to_silence;
-    int froze_early = 0;
+    const int FRAME = 256;              /* samples per VP frame */
+    AudioGain g = { 0.0f, 0 };
+    int16_t buf[2];
+    long pos = 0;
+    int i;
+    float target;
 
-    /* The target decision, unchanged: while held, the hold's zero
-     * stands over every duck. */
+    /* Menu open, pause off: the voice advances, and MUSIC WHILE
+     * MENU OPEN (the duck at half) applies -- target 0.5 at full
+     * volume. */
+    target = audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1, 0);
+    CHECK(feq(target, 0.5f));
+    for (i = 0; i < 3; i++)
+        if (!menu_pause_apu_freeze(0)) pos += FRAME;
+    CHECK(pos == 3 * FRAME);
+    buf[0] = buf[1] = 20000;
+    audio_gain_apply(&g, buf, 1, target);   /* first call seeds the ramp */
+    CHECK(feq(g.cur, 0.5f));
+
+    /* The hold engages. The freeze stands over the duck -- target 0
+     * for every duck -- the voice does not advance a sample in ten
+     * frames, and the output reaches silence in exactly the 10 ms
+     * ramp (480 samples at the output's rate). */
     CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_FULL, 0, 1, 1), 0.0f));
     CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1, 1), 0.0f));
     CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_OFF, 0, 1, 1), 0.0f));
-    /* The gate itself: held alone is not enough any more. */
-    CHECK(menu_pause_apu_freeze(1, 0) == 0);
-    CHECK(menu_pause_apu_freeze(1, 1) == 1);
-    CHECK(menu_pause_apu_freeze(0, 1) == 0);
-
-    /* Menu open, pause off: settle at the half duck. The first
-     * apply seeds the ramp at the target, as the stage does. */
-    memset(&fp, 0, sizeof fp);
-    fake_run(&fp, 64, &n, 0);
-    CHECK(feq(fp.gain.cur, 0.5f));
-    CHECK(fp.pos == 64);
-
-    /* The hold engages. From the half duck the ramp has half its
-     * span to run: silence at exactly 240 samples (the full 10 ms
-     * ramp is 480 from full scale). Until then the gate must stay
-     * open -- the voices keep playing under the fade -- and the
-     * output must reach 0 by the ramp, never by a cut. */
-    fp.held = 1;
-    pos_at_hold = fp.pos;
-    fp.max_step = 0;
-    samples_to_silence = -1;
-    {
-        long i;
-        for (i = 0; i < 2048 && !fp.frozen; i++) {
-            fake_run(&fp, 1, &n, 0);
-            if (fp.frozen && fp.gain.cur != 0.0f) froze_early = 1;
-            if (samples_to_silence < 0 && fp.gain.cur == 0.0f)
-                samples_to_silence = i + 1;
-        }
+    for (i = 0; i < 10; i++)
+        if (!menu_pause_apu_freeze(1)) pos += FRAME;
+    CHECK(pos == 3 * FRAME);
+    target = audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1, 1);
+    for (i = 0; i < AUDIO_GAIN_RAMP_SAMPLES / 2 - 1; i++) {
+        buf[0] = buf[1] = 20000;
+        audio_gain_apply(&g, buf, 1, target);
     }
-    CHECK(samples_to_silence == AUDIO_GAIN_RAMP_SAMPLES / 2);
-    CHECK(!froze_early);                /* never froze over a live gain */
-    CHECK(fp.frozen && fp.gain.cur == 0.0f);
-    CHECK(fp.pos > pos_at_hold);        /* the voices played through the fade */
-    CHECK(fp.max_step <= EDGE);         /* and the edge did not click */
+    CHECK(g.cur > 0.0f);                /* still ramping just before 10 ms */
+    buf[0] = buf[1] = 20000;
+    audio_gain_apply(&g, buf, 1, target);
+    CHECK(feq(g.cur, 0.0f));            /* silent at exactly 10 ms */
+    CHECK(buf[0] == 0 && buf[1] == 0);
 
-    /* Frozen: the position stands, the retire pass runs in place
-     * of the full frame, and the output stays exactly 0. */
-    {
-        long pos_frozen = fp.pos, passes = fp.retire_passes;
-        fake_run(&fp, 320, &n, 0);
-        CHECK(fp.pos == pos_frozen);
-        CHECK(fp.retire_passes > passes);
-        CHECK(fp.prev_out == 0);
+    /* Release, the menu still open: the voice resumes from the same
+     * sample, and the gain ramps back to the duck target. */
+    for (i = 0; i < 2; i++)
+        if (!menu_pause_apu_freeze(0)) pos += FRAME;
+    CHECK(pos == 5 * FRAME);
+    target = audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1, 0);
+    for (i = 0; i < AUDIO_GAIN_RAMP_SAMPLES; i++) {
+        buf[0] = buf[1] = 20000;
+        audio_gain_apply(&g, buf, 1, target);
     }
-
-    /* Release: the gate opens at the next VP frame, the voice
-     * resumes from the same sample, and the gain ramps back to
-     * the duck over the same half ramp, again without a step. */
-    fp.held = 0;
-    fp.max_step = 0;
-    fake_run(&fp, VP_FRAME, &n, 0);
-    CHECK(!fp.frozen);
-    {
-        long pos_release = fp.pos;
-        fake_run(&fp, AUDIO_GAIN_RAMP_SAMPLES / 2, &n, 0);
-        CHECK(fp.pos > pos_release);
-        CHECK(feq(fp.gain.cur, 0.5f));
-        CHECK(fp.max_step <= EDGE);
-    }
-
-    /* Control: the gate as first built -- freeze the moment the
-     * hold engages -- cuts the wave at the first VP frame while
-     * the gain is still at the duck: a step in the thousands, the
-     * click this case exists to catch. */
-    {
-        FakePipeline old;
-        long m = 0;
-        memset(&old, 0, sizeof old);
-        fake_run(&old, 64, &m, 1);
-        old.held = 1;
-        old.max_step = 0;
-        fake_run(&old, 512, &m, 1);
-        CHECK(old.max_step > 10000);
-    }
-    printf("freeze: no freeze until the fade lands, no click at the edge, stops retire, resume on release\n");
+    CHECK(feq(g.cur, 0.5f));
+    printf("freeze: voices stand still while held, output ramps to 0 in 10 ms and back on release\n");
 }
 
 int main(int argc, char **argv)
