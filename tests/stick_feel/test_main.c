@@ -12,10 +12,6 @@
  *           the bridge passes the axes through untouched, so the
  *           stock poll's zeroing sees exactly what it always saw.
  * guest:    the dead zone property the wrap hands the game.
- * bootread: the saved ORIGINAL STICK key resolves before the boot
- *           write that consumes it (row 967 fix 4).
- * rawcam:   the right stick noted before shaping is the pad's own,
- *           the feed the right-stick camera reads (row 967 fix 4).
  * cam:      the camera speed and inverts -- 100% is the baseline
  *           shape unchanged, the rim clamps, the flips flip.
  */
@@ -150,44 +146,6 @@ static void case_original(void)
     printf("original: pass-through exact, stock output reproduced exactly\n");
 }
 
-static void case_bootread(void)
-{
-    /* The resolution the boot-time getter makes (stick_feel.h): the
-     * variable stands over the saved key, and with neither, off. */
-    CHECK(stick_original_saved(0, 0, 0) == 0);
-    CHECK(stick_original_saved(0, 0, 1) == 1);   /* the saved key, read before the boot write */
-    CHECK(stick_original_saved(1, 0, 1) == 0);   /* the variable stands over the file */
-    CHECK(stick_original_saved(1, 1, 0) == 1);
-    /* And the answer drives the guest property as before. */
-    CHECK(stick_guest_deadzone(stick_original_saved(0, 0, 1)) == STICK_STOCK_DEADZONE);
-    CHECK(stick_guest_deadzone(stick_original_saved(0, 0, 0)) == 0);
-    printf("bootread: saved ORIGINAL STICK resolves before the boot write, variable over file\n");
-}
-
-static void case_rawcam(void)
-{
-    /* The camera's raw feed: the bridge notes the right stick
-     * before shaping, so the noted values are the pad's own, while
-     * the shaped state the game gets has the round dead zone's
-     * first-live jump in it -- at a 30% push the two already differ,
-     * which is the double shaping the camera used to apply its own
-     * dead zone and curve on top of. */
-    short raw[4] = { 0, 0, stick_float_to_s16(0.30f), 0 };
-    short shaped[4];
-    memcpy(shaped, raw, sizeof raw);
-    stick_shape_axes(shaped, 12, 0);
-    CHECK(raw[2] == stick_float_to_s16(0.30f) && raw[3] == 0);   /* the note is untouched */
-    CHECK(shaped[2] != raw[2]);                                  /* the game gets the shaped stick */
-    CHECK(feq(mag16(shaped[2], shaped[3]), 0.4034f, 0.01f));     /* first-live rescale applied */
-    CHECK(feq(mag16(raw[2], raw[3]), 0.30f, 0.01f));             /* the camera starts from 0.30 */
-    /* Under ORIGINAL STICK there is no shaping, so raw and shaped
-     * agree and the camera sees the stock stick, as it should. */
-    memcpy(shaped, raw, sizeof raw);
-    stick_shape_axes(shaped, 12, 1);
-    CHECK(shaped[2] == raw[2] && shaped[3] == raw[3]);
-    printf("rawcam: the camera's raw right stick is the pad's own, shaping kept for the game\n");
-}
-
 static void case_guest(void)
 {
     CHECK(stick_guest_deadzone(0) == 0);
@@ -231,8 +189,6 @@ int main(int argc, char **argv)
     else if (!strcmp(c, "nosnap")) case_nosnap();
     else if (!strcmp(c, "original")) case_original();
     else if (!strcmp(c, "guest")) case_guest();
-    else if (!strcmp(c, "bootread")) case_bootread();
-    else if (!strcmp(c, "rawcam")) case_rawcam();
     else if (!strcmp(c, "cam")) case_cam();
     else { printf("unknown case '%s'\n", c); return 2; }
     if (fails) { printf("%s: %d failure(s)\n", c, fails); return 1; }

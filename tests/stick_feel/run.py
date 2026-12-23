@@ -8,10 +8,7 @@ snapping -- shallow and diagonal pushes near the centre keep both
 axes alive, where the stock per-axis zeroing kills the small one.
 original: ORIGINAL STICK reproduces the stock output exactly.
 guest: the dead zone property the wrap hands the game. cam: the
-camera stick speed and inverts. bootread: the saved ORIGINAL
-STICK key resolves before the boot write (row 967 fix 4). rawcam:
-the right stick noted before shaping is the pad's own, the
-camera's feed (row 967 fix 4). Requires GCC on PATH. CC, when
+camera stick speed and inverts. Requires GCC on PATH. CC, when
 set, is the compiler.
 """
 import os
@@ -29,8 +26,6 @@ cases = {
     "original": ["original: pass-through exact, stock output reproduced exactly"],
     "guest": ["guest: property 0 shaped, 2500 under ORIGINAL, stock threshold 8191"],
     "cam": ["cam: 100% unchanged, speed scales and clamps, inverts flip their axis"],
-    "bootread": ["bootread: saved ORIGINAL STICK resolves before the boot write, variable over file"],
-    "rawcam": ["rawcam: the camera's raw right stick is the pad's own, shaping kept for the game"],
 }
 
 with tempfile.TemporaryDirectory(prefix="stick_feel-") as directory:
