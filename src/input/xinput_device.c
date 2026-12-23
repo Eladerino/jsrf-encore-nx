@@ -191,25 +191,14 @@ static void stick_shape_pad_axes(short axes[4])
     stick_shape_axes(axes, encore_stick_deadzone(), encore_stick_original());
 }
 
-/* The right stick before shaping, noted by every backend as it
- * reads the physical pad (and by kb_merge when the keyboard or the
- * on-screen stick replaces it -- neither of those is shaped). The
- * right-stick camera (port/recomp_manual.c, rcam_note_pad) reads
- * this instead of the shaped state, so its own dead zone and curve
- * are the only shaping a camera turn ever sees. */
-static volatile int s_raw_rx, s_raw_ry, s_raw_valid;
-static void stick_note_raw_right(short x, short y)
-{
-    __atomic_store_n(&s_raw_rx, x, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_raw_ry, y, __ATOMIC_RELAXED);
-    __atomic_store_n(&s_raw_valid, 1, __ATOMIC_RELEASE);
-}
+/* The raw right stick's storage (port/stick_feel.h has the note,
+ * the per-poll zero and the read; every backend below notes
+ * through them, and each poll of player one's pad begins by
+ * noting (0,0), so a source that goes silent reads as centred). */
+volatile int stick_raw_rx, stick_raw_ry, stick_raw_valid;
 int encore_stick_raw_right(short *x, short *y)
 {
-    if (!__atomic_load_n(&s_raw_valid, __ATOMIC_ACQUIRE)) return 0;
-    *x = (short)__atomic_load_n(&s_raw_rx, __ATOMIC_RELAXED);
-    *y = (short)__atomic_load_n(&s_raw_ry, __ATOMIC_RELAXED);
-    return 1;
+    return stick_raw_read(x, y);
 }
 
 #if !defined(_WIN32) || defined(XBOXRECOMP_WIN_GL)
@@ -288,7 +277,7 @@ static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes
         if (rx || ry) {
             short v = (rx && ry) ? 23170 : 32767;
             axes[2] = (short)(rx * v); axes[3] = (short)(ry * v);
-            stick_note_raw_right(axes[2], axes[3]);
+            stick_raw_note((int)dwPort, axes[2], axes[3]);
         }
     }
     /* The on-screen stick moves the left stick by as much as the thumb
@@ -297,7 +286,7 @@ static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes
         short tx = 0, ty = 0;
         if (nv_window_touch_stick(&tx, &ty)) { axes[0] = tx; axes[1] = ty; }
         tx = ty = 0;
-        if (nv_window_touch_rstick(&tx, &ty)) { axes[2] = tx; axes[3] = ty; stick_note_raw_right(tx, ty); }
+        if (nv_window_touch_rstick(&tx, &ty)) { axes[2] = tx; axes[3] = ty; stick_raw_note((int)dwPort, tx, ty); }
     }
     return 1;
 }
@@ -344,6 +333,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
         return ERROR_DEVICE_NOT_CONNECTED;
 
+    stick_raw_poll_begin((int)dwPort);
     result = XInputGetState(dwPort, &xi_state);
     if (result != ERROR_SUCCESS) {
         g_controller_connected[dwPort] = FALSE;
@@ -375,7 +365,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     {   /* D2: the round dead zone, on the physical pad's axes. */
         short ax[4] = { xi_state.Gamepad.sThumbLX, xi_state.Gamepad.sThumbLY,
                         xi_state.Gamepad.sThumbRX, xi_state.Gamepad.sThumbRY };
-        stick_note_raw_right(ax[2], ax[3]);
+        stick_raw_note((int)dwPort, ax[2], ax[3]);
         stick_shape_pad_axes(ax);
         pState->Gamepad.sThumbLX = ax[0];
         pState->Gamepad.sThumbLY = ax[1];
@@ -476,10 +466,11 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     memset(analog, 0, sizeof analog);
     memset(axes, 0, sizeof axes);
+    stick_raw_poll_begin((int)dwPort);
 
     int have_pad = host_pad_off() ? 0
                  : nv_gc_poll((unsigned)dwPort, &btn, analog, axes);
-    if (have_pad) { stick_note_raw_right(axes[2], axes[3]); stick_shape_pad_axes(axes); }   /* D2 */
+    if (have_pad) { stick_raw_note((int)dwPort, axes[2], axes[3]); stick_shape_pad_axes(axes); }   /* D2 */
 
     /* The window's keyboard (kb_merge, above). */
     if (kb_merge(dwPort, &out, analog, axes)) have_pad = 1;
@@ -819,6 +810,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     memset(analog, 0, sizeof analog);
     memset(axes, 0, sizeof axes);
+    stick_raw_poll_begin((int)dwPort);
 
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
     if (dwPort == 0) menu_button_tick(g_pads[0]);
@@ -874,7 +866,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             axes[1] = (short)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY));
             axes[2] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX);
             axes[3] = (short)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
-            stick_note_raw_right(axes[2], axes[3]);   /* row 967 fix 4: the camera's raw right stick */
+            stick_raw_note((int)dwPort, axes[2], axes[3]);   /* row 967 fix 4: the camera's raw right stick */
             /* D2: the round dead zone, on the physical pad's axes --
              * before kb_merge, whose keyboard and on-screen sticks
              * replace them wholesale when used and keep their own

@@ -146,6 +146,45 @@ static inline void stick_cam_shape(float x, float y, int speed_pct,
     *out_y = y;
 }
 
+/* ---- the raw right stick's note (the camera's feed) ----------
+ * The right stick before shaping, noted by every backend as it
+ * reads the physical pad (and by kb_merge when the keyboard or
+ * the on-screen stick replaces it -- neither of those is shaped).
+ * The right-stick camera (port/recomp_manual.c, rcam_note_pad)
+ * reads this instead of the shaped state, so its own dead zone
+ * and curve are the only shaping a camera turn ever sees.
+ *
+ * Each poll of player one's pad BEGINS by noting (0,0)
+ * (stick_raw_poll_begin, called at the top of every
+ * xbox_InputGetState), and each source then overwrites it as it
+ * reads. Before the Review 2 fix (findings F1) a poll that found
+ * no source -- the touch stick released, the keyboard idle, the
+ * pad gone -- noted nothing, so the last deflection stood
+ * forever and the camera turned by itself; the note also fired
+ * for every port, so another player's stick could feed player
+ * one's camera. The functions are here, over storage the pad
+ * bridge owns, so the host tests drive the running code
+ * (tests/stick_feel, case rawcam). */
+extern volatile int stick_raw_rx, stick_raw_ry, stick_raw_valid;
+static inline void stick_raw_note(int port, short x, short y)
+{
+    if (port != 0) return;
+    __atomic_store_n(&stick_raw_rx, (int)x, __ATOMIC_RELAXED);
+    __atomic_store_n(&stick_raw_ry, (int)y, __ATOMIC_RELAXED);
+    __atomic_store_n(&stick_raw_valid, 1, __ATOMIC_RELEASE);
+}
+static inline void stick_raw_poll_begin(int port)
+{
+    stick_raw_note(port, 0, 0);
+}
+static inline int stick_raw_read(short *x, short *y)
+{
+    if (!__atomic_load_n(&stick_raw_valid, __ATOMIC_ACQUIRE)) return 0;
+    *x = (short)__atomic_load_n(&stick_raw_rx, __ATOMIC_RELAXED);
+    *y = (short)__atomic_load_n(&stick_raw_ry, __ATOMIC_RELAXED);
+    return 1;
+}
+
 /* ---- the runtime (src/input/xinput_device.c) ----------------- */
 #ifdef __cplusplus
 extern "C" {
@@ -163,8 +202,9 @@ int  encore_stick_original(void);
 /* The right stick as the pad reported it, before stick_shape_axes
  * shaped it (row 967 fix 4): Encore's right-stick camera applies
  * its own dead zone and curve, so it reads the raw axes, not the
- * shaped ones the game gets. 0 when no pad poll has noted them
- * yet, in which case the caller falls back to the state's axes. */
+ * shaped ones the game gets. The current poll's stick (each poll
+ * re-notes from (0,0)); 0 only before the first poll, in which
+ * case the caller falls back to the state's axes. */
 int  encore_stick_raw_right(short *x, short *y);
 void encore_stick_set_cam_speed(int pct);
 void encore_stick_set_cam_invert(int x, int y);

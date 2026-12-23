@@ -15,7 +15,12 @@
  * bootread: the saved ORIGINAL STICK key resolves before the boot
  *           write that consumes it (row 967 fix 4).
  * rawcam:   the right stick noted before shaping is the pad's own,
- *           the feed the right-stick camera reads (row 967 fix 4).
+ *           the feed the right-stick camera reads (row 967 fix 4);
+ *           and the per-poll zero: a poll whose sources stay
+ *           silent (touch released, pad gone) reads (0,0), and
+ *           other ports never note (Review 2, findings F1). The
+ *           case drives the header's running note/read functions
+ *           over its own storage, not a copy of them.
  * cam:      the camera speed and inverts -- 100% is the baseline
  *           shape unchanged, the rim clamps, the flips flip.
  */
@@ -23,6 +28,10 @@
 #include <string.h>
 #include <math.h>
 #include "stick_feel.h"
+
+/* The raw note's storage: the pad bridge owns it in the game;
+ * the suite provides its own, as the header's contract allows. */
+volatile int stick_raw_rx, stick_raw_ry, stick_raw_valid;
 
 static int fails;
 #define CHECK(cond) do { if (!(cond)) { \
@@ -185,7 +194,28 @@ static void case_rawcam(void)
     memcpy(shaped, raw, sizeof raw);
     stick_shape_axes(shaped, 12, 1);
     CHECK(shaped[2] == raw[2] && shaped[3] == raw[3]);
-    printf("rawcam: the camera's raw right stick is the pad's own, shaping kept for the game\n");
+    /* The per-poll zero (Review 2, F1), through the running
+     * note/read functions: each poll begins at (0,0) and a source
+     * overwrites it; a poll with no source keeps the zero. */
+    {
+        short x = -1, y = -1;
+        stick_raw_valid = 0;
+        CHECK(stick_raw_read(&x, &y) == 0);          /* no poll yet: the caller falls back */
+        stick_raw_poll_begin(0);
+        stick_raw_note(0, 20000, 0);                 /* the pad pushes right */
+        CHECK(stick_raw_read(&x, &y) == 1 && x == 20000 && y == 0);
+        stick_raw_poll_begin(0);
+        stick_raw_note(0, 0, 15000);                 /* the touch stick replaces it */
+        CHECK(stick_raw_read(&x, &y) == 1 && x == 0 && y == 15000);
+        stick_raw_poll_begin(0);                     /* touch released: nothing notes */
+        CHECK(stick_raw_read(&x, &y) == 1 && x == 0 && y == 0);
+        stick_raw_poll_begin(0);                     /* the pad is gone: nothing notes */
+        CHECK(stick_raw_read(&x, &y) == 1 && x == 0 && y == 0);
+        stick_raw_note(1, 9000, 9000);               /* another port never notes */
+        stick_raw_poll_begin(1);
+        CHECK(stick_raw_read(&x, &y) == 1 && x == 0 && y == 0);
+    }
+    printf("rawcam: the camera's raw right stick is the pad's own, shaping kept for the game; a silent poll reads zero\n");
 }
 
 static void case_guest(void)
