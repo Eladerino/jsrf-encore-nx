@@ -14,17 +14,11 @@
  *    drawing the menu over the last frame.
  *  - While held, vblank interrupts are swallowed: not queued, not
  *    delivered late.
- *  - The APU's guest voices freeze while held (row 991): once the
- *    output has ramped to silence through the D5 gain stage
- *    (audio_gain.h's held input), the voice processor stops
- *    stepping, so play positions, envelopes and the stream voice
- *    stand where they were. The freeze waits for the ramp: stepping
- *    down at the hold's first frame would cut the sound the ramp
- *    exists to fade (Review 2). While frozen, a retire-only pass
- *    still walks the voice lists, so a voice the game stops during
- *    the hold is reported and retired instead of leaving a guest
- *    thread spinning in the stop-pending wait until the menu
- *    closes. The APU thread keeps running -- it produces the ramp
+ *  - The APU's guest voices freeze while held (row 991): the voice
+ *    processor is not stepped, so play positions, envelopes and the
+ *    stream voice stand where they were, and the output ramps to 0
+ *    over 10 ms through the D5 gain stage (audio_gain.h's held
+ *    input). The APU thread keeps running -- it produces the ramp
  *    and then silence -- so the sink never starves; on release the
  *    voices resume from the same sample and the gain ramps back.
  *    As first built, D1 left the APU running under the menu and the
@@ -58,18 +52,14 @@ static inline int menu_pause_vblank_deliver(int held)
     return !held;
 }
 
-/* Row 991: while the guest is held, the APU's guest voices freeze --
- * but only once the output stage has reached silence. The APU
- * runtime (src/apu/apu_core.c) gates its voice-processor step on
- * this decision: while held and the gain is still ramping, the
- * voices keep playing under the fade; the frame the gain lands on
- * 0 they stand still, and the retire-only pass takes over. The
- * output stage takes the same held moment as its input
- * (audio_gain.h), so the freeze's two halves -- voices standing
- * still, output at 0 -- always agree, and a menu open never clicks. */
-static inline int menu_pause_apu_freeze(int held, int gain_silent)
+/* Row 991: while the guest is held, the APU's guest voices freeze.
+ * The APU runtime (src/apu/apu_core.c) gates its voice-processor
+ * step on this decision, and the output stage takes the same moment
+ * as its held input (audio_gain.h), so the freeze's two halves --
+ * voices standing still, output ramping to 0 -- always agree. */
+static inline int menu_pause_apu_freeze(int held)
 {
-    return held != 0 && gain_silent != 0;
+    return held != 0;
 }
 
 /* The guest clock the tick keeps: a grid of period_ns-spaced due
