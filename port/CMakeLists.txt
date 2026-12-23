@@ -407,7 +407,6 @@ if(ANDROID)
         main.c
         recomp_manual.c
         draw_behind.c
-        ach_card.c
         camera_walls.c
         cutscene_skip.c
         resource_load.c
@@ -424,7 +423,6 @@ else()
         main.c
         recomp_manual.c
         draw_behind.c
-        ach_card.c
         camera_walls.c
         cutscene_skip.c
         resource_load.c
@@ -447,6 +445,13 @@ if(JSRF_GEN_OPT MATCHES "RECOMP_HAZARD_TRACE")
         "${CMAKE_CURRENT_SOURCE_DIR}/draw_behind.c"
         APPEND PROPERTY COMPILE_DEFINITIONS JSRF_HAZARD_BUILD=1)
     message(STATUS "Hazard trace: built in (hazard_trace=1 in options.txt records)")
+endif()
+# The achievements inlay card draws with dk_hudkit, which only links
+# where the menu composite does (Android, Switch, or a GL build with
+# the Encore menu on); in a plain desktop build its references would
+# have no home, so the card joins only those targets.
+if(ANDROID OR SWITCH OR NV2A_GL_ENCORE_MENU)
+    target_sources(jsrf_recomp PRIVATE ach_card.c)
 endif()
 # The shader seed (src/nv2a_gl/nv2a_gl.c, seed_import): the states of the
 # shaders the game draws with, collected by playing it, carried in the engine
@@ -540,6 +545,7 @@ target_include_directories(jsrf_recomp PRIVATE
     "${JSRF_GEN_ROOT}"
     "${JSRF_GEN_DIR}"
     "${JSRF_REPO}/include"
+    "${JSRF_REPO}/src/nv2a_dk"   # dk_hudkit.h, for ach_card.c
 )
 if(WIN32 AND XBOXRECOMP_WIN_GL)
     # The icon, a manifest (UTF-8 file names, a sharp window on a high-DPI

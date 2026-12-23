@@ -38,3 +38,7 @@ target_include_directories(xbox_encore_menu PRIVATE ${SDL2_INCLUDE_DIRS})
 target_link_libraries(xbox_encore_menu PRIVATE SDL2::SDL2 GLESv3)
 target_compile_options(xbox_encore_menu PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti> -O2)
+
+# The achievements inlay card's header lives with the port;
+# the renderer includes it for the composite.
+target_include_directories(xbox_encore_menu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../port)

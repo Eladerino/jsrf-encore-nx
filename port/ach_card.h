@@ -16,10 +16,12 @@
  *     16,384 (spec ~9,700). Both arrays are allocated only while a
  *     surface is on screen and freed by ach_card_release().
  *
- * The kit's primitives are static inside dk_hudkit.c, so -- exactly
- * like card-reference.c -- this file's .c includes dk_hudkit.c.
- * That keeps it out of any link that also carries the kit's own
- * object; the host test (tests/ach_card) builds it that way and
+ * The kit's primitives were static inside dk_hudkit.c when this
+ * was written, so the first build included dk_hudkit.c like
+ * card-reference.c does. The bridge Brandon approved (Handoffs
+ * row 955) exported them instead: this file's .c now calls them
+ * through dk_hudkit.h and links against the kit's own object, in
+ * the menu composite as in the host test (tests/ach_card), which
  * checks the vertex counts against the spec.
  */
 #ifndef ACH_CARD_H
@@ -28,6 +30,10 @@
 #include <stdint.h>
 #include "achievements.h"
 #include "dk_hudkit.h"   /* HkBuf / HkVert: the surfaces' own buffers */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 /* One plain-type line for the menu font pass: text at (x, baseline)
  * in 1280x720 card space, size in the same units, colour as #rrggbb,
@@ -66,4 +72,7 @@ int ach_card_draw_banner(const ach_state *st, int track, int summary_count,
                          float x, float reel_turn, float scale,
                          ach_sans *sans, int sans_cap, int *sans_n);
 
+#ifdef __cplusplus
+}
+#endif
 #endif /* ACH_CARD_H */

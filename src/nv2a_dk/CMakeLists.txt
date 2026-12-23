@@ -99,3 +99,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/nv2a_vs_fixed.glsl
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/nv2a_dk_shaders.stamp
     ${CMAKE_CURRENT_SOURCE_DIR}/nv2a_dk_shaders.h)
+
+# The achievements inlay card's header lives with the port;
+# the renderer includes it for the composite.
+target_include_directories(xbox_nv2a_dk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../port)

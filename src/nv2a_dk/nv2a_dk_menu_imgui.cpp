@@ -44,6 +44,22 @@
 #include "nv2a_dk_menu_state.h"
 #include "dk_hudkit.h"
 #include "dk_button_icons.h"
+#include "ach_card.h"   /* the achievements inlay card (port/ach_card.c) */
+
+/* The achievements runtime's menu-side reads (port/ach_runtime.c),
+ * weak like the HUD readers further down: a build without the
+ * port's half draws no card and no banner. Declared here, ahead of
+ * the anonymous namespace, because the card machinery sits inside
+ * it while the other weak readers are declared after it. The soul
+ * reader is declared here too for the banner's wait-out; its later
+ * declaration below is the same function. */
+extern "C" {
+__attribute__((weak)) const ach_state *xbox_ach_get_state(void);
+__attribute__((weak)) int xbox_ach_banner(int *track, int *summary_count);
+__attribute__((weak)) void xbox_ach_banner_done(void);
+__attribute__((weak)) const char *xbox_ach_paused_reason(void);
+__attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
+}
 
 #if defined(XBOXRECOMP_DK_MENU)
 
@@ -139,6 +155,22 @@ int g_restore_age = 0;   // frames the pending restore has gone unmet
 int g_first_enabled = -1;  // this frame's first enabled row (restore fallback)
 bool g_reopen = false;   // the frame stream resumed after a gap: the menu was shut
 ImVec2 g_panel_min, g_panel_max;  // the menu window's rect, this frame (touch: tap outside closes)
+
+/* ---- The achievements inlay card: renderer state --------------------
+ * The card (port/ach_card.c) draws into its own vertex buffers; this
+ * file flushes them and sets the lettering. The runtime side
+ * (port/ach_runtime.c) is weak-linked like the HUD readers below:
+ * a build without the port's half draws no card and no banner. */
+static bool  s_ach_dismissed = false;  // B stepped back to the page's row
+static int   s_ach_pair = 0;           // 0: sides A+B, 1: sides C+D
+static int   s_ach_sel = 0;            // the selected track, 0..39
+static int   s_ban_phase = 0;          // 0 idle, 1 slide in, 2 hold, 3 out
+static float s_ban_t = 0.0f;
+static int   s_ban_idx = -1;           // track index, or -2 for the summary
+static int   s_ban_count = 0;
+static float s_ban_reel = 0.0f;
+static void ach_card_frame(int fb_w, int fb_h);
+static bool ach_card_up(int page);
 int g_choice_row = -1;   // the row whose choice popup is open or opening
 bool g_choice_fresh = false;
 ImVec2 g_choice_anchor;
@@ -952,6 +984,11 @@ void build_menu(int fb_w, int fb_h)
         g_jump_row = -1;
     }
     const DkPage &pg = pages[page];
+    if (page != dk_menu_ach_page()) {
+        s_ach_dismissed = false;
+        if (s_ban_phase == 0) ach_card_release();
+    }
+    if (ach_card_up(page)) { ach_card_frame(fb_w, fb_h); return; }
     const DkRow *rows = pg.rows;
     const bool graffiti = dk_menu_look() == 1;  /* MENU LOOK, once a frame */
 
@@ -2827,6 +2864,202 @@ void build_menu(int fb_w, int fb_h)
     }
 }
 
+/* ---- The achievements inlay card: drawing ---------------------------
+ * ach_card.c builds the geometry with dk_hudkit into its OWN buffers
+ * (page cap 100,352 verts, banner cap 16,384; never the shared
+ * HK_MAX_VERTS buffer) and collects the lettering as ach_sans lines
+ * in 1280x720 card space; the flush and the lettering are all that
+ * happen here. The scale handed to the card is the frame height over
+ * 720, the reference's own rule (1.5 at 1920x1080). */
+/* The card collects at most a few dozen lettering lines (36 measured
+ * for a full page, 1-5 for a banner); 128 leaves the drop-on-full
+ * path unreachable in practice. */
+static ach_sans s_ach_sans[128];
+#define ACH_SANS_N ((int)(sizeof s_ach_sans / sizeof s_ach_sans[0]))
+
+static const ach_state *ach_live(void)
+{
+    if (!xbox_ach_get_state) return nullptr;
+    return xbox_ach_get_state();
+}
+
+static bool ach_card_up(int page)
+{
+    return page == dk_menu_ach_page() && !s_ach_dismissed && ach_live();
+}
+
+static void ach_flush(ImDrawList *dl, HkBuf *b)
+{
+    if (!b || b->n <= 0) return;
+    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    dl->PrimReserve(b->n, b->n);
+    for (int i = 0; i < b->n; i++) {
+        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+        dl->PrimWriteVtx(ImVec2(b->v[i].x, b->v[i].y), uv, b->v[i].col);
+    }
+}
+
+/* One collected line of lettering, set in the menu font. Card space
+ * is scaled by K; y is a baseline (the menu font's own convention:
+ * the top sits 0.82 of the size above it, as letter() reckons).
+ * widest shrinks a line to fit; a description wraps at its widest
+ * and steps down until its widest line clears the stamp, the spec's
+ * rule C3 reckoned in this font (the widest wrapped line stands in
+ * for the second line, the only wider one there can be). */
+static void ach_sans_draw(ImDrawList *dl, int n, float K)
+{
+    ImFont *f = ImGui::GetFont();
+    for (int i = 0; i < n; i++) {
+        const ach_sans &e = s_ach_sans[i];
+        if (!e.text[0]) continue;
+        float size = e.size * K;
+        if (size < 4.0f) continue;
+        unsigned r = 0, g = 0, bl = 0;
+        if (sscanf(e.col, "#%02x%02x%02x", &r, &g, &bl) != 3) continue;
+        const ImU32 col = IM_COL32(r, g, bl, 255);
+        float x = e.x * K;
+        if (e.is_desc) {
+            const float wrap = e.widest * K;
+            for (int it = 0; it < 24 && size > 6.0f; it++) {
+                const ImVec2 m = f->CalcTextSizeA(size, FLT_MAX, wrap, e.text);
+                if (m.y <= size * 1.6f || m.x <= 242.0f * K) break;
+                size -= 0.5f * K;
+            }
+            const float w = f->CalcTextSizeA(size, FLT_MAX, wrap, e.text).x;
+            if (e.align == 'm') x -= w * 0.5f;
+            else if (e.align == 'e') x -= w;
+            dl->AddText(f, size, ImVec2(x, e.y * K - size * 0.82f), col,
+                        e.text, nullptr, wrap);
+        } else {
+            float w = f->CalcTextSizeA(size, FLT_MAX, 0.0f, e.text).x;
+            while (e.widest > 0.0f && w > e.widest * K && size > 6.0f) {
+                size -= 0.5f * K;
+                w = f->CalcTextSizeA(size, FLT_MAX, 0.0f, e.text).x;
+            }
+            if (e.align == 'm') x -= w * 0.5f;
+            else if (e.align == 'e') x -= w;
+            dl->AddText(f, size, ImVec2(x, e.y * K - size * 0.82f), col, e.text);
+        }
+    }
+}
+
+/* The page, full-frame over the menu's own scrim (the card draws its
+ * dim first). Pad: up/down step the tracks, either trigger turns the
+ * tape over; the bumpers stay the menu's page step, and B steps back
+ * to the page's row (menu_frame). Touch gets the panel's way out, a
+ * close plate top-right, drawn and hit-tested here. */
+static void ach_card_frame(int fb_w, int fb_h)
+{
+    const ach_state *st = ach_live();
+    if (!st) return;
+    ImGuiIO &io = ImGui::GetIO();
+    if (dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
+        const int lo = s_ach_pair ? 20 : 0, hi = lo + 19;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) && s_ach_sel > lo) s_ach_sel--;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) && s_ach_sel < hi) s_ach_sel++;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) ||
+            ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)) {
+            s_ach_pair ^= 1;
+            s_ach_sel = (s_ach_pair ? 20 : 0) + (s_ach_sel % 20);
+        }
+    }
+    const float K = fb_h / 720.0f;
+    int sn = 0;
+    ach_card_draw_page(st, s_ach_pair, s_ach_sel,
+                       xbox_ach_paused_reason ? xbox_ach_paused_reason() : nullptr,
+                       K, float(fb_w), float(fb_h),
+                       s_ach_sans, ACH_SANS_N, &sn);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    ach_flush(dl, ach_card_page_buffer());
+    ach_sans_draw(dl, sn, K);
+    if (touch_overlay()) {
+        const float sz = 54.0f;
+        const ImVec2 at(fb_w - sz - 12.0f, 12.0f);
+        dl->AddRectFilled(at, ImVec2(at.x + sz, at.y + sz),
+                          IM_COL32(20, 21, 28, 235), 8.0f);
+        dl->AddLine(ImVec2(at.x + 16.0f, at.y + 16.0f),
+                    ImVec2(at.x + sz - 16.0f, at.y + sz - 16.0f),
+                    IM_COL32(240, 241, 244, 255), 3.0f);
+        dl->AddLine(ImVec2(at.x + sz - 16.0f, at.y + 16.0f),
+                    ImVec2(at.x + 16.0f, at.y + sz - 16.0f),
+                    IM_COL32(240, 241, 244, 255), 3.0f);
+        const ImVec2 mp = io.MousePos;
+        if (ImGui::IsMouseClicked(0) &&
+            mp.x >= at.x - 6.0f && mp.x <= at.x + sz + 6.0f &&
+            mp.y >= at.y - 6.0f && mp.y <= at.y + sz + 6.0f)
+            xbox_MenuSetOpen(0);
+    }
+}
+
+/* The banner queue's gate for the overlay frame: pops the head banner
+ * when idle (the runtime hands it over once; it stays the current
+ * banner until banner_done). */
+static bool ach_banner_gate(void)
+{
+    if (s_ban_phase != 0) return true;
+    if (!xbox_ach_banner) return false;
+    int t = -1, c = 0;
+    if (!xbox_ach_banner(&t, &c)) return false;
+    s_ban_idx = t;   /* a track index, or -2 for the old-save summary */
+    s_ban_count = c;
+    s_ban_phase = 1;
+    s_ban_t = 0.0f;
+    return true;
+}
+
+/* The banner over gameplay: slide in, hold, slide out (the spec's
+ * proposed timings), the reel turning while it is up. It never draws
+ * while the menu is up: the menu frame, not this one, runs those
+ * presents. It also waits out the soul popup, per the build note. */
+static void ach_banner_draw(int fb_w, int fb_h, float dt)
+{
+    if (!ach_banner_gate()) return;
+    int soul_show = 0, soul_num = 0;
+    float soul_out = 0.0f;
+    if (xbox_hud_read_soul) {
+        xbox_hud_read_soul(&soul_show, &soul_num, &soul_out);
+        if (soul_show) return;
+    }
+    const ach_state *st = ach_live();
+    if (!st) {
+        s_ban_phase = 0;
+        if (xbox_ach_banner_done) xbox_ach_banner_done();
+        return;
+    }
+    s_ban_t += dt;
+    s_ban_reel += dt * 1.2f;
+    const float slide = 0.25f, hold = 4.0f;
+    float x;
+    if (s_ban_phase == 1) {
+        float t = s_ban_t / slide;
+        if (t >= 1.0f) { t = 1.0f; s_ban_phase = 2; s_ban_t = 0.0f; }
+        const float e = t * t * (3.0f - 2.0f * t);
+        x = -478.0f + (28.0f + 478.0f) * e;
+    } else if (s_ban_phase == 2) {
+        x = 28.0f;
+        if (s_ban_t >= hold) { s_ban_phase = 3; s_ban_t = 0.0f; }
+    } else {
+        float t = s_ban_t / slide;
+        if (t >= 1.0f) {
+            s_ban_phase = 0;
+            s_ban_t = 0.0f;
+            if (xbox_ach_banner_done) xbox_ach_banner_done();
+            ach_card_release();
+            return;
+        }
+        const float e = t * t * (3.0f - 2.0f * t);
+        x = 28.0f - (28.0f + 478.0f) * e;
+    }
+    const float K = fb_h / 720.0f;
+    int sn = 0;
+    ach_card_draw_banner(st, s_ban_idx, s_ban_count, x, s_ban_reel, K,
+                         s_ach_sans, ACH_SANS_N, &sn);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ach_flush(dl, ach_card_banner_buffer());
+    ach_sans_draw(dl, sn, K);
+}
+
+
 }  // namespace
 
 /* ── NOW PLAYING: the track-name banner was REMOVED (Dec 21, 2026,
@@ -3122,6 +3355,10 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
              * the press and the release over two frames. */
             io.AddKeyEvent(ImGuiKey_GamepadFaceRight, true);
             io.AddKeyEvent(ImGuiKey_GamepadFaceRight, false);
+        } else if (ach_card_up(dk_menu_page())) {
+            /* The card is up: B steps back to the page's switch row,
+             * not out of the menu. */
+            s_ach_dismissed = true;
         } else {
             xbox_MenuSetOpen(0);
         }
@@ -3146,7 +3383,7 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
      * the cutscene skip's prompt is the only reason to run one. */
     {
         char abuf[96];
-        if (!hud_pending() && !skip_pending()
+        if (!hud_pending() && !skip_pending() && !ach_banner_gate()
          && !(dk_ui_corner_text && dk_ui_corner_text(abuf, sizeof abuf))) return;
     }
     ImGuiIO &io = ImGui::GetIO();
@@ -3167,6 +3404,7 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     ImGui::NewFrame();
     hud_style_draw(fb_w, fb_h, io.DeltaTime);
     skip_prompt_draw(fb_w, fb_h);
+    ach_banner_draw(fb_w, fb_h, io.DeltaTime);
     {
         char cbuf[96];
         if (dk_ui_corner_text && dk_ui_corner_text(cbuf, sizeof cbuf)) {
