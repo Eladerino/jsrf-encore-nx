@@ -3580,6 +3580,7 @@ static double pres_lock(double base, double *ref, double *refresh)
  * the window's events while the guest is held, so a Back press or a
  * Home-while-paused surface change is seen during the hold instead
  * of only after it. */
+static void sdl_pump(void);
 void menu_pause_host_pump_events(void) { sdl_pump(); }
 
 static void sdl_pump(void)
