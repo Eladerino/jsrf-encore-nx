@@ -8488,6 +8488,167 @@ void sub_0007D8B0(void)
 }
 
 
+/* ---- Widescreen menus: the pause family ------------------------------
+ * The pause menus are laid out, not filled: while one draws, its parts
+ * are found from its own table (widescreen_menus_begin) and each part's
+ * draw is marked for the side it goes to, through the models' draw, the
+ * signs, the header and the font call below. */
+
+/* The menus' draws: begin before, end after. The pass is each one's
+ * first argument. */
+#define WM_BEGIN_WRAP(va, kind) \
+    void sub_##va(void) \
+    { \
+        int began = widescreen_menus_begin((const uint8_t *)g_xbox_mem_offset, \
+                                           kind, g_ecx, nv2a_wide_scene(), pad_now()); \
+        sub_##va##_gen(); \
+        widescreen_menus_end(began); \
+    }
+extern void sub_001129E0_gen(void);
+WM_BEGIN_WRAP(001129E0, WIDE_MENU_STREET_PAUSE)   /* the street pause menu */
+extern void sub_001133A0_gen(void);
+WM_BEGIN_WRAP(001133A0, WIDE_MENU_OTHER_PAUSE)    /* a race's or a mission's pause menu */
+extern void sub_00115030_gen(void);
+WM_BEGIN_WRAP(00115030, WIDE_MENU_NOTEBOOK)       /* the GG notebook */
+extern void sub_00115A40_gen(void);
+WM_BEGIN_WRAP(00115A40, WIDE_MENU_CHARACTERS)     /* the character select saving a graffiti opens */
+extern void sub_00111320_gen(void);
+WM_BEGIN_WRAP(00111320, WIDE_MENU_RACE_PREVIEW)   /* the race preview */
+
+/* The pause menus' 3D maps (modes 0 and 1) and the race preview's
+ * course map (mode 2): the whole draw between LINES marks, so the
+ * renderer keeps the map off the dark grid at the top and carries its
+ * yellow lines out to the wide screen's edges. */
+#define WM_MAP_WRAP(va, mode, piece) \
+    void sub_##va(void) \
+    { \
+        int marked = widescreen_menus_map(mode, nv2a_wide_scene()) \
+                  && widescreen_menus_mark(piece, NV2A_WIDE_HUD_LINES); \
+        sub_##va##_gen(); \
+        widescreen_menus_unmark(piece, marked); \
+    }
+extern void sub_00114A80_gen(void);
+WM_MAP_WRAP(00114A80, 0, WIDE_MENU_PIECE_MAP)
+extern void sub_001137B0_gen(void);
+WM_MAP_WRAP(001137B0, 1, WIDE_MENU_PIECE_MAP)
+extern void sub_00112470_gen(void);
+WM_MAP_WRAP(00112470, 2, WIDE_MENU_PIECE_COURSE)
+
+/* sub_000FC370: the HUD signs' draw (class 0x1D1B68, this in ecx). The
+ * map makes one too, an area's name: the strip at the top left of the
+ * street pause menu, which goes to the left edge with that menu's
+ * left-hand parts. The banner with an area's name under the arrow as
+ * the player nears another area goes there too, the arrow staying
+ * where it is. So does the word FLAG under the same arrow in a flag
+ * chase, its x (+WIDE_MENU_SIGN_X) moved further left for its draw, to
+ * the banner's gap (widescreen_menus_sign_x), and put back after, word
+ * for word: only the sign's maker writes it. The result screens'
+ * banners go to the right edge. The HUD's own signs stay in the
+ * middle, as they were: Encore moves its HUD its own way. */
+extern void sub_000FC370_gen(void);
+void sub_000FC370(void)
+{
+    const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
+    uint32_t sign = g_ecx, x = 0;
+    unsigned piece = 0;
+    int side = nv2a_wide_scene()
+        ? widescreen_menus_sign(mem, xbox_guest_ram(), sign, pad_now(), &piece)
+        : NV2A_WIDE_HUD_NONE;
+    int marked = side != NV2A_WIDE_HUD_NONE && widescreen_menus_mark(piece, side);
+    float move = marked && piece == WIDE_MENU_PIECE_FLAG
+               ? widescreen_menus_sign_x(mem, xbox_guest_ram(), sign) : 0.0f;
+    if (move != 0.0f) {
+        float f;
+        memcpy(&x, mem + sign + WIDE_MENU_SIGN_X, sizeof x);
+        memcpy(&f, &x, sizeof f);
+        f += move;
+        memcpy(mem + sign + WIDE_MENU_SIGN_X, &f, sizeof f);
+    }
+    sub_000FC370_gen();
+    if (move != 0.0f) memcpy(mem + sign + WIDE_MENU_SIGN_X, &x, sizeof x);
+    widescreen_menus_unmark(piece, marked);
+}
+
+/* sub_000F7F00: the draw of a header (class 0x1D0770, this in ecx),
+ * which other screens use too. The other pause menu's header, the
+ * menu's first child, goes to the left edge with that menu's left-hand
+ * parts, and so does the race preview's, the race's name; every other
+ * header stays as it is. */
+extern void sub_000F7F00_gen(void);
+void sub_000F7F00(void)
+{
+    int marked = nv2a_wide_scene()
+              && widescreen_menus_child((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now())
+              && widescreen_menus_mark(WIDE_MENU_PIECE_CHILD, NV2A_WIDE_HUD_LEFT);
+    sub_000F7F00_gen();
+    widescreen_menus_unmark(WIDE_MENU_PIECE_CHILD, marked);
+}
+
+/* sub_00115F40: the ticker's draw (class 0x1D3770, or the race
+ * preview's 0x1D07F8; this in ecx), a line of text that scrolls in
+ * from the right along a pause menu's top bar in a mission, or the
+ * race preview's, drawn after the menu. Its text runs the whole
+ * width, through the font call's override below. */
+extern void sub_00115F40_gen(void);
+void sub_00115F40(void)
+{
+    int began = widescreen_menus_ticker_begin((const uint8_t *)g_xbox_mem_offset, g_ecx,
+                                              nv2a_wide_scene(), pad_now());
+    sub_00115F40_gen();
+    widescreen_menus_ticker_end(began);
+}
+
+/* sub_0003D5D0: the game's font call (x, y, depth, colour, x scale,
+ * y scale, text; cdecl), which queues the text for the font's one draw
+ * late in the frame, with every other piece of text. While a piece
+ * with text runs, marked, its text goes instead through sub_0003D610,
+ * the font's call that takes the same arguments and draws at once,
+ * through the font's own batch: so it is drawn between the piece's
+ * marks, and moves and is clipped with it, as the piece's digits are.
+ * Called in its place, with the stack as the caller left it, it
+ * returns to the caller as sub_0003D5D0 would. While a menu draws, its
+ * text is drawn at once the same way, between marks of its own for the
+ * side its x is on (widescreen_menus_text_side): the float at +4.
+ * While the ticker draws, its text is drawn at once across the whole
+ * width, its x spread out from the middle (widescreen_menus_ticker_x)
+ * and put back after. */
+extern void sub_0003D5D0_gen(void);
+extern void sub_0003D610(void);
+void sub_0003D5D0(void)
+{
+    uint8_t *arg_x = (uint8_t *)g_xbox_mem_offset + g_esp + 4;
+    unsigned piece;
+    float x, wide_x;
+    int side;
+    /* A result screen's choice drawing: its label, between its marks. */
+    if (widescreen_menus_result_text()) {
+        sub_0003D610();
+        return;
+    }
+    memcpy(&x, arg_x, sizeof x);
+    side = widescreen_menus_ticker_x(x, nv2a_wide_squeeze(), &wide_x, &piece);
+    if (side != NV2A_WIDE_HUD_NONE) {
+        int marked = widescreen_menus_mark(piece, side);
+        if (marked) memcpy(arg_x, &wide_x, sizeof wide_x);
+        sub_0003D610();
+        memcpy(arg_x, &x, sizeof x);    /* sub_0003D610 has returned: x is no longer at +4 */
+        widescreen_menus_unmark(piece, marked);
+        return;
+    }
+    {
+        float y;
+        memcpy(&y, arg_x + 4, sizeof y);
+        side = widescreen_menus_text_side(x, y, &piece);
+    }
+    if (side != NV2A_WIDE_HUD_NONE) {
+        int marked = widescreen_menus_mark(piece, side);
+        sub_0003D610();
+        widescreen_menus_unmark(piece, marked);
+        return;
+    }
+    sub_0003D5D0_gen();
+}
+
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
  * changed. A failure also logs its first occurrence at once: a silent
