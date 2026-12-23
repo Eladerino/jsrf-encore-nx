@@ -48,21 +48,6 @@ int main(void)
     eq(ach_hit_side(96, 510), -1, "below D");
     eq(ach_hit_side(150, 100), -1, "the cassette is not a side");
 
-    /* The close plate, framebuffer space: a 54px square 12px
-     * in from the top right of a 1920-wide frame, 6px of slop.
-     * These pin where the plate is; on a hit the menu's plate
-     * handler steps back to the page's rows (pad B's state),
-     * it does not close the menu. */
-    eq(ach_hit_close(1881, 39, 1920), 1, "plate centre");
-    eq(ach_hit_close(1848, 6, 1920), 1, "plate slop corner, top left");
-    eq(ach_hit_close(1914, 72, 1920), 1, "plate slop corner, bottom right");
-    eq(ach_hit_close(1847.9f, 39, 1920), 0, "left of the plate's slop");
-    eq(ach_hit_close(1914.1f, 39, 1920), 0, "right of the plate's slop");
-    eq(ach_hit_close(1881, 5.9f, 1920), 0, "above the plate's slop");
-    eq(ach_hit_close(1881, 72.1f, 1920), 0, "below the plate's slop");
-    eq(ach_hit_close(960, 540, 1920), 0, "the frame's centre is not the plate");
-    eq(ach_hit_close(2301, 39, 2340), 1, "plate centre on a 2340-wide frame");
-
     if (fails) {
         printf("ach_touch: %d FAIL\n", fails);
         return 1;

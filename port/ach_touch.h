@@ -17,11 +17,6 @@
  * row belongs to that row's band -- a finger finds no dead
  * strips in the list. A letter's band is the letter, its lamps
  * and its count, one pitch tall.
- *
- * The close plate is the one area not in card space: the menu
- * draws it in framebuffer pixels (a 54px square 12px in from
- * the top right, with 6px of slop), so its test takes the raw
- * framebuffer point and the frame's width.
  */
 #ifndef ACH_TOUCH_H
 #define ACH_TOUCH_H
@@ -60,17 +55,6 @@ static inline int ach_hit_side(float cx, float cy)
         if (cy >= y - 22.5f && cy < y + 22.5f) return i;
     }
     return -1;
-}
-
-/* The close plate a tap at framebuffer (mx, my) lands on, for a
- * frame fb_w wide: 1 on the plate or in its 6px of slop, else
- * 0. Where the plate sits only; what a hit does -- step back to
- * the page's rows, like pad B -- is the menu's business. */
-static inline int ach_hit_close(float mx, float my, float fb_w)
-{
-    const float x0 = fb_w - 54.0f - 12.0f;
-    return mx >= x0 - 6.0f && mx <= x0 + 54.0f + 6.0f &&
-           my >= 12.0f - 6.0f && my <= 12.0f + 54.0f + 6.0f;
 }
 
 #ifdef __cplusplus
