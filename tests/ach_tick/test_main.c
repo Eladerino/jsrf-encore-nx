@@ -12,7 +12,14 @@
  *   - re-pointing the pointer (the camera wrap's job when play
  *     resumes in the new stage) makes the ticks read again;
  *   - the probe's spot read takes the same guard: invalidated, it
- *     logs the no-skater sentinel instead of the player's pages.
+ *     logs the no-skater sentinel instead of the player's pages;
+ *   - row 1026 check 1: while a mission load is in progress the
+ *     camera wrap's re-point (ach_player_set) refuses to store, so
+ *     a stale camera cannot resurrect the pointer mid-load; the
+ *     first flow step (ach_load_step) re-opens the gate;
+ *   - row 1026 check 2: a kernel free whose range overlaps the
+ *     player page (ach_player_free_hook) drops the pointer, and
+ *     frees that only touch its edges do not.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -160,6 +167,53 @@ int main(void)
     capture_reset();
     ach_probe_spot(0x115Eu);
     CHECK(strstr(capture_read(), "skater 4294967295") != NULL);
+
+    /* 5: row 1026 check 1 -- a mission load begins (mission_hook's
+     * ach_load_begin, stage_note's ach_player_invalidate) and the
+     * camera wrap, still running with the old stage's camera, tries
+     * to re-point the player it just lost: ach_player_set refuses
+     * while the load flag is up, so the ticks stay off player A's
+     * pages -- still PROT_NONE from step 2, so a read would fault.
+     * The first flow step of the new stage drops the flag and the
+     * new stage's player can be pointed at again. */
+    ach_player_set(PLAYER_A);            /* flag down: the store lands */
+    CHECK(s_player_va == PLAYER_A);
+    CHECK(ach_load_in_progress() == 0);
+    ach_load_begin();
+    CHECK(ach_load_in_progress() != 0);
+    ach_player_invalidate();
+    CHECK(s_player_va == 0);
+    ach_player_set(PLAYER_A);            /* the stale camera's store */
+    CHECK(s_player_va == 0);             /* refused: still no player */
+    capture_reset();
+    for (i = 0; i < 120; i++) tick_pair();
+    CHECK(strstr(capture_read(), "[ACHP] player") == NULL);
+    ach_load_step();                     /* first flow step, new stage */
+    CHECK(ach_load_in_progress() == 0);
+    put32(PLAYER_B + ACHP_P_SKATER, 11); /* the new stage's character:
+                                          * the probe logs on a change,
+                                          * and B still reads skater 9
+                                          * from steps 3-4 */
+    ach_player_set(PLAYER_B);
+    CHECK(s_player_va == PLAYER_B);
+    capture_reset();
+    for (i = 0; i < 60; i++) tick_pair();
+    CHECK(strstr(capture_read(), "skater 11") != NULL);
+
+    /* 6: row 1026 check 2 -- a free overlapping the player's page
+     * drops the pointer (what the kernel free paths call); frees
+     * that end exactly where the page starts, or start exactly
+     * where it ends, leave it alone. */
+    ach_player_free_hook(PLAYER_B + 0x1000u, 0x1000u);   /* starts at the end */
+    CHECK(s_player_va == PLAYER_B);
+    ach_player_free_hook(PLAYER_B - 0x1000u, 0x1000u);   /* ends at the start */
+    CHECK(s_player_va == PLAYER_B);
+    ach_player_free_hook(PLAYER_B + 0x800u, 0x1000u);    /* overlaps the page */
+    CHECK(s_player_va == 0);
+    ach_player_set(PLAYER_B);
+    CHECK(s_player_va == PLAYER_B);
+    ach_player_free_hook(PLAYER_B - 0x800u, 0x1000u);    /* overlaps from below */
+    CHECK(s_player_va == 0);
 
     if (fails) { fprintf(stderr, "ach_tick: %d failures\n", fails); return 1; }
     printf("ach_tick: all checks passed\n");
