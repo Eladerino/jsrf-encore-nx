@@ -3408,13 +3408,28 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     {
         char cbuf[96];
         if (dk_ui_corner_text && dk_ui_corner_text(cbuf, sizeof cbuf)) {
+            /* The frame rate counter (ENCORE-LOOK: "kit lettering on a
+             * small strip"): the HUD's black label strip -- leaning, no
+             * keyline -- with the line lettered in capitals on it, in
+             * place of the plain text this used to be. */
             int r[4] = { 0, 0, fb_w, fb_h };
             dk_ui_pic_rect(r);
+            char ubuf[96];
+            size_t un = strlen(cbuf);
+            if (un >= sizeof ubuf) un = sizeof ubuf - 1;
+            for (size_t k = 0; k < un; k++)
+                ubuf[k] = (cbuf[k] >= 'a' && cbuf[k] <= 'z') ? char(cbuf[k] - 'a' + 'A') : cbuf[k];
+            ubuf[un] = 0;
             ImDrawList *dl = ImGui::GetForegroundDrawList();
             float sz = ImGui::GetFontSize() * (fb_h > 900 ? 1.25f : 1.0f);
-            ImVec2 at(float(r[0]) + sz * 0.6f, float(r[1]) + sz * 0.4f);
-            dl->AddText(ImGui::GetFont(), sz, ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 200), cbuf);
-            dl->AddText(ImGui::GetFont(), sz, at, IM_COL32(255, 255, 255, 235), cbuf);
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(sz, 1e9f, 0.0f, ubuf);
+            float lean = sz * 0.30f, padx = sz * 0.55f, pady = sz * 0.20f;
+            ImVec2 a(float(r[0]) + sz * 0.6f, float(r[1]) + sz * 0.4f);
+            ImVec2 p1(a.x + lean, a.y), p2(a.x + lean + ts.x + padx * 2.0f, a.y);
+            ImVec2 p3(a.x + ts.x + padx * 2.0f, a.y + ts.y + pady * 2.0f), p4(a.x, p3.y);
+            dl->AddQuadFilled(p1, p2, p3, p4, IM_COL32(8, 8, 12, 232));
+            dl->AddText(ImGui::GetFont(), sz, ImVec2(a.x + padx + lean * 0.5f, a.y + pady),
+                        IM_COL32(248, 248, 242, 255), ubuf);
         }
     }
     ImGui::Render();
