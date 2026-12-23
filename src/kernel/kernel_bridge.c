@@ -3176,6 +3176,25 @@ __attribute__((weak)) int recomp_vblank_hurry(void) { return 1; }
  * menu_pause_is_held, it freezes its guest voices and ramps its
  * output to 0, so the music pauses with the game). */
 extern int xbox_MenuIsOpen(void) __attribute__((weak));
+/* Row 967 fix (3): while the guest is held, its own pad polls do not
+ * run, so the menu's pad state and the window's events would go
+ * stale for the whole hold -- pads and Back could not move or close
+ * the menu, and a window event (Home on Android, a surface change)
+ * sat unpumped until release. Two weak services are called once per
+ * hold slice below: the window layer pumps its events
+ * (src/nv2a_gl/nv2a_gl.c) and the pad bridge reads player one's pad
+ * host-side into the menu (src/input/xinput_device.c). This hold is
+ * shared by every present loop, so the Switch's dk_flip hold gets
+ * the pad service too; the event pump is the SDL window's own and
+ * simply absent where there is no SDL window. A build linking
+ * neither service waits exactly as before. */
+extern void menu_pause_host_pump_events(void) __attribute__((weak));
+extern void menu_pause_host_poll_pad(void) __attribute__((weak));
+static void menu_pause_host_service(void)
+{
+    if (menu_pause_host_pump_events) menu_pause_host_pump_events();
+    if (menu_pause_host_poll_pad) menu_pause_host_poll_pad();
+}
 static pthread_mutex_t s_mp_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  s_mp_cv = PTHREAD_COND_INITIALIZER;
 static volatile int s_mp_enabled = -1;   /* the row, pushed; -1 = unpushed */
@@ -3234,6 +3253,10 @@ int menu_pause_hold_after_present(void)
         fprintf(stderr, "  [MENU-PAUSE] game held in the menu (PAUSE GAME IN MENU)\n");
         fflush(stderr);
     }
+    /* Row 967 fix (3): service the host side before sleeping -- the
+     * window's events and the pad the menu reads -- because the
+     * guest's own polls, which normally do both, are what is held. */
+    menu_pause_host_service();
     /* Wait one slice on the condition variable: closing the menu (or
      * turning the row off) broadcasts and wakes this at once; the
      * timeout bounds the re-check if a wake is ever missed. */

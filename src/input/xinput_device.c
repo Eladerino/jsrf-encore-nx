@@ -740,26 +740,16 @@ static void menu_button_tick(SDL_GameController *c)
 extern int jsrf_debug_input(uint64_t *buttons, int32_t sticks[4]) __attribute__((weak));
 #endif
 
-DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
-{
-    WORD out = 0;
-    unsigned char analog[8];
-    short axes[4];
-    int have_pad = 0;
-
-    if (pState && input_script(dwPort, pState)) return ERROR_SUCCESS;
-    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
-        return ERROR_DEVICE_NOT_CONNECTED;
-
-    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
-    memset(analog, 0, sizeof analog);
-    memset(axes, 0, sizeof axes);
-
-#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
-    if (dwPort == 0) menu_button_tick(g_pads[0]);
-#endif
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_DK_MENU)
-    if (xbox_MenuIsOpen() > 0) {
+/* Read one pad into the menu's latch, host-side: the d-pad, the face
+ * buttons, the shoulders and triggers as the menu's keys, and the
+ * BUTTONS-row capture. This is the read xbox_InputGetState makes on
+ * a guest poll while the menu is open, lifted out so the menu-pause
+ * hold can make it too (menu_pause_host_poll_pad, below): while the
+ * guest is held its polls do not run, and without this the menu
+ * would see no pad until the hold released. */
+static void menu_pad_latch(DWORD dwPort)
+{
         SDL_GameController *c = g_pads[dwPort];
         uint32_t keys = 0;
         if (c && SDL_GameControllerGetAttached(c)) {
@@ -797,6 +787,45 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (nv2a_dk_menu_capture((int)dwPort, held, SDL_GetTicks())) keys = 0;
         }
         nv2a_dk_menu_input(keys);
+}
+
+#if defined(XBOXRECOMP_MENU)
+/* Row 967 fix (3): the menu-pause hold's pad service
+ * (src/kernel/kernel_bridge.c calls it once per hold slice, on
+ * whichever thread is presenting): watch player one's menu button
+ * and, while the menu is open, read the pad into the latch, so pads
+ * and Back move and close the menu during the hold exactly as they
+ * do on a guest poll. */
+void menu_pause_host_poll_pad(void)
+{
+    if (host_pad_off()) return;
+    menu_button_tick(g_pads[0]);
+    if (xbox_MenuIsOpen() > 0) menu_pad_latch(0);
+}
+#endif
+#endif
+
+DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+{
+    WORD out = 0;
+    unsigned char analog[8];
+    short axes[4];
+    int have_pad = 0;
+
+    if (pState && input_script(dwPort, pState)) return ERROR_SUCCESS;
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+        return ERROR_DEVICE_NOT_CONNECTED;
+
+    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
+    memset(analog, 0, sizeof analog);
+    memset(axes, 0, sizeof axes);
+
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
+    if (dwPort == 0) menu_button_tick(g_pads[0]);
+#endif
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_DK_MENU)
+    if (xbox_MenuIsOpen() > 0) {
+        menu_pad_latch(dwPort);
         g_controller_connected[dwPort] = TRUE;
         pState->dwPacketNumber = ++g_packet[dwPort];
         return ERROR_SUCCESS;
