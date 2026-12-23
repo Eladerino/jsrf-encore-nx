@@ -594,7 +594,9 @@ static int ring_target_frames(void)
  * RECOMP_APU_PACE=1: one voice processor frame at a time (from spriteice's
  * JSRF-PC). 8: eight at a time, as before. Unset: 1 on the Switch (run 9:
  * the restart spin went from 2.3% of the game thread to about 0.5%, and the
- * sound played clean through 99th Street, Shibuya and Chuo Street), 8
+ * sound played clean through 99th Street, Shibuya and Chuo Street) and on
+ * Android (row 988, G3: made eight at a time there, a voice-stop wait could
+ * not retire until the next device pull -- one leg of the Garage lag), 8
  * elsewhere until it has been played there.
  *
  * Why it matters. To restart a sound, DirectSound turns the voice off and
@@ -622,7 +624,7 @@ static int pace_single(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("RECOMP_APU_PACE");
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) || defined(__ANDROID__)
         v = !e || !*e || atoi(e) != 8;
 #else
         v = e && atoi(e) == 1;
