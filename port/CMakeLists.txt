@@ -577,6 +577,7 @@ target_include_directories(jsrf_recomp PRIVATE
     "${JSRF_GEN_DIR}"
     "${JSRF_REPO}/include"
     "${JSRF_REPO}/src/nv2a_dk"   # dk_hudkit.h, for ach_card.c
+    "${JSRF_REPO}/src/nv2a_gl"   # nv2a_wide.h, for recomp_manual.c's menu marks
 )
 if(WIN32 AND XBOXRECOMP_WIN_GL)
     # The icon, a manifest (UTF-8 file names, a sharp window on a high-DPI

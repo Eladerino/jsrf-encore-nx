@@ -75,6 +75,7 @@ const Nv2aUniformDesc nv2a_uniform_desc[NV2A_U_COUNT] = {
     F("bumpOffset0", FLOAT, 1), F("bumpOffset1", FLOAT, 1),
     F("bumpOffset2", FLOAT, 1), F("bumpOffset3", FLOAT, 1),
     F("pshC", VEC4, NV2A_PSH_NCONSTS),
+    V("wideAcross", FLOAT, 1), V("wideOff", FLOAT, 1),
 };
 
 #undef V

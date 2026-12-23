@@ -10,7 +10,7 @@ if(IOS)
     # contexts (NV2A_GL_USE_NONE) and the window is the app's own -- the
     # port's ios/jsrf_ios.m, which defines what nv2a_window_mac.m does here.
     add_library(xbox_nv2a_gl STATIC
-        nv2a_vsh.c nv2a_vsh_interp.c nv2a_psh.c nv2a_uniforms.c nv2a_gl.c
+        nv2a_vsh.c nv2a_vsh_interp.c nv2a_psh.c nv2a_uniforms.c nv2a_wide.c nv2a_gl.c
         nv2a_shader_cache.c nv2a_smaa.c ../nv2a_metal/nv2a_metal.m)
     set_source_files_properties(../nv2a_metal/nv2a_metal.m PROPERTIES COMPILE_FLAGS "-fobjc-arc")
     target_include_directories(xbox_nv2a_gl PUBLIC
@@ -29,6 +29,7 @@ set(NV2A_GL_SOURCES
     nv2a_vsh_interp.c
     nv2a_psh.c
     nv2a_uniforms.c
+    nv2a_wide.c                 # widescreen menus' maths (nv2a_wide.h), shared with deko3d
     nv2a_gl.c
     nv2a_gfx_gl.c
     nv2a_gfx_thread.c

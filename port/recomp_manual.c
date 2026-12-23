@@ -83,6 +83,7 @@ typedef void (*recomp_func_t)(void);
 #include "recomp_neg_cache.h"     /* row 999 item 2: the lookup miss cache (Android) */
 #include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
 #include "achievements.h"         /* Achievements stage 2: the rules and storage (pure; guest wiring in ach_runtime.c, included at the end) */
+#include "nv2a_wide.h"            /* Widescreen menus: the marks' codec (src/nv2a_gl) */
 static void ach_probe_tick(void);
 static void ach_probe_spot(uint32_t id);
 static void ach_probe_spray(uint32_t player);
@@ -8107,6 +8108,29 @@ static int ws_inject_tag(uint32_t id)
     w[0] = (1u << 18) | 0x0100u;
     w[1] = 0x57534200u | (id & 0xFFu);
     return ws_inject_words(w, 2);
+}
+
+/* Widescreen menus marker in stream order (port/widescreen_menus.h,
+ * nv2a_wide.h): NO_OPERATION carrying the menus magic beside the boost
+ * tag's, written the same way and intercepted the same way by both
+ * executors, which read the whole value. */
+static int ws_inject_mark(unsigned piece, int side, unsigned flags)
+{
+    uint32_t w[2];
+    w[0] = (1u << 18) | 0x0100u;
+    w[1] = nv2a_wide_hud_mark(piece, side, flags);
+    return ws_inject_words(w, 2);
+}
+
+/* Whether the menus are spread over a wide screen (RECOMP_WIDE_MENUS,
+ * 0/1 only -- never 2): read once. The Graphics menu row of the same
+ * name writes the same key for the next start. */
+static int wide_menus_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("RECOMP_WIDE_MENUS");
+                  on = v ? atoi(v) != 0 : 0; }
+    return on;
 }
 
 /* Minimal HUD counters: injection success/failure and the spray

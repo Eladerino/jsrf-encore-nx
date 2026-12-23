@@ -217,6 +217,11 @@ typedef enum {
     NV2A_U_BUMPSCALE0 = NV2A_U_BUMPMAT0 + 4,  /* ..3 */
     NV2A_U_BUMPOFF0  = NV2A_U_BUMPSCALE0 + 4, /* ..3 */
     NV2A_U_PSHC      = NV2A_U_BUMPOFF0 + 4,   /* the combiner constants (nv2a_psh_consts.h) */
+    /* Widescreen menus (nv2a_wide.h): a marked part's stretch and move,
+     * applied after gl_Position is final. At the end of the enum: the
+     * table below drives the Metal uniform struct and its offsets. */
+    NV2A_U_WIDEACROSS,                        /* wideAcross: stretch less one */
+    NV2A_U_WIDEOFF,                           /* wideOff, NDC */
     NV2A_U_COUNT
 } Nv2aUniformId;
 
@@ -428,6 +433,16 @@ typedef struct Nv2aGfx {
      * (Metal, today). */
     uint32_t (*tex_new_dxt)(uint32_t w, uint32_t h, int dxt, const void *blocks,
                             const Nv2aSampler *s);
+
+    /* Widescreen menus' side fill (nv2a_wide.h): paint target `rt`'s side
+     * bands from the raster columns [src_l, src_l+2) and [src_r, src_r+2)
+     * -- the columns just inside the 4:3 picture's edges, stretched over
+     * each band. fill_strip hides the band's top `rows` raster rows the
+     * same way, from the columns just inside each side. NULL where the
+     * backend has none (Metal, today), and the front half skips the fill. */
+    void     (*fill_sides)(uint32_t rt, uint32_t src_l, uint32_t src_r);
+    void     (*fill_strip)(uint32_t rt, uint32_t src_l, uint32_t src_r,
+                           uint32_t rows);
 } Nv2aGfx;
 
 /* The implementations. Each returns NULL where it cannot run (no Metal

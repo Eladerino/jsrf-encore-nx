@@ -1974,6 +1974,161 @@ static uint32_t glx_target_smaa(uint32_t h)
     return g_sm.out;
 }
 
+/* ---- widescreen menus' side fill (nv2a_wide.h) ------------------------------
+ *
+ * A plain menu drawn in the 4:3 picture, shown on a wide frame: the side
+ * bands painted from the two columns just inside the picture's edges,
+ * stretched over each band. OpenGL ES will not blit a framebuffer onto
+ * itself, so the columns are blitted out to a scratch texture first --
+ * between two different framebuffers, which it will -- and drawn back
+ * over the bands, one triangle a band. Desktop GL takes the same road.
+ */
+static struct {
+    GLuint   prog, vao;
+    GLint    rect_loc, uv_loc, surf_loc;
+    GLuint   tex, fbo;              /* the source columns: 4 wide, the left pair then the right */
+    uint32_t pw, ph;                /* the raster size they were copied at */
+    int      bad;
+} g_fill;
+
+static const char *const fill_vsrc =
+    NV2A_GLSL_VERSION
+    "uniform vec4 fillRect;\n"     /* x0, y0, x1, y1, raster pixels */
+    "uniform vec4 fillUv;\n"       /* u0, v0, u1, v1 */
+    "uniform vec2 fillSurf;\n"     /* the raster's size */
+    "out vec2 vUv;\n"
+    "void main()\n"
+    "{\n"
+    "    vec2 t = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+    "    vec2 p = mix(fillRect.xy, fillRect.zw, t);\n"
+    "    vUv = mix(fillUv.xy, fillUv.zw, t);\n"
+    "    gl_Position = vec4(p * 2.0 / fillSurf - 1.0, 0.0, 1.0);\n"
+    "}\n";
+static const char *const fill_fsrc =
+    NV2A_GLSL_VERSION
+    "uniform sampler2D fillTex;\n"
+    "in vec2 vUv;\n"
+    "out vec4 fragColor;\n"
+    "void main() { fragColor = texture(fillTex, vUv); }\n";
+
+static int fill_build(void)
+{
+    GLint loc;
+    g_fill.prog = glx_build(fill_vsrc, fill_fsrc, "the side fill");
+    if (!g_fill.prog) return 0;
+    g_fill.rect_loc = glGetUniformLocation(g_fill.prog, "fillRect");
+    g_fill.uv_loc = glGetUniformLocation(g_fill.prog, "fillUv");
+    g_fill.surf_loc = glGetUniformLocation(g_fill.prog, "fillSurf");
+    loc = glGetUniformLocation(g_fill.prog, "fillTex");
+    glUseProgram(g_fill.prog);
+    if (loc >= 0) glUniform1i(loc, SCRATCH_UNIT);
+    glUseProgram(prog_ok(g_cur_prog) ? g_prog[g_cur_prog - 1].prog : 0);
+    glGenVertexArrays(1, &g_fill.vao);
+    glGenTextures(1, &g_fill.tex);
+    glGenFramebuffers(1, &g_fill.fbo);
+    return 1;
+}
+
+/* The target's two source columns, copied out. 1 when they are ready. */
+static int fill_columns(uint32_t h, uint32_t src_l, uint32_t src_r)
+{
+    uint32_t pw = g_rt[h - 1].pw, ph = g_rt[h - 1].ph;
+    GLboolean sc;
+    if (!g_fill.prog && !fill_build()) { g_fill.bad = 1; return 0; }
+    if (g_fill.pw != pw || g_fill.ph != ph) {
+        scratch_bind(g_fill.tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, (GLsizei)ph, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        g_fill.pw = pw; g_fill.ph = ph;
+    }
+    resolve(h);                     /* multisampled: its picture, up to date */
+    sc = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, g_rt[h - 1].fbo);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fill.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, g_fill.tex, 0);
+    glBlitFramebuffer((GLint)src_l, 0, (GLint)src_l + 2, (GLint)ph,
+                      0, 0, 2, (GLint)ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer((GLint)src_r, 0, (GLint)src_r + 2, (GLint)ph,
+                      2, 0, 4, (GLint)ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (sc) glEnable(GL_SCISSOR_TEST);
+    return 1;
+}
+
+static int fill_begin(uint32_t h, uint32_t src_l, uint32_t src_r)
+{
+    if (!rt_ok(h) || g_fill.bad) return 0;
+    if (src_l + 2 > g_rt[h - 1].pw || src_r + 2 > g_rt[h - 1].pw) return 0;
+    if (!fill_columns(h, src_l, src_r)) return 0;
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glBindVertexArray(g_fill.vao);
+    glBindFramebuffer(GL_FRAMEBUFFER, g_rt[h - 1].fbo);
+    glViewport(0, 0, (GLsizei)g_rt[h - 1].pw, (GLsizei)g_rt[h - 1].ph);
+    glUseProgram(g_fill.prog);
+    scratch_bind(g_fill.tex);
+    return 1;
+}
+
+/* One band: the raster rectangle (x0, y0)-(x1, y1), painted from the
+ * scratch texture's (u0, v0)-(u1, v1). */
+static void fill_rect(uint32_t h, float x0, float y0, float x1, float y1,
+                      float u0, float v0, float u1, float v1)
+{
+    float rect[4] = { x0, y0, x1, y1 };
+    float uv[4] = { u0, v0, u1, v1 };
+    float surf[2] = { (float)g_rt[h - 1].pw, (float)g_rt[h - 1].ph };
+    glUniform4fv(g_fill.rect_loc, 1, rect);
+    glUniform4fv(g_fill.uv_loc, 1, uv);
+    glUniform2fv(g_fill.surf_loc, 1, surf);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+/* Back as the title's next draw expects it, as the SMAA pass leaves it. */
+static void fill_end(void)
+{
+    glActiveTexture(GL_TEXTURE0 + SCRATCH_UNIT);
+    glUseProgram(prog_ok(g_cur_prog) ? g_prog[g_cur_prog - 1].prog : 0);
+    glx_state_invalidate();
+    if (rt_ok(g_cur_rt)) glx_target_bind(g_cur_rt);
+}
+
+static void glx_fill_sides(uint32_t rt, uint32_t src_l, uint32_t src_r)
+{
+    uint32_t pw, ph;
+    if (!fill_begin(rt, src_l, src_r)) return;
+    pw = g_rt[rt - 1].pw; ph = g_rt[rt - 1].ph;
+    fill_rect(rt, 0.0f, 0.0f, (float)src_l, (float)ph, 0.0f, 0.0f, 0.5f, 1.0f);
+    fill_rect(rt, (float)src_r + 2.0f, 0.0f, (float)pw, (float)ph,
+              0.5f, 0.0f, 1.0f, 1.0f);
+    fill_end();
+}
+
+static void glx_fill_strip(uint32_t rt, uint32_t src_l, uint32_t src_r,
+                           uint32_t rows)
+{
+    uint32_t pw, ph;
+    float y0, v0;
+    if (!rows) return;
+    if (!fill_begin(rt, src_l, src_r)) return;
+    pw = g_rt[rt - 1].pw; ph = g_rt[rt - 1].ph;
+    y0 = rows < ph ? (float)(ph - rows) : 0.0f;
+    v0 = rows < ph ? (float)(ph - rows) / (float)ph : 0.0f;
+    fill_rect(rt, 0.0f, y0, (float)src_l, (float)ph, 0.0f, v0, 0.5f, 1.0f);
+    fill_rect(rt, (float)src_r + 2.0f, y0, (float)pw, (float)ph,
+              0.5f, v0, 1.0f, 1.0f);
+    fill_end();
+}
+
 static const Nv2aGfx g_gl = {
     "opengl", NV2A_LANG_GLSL, 1,
     glx_init,
@@ -1993,6 +2148,7 @@ static const Nv2aGfx g_gl = {
     glx_zrev,
     NULL,                       /* gpu_ms */
     glx_tex_new_dxt,
+    glx_fill_sides, glx_fill_strip,
 };
 
 const Nv2aGfx *nv2a_gfx_gl(void) { return &g_gl; }

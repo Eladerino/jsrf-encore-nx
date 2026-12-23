@@ -1550,6 +1550,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         nv2a_gl_ws_tag(param & 0xFFu);
         return;
     }
+    /* The widescreen menus mark (port/widescreen_menus.h, nv2a_wide.h):
+     * its own tag beside the boost tag's, written the same way, taken the
+     * same way. The renderer reads the whole value. */
+    if (subch == 0 && method == 0x0100 && (param & 0xFFFF0000u) == 0x574D0000u) {
+        nv2a_gl_ws_mark(param);
+        return;
+    }
     if (method == 0x0100 && param) {
         extern void xbox_nv2a_software_method(uint32_t subch, uint32_t param);
         g_swm_count[param < 16 ? param : 16]++;

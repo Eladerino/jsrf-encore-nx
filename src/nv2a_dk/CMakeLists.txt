@@ -13,6 +13,8 @@ endif()
 # generators, and uam compiles it.
 add_library(xbox_nv2a_dk STATIC
     nv2a_dk.c
+    # Widescreen menus' maths, shared with the GL renderer (nv2a_wide.h).
+    ../nv2a_gl/nv2a_wide.c
     nv2a_dk_menu.c
     nv2a_dk_compat.c
     # The shared debug server core (debug_server.*, vendored from
@@ -42,6 +44,7 @@ add_library(xbox_nv2a_dk STATIC
 )
 target_include_directories(xbox_nv2a_dk PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nv2a_gl
     ${CMAKE_CURRENT_SOURCE_DIR}/../kernel
     ${CMAKE_CURRENT_SOURCE_DIR}/../d3d
     ${CMAKE_CURRENT_SOURCE_DIR}/../platform

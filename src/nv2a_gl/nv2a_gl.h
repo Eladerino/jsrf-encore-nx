@@ -41,6 +41,7 @@ void nv2a_gl_indices(uint32_t method, const uint32_t *p, uint32_t n);
  * The title only queues a draw; it runs here later, on the GPU's thread, so
  * a flag set around the guest function is down again by then. */
 void nv2a_gl_ws_tag(uint32_t tag);
+void nv2a_gl_ws_mark(uint32_t value);
 
 /* End-of-run summary: what was drawn, what was refused, and why. */
 void nv2a_gl_report(void);

@@ -100,6 +100,7 @@
 #include "dk_font.h"
 #include "dk_tilefix.h"
 #include "dk_ws_keep.h"
+#include "nv2a_wide.h"     /* widescreen menus' maths and marks */
 #include "dk_zrev.h"
 #include "dk_dxtfix.h"
 #include "../kernel/nv2a_backend.h"
@@ -3051,17 +3052,97 @@ static uint32_t ws_fx_target(const Nv2aRawBatch *b)
          ? t->w : 0;
 }
 
+/* ---- widescreen menus: the batch's mark (nv2a_wide.h) ----------------------
+ *
+ * The executor latches the game side's mark onto every batch in stream
+ * order (Nv2aRawBatch.ws_mark, beside ws_tag). A changed value is a new
+ * mark: FILL and STRIP are the frame's, the rest name the part being
+ * drawn. ws_squeeze_set applies the plan's k/a table, surface_scissor
+ * its scissor, and present() the side fill; the frame's account rotates
+ * in present(). Nothing here runs unless a mark arrives:
+ * RECOMP_WIDE_MENUS off, the game side sends none.
+ */
+static int      s_menu_side = NV2A_WIDE_HUD_NONE;  /* the part being drawn */
+static unsigned s_menu_piece;
+static unsigned s_menu_flags;
+static uint32_t s_menu_last_mark = 0xFFFFFFFFu;
+static int      s_menu_fill;        /* this frame a plain menu draws in it */
+static int      s_menu_fill_last;   /* the frame before was filled */
+static unsigned s_menu_fill_piece;
+static int      s_menu_moved;       /* a part moved to an edge this frame */
+static int      s_menu_over;        /* an OVER part drawn this frame */
+static unsigned s_menu_strip;       /* STRIP's width + 1, or 0 */
+static float    s_menu_anchor;      /* a chain's anchor, NDC */
+static int      s_menu_anchor_ok;
+static int      s_menu_slab;        /* this draw is a grid: two copies */
+static int      s_menu_copy;        /* this draw gets the fill's copies */
+static float    s_menu_k0, s_menu_a0;   /* this draw's k/a, for its copies */
+static int      s_menu_fill_now;    /* present()'s, from the rotation */
+static unsigned s_menu_strip_now;
+
+/* RECOMP_WIDE_FILL_COPY=0: no draw-by-draw copies; the flip fills, even
+ * under a part over the sides. On, which is the default, is the plan's
+ * shape. */
+static int menu_fill_copy_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("RECOMP_WIDE_FILL_COPY");
+                  on = v ? atoi(v) != 0 : 1; }
+    return on;
+}
+
+static void menu_mark_update(const Nv2aRawBatch *b)
+{
+    unsigned piece, flags;
+    int side;
+    if (b->ws_mark == s_menu_last_mark)
+        return;
+    s_menu_last_mark = b->ws_mark;
+    if (!b->ws_mark || !nv2a_wide_hud_read(b->ws_mark, &piece, &side, &flags)) {
+        static int told;
+        if (b->ws_mark && !told++)
+            fprintf(stderr, "[WIDEMENU] 0x%08X is not a menu mark: left alone\n",
+                    b->ws_mark);
+        s_menu_side = NV2A_WIDE_HUD_NONE;
+        s_menu_flags = 0;
+        return;
+    }
+    if (side == NV2A_WIDE_HUD_FILL) {
+        s_menu_fill = 1;
+        s_menu_fill_piece = piece;
+    } else if (side == NV2A_WIDE_HUD_STRIP) {
+        s_menu_strip = piece + 1u;
+    } else {
+        static unsigned char told[256];
+        s_menu_side = side; s_menu_piece = piece; s_menu_flags = flags;
+        /* A part over a filled frame's sides moves nothing to an edge:
+         * the frame is still filled, under it. Nor does a part whose
+         * bars go across, the pause map, or a piece in the middle. */
+        if (side != NV2A_WIDE_HUD_NONE && side != NV2A_WIDE_HUD_OVER
+            && side != NV2A_WIDE_HUD_BARS && side != NV2A_WIDE_HUD_LINES
+            && side != NV2A_WIDE_HUD_MIDDLE)
+            s_menu_moved = 1;
+        if (side != NV2A_WIDE_HUD_NONE && !told[piece & 0xFFu]) {
+            told[piece & 0xFFu] = 1;
+            fprintf(stderr, "[WIDEMENU] piece %u first seen (side %d, flags 0x%X)\n",
+                    piece, side, flags);
+        }
+    }
+}
+
 /* Wide: does this draw need its attr-0 box measured? Only the flat
  * full-width keep rule reads it, so only flat draws (pre-transformed,
  * or the pass-through program) on a 640x480 clip in a live wide scene
- * pay the walk. The program mask is already pushed for xf 2 by here. */
+ * pay the walk. The program mask is already pushed for xf 2 by here.
+ * A BARS mark's bar test reads it too, for any transform. */
 static int wide_need_box(const Nv2aRawBatch *b)
 {
     if (!nv2a_wide_scene() || nv2a_ws_split())
         return 0;
     if ((b->surface.width != 640 || b->surface.height != 480) && !ws_fx_target(b))
         return 0;
-    return b->xform == 0 || (b->xform == 2 && s_prog_inputs == 0x1F9B);
+    return b->xform == 0 || (b->xform == 2 && s_prog_inputs == 0x1F9B)
+        || s_menu_side == NV2A_WIDE_HUD_BARS;
 }
 
 /* Spray-can candidates: HUD-sheet (stage 0 content-hash flag)
@@ -4214,6 +4295,29 @@ static void present(int show_loading)
     DkImageView fbv;
     DkCmdList list;
 
+    /* Widescreen menus (nv2a_wide.h): the frame's account, taken before
+     * the frame ends. A plain menu drew in it and no part was moved to
+     * an edge: its sides are filled below, after the fragments barrier
+     * -- unless a part was drawn over them, which the draw-by-draw
+     * copies already filled under (RECOMP_WIDE_FILL_COPY=0 fills here
+     * anyway). Its strip at the top is hidden either way. */
+    s_menu_fill_now = s_menu_fill && !s_menu_moved
+                   && (!s_menu_over || !menu_fill_copy_on());
+    s_menu_strip_now = s_menu_fill && !s_menu_moved ? s_menu_strip : 0;
+    if (s_menu_side != NV2A_WIDE_HUD_NONE) {
+        static int told;
+        if (!told++)
+            fprintf(stderr, "[WIDEMENU] piece %u: its closing mark never came; "
+                    "the part ends at the flip\n", s_menu_piece);
+        s_menu_side = NV2A_WIDE_HUD_NONE;
+        s_menu_flags = 0;
+    }
+    s_menu_fill_last = s_menu_fill && !s_menu_moved;
+    s_menu_fill = s_menu_moved = s_menu_over = 0;
+    s_menu_strip = 0;
+    s_menu_anchor_ok = 0;
+    s_menu_last_mark = 0xFFFFFFFFu;
+
     if (s_up <= 0 || queue_failed("present"))
         return;
 #if defined(XBOXRECOMP_DK_MENU)
@@ -4262,6 +4366,40 @@ static void present(int show_loading)
     s_slot_draws[s_slot] = s_draws - s_draws_at_begin;
     /* Everything drawn this frame is finished before the 2D engine reads it. */
     dkCmdBufBarrier(s_cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    /* Widescreen menus: the side fill, on the frame as drawn, before it
+     * is copied to the swapchain (and before post_present, which reads
+     * it through the 3D pipeline instead). Two self-blits, one column
+     * wide at the source, nearest, the source never overlapping the
+     * destination; then a barrier before the present reads it. Not
+     * tested on hardware: if the 2D engine refuses a surface onto
+     * itself, this is where a scratch image would go instead. */
+    if (!show_loading && s_last && (s_menu_fill_now || s_menu_strip_now)
+        && nv2a_wide_scene() && s_last->w == 640 && s_last->h == 480) {
+        DkSurf *fs = s_last;
+        uint32_t l, r, sl, sr;
+        if (nv2a_wide_fill_cols(fs->pw, nv2a_wide_squeeze(), &l, &r, &sl, &sr)) {
+            DkImageView sv;
+            dkImageViewDefaults(&sv, &fs->img);
+            if (s_menu_fill_now) {
+                DkImageRect scl = { (int)sl, 0, 0, 1, (int)fs->ph, 1 };
+                DkImageRect dcl = { 0, 0, 0, (int)l, (int)fs->ph, 1 };
+                DkImageRect scr = { (int)sr, 0, 0, 1, (int)fs->ph, 1 };
+                DkImageRect dcr = { (int)r, 0, 0, (int)(fs->pw - r), (int)fs->ph, 1 };
+                dkCmdBufBlitImage(s_cmd, &sv, &scl, &sv, &dcl, DkBlitFlag_ModeBlit, 0);
+                dkCmdBufBlitImage(s_cmd, &sv, &scr, &sv, &dcr, DkBlitFlag_ModeBlit, 0);
+            }
+            if (s_menu_strip_now) {
+                uint32_t rows = s_menu_strip_now * NV2A_WIDE_STRIP_ROWS * fs->ph / 480u;
+                DkImageRect scl = { (int)sl, 0, 0, 1, (int)rows, 1 };
+                DkImageRect dcl = { 0, 0, 0, (int)l, (int)rows, 1 };
+                DkImageRect scr = { (int)sr, 0, 0, 1, (int)rows, 1 };
+                DkImageRect dcr = { (int)r, 0, 0, (int)(fs->pw - r), (int)rows, 1 };
+                dkCmdBufBlitImage(s_cmd, &sv, &scl, &sv, &dcl, DkBlitFlag_ModeBlit, 0);
+                dkCmdBufBlitImage(s_cmd, &sv, &scr, &sv, &dcr, DkBlitFlag_ModeBlit, 0);
+            }
+            dkCmdBufBarrier(s_cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+        }
+    }
     slot = dkQueueAcquireImage(s_queue, s_swap);
     dkImageViewDefaults(&fbv, &s_fb[slot]);
     dkCmdBufBindRenderTarget(s_cmd, &fbv, NULL);
@@ -4794,6 +4932,58 @@ static void surface_scissor(const uint32_t *r, const DkSurf *s, uint32_t sc[4])
         if (nv2a_wide_scene() && (r[0x200 / 4] >> 16) == 320
             && ((r[0x204 / 4] >> 16) == 480 || (r[0x204 / 4] >> 16) == 240))
             nv2a_ws_note_split();
+        /* Widescreen menus (nv2a_wide.h): a marked draw's scissor, from
+         * the plan's table, in place of the squeezed clip above. A part
+         * at a side takes the guest's clip squeezed and moved with it;
+         * a half (and a grid's left copy) is cut at the seam; a part
+         * across, a whole-width text and a bar keep the whole width; a
+         * map is shown from the grey bar's top down. An unmarked draw
+         * on a filled frame is cut to the middle band, between the
+         * fill's source columns, and its copies keep the rest. */
+        if (nv2a_wide_scene() && !nv2a_ws_split()) {
+            float sq = nv2a_wide_squeeze();
+            if (s_menu_side != NV2A_WIDE_HUD_NONE) {
+                uint32_t gx0 = (r[0x200 / 4] & 0xFFFF) * s->aa_sx;
+                uint32_t gx1 = gx0 + (r[0x200 / 4] >> 16) * s->aa_sx;
+                if ((r[0x200 / 4] >> 16) == 0) { gx0 = 0; gx1 = s->w; }
+                if (gx1 > s->w) gx1 = s->w;
+                switch (s_menu_side) {
+                case NV2A_WIDE_HUD_LEFT: case NV2A_WIDE_HUD_RIGHT:
+                    x0 = gx0; x1 = gx1;
+                    nv2a_wide_hud_clip_x(s->w, sq, s_menu_side, &x0, &x1);
+                    break;
+                case NV2A_WIDE_HUD_LEFT_HALF: case NV2A_WIDE_HUD_RIGHT_HALF:
+                    x0 = gx0; x1 = gx1;
+                    nv2a_wide_half_clip_x(s->w, sq, s_menu_side, &x0, &x1);
+                    break;
+                case NV2A_WIDE_HUD_ACROSS:
+                    if (s_menu_slab) {
+                        x0 = gx0; x1 = gx1;
+                        nv2a_wide_half_clip_x(s->w, sq, NV2A_WIDE_HUD_LEFT_HALF, &x0, &x1);
+                    } else { x0 = 0; x1 = s->w; }
+                    break;
+                case NV2A_WIDE_HUD_OVER: case NV2A_WIDE_HUD_WHOLE:
+                case NV2A_WIDE_HUD_BARS:
+                    x0 = 0; x1 = s->w;
+                    break;
+                case NV2A_WIDE_HUD_LINES: {
+                    uint32_t top = (uint32_t)(NV2A_WIDE_LINES_TOP * s->aa_sy);
+                    if (y0 < top) y0 = top;
+                    if (y1 < y0) y1 = y0;
+                    break; }
+                default:
+                    break;
+                }
+            } else if (s_menu_copy) {
+                uint32_t l, rr, sl, sr;
+                if (nv2a_wide_fill_cols(s->w, sq, &l, &rr, &sl, &sr)) {
+                    uint32_t bx0 = sl * s->aa_sx, bx1 = (sr + 1) * s->aa_sx;
+                    if (x0 < bx0) x0 = bx0;
+                    if (x1 > bx1) x1 = bx1;
+                    if (x1 < x0) x1 = x0;
+                }
+            }
+        }
     }
     phys_rect(s, x0, y0, x1, y1, sc);
 }
@@ -6301,12 +6491,68 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
                     s_ws_boost_nsig, s_ws_boost_sig_overflow);
         }
     }
+    /* Widescreen menus (nv2a_wide.h): the batch's mark, applied after
+     * the keep rules and the anchors above, per the plan's table. A
+     * marked draw ignores the flat keep rule (decision 1); frame, haze
+     * and blur copies (decisions 3-5) keep k = 1 whatever the mark
+     * says. The scissor half of the table is in surface_scissor. */
+    if (screen && s_menu_side != NV2A_WIDE_HUD_NONE
+        && decision != 3 && decision != 4 && decision != 5) {
+        float M = nv2a_wide_half_move(s);
+        switch (s_menu_side) {
+        case NV2A_WIDE_HUD_LEFT:
+            k = s; a = (s_menu_flags & NV2A_WIDE_HUD_ON_GRID) ? -s * M / 320.0f : -(1.0f - s);
+            break;
+        case NV2A_WIDE_HUD_RIGHT:
+            k = s; a = (s_menu_flags & NV2A_WIDE_HUD_ON_GRID) ? s * M / 320.0f : (1.0f - s);
+            break;
+        case NV2A_WIDE_HUD_LEFT_HALF:
+            k = s; a = -s * M / 320.0f;
+            break;
+        case NV2A_WIDE_HUD_RIGHT_HALF:
+            k = s; a = s * M / 320.0f;
+            break;
+        case NV2A_WIDE_HUD_ACROSS:
+            if (s_menu_slab) { k = s; a = -s * M / 320.0f; }
+            else { k = 1.0f; a = 0.0f; }
+            break;
+        case NV2A_WIDE_HUD_OVER:
+            k = 1.0f; a = 0.0f;
+            if (s_menu_flags & NV2A_WIDE_HUD_ANCHOR) {
+                s_menu_anchor_ok = 0;
+                if (b->xform == 1) {
+                    float x;
+                    if (nv2a_wide_origin_x(b->composite[3], b->composite[15],
+                                           b->vp_offset[0] - 0.53125f, 0.0f, 640.0f, &x)) {
+                        s_menu_anchor = x;
+                        s_menu_anchor_ok = 1;
+                    }
+                }
+            }
+            if ((s_menu_flags & NV2A_WIDE_HUD_FROM_ANCHOR) && s_menu_anchor_ok)
+                a = s_menu_anchor * (s - 1.0f);
+            if (s_menu_fill && !s_menu_moved) s_menu_over = 1;
+            break;
+        case NV2A_WIDE_HUD_WHOLE:
+            k = s; a = 0.0f;
+            break;
+        case NV2A_WIDE_HUD_BARS:
+            k = (!flat && s_ws_box_ok && nv2a_wide_bar(b->vertex_count,
+                    s_ws_box[1] - s_ws_box[0], s_ws_box[3] - s_ws_box[2])) ? 1.0f : s;
+            a = 0.0f;
+            break;
+        default:    /* MIDDLE and the rest: as computed */
+            break;
+        }
+    }
+    s_menu_k0 = k; s_menu_a0 = a;
     vd->wide[0] = k; vd->wide[1] = a; vd->wide[2] = 0.0f; vd->wide[3] = 0.0f;
 }
 
 static void dk_draw_raw_body(const Nv2aRawBatch *b)
 {
     const uint32_t *r = b->regs;
+    menu_mark_update(b);    /* widescreen menus: the batch's mark, if it changed */
     DkSurf *s;
     DkResHandle tex[4];
     float tscale[4][2];
@@ -6556,6 +6802,25 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
         if (fs != &s_fs) s_st.spec_fs++;
     }
 
+    /* Widescreen menus: the grid and the fill copies are decided here,
+     * where the stage bindings are this draw's and the scissor has not
+     * been set yet (surface_scissor reads both). */
+    s_menu_slab = 0;
+    s_menu_copy = 0;
+    if (nv2a_wide_scene() && !nv2a_ws_split()
+        && b->surface.width == 640 && b->surface.height == 480) {
+        int flat = b->xform == 0 || (b->xform == 2 && s_prog_inputs == 0x1F9B);
+        if (s_menu_side == NV2A_WIDE_HUD_ACROSS && !flat
+            && !(s_menu_flags & NV2A_WIDE_HUD_PLAIN)
+            && nv2a_wide_slab(b->vertex_count, nv2a_wide_squeeze()))
+            s_menu_slab = 1;
+        if (menu_fill_copy_on() && s_menu_fill && !s_menu_moved
+            && s_menu_side == NV2A_WIDE_HUD_NONE) {
+            int i, copy = 0;
+            for (i = 0; i < 4; i++) if (s_stage_rt[i]) copy = 1;
+            s_menu_copy = !copy;
+        }
+    }
     has_depth = b->zeta_va != 0 && s_bound_depth != NULL;
     zrev = zrev_on();
     apply_state(r, has_depth, s, zrev && dk_zrev_vp_flip(b->xform));
@@ -6577,6 +6842,52 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
         s_st.b_push += sizeof vd;
     }
     dkCmdBufDrawIndexed(s_cmd, (DkPrimitive)(b->prim - 1), n, 1, 0, 0, 0);
+    /* Widescreen menus: the draw's second copies -- a grid's right half,
+     * and a filled frame's side copies (a side copy of (k0, a0) under
+     * the magnification K about its source column's centre). The VSD
+     * constants and the scissor are pushed again for each, and the
+     * cached state is invalidated after, so the next draw sets its own
+     * in full. */
+    if ((s_menu_slab || s_menu_copy) && s) {
+        float sq = nv2a_wide_squeeze();
+        if (s_menu_slab) {
+            UboVsDraw vd2 = vd;
+            DkScissor sc;
+            uint32_t seam = phys_edge(nv2a_wide_half_seam(640, sq), s->scx);
+            uint32_t x = s_rs.sc[0] > seam ? s_rs.sc[0] : seam;
+            uint32_t xe = s_rs.sc[0] + s_rs.sc[2] < s->pw ? s_rs.sc[0] + s_rs.sc[2] : s->pw;
+            vd2.wide[0] = sq; vd2.wide[1] = sq * nv2a_wide_half_move(sq) / 320.0f;
+            dkCmdBufPushConstants(s_cmd, s_ubo + UBO_VSD, UBO_VSD_SZ, 0, sizeof vd2, &vd2);
+            if (xe > x) {
+                sc.x = x; sc.y = s_rs.sc[1]; sc.width = xe - x; sc.height = s_rs.sc[3];
+                dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
+                dkCmdBufDrawIndexed(s_cmd, (DkPrimitive)(b->prim - 1), n, 1, 0, 0, 0);
+            }
+        }
+        if (s_menu_copy) {
+            int side;
+            for (side = NV2A_WIDE_HUD_LEFT; side <= NV2A_WIDE_HUD_RIGHT; side += 2) {
+                uint32_t x0, x1, src;
+                float kk, off;
+                UboVsDraw vd2;
+                DkScissor sc;
+                if (!nv2a_wide_fill_copy(s->pw, sq, side, &x0, &x1, &src, &kk, &off)) continue;
+                if (x0 >= x1 || src < s_rs.sc[0] || src >= s_rs.sc[0] + s_rs.sc[2]
+                    || s_rs.sc[3] == 0) continue;
+                vd2 = vd;
+                vd2.wide[0] = 2.0f * (float)s->pw * s_menu_k0;
+                vd2.wide[1] = 2.0f * (float)s->pw * s_menu_a0
+                            + (1.0f - 2.0f * (float)s->pw)
+                            * (float)(((double)src + 0.5) * 2.0 / (double)s->pw - 1.0);
+                dkCmdBufPushConstants(s_cmd, s_ubo + UBO_VSD, UBO_VSD_SZ, 0, sizeof vd2, &vd2);
+                sc.x = x0; sc.y = s_rs.sc[1]; sc.width = x1 - x0; sc.height = s_rs.sc[3];
+                dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
+                dkCmdBufDrawIndexed(s_cmd, (DkPrimitive)(b->prim - 1), n, 1, 0, 0, 0);
+            }
+        }
+        s_rs_valid = 0;
+        memset(&s_sh_vsd, 0xA5, sizeof s_sh_vsd);
+    }
     s->written = 1;
     s_draws++;
     s_st.draws++;

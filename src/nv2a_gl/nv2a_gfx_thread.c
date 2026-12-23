@@ -65,7 +65,7 @@ enum {
     OP_VERTICES, OP_DRAW, OP_DRAW_INDEXED, OP_CLEAR, OP_PRESENT, OP_REPORT,
     OP_VBUF_NEW, OP_VBUF_FREE, OP_VBUF_FILL, OP_VBUF_BIND,
     OP_CACHE_OPEN, OP_CACHE_IDLE, OP_SAMPLES_MAX, OP_SAMPLES, OP_ZREV,
-    OP_RUN, OP_FRAME
+    OP_RUN, OP_FRAME, OP_FILL_SIDES, OP_FILL_STRIP
 };
 
 typedef struct { uint32_t op, len; uint64_t seq; } Hdr;   /* len: bytes after the header */
@@ -457,6 +457,19 @@ static uint32_t t_target_smaa(uint32_t rt)
     return n->smaa;
 }
 
+static void t_fill_sides(uint32_t rt, uint32_t src_l, uint32_t src_r)
+{
+    P4 *p = (P4 *)put_begin(OP_FILL_SIDES, sizeof *p);
+    p->a = rt; p->b = src_l; p->c = src_r;
+    put_end();
+}
+static void t_fill_strip(uint32_t rt, uint32_t src_l, uint32_t src_r, uint32_t rows)
+{
+    P4 *p = (P4 *)put_begin(OP_FILL_STRIP, sizeof *p);
+    p->a = rt; p->b = src_l; p->c = src_r; p->d = rows;
+    put_end();
+}
+
 static uint32_t tex_put(int op, uint32_t w, uint32_t h, int dxt, const void *data,
                         const Nv2aSampler *s)
 {
@@ -747,6 +760,12 @@ static void run_one(const Hdr *h)
     case OP_TARGET_SMAA:
         map_set(K_RT, q->b, R->target_smaa(real_of(K_RT, q->a)));
         break;
+    case OP_FILL_SIDES:
+        if (R->fill_sides) R->fill_sides(real_of(K_RT, q->a), q->b, q->c);
+        break;
+    case OP_FILL_STRIP:
+        if (R->fill_strip) R->fill_strip(real_of(K_RT, q->a), q->b, q->c, q->d);
+        break;
     case OP_TEX_NEW: case OP_TEX_NEW_DXT: {
         const PTex *p = (const PTex *)b;
         const void *data;
@@ -1025,6 +1044,8 @@ const Nv2aGfx *nv2a_gfx_thread_start(const Nv2aGfx *real, void (*release)(void),
     g_dev.zrev = real->zrev ? t_zrev : NULL;
     g_dev.gpu_ms = real->gpu_ms ? t_gpu_ms : NULL;
     g_dev.tex_new_dxt = real->tex_new_dxt ? t_tex_new_dxt : NULL;
+    g_dev.fill_sides = real->fill_sides ? t_fill_sides : NULL;
+    g_dev.fill_strip = real->fill_strip ? t_fill_strip : NULL;
     g_ctx_take = take;
     release();
     if (!SDL_CreateThread(worker, "nv2a-gl", NULL)) {
