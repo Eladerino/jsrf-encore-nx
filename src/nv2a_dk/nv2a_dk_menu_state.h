@@ -61,6 +61,8 @@ enum {
 const DkPage *dk_menu_pages(int *count);
 int  dk_menu_page(void);
 int  dk_menu_ach_page(void);
+void dk_menu_ach_set_ready(int on);     /* the renderer: is there a card to open */
+int  dk_menu_ach_open_take(void);       /* 1 once after OPEN THE MIXTAPE */
 void dk_menu_set_page(int p);
 unsigned dk_menu_open_serial(void);
 int  dk_menu_focus_row(void);          /* the page's remembered focus row */

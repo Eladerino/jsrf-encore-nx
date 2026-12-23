@@ -3040,10 +3040,19 @@ enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_ACHIEVE, 
 #else
 #define DK_PAGES_CONST const
 #endif
-/* The Mixtape's page: one row, the master switch. With the runtime
- * on, the inlay card itself takes the page over (the renderer draws
- * it full-frame); B steps back to this row. */
+/* The Mixtape's page. With the runtime on, the inlay card itself takes
+ * the page over (the renderer draws it full-frame); B, the card's X and
+ * the phone's Back step back to these rows, and the first one goes in
+ * again. It is dimmed until the switch has been on since the start. */
+static int s_ach_ready, s_ach_open;
+static int  ach_ready(intptr_t a) { (void)a; return __atomic_load_n(&s_ach_ready, __ATOMIC_ACQUIRE); }
+static void ach_open_run(intptr_t a) { (void)a; __atomic_store_n(&s_ach_open, 1, __ATOMIC_RELEASE); }
+void dk_menu_ach_set_ready(int on) { __atomic_store_n(&s_ach_ready, on != 0, __ATOMIC_RELEASE); }
+int  dk_menu_ach_open_take(void) { return __atomic_exchange_n(&s_ach_open, 0, __ATOMIC_ACQ_REL); }
 static const DkRow k_ach_rows[] = {
+    BUTTON("OPEN THE MIXTAPE",
+        "The forty tracks, side by side: what is recorded, and how far along the rest are. Dimmed until ACHIEVEMENTS below has been on since the game started.",
+        ach_open_run, ach_ready),
     CHECKA_NS("ACHIEVEMENTS (RESTART)",
         "The Mixtape: forty tracks for the streets, the moves, the paint and the encore, kept in achievements.txt beside your saves. What your save already proves is credited the first time it is read. From the next start; kept in options.txt.",
         sw_get, sw_set, SW_ACHIEVEMENTS),

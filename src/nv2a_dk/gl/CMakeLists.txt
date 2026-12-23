@@ -32,7 +32,11 @@ target_compile_definitions(xbox_encore_menu PUBLIC
     XBOXRECOMP_MENU=1 XBOXRECOMP_DK_MENU=1 XBOXRECOMP_ENCORE_MENU=1)
 target_compile_definitions(xbox_encore_menu PRIVATE
     IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS
-    IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS IMGUI_IMPL_OPENGL_ES3)
+    IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS IMGUI_IMPL_OPENGL_ES3
+    # The achievements page is up to 80,000 vertices in one list, and
+    # the GL ES backend has no vertex offsets to reach past 65,536 with
+    # 16-bit indices. Every ImGui source is in this target.
+    ImDrawIdx=ImU32)
 find_package(SDL2 REQUIRED)
 target_include_directories(xbox_encore_menu PRIVATE ${SDL2_INCLUDE_DIRS})
 target_link_libraries(xbox_encore_menu PRIVATE SDL2::SDL2 GLESv3)

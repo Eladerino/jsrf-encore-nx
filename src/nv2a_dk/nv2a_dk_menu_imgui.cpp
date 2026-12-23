@@ -162,8 +162,7 @@ ImVec2 g_panel_min, g_panel_max;  // the menu window's rect, this frame (touch: 
  * (port/ach_runtime.c) is weak-linked like the HUD readers below:
  * a build without the port's half draws no card and no banner. */
 static bool  s_ach_dismissed = false;  // B stepped back to the page's row
-static int   s_ach_pair = 0;           // 0: sides A+B, 1: sides C+D
-static int   s_ach_sel = 0;            // the selected track, 0..39
+static int   s_ach_sel = 0;            // the selected track, 0..39 (its side shows)
 static int   s_ban_phase = 0;          // 0 idle, 1 slide in, 2 hold, 3 out
 static float s_ban_t = 0.0f;
 static int   s_ban_idx = -1;           // track index, or -2 for the summary
@@ -171,6 +170,7 @@ static int   s_ban_count = 0;
 static float s_ban_reel = 0.0f;
 static void ach_card_frame(int fb_w, int fb_h);
 static bool ach_card_up(int page);
+static const ach_state *ach_live(void);
 int g_choice_row = -1;   // the row whose choice popup is open or opening
 bool g_choice_fresh = false;
 ImVec2 g_choice_anchor;
@@ -419,6 +419,10 @@ void feed_input(ImGuiIO &io, uint32_t buttons)
                 if (g_choice_row >= 0 || dk_menu_modal_action() != DK_ACT_NONE) {
                     io.AddKeyEvent(m.key, true);
                     cancel_fed = true;
+                } else if (ach_card_up(dk_menu_page())) {
+                    /* The achievements card is up: B steps back to its
+                     * page, as the card's X and the phone's Back do. */
+                    s_ach_dismissed = true;
                 }
             } else if (cancel_fed) {
                 io.AddKeyEvent(m.key, false);
@@ -984,6 +988,8 @@ void build_menu(int fb_w, int fb_h)
         g_jump_row = -1;
     }
     const DkPage &pg = pages[page];
+    dk_menu_ach_set_ready(ach_live() != nullptr);
+    if (dk_menu_ach_open_take()) s_ach_dismissed = false;  // the page's OPEN row
     if (page != dk_menu_ach_page()) {
         s_ach_dismissed = false;
         if (s_ban_phase == 0) ach_card_release();
@@ -2871,10 +2877,8 @@ void build_menu(int fb_w, int fb_h)
  * in 1280x720 card space; the flush and the lettering are all that
  * happen here. The scale handed to the card is the frame height over
  * 720, the reference's own rule (1.5 at 1920x1080). */
-/* The card collects at most a few dozen lettering lines (36 measured
- * for a full page, 1-5 for a banner); 128 leaves the drop-on-full
- * path unreachable in practice. */
-static ach_sans s_ach_sans[128];
+/* The banner's own lettering (1 to 5 lines); the page keeps its own. */
+static ach_sans s_ach_sans[16];
 #define ACH_SANS_N ((int)(sizeof s_ach_sans / sizeof s_ach_sans[0]))
 
 static const ach_state *ach_live(void)
@@ -2888,14 +2892,23 @@ static bool ach_card_up(int page)
     return page == dk_menu_ach_page() && !s_ach_dismissed && ach_live();
 }
 
-static void ach_flush(ImDrawList *dl, HkBuf *b)
+/* In runs: ImGui's indices are 16 bits unless the build says otherwise,
+ * and the page alone can pass 65,536 vertices. PrimReserve starts a new
+ * vertex offset between runs, never inside one. (Android's GL ES backend
+ * has no vertex offsets, so that build sets 32-bit indices instead:
+ * src/nv2a_dk/gl/CMakeLists.txt.) */
+static void ach_flush(ImDrawList *dl, const HkBuf *b)
 {
+    const int run = 49152;  /* a whole number of triangles */
     if (!b || b->n <= 0) return;
     const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
-    dl->PrimReserve(b->n, b->n);
-    for (int i = 0; i < b->n; i++) {
-        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
-        dl->PrimWriteVtx(ImVec2(b->v[i].x, b->v[i].y), uv, b->v[i].col);
+    for (int at = 0; at < b->n; at += run) {
+        const int n = b->n - at < run ? b->n - at : run;
+        dl->PrimReserve(n, n);
+        for (int i = at; i < at + n; i++) {
+            dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+            dl->PrimWriteVtx(ImVec2(b->v[i].x, b->v[i].y), uv, b->v[i].col);
+        }
     }
 }
 
@@ -2906,11 +2919,11 @@ static void ach_flush(ImDrawList *dl, HkBuf *b)
  * and steps down until its widest line clears the stamp, the spec's
  * rule C3 reckoned in this font (the widest wrapped line stands in
  * for the second line, the only wider one there can be). */
-static void ach_sans_draw(ImDrawList *dl, int n, float K)
+static void ach_sans_draw(ImDrawList *dl, const ach_sans *lines, int n, float K)
 {
     ImFont *f = ImGui::GetFont();
     for (int i = 0; i < n; i++) {
-        const ach_sans &e = s_ach_sans[i];
+        const ach_sans &e = lines[i];
         if (!e.text[0]) continue;
         float size = e.size * K;
         if (size < 4.0f) continue;
@@ -2930,6 +2943,15 @@ static void ach_sans_draw(ImDrawList *dl, int n, float K)
             else if (e.align == 'e') x -= w;
             dl->AddText(f, size, ImVec2(x, e.y * K - size * 0.82f), col,
                         e.text, nullptr, wrap);
+        } else if (e.line > 0.0f) {
+            /* Wrapped at its widest, a set way from line to line. */
+            const char *t = e.text, *end = t + strlen(t);
+            for (float y = e.y; t < end; y += e.line) {
+                const char *cut = f->CalcWordWrapPosition(size, t, end, e.widest * K);
+                if (cut == t) cut++;  /* one letter at least */
+                dl->AddText(f, size, ImVec2(x, y * K - size * 0.82f), col, t, cut);
+                for (t = cut; t < end && *t == ' ';) t++;
+            }
         } else {
             float w = f->CalcTextSizeA(size, FLT_MAX, 0.0f, e.text).x;
             while (e.widest > 0.0f && w > e.widest * K && size > 6.0f) {
@@ -2943,52 +2965,81 @@ static void ach_sans_draw(ImDrawList *dl, int n, float K)
     }
 }
 
+/* Another side, d on from this one, keeping the row. */
+static void ach_turn(int d, int sides)
+{
+    s_ach_sel = (s_ach_sel + d * 10 * sides + 40) % 40;
+}
+
 /* The page, full-frame over the menu's own scrim (the card draws its
- * dim first). Pad: up/down step the tracks, either trigger turns the
- * tape over; the bumpers stay the menu's page step, and B steps back
- * to the page's row (menu_frame). Touch gets the panel's way out, a
- * close plate top-right, drawn and hit-tested here. */
+ * dim first). Two layouts (ach_card.h): a touch screen gets the
+ * phone's, one side at a time, and everything else the inlay card.
+ *
+ * Pad: up/down step the tracks, a trigger turns the tape over (the
+ * card) or goes to the side before or after (the phone); the bumpers
+ * stay the menu's page step, and B steps back to the page's rows
+ * (feed_input). Touch: a tap picks a track or a side, a swipe across
+ * goes to the next side, and the X steps back like B (the owner, Dec
+ * 23, 2026: "an X on the achievements should bring you back to the
+ * overlay menu"). The zones come from the drawing itself. */
 static void ach_card_frame(int fb_w, int fb_h)
 {
+    static bool pressed;  /* this press began on the card */
     const ach_state *st = ach_live();
     if (!st) return;
-    ImGuiIO &io = ImGui::GetIO();
-    if (dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
-        const int lo = s_ach_pair ? 20 : 0, hi = lo + 19;
+    const bool touch = touch_overlay();
+    const bool idle = dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0;
+    /* The card is the whole screen: feed_pointer must not read a tap on
+     * it as one outside the menu's side panel, which shuts the menu. */
+    g_panel_min = ImVec2(0.0f, 0.0f);
+    g_panel_max = ImVec2(float(fb_w), float(fb_h));
+    if (idle) {
+        const int span = touch ? 10 : 20, lo = s_ach_sel / span * span;
         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) && s_ach_sel > lo) s_ach_sel--;
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) && s_ach_sel < hi) s_ach_sel++;
-        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)) {
-            s_ach_pair ^= 1;
-            s_ach_sel = (s_ach_pair ? 20 : 0) + (s_ach_sel % 20);
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) && s_ach_sel < lo + span - 1) s_ach_sel++;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false)) ach_turn(-1, touch ? 1 : 2);
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)) ach_turn(1, touch ? 1 : 2);
+    }
+    ach_page_in in = {};
+    in.layout = touch ? ACH_LAYOUT_PHONE : ACH_LAYOUT_CARD;
+    in.pad = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
+    in.paused = xbox_ach_paused_reason ? xbox_ach_paused_reason() : nullptr;
+    in.fw = float(fb_w);
+    in.fh = float(fb_h);
+    in.sel = s_ach_sel;
+    ach_page_out out;
+    ach_card_draw_page(st, &in, &out);
+    /* Before it is shown, so a tap's answer is on screen this frame. */
+    if (touch && ImGui::IsMouseClicked(0)) pressed = true;
+    if (touch && ImGui::IsMouseReleased(0)) {
+        const bool mine = pressed && idle;
+        pressed = false;
+        const ImVec2 a = ImGui::GetIO().MouseClickedPos[0], b = ImGui::GetIO().MousePos;
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        if (!mine || !ImGui::IsMousePosValid(&b)) {
+            /* a press from before the card, or a lost one */
+        } else if (std::fabs(dx) > 70.0f * out.scale && std::fabs(dx) > 2.0f * std::fabs(dy)) {
+            ach_turn(dx < 0.0f ? 1 : -1, 1);
+        } else {
+            const int z = ach_card_zone_at(&out, a.x, a.y);
+            if (z == ACH_Z_NONE || z != ach_card_zone_at(&out, b.x, b.y)) {
+                /* nothing there, or the finger slid off it */
+            } else if (z == ACH_Z_CLOSE) {
+                s_ach_dismissed = true;
+            } else if (z >= ACH_Z_SIDE) {
+                s_ach_sel = (z - ACH_Z_SIDE) * 10 + s_ach_sel % 10;
+            } else {
+                s_ach_sel = z - ACH_Z_ROW;
+            }
+        }
+        if (in.sel != s_ach_sel) {
+            in.sel = s_ach_sel;
+            ach_card_draw_page(st, &in, &out);
         }
     }
-    const float K = fb_h / 720.0f;
-    int sn = 0;
-    ach_card_draw_page(st, s_ach_pair, s_ach_sel,
-                       xbox_ach_paused_reason ? xbox_ach_paused_reason() : nullptr,
-                       K, float(fb_w), float(fb_h),
-                       s_ach_sans, ACH_SANS_N, &sn);
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     ach_flush(dl, ach_card_page_buffer());
-    ach_sans_draw(dl, sn, K);
-    if (touch_overlay()) {
-        const float sz = 54.0f;
-        const ImVec2 at(fb_w - sz - 12.0f, 12.0f);
-        dl->AddRectFilled(at, ImVec2(at.x + sz, at.y + sz),
-                          IM_COL32(20, 21, 28, 235), 8.0f);
-        dl->AddLine(ImVec2(at.x + 16.0f, at.y + 16.0f),
-                    ImVec2(at.x + sz - 16.0f, at.y + sz - 16.0f),
-                    IM_COL32(240, 241, 244, 255), 3.0f);
-        dl->AddLine(ImVec2(at.x + sz - 16.0f, at.y + 16.0f),
-                    ImVec2(at.x + 16.0f, at.y + sz - 16.0f),
-                    IM_COL32(240, 241, 244, 255), 3.0f);
-        const ImVec2 mp = io.MousePos;
-        if (ImGui::IsMouseClicked(0) &&
-            mp.x >= at.x - 6.0f && mp.x <= at.x + sz + 6.0f &&
-            mp.y >= at.y - 6.0f && mp.y <= at.y + sz + 6.0f)
-            xbox_MenuSetOpen(0);
-    }
+    ach_sans_draw(dl, out.sans, out.sans_n, out.scale);
 }
 
 /* The banner queue's gate for the overlay frame: pops the head banner
@@ -3056,7 +3107,7 @@ static void ach_banner_draw(int fb_w, int fb_h, float dt)
                          s_ach_sans, ACH_SANS_N, &sn);
     ImDrawList *dl = ImGui::GetForegroundDrawList();
     ach_flush(dl, ach_card_banner_buffer());
-    ach_sans_draw(dl, sn, K);
+    ach_sans_draw(dl, s_ach_sans, sn, K);
 }
 
 
