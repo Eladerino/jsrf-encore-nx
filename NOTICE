@@ -362,7 +362,9 @@ GPL -- Widescreen menus (spriteice, JSRF-PC)
   end -- are ported from spriteice's JSRF-PC
   (https://github.com/spriteice/JSRF-PC) at commit cb69b65,
   GPL-2.0-or-later, used here under this program's GPL-3.0-only:
-  port/widescreen_menus.c and port/widescreen_menus.h, and the marks'
-  maths in src/nv2a_gl/nv2a_wide.c and src/nv2a_gl/nv2a_wide.h. The
-  marks themselves, and both renderers' handling of them, are this
-  project's own.
+  port/widescreen_menus.c and port/widescreen_menus.h, the marks' maths
+  in src/nv2a_gl/nv2a_wide.c and src/nv2a_gl/nv2a_wide.h, the menus'
+  wrappers in port/recomp_manual.c, and the marked draws, their copies
+  and the draw-by-draw side fill in src/nv2a_gl/nv2a_gl.c. The marks'
+  own tag, the side fill at the flip and the deko3d renderer's half are
+  this project's own.

@@ -1976,18 +1976,20 @@ static uint32_t glx_target_smaa(uint32_t h)
 
 /* ---- widescreen menus' side fill (nv2a_wide.h) ------------------------------
  *
- * A plain menu drawn in the 4:3 picture, shown on a wide frame: the side
- * bands painted from the two columns just inside the picture's edges,
- * stretched over each band. OpenGL ES will not blit a framebuffer onto
- * itself, so the columns are blitted out to a scratch texture first --
- * between two different framebuffers, which it will -- and drawn back
- * over the bands, one triangle a band. Desktop GL takes the same road.
+ * A plain menu drawn in the 4:3 picture, shown on a wide frame: each side
+ * takes the colours of one column just inside the picture's edge, and a
+ * strip at the top left takes those of the row under it. OpenGL ES will not
+ * blit a framebuffer onto itself, so the column or row is blitted out to a
+ * scratch texture first -- between two different framebuffers, which it
+ * will -- and drawn back, scissored to the pixels it covers. Desktop GL
+ * takes the same road.
  */
 static struct {
     GLuint   prog, vao;
     GLint    rect_loc, uv_loc, surf_loc;
-    GLuint   tex, fbo;              /* the source columns: 4 wide, the left pair then the right */
-    uint32_t pw, ph;                /* the raster size they were copied at */
+    GLuint   tex, fbo;              /* 2 x ph: the left column, then the right */
+    GLuint   row_tex, row_fbo;      /* pw x 1: the row under a strip */
+    uint32_t pw, ph;                /* the raster size they were made for */
     int      bad;
 } g_fill;
 
@@ -2026,76 +2028,80 @@ static int fill_build(void)
     glGenVertexArrays(1, &g_fill.vao);
     glGenTextures(1, &g_fill.tex);
     glGenFramebuffers(1, &g_fill.fbo);
+    glGenTextures(1, &g_fill.row_tex);
+    glGenFramebuffers(1, &g_fill.row_fbo);
     return 1;
 }
 
-/* The target's two source columns, copied out. 1 when they are ready. */
-static int fill_columns(uint32_t h, uint32_t src_l, uint32_t src_r)
+/* One scratch image, w x h, on a framebuffer of its own. Nearest: what is
+ * read back is one column or one row, never a mix with its neighbour. */
+static void fill_image(GLuint tex, GLuint fbo, uint32_t w, uint32_t h)
+{
+    scratch_bind(tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0,
+                 GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+}
+
+/* The program and the scratch images ready for target h, its picture
+ * resolved, and the scissor off for the copies out of it. */
+static int fill_ready(uint32_t h)
 {
     uint32_t pw = g_rt[h - 1].pw, ph = g_rt[h - 1].ph;
-    GLboolean sc;
     if (!g_fill.prog && !fill_build()) { g_fill.bad = 1; return 0; }
     if (g_fill.pw != pw || g_fill.ph != ph) {
-        scratch_bind(g_fill.tex);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 4, (GLsizei)ph, 0,
-                     GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        fill_image(g_fill.tex, g_fill.fbo, 2u, ph);
+        fill_image(g_fill.row_tex, g_fill.row_fbo, pw, 1u);
         g_fill.pw = pw; g_fill.ph = ph;
     }
     resolve(h);                     /* multisampled: its picture, up to date */
-    sc = glIsEnabled(GL_SCISSOR_TEST);
     glDisable(GL_SCISSOR_TEST);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, g_rt[h - 1].fbo);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fill.fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                           GL_TEXTURE_2D, g_fill.tex, 0);
-    glBlitFramebuffer((GLint)src_l, 0, (GLint)src_l + 2, (GLint)ph,
-                      0, 0, 2, (GLint)ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    glBlitFramebuffer((GLint)src_r, 0, (GLint)src_r + 2, (GLint)ph,
-                      2, 0, 4, (GLint)ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    if (sc) glEnable(GL_SCISSOR_TEST);
     return 1;
 }
 
-static int fill_begin(uint32_t h, uint32_t src_l, uint32_t src_r)
+/* From here, draws from scratch image tex into target h's picture. */
+static void fill_begin(uint32_t h, GLuint tex)
 {
-    if (!rt_ok(h) || g_fill.bad) return 0;
-    if (src_l + 2 > g_rt[h - 1].pw || src_r + 2 > g_rt[h - 1].pw) return 0;
-    if (!fill_columns(h, src_l, src_r)) return 0;
+    float surf[2] = { (float)g_rt[h - 1].pw, (float)g_rt[h - 1].ph };
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_CULL_FACE);
-    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glBindVertexArray(g_fill.vao);
     glBindFramebuffer(GL_FRAMEBUFFER, g_rt[h - 1].fbo);
     glViewport(0, 0, (GLsizei)g_rt[h - 1].pw, (GLsizei)g_rt[h - 1].ph);
     glUseProgram(g_fill.prog);
-    scratch_bind(g_fill.tex);
-    return 1;
+    glUniform2fv(g_fill.surf_loc, 1, surf);
+    scratch_bind(tex);
 }
 
-/* One band: the raster rectangle (x0, y0)-(x1, y1), painted from the
- * scratch texture's (u0, v0)-(u1, v1). */
-static void fill_rect(uint32_t h, float x0, float y0, float x1, float y1,
+/* The raster rectangle (x0, y0)-(x1, y1), GL's rows, painted from the
+ * scratch image's (u0, v0)-(u1, v1). The triangle that covers it runs past
+ * its right and its top, so the scissor is the rectangle's. */
+static void fill_rect(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
                       float u0, float v0, float u1, float v1)
 {
-    float rect[4] = { x0, y0, x1, y1 };
+    float rect[4] = { (float)x0, (float)y0, (float)x1, (float)y1 };
     float uv[4] = { u0, v0, u1, v1 };
-    float surf[2] = { (float)g_rt[h - 1].pw, (float)g_rt[h - 1].ph };
+    if (x1 <= x0 || y1 <= y0) return;
+    glScissor((GLint)x0, (GLint)y0, (GLsizei)(x1 - x0), (GLsizei)(y1 - y0));
     glUniform4fv(g_fill.rect_loc, 1, rect);
     glUniform4fv(g_fill.uv_loc, 1, uv);
-    glUniform2fv(g_fill.surf_loc, 1, surf);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
 /* Back as the title's next draw expects it, as the SMAA pass leaves it. */
 static void fill_end(void)
 {
+    glDisable(GL_SCISSOR_TEST);
     glActiveTexture(GL_TEXTURE0 + SCRATCH_UNIT);
     glUseProgram(prog_ok(g_cur_prog) ? g_prog[g_cur_prog - 1].prog : 0);
     glx_state_invalidate();
@@ -2105,27 +2111,36 @@ static void fill_end(void)
 static void glx_fill_sides(uint32_t rt, uint32_t src_l, uint32_t src_r)
 {
     uint32_t pw, ph;
-    if (!fill_begin(rt, src_l, src_r)) return;
+    if (!rt_ok(rt) || g_fill.bad) return;
     pw = g_rt[rt - 1].pw; ph = g_rt[rt - 1].ph;
-    fill_rect(rt, 0.0f, 0.0f, (float)src_l, (float)ph, 0.0f, 0.0f, 0.5f, 1.0f);
-    fill_rect(rt, (float)src_r + 2.0f, 0.0f, (float)pw, (float)ph,
-              0.5f, 0.0f, 1.0f, 1.0f);
+    if (!(0 < src_l && src_l < src_r && src_r + 1u < pw)) return;
+    if (!fill_ready(rt)) return;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fill.fbo);
+    glBlitFramebuffer((GLint)src_l, 0, (GLint)src_l + 1, (GLint)ph,
+                      0, 0, 1, (GLint)ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBlitFramebuffer((GLint)src_r, 0, (GLint)src_r + 1, (GLint)ph,
+                      1, 0, 2, (GLint)ph, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    fill_begin(rt, g_fill.tex);
+    fill_rect(0, 0, src_l, ph, 0.25f, 0.0f, 0.25f, 1.0f);
+    fill_rect(src_r + 1u, 0, pw, ph, 0.75f, 0.0f, 0.75f, 1.0f);
     fill_end();
 }
 
-static void glx_fill_strip(uint32_t rt, uint32_t src_l, uint32_t src_r,
-                           uint32_t rows)
+/* rows and x1 count from the picture's top left; GL's rows from its bottom. */
+static void glx_fill_strip(uint32_t rt, uint32_t x1, uint32_t rows)
 {
     uint32_t pw, ph;
-    float y0, v0;
-    if (!rows) return;
-    if (!fill_begin(rt, src_l, src_r)) return;
+    GLint src;
+    if (!rt_ok(rt) || g_fill.bad) return;
     pw = g_rt[rt - 1].pw; ph = g_rt[rt - 1].ph;
-    y0 = rows < ph ? (float)(ph - rows) : 0.0f;
-    v0 = rows < ph ? (float)(ph - rows) / (float)ph : 0.0f;
-    fill_rect(rt, 0.0f, y0, (float)src_l, (float)ph, 0.0f, v0, 0.5f, 1.0f);
-    fill_rect(rt, (float)src_r + 2.0f, y0, (float)pw, (float)ph,
-              0.5f, v0, 1.0f, 1.0f);
+    if (!(0 < x1 && x1 < pw && 0 < rows && rows < ph)) return;
+    if (!fill_ready(rt)) return;
+    src = (GLint)(ph - 1u - rows);  /* the first row under the strip */
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, g_fill.row_fbo);
+    glBlitFramebuffer(0, src, (GLint)x1, src + 1, 0, 0, (GLint)x1, 1,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    fill_begin(rt, g_fill.row_tex);
+    fill_rect(0, ph - rows, x1, ph, 0.0f, 0.5f, (float)x1 / (float)pw, 0.5f);
     fill_end();
 }
 

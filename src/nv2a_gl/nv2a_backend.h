@@ -435,14 +435,14 @@ typedef struct Nv2aGfx {
                             const Nv2aSampler *s);
 
     /* Widescreen menus' side fill (nv2a_wide.h): paint target `rt`'s side
-     * bands from the raster columns [src_l, src_l+2) and [src_r, src_r+2)
-     * -- the columns just inside the 4:3 picture's edges, stretched over
-     * each band. fill_strip hides the band's top `rows` raster rows the
-     * same way, from the columns just inside each side. NULL where the
+     * bands from two raster columns, each just inside the 4:3 picture's
+     * edge: src_l over the columns left of it, src_r over those right of
+     * it. Nothing between them is written. fill_strip hides a strip at the
+     * picture's top left: the top `rows` raster rows of the columns 0 to x1
+     * (exclusive) take the colour of the row under them. NULL where the
      * backend has none (Metal, today), and the front half skips the fill. */
     void     (*fill_sides)(uint32_t rt, uint32_t src_l, uint32_t src_r);
-    void     (*fill_strip)(uint32_t rt, uint32_t src_l, uint32_t src_r,
-                           uint32_t rows);
+    void     (*fill_strip)(uint32_t rt, uint32_t x1, uint32_t rows);
 } Nv2aGfx;
 
 /* The implementations. Each returns NULL where it cannot run (no Metal

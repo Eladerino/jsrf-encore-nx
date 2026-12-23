@@ -463,10 +463,10 @@ static void t_fill_sides(uint32_t rt, uint32_t src_l, uint32_t src_r)
     p->a = rt; p->b = src_l; p->c = src_r;
     put_end();
 }
-static void t_fill_strip(uint32_t rt, uint32_t src_l, uint32_t src_r, uint32_t rows)
+static void t_fill_strip(uint32_t rt, uint32_t x1, uint32_t rows)
 {
     P4 *p = (P4 *)put_begin(OP_FILL_STRIP, sizeof *p);
-    p->a = rt; p->b = src_l; p->c = src_r; p->d = rows;
+    p->a = rt; p->b = x1; p->c = rows;
     put_end();
 }
 
@@ -764,7 +764,7 @@ static void run_one(const Hdr *h)
         if (R->fill_sides) R->fill_sides(real_of(K_RT, q->a), q->b, q->c);
         break;
     case OP_FILL_STRIP:
-        if (R->fill_strip) R->fill_strip(real_of(K_RT, q->a), q->b, q->c, q->d);
+        if (R->fill_strip) R->fill_strip(real_of(K_RT, q->a), q->b, q->c);
         break;
     case OP_TEX_NEW: case OP_TEX_NEW_DXT: {
         const PTex *p = (const PTex *)b;

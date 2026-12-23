@@ -8309,6 +8309,9 @@ static void ws_mark_hud(void)
  * full-screen art into the 4:3 screen in its own shape and carries the
  * column just inside each 4:3 edge out across that side. The mark is
  * the frame's: it has no end, and holds until the frame is shown. */
+/* Every wrapper below asks this, not nv2a_wide_scene(): the scene is wide
+ * in ordinary play too, so the scene alone would lay the menus out with
+ * the setting off. */
 static int wm_menus_active(void)
 {
     return wide_menus_on() && nv2a_wide_scene();
@@ -8374,7 +8377,7 @@ void sub_00127080(void)
 static int s_wm_model_open;
 extern void sub_00047690_gen(void);
 
-/* The logo's two copies (WIDE_MENU_EXTEND): the body once with the
+/* A menu backdrop's two copies (WIDE_MENU_EXTEND): the body once with the
  * LEFT_HALF mark up (the move across the frame), the body once with
  * RIGHT_HALF up (back again), so the two halves land side by side. The
  * first call goes through guest_call_cdecl: it saves and restores the
@@ -8467,7 +8470,7 @@ void sub_0007DA30(void)
     int bars;
     widescreen_menus_title((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now());
     bars = widescreen_menus_title_bars((const uint8_t *)g_xbox_mem_offset, g_ecx,
-                                       nv2a_wide_scene())
+                                       wm_menus_active())
         && widescreen_menus_mark(WIDE_MENU_PIECE_BARS, NV2A_WIDE_HUD_BARS);
     sub_0007DA30_gen();
     widescreen_menus_unmark(WIDE_MENU_PIECE_BARS, bars);
@@ -8482,7 +8485,7 @@ extern void sub_0007D8B0_gen(void);
 void sub_0007D8B0(void)
 {
     int began = widescreen_menus_title_press_begin((const uint8_t *)g_xbox_mem_offset,
-                                                   g_ecx, nv2a_wide_scene());
+                                                   g_ecx, wm_menus_active());
     sub_0007D8B0_gen();
     widescreen_menus_title_press_end(began);
 }
@@ -8500,7 +8503,7 @@ void sub_0007D8B0(void)
     void sub_##va(void) \
     { \
         int began = widescreen_menus_begin((const uint8_t *)g_xbox_mem_offset, \
-                                           kind, g_ecx, nv2a_wide_scene(), pad_now()); \
+                                           kind, g_ecx, wm_menus_active(), pad_now()); \
         sub_##va##_gen(); \
         widescreen_menus_end(began); \
     }
@@ -8522,7 +8525,7 @@ WM_BEGIN_WRAP(00111320, WIDE_MENU_RACE_PREVIEW)   /* the race preview */
 #define WM_MAP_WRAP(va, mode, piece) \
     void sub_##va(void) \
     { \
-        int marked = widescreen_menus_map(mode, nv2a_wide_scene()) \
+        int marked = widescreen_menus_map(mode, wm_menus_active()) \
                   && widescreen_menus_mark(piece, NV2A_WIDE_HUD_LINES); \
         sub_##va##_gen(); \
         widescreen_menus_unmark(piece, marked); \
@@ -8551,7 +8554,7 @@ void sub_000FC370(void)
     const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
     uint32_t sign = g_ecx, x = 0;
     unsigned piece = 0;
-    int side = nv2a_wide_scene()
+    int side = wm_menus_active()
         ? widescreen_menus_sign(mem, xbox_guest_ram(), sign, pad_now(), &piece)
         : NV2A_WIDE_HUD_NONE;
     int marked = side != NV2A_WIDE_HUD_NONE && widescreen_menus_mark(piece, side);
@@ -8577,7 +8580,7 @@ void sub_000FC370(void)
 extern void sub_000F7F00_gen(void);
 void sub_000F7F00(void)
 {
-    int marked = nv2a_wide_scene()
+    int marked = wm_menus_active()
               && widescreen_menus_child((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now())
               && widescreen_menus_mark(WIDE_MENU_PIECE_CHILD, NV2A_WIDE_HUD_LEFT);
     sub_000F7F00_gen();
@@ -8593,7 +8596,7 @@ extern void sub_00115F40_gen(void);
 void sub_00115F40(void)
 {
     int began = widescreen_menus_ticker_begin((const uint8_t *)g_xbox_mem_offset, g_ecx,
-                                              nv2a_wide_scene(), pad_now());
+                                              wm_menus_active(), pad_now());
     sub_00115F40_gen();
     widescreen_menus_ticker_end(began);
 }
@@ -8659,7 +8662,7 @@ static void wm_result(int which, void (*gen)(void))
 {
     unsigned piece = widescreen_menus_results[which].piece;
     int began = widescreen_menus_result((const uint8_t *)g_xbox_mem_offset, which, g_ecx,
-                                        MEM32(g_esp + 4), nv2a_wide_scene());
+                                        MEM32(g_esp + 4), wm_menus_active());
     int marked = began && widescreen_menus_mark(piece, NV2A_WIDE_HUD_RIGHT);
     gen();
     widescreen_menus_unmark(piece, marked);
@@ -8685,7 +8688,7 @@ void sub_0010EC10(void)
     uint32_t self = g_ecx;
     WideTimePlaces places;
     int began = widescreen_menus_result(mem, WIDE_RESULT_TIME, self, MEM32(g_esp + 4),
-                                        nv2a_wide_scene());
+                                        wm_menus_active());
     int marked = began && widescreen_menus_mark(WIDE_MENU_PIECE_TIME, NV2A_WIDE_HUD_RIGHT);
     int moved = began && widescreen_menus_result_time_begin(mem, self, &places);
     sub_0010EC10_gen();
@@ -11021,7 +11024,11 @@ void sub_00050690(void)
 {
     int tagged = 0;
     if (!sub_00050690_gen) { g_esp += 4 + 4; return; }
-    if (nv2a_wide_scene() && xbox_guest_span(g_esp, 8u) && MEM32(g_esp + 4u) == 0x14u)
+    if (nv2a_wide_scene() && xbox_guest_span(g_esp, 8u) && MEM32(g_esp + 4u) == 0x14u
+#if defined(JSRF_DEKO3D)
+        && wide_menus_on()      /* off, the Switch's screen is as it was */
+#endif
+       )
         tagged = ws_inject_tag(WS_TAG_FRAMED) > 0;
     sub_00050690_gen();
     if (tagged) ws_inject_tag(0);

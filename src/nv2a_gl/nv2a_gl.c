@@ -12631,14 +12631,15 @@ static void present(int is_frame)
          * before the post filters and the hand-over (which run in
          * G->present and the presenters below). The bands are painted
          * from the columns just inside the 4:3 picture's edges. */
-        if ((menu_fill && G->fill_sides) || (menu_strip && G->fill_strip)) {
-            uint32_t l, r, sl, sr;
-            if (nv2a_wide_fill_cols(pw, g_wide_s, &l, &r, &sl, &sr)) {
-                if (menu_fill && G->fill_sides) G->fill_sides(prt, sl, sr);
-                if (menu_strip && G->fill_strip)
-                    G->fill_strip(prt, sl, sr,
-                                  menu_strip * NV2A_WIDE_STRIP_ROWS * ph / 480u);
-            }
+        if (nv2a_wide_scene()) {
+            uint32_t l, r, sl, sr, x1, r0, r1;
+            if (menu_fill && G->fill_sides
+                && nv2a_wide_fill_cols(pw, g_wide_s, &l, &r, &sl, &sr))
+                G->fill_sides(prt, sl, sr);
+            /* menu_strip is STRIP's width + 1. */
+            if (menu_strip && G->fill_strip
+                && nv2a_wide_fill_strip(pw, ph, g_wide_s, menu_strip - 1u, &x1, &r0, &r1))
+                G->fill_strip(prt, x1, r1);
         }
         /* With SMAA, what is shown is the copy of it with its edges smoothed. */
         if (g_smaa_now && G->target_smaa) prt = G->target_smaa(prt);
