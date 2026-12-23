@@ -3,13 +3,28 @@ package io.github.eladerino.jsrfencore;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.Shader;
+import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
@@ -97,20 +112,164 @@ public class SetupActivity extends Activity {
         finish();
     }
 
+    /* Encore's look (ENCORE-LOOK.md, Claude's design): the kit's colours.
+     * Yellow leads, cyan is second, charcoal is every plate and window,
+     * ink is the keyline and the lettering on yellow. */
+    private static final int GROUND = Color.rgb(18, 18, 26);
+    private static final int WINDOW = Color.rgb(10, 10, 15);
+    private static final int FRAME_HI = Color.rgb(34, 35, 44);
+    private static final int INK = Color.rgb(12, 12, 18);
+    private static final int SENTENCE = Color.rgb(200, 200, 208);
+    private static final int NAME = Color.rgb(248, 248, 242);
+    private static final int YEL_T = Color.rgb(255, 230, 70);
+    private static final int YEL_B = Color.rgb(246, 172, 0);
+    private static final int CYA_T = Color.rgb(124, 238, 255);
+    private static final int CYA_B = Color.rgb(16, 172, 226);
+
+    /** The ground: charcoal with the halftone dots the cassette sits on,
+     *  drawn once into a tile and repeated. */
+    private Drawable ground() {
+        float d = getResources().getDisplayMetrics().density;
+        int tile = Math.round(26 * d);
+        Bitmap b = Bitmap.createBitmap(tile, tile, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(b);
+        cv.drawColor(GROUND);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.rgb(43, 44, 58));
+        cv.drawCircle(tile * 0.25f, tile * 0.25f, 1.7f * d, p);
+        cv.drawCircle(tile * 0.75f, tile * 0.75f, 1.7f * d, p);
+        BitmapDrawable bd = new BitmapDrawable(getResources(), b);
+        bd.setTileModeXY(Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+        return bd;
+    }
+
+    /** The cyan line sprayed under a title, with its drips. */
+    private static final class SprayLine extends Drawable {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        @Override public void draw(Canvas cv) {
+            android.graphics.Rect r = getBounds();
+            paint.setShader(new LinearGradient(r.left, 0, r.right, 0, CYA_T, CYA_B,
+                    Shader.TileMode.CLAMP));
+            float h = r.height() * 0.45f;
+            cv.drawRect(r.left, r.top, r.right, r.top + h, paint);
+            float[] at = { 0.18f, 0.47f, 0.78f };
+            float[] len = { 1.0f, 0.65f, 0.85f };
+            for (int i = 0; i < at.length; i++) {
+                float x = r.left + r.width() * at[i];
+                float w = r.height() * 0.16f;
+                cv.drawRect(x, r.top + h, x + w, r.top + h + (r.height() - h) * len[i], paint);
+            }
+            paint.setShader(null);
+        }
+        @Override public void setAlpha(int a) { paint.setAlpha(a); }
+        @Override public void setColorFilter(ColorFilter f) { paint.setColorFilter(f); }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    /** A cut tab (the look's shape: leaning, two corners cut), ink
+     *  keyline, a soft shadow down and right. Yellow while it is the main
+     *  button, charcoal otherwise; dimmed while the view is disabled. */
+    private static final class CutTab extends Drawable {
+        private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final boolean yellow;
+        private final float density;
+        CutTab(boolean yellow, float density) {
+            this.yellow = yellow;
+            this.density = density;
+            line.setStyle(Paint.Style.STROKE);
+            line.setColor(INK);
+            shadow.setColor(Color.argb(110, 0, 0, 0));
+        }
+        private Path shape(android.graphics.Rect r, float ox, float oy) {
+            float lean = r.height() * 0.14f, cut = r.height() * 0.38f;
+            Path p = new Path();
+            p.moveTo(r.left + lean + ox, r.top + oy);
+            p.lineTo(r.right - cut + ox, r.top + oy);
+            p.lineTo(r.right + ox, r.top + cut + oy);
+            p.lineTo(r.right - lean + ox, r.bottom + oy);
+            p.lineTo(r.left + cut + ox, r.bottom + oy);
+            p.lineTo(r.left + ox, r.bottom - cut + oy);
+            p.close();
+            return p;
+        }
+        @Override public void draw(Canvas cv) {
+            android.graphics.Rect r = getBounds();
+            boolean on = true;
+            for (int s : getState()) if (s == -android.R.attr.state_enabled) on = false;
+            float sh = 2.5f * density;
+            cv.drawPath(shape(r, sh, sh), shadow);
+            fill.setShader(new LinearGradient(0, r.top, 0, r.bottom,
+                    yellow ? YEL_T : FRAME_HI, yellow ? YEL_B : GROUND, Shader.TileMode.CLAMP));
+            fill.setAlpha(on ? 255 : 130);
+            cv.drawPath(shape(r, 0, 0), fill);
+            fill.setShader(null);
+            line.setStrokeWidth(2 * density);
+            line.setAlpha(on ? 255 : 130);
+            cv.drawPath(shape(r, 0, 0), line);
+        }
+        @Override public void setAlpha(int a) { }
+        @Override public void setColorFilter(ColorFilter f) { }
+        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+        @Override public boolean isStateful() { return true; }
+    }
+
+    /** A setup button in the look: bold leaning capitals, ink on yellow,
+     *  white on charcoal. The words are the ones it has always had. */
+    private Button tab(String text, boolean yellow) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(true);
+        b.setTextSize(13.5f);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.getPaint().setTextSkewX(-0.15f);
+        b.setTextColor(yellow ? INK : NAME);
+        b.setBackground(new CutTab(yellow, getResources().getDisplayMetrics().density));
+        b.setPadding(dp(14), dp(12), dp(14), dp(12));
+        return b;
+    }
+
     private void showSetup() {
         int pad = dp(24);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(pad, pad, pad, pad);
 
-        TextView title = new TextView(this);
-        title.setText("JSRF Encore");
-        title.setTextSize(28);
-        col.addView(title);
+        /* The title in the kit's lettering: JSRF in white, ENCORE in
+         * yellow, the sprayed cyan line under it. */
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.BOTTOM);
+        for (String word : new String[] { "JSRF ", "ENCORE" }) {
+            TextView t = new TextView(this);
+            t.setText(word);
+            t.setTextSize(32);
+            t.setTypeface(Typeface.DEFAULT_BOLD);
+            t.getPaint().setTextSkewX(-0.2f);
+            t.setTextColor(word.startsWith("E") ? YEL_T : NAME);
+            titleRow.addView(t);
+        }
+        col.addView(titleRow);
+        View spray = new View(this);
+        spray.setBackground(new SprayLine());
+        LinearLayout.LayoutParams sprayLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(9));
+        sprayLp.setMargins(0, dp(1), 0, dp(14));
+        col.addView(spray, sprayLp);
 
+        /* The words, unchanged, in the dark window. */
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable win = new GradientDrawable();
+        win.setColor(WINDOW);
+        win.setCornerRadius(dp(14));
+        win.setStroke(dp(2), INK);
+        panel.setBackground(win);
+        panel.setPadding(dp(16), dp(14), dp(16), dp(14));
         TextView body = new TextView(this);
-        body.setTextSize(16);
-        body.setPadding(0, dp(12), 0, dp(12));
+        body.setTextSize(15);
+        body.setTextColor(SENTENCE);
         body.setText("This plays your own copy of Jet Set Radio Future: the standalone US disc. "
                 + "Nothing of the game comes with the app.\n\n"
                 + "Choose the disc image (.iso) of your copy: it is unpacked once into the app, "
@@ -122,40 +281,60 @@ public class SetupActivity extends Activity {
                 + "Android/data/" + getPackageName() + "/files/\n\n"
                 + "Your saves are kept in that folder too, so uninstalling the app deletes them: "
                 + "copy game/UDATA somewhere to keep them.");
-        col.addView(body);
+        panel.addView(body);
+        col.addView(panel);
 
-        mPick = new Button(this);
-        mPick.setText("Choose the disc image (.iso) or zip");
+        /* The two buttons side by side, as cut tabs. */
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(0, dp(14), 0, 0);
+        mPick = tab("Choose the disc image (.iso) or zip", true);
         mPick.setOnClickListener(v -> pickIso());
-        col.addView(mPick);
+        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        pickLp.setMargins(0, 0, dp(5), 0);
+        row.addView(mPick, pickLp);
 
-        mCheck = new Button(this);
-        mCheck.setText("I copied the folder: start");
+        mCheck = tab("I copied the folder: start", false);
         mCheck.setOnClickListener(v -> {
             if (isGame(gameDir())) startGame();
             else status("No game there yet: " + gameDir().getAbsolutePath()
                         + " needs default.xbe and Media in it.");
         });
-        col.addView(mCheck);
+        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        checkLp.setMargins(dp(5), 0, 0, 0);
+        row.addView(mCheck, checkLp);
+        col.addView(row, rowLp);
 
         mBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         mBar.setMax(1000);
+        mBar.setProgressTintList(ColorStateList.valueOf(YEL_T));
         mBar.setVisibility(View.GONE);
-        col.addView(mBar);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        barLp.setMargins(0, dp(12), 0, 0);
+        col.addView(mBar, barLp);
 
         mStatus = new TextView(this);
-        mStatus.setTextSize(16);
+        mStatus.setTextSize(15);
+        mStatus.setTextColor(SENTENCE);
         mStatus.setPadding(0, dp(12), 0, 0);
         col.addView(mStatus);
 
         TextView ver = new TextView(this);
         ver.setTextSize(12);
+        ver.setTextColor(Color.rgb(130, 130, 142));
         ver.setPadding(0, dp(24), 0, 0);
         ver.setText("Version " + nativeVersion()
                 + ". An unofficial fan project, not affiliated with or endorsed by SEGA.");
         col.addView(ver);
 
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackground(ground());
+        scroll.setFillViewport(true);
         scroll.addView(col);
         /* Android 15 and later draw an app under the status and navigation
          * bars: keep the text out from under them (and the camera's notch). */
