@@ -30,6 +30,8 @@ Z(recomp_cheat_full_cans) Z(recomp_cheat_full_health) Z(recomp_cheat_no_damage_s
 Z(recomp_cheat_no_damage_toggle) Z(recomp_cheat_player_pose) Z(recomp_cheat_position_restore)
 Z(recomp_cheat_restart_request) Z(recomp_cheat_stage_unlock_state) Z(recomp_cheat_stage_unlock_toggle)
 Z(xbox_current_stage) Z(menu_pause_notify) Z(menu_pause_set_enabled)
+Z(recomp_skater_change_ready)
+void recomp_skater_change_request(void) { }
 const char *recomp_custom_tracks_dir(void) { return ""; }
 const char *recomp_graffiti_import_dir(void) { return ""; }
 const char *xbox_stage_name(void) { return ""; }
