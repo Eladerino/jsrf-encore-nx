@@ -635,6 +635,40 @@ static int pace_single(void)
     return v;
 }
 
+/* The one-shot frame kick (row 988, G2), asked for by the
+ * stop-pending wait (port/voice_stop_wait.h) when a poll has seen
+ * no progress for 2 ms.
+ *
+ * A voice frame is what finds a stopped voice idle and raises the
+ * notification the APU interrupt then delivers; but frames are made
+ * to the output ring's target, so with the ring full the processor
+ * can sit out a whole device pull -- up to 43 ms on Android --
+ * while a title thread spins on the stop. The kick takes one frame
+ * out of that pacing: the frame thread's next pass makes it at
+ * once, ignoring the ring target for that one frame (throttle,
+ * below).
+ *
+ * Not while the front end is trapped: a trapped front end holds
+ * the voice processor's idle-voice reports until the trap is
+ * serviced, so a frame run then retires nothing -- and the trap
+ * asserts its own interrupt, which the waiter's delivery (G1)
+ * takes instead. */
+static volatile int g_apu_frame_kick;
+
+void mcpx_apu_kick_frame(void)
+{
+    extern MCPXAPUState *g_apu_state;
+    MCPXAPUState *d = g_apu_state;
+    uint32_t mode;
+    if (!d) return;
+    mode = qatomic_read(&d->regs[NV_PAPU_FECTL]) & NV_PAPU_FECTL_FEMETHMODE;
+    if (mode == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) return;
+    __atomic_store_n(&g_apu_frame_kick, 1, __ATOMIC_RELEASE);
+    qemu_mutex_lock(&d->lock);
+    qemu_cond_broadcast(&d->cond);
+    qemu_mutex_unlock(&d->lock);
+}
+
 /* What the device has yet to play of what this thread has made, in frames:
  * the ring, the frames made since the last eight were handed over
  * (mcpx_apu_monitor_frame), less what the device has played of its last
@@ -650,6 +684,12 @@ static int ring_ahead(MCPXAPUState *d, int ms_since_pull)
 
 static void throttle(MCPXAPUState *d)
 {
+    /* A kicked frame (mcpx_apu_kick_frame, above) is made at once:
+     * the ring target is not consulted for it. One kick, one
+     * frame. */
+    if (__atomic_exchange_n(&g_apu_frame_kick, 0, __ATOMIC_ACQ_REL))
+        return;
+
     const int single = pace_single();
     if (!single && d->ep_frame_div % 8) {
         return;
