@@ -139,6 +139,22 @@ void ach_on_map_jump(void)
     if (achr_on()) s_achr_map_jumped = 1;
 }
 
+/* A stage load tears the old stage's guest pages down, and the
+ * player object lives in them: the cached player pointer must die
+ * with the stage. recomp_manual.c's stage_note calls this the
+ * moment a stage file opens (the same point that leaves the Deck
+ * strip's area), and the camera wrap re-points s_player_va when
+ * play resumes in the new stage. Until then the 1 Hz frame below
+ * and the probe's reads see no player: xbox_guest_span is a range
+ * check only and cannot prove the pages are still backed, which is
+ * how the tick faulted on a torn-down player (row 1014). Ungated
+ * on purpose: the pointer is stale whoever reads it, the probe
+ * included, so this does not wait on either feature's switch. */
+void ach_player_invalidate(void)
+{
+    s_player_va = 0;
+}
+
 static int achr_gmvar459(void)
 {
     uint32_t gm;

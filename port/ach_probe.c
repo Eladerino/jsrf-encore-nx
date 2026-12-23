@@ -201,6 +201,9 @@ static void ach_probe_tick(void)
 static void ach_probe_spot(uint32_t id)
 {
     if (!achp_on()) return;
+    /* s_player_va is zeroed when a stage load begins (row 1014), so
+     * after a teardown this reads the no-skater sentinel, never the
+     * torn-down player's pages, on the same guard as the tick. */
     fprintf(stderr, "[ACHP] spot done: id %08X (owner range 115E..1162 is the popup set) skater %u (t=%.2f)\n",
             id,
             (s_player_va && xbox_guest_span(s_player_va, ACHP_PLAYER_SPAN))

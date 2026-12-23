@@ -88,6 +88,7 @@ static void ach_probe_spray(uint32_t player);
 /* Achievements stage 3 runtime (ach_runtime.c, at the end): inert
  * unless RECOMP_ACHIEVEMENTS=1. */
 void ach_on_map_jump(void);
+void ach_player_invalidate(void);
 void ach_runtime_tick(void);
 void ach_runtime_spot(int id);
 void ach_runtime_song(int id);
@@ -1614,6 +1615,7 @@ static void stage_note(const char *path)
         return;
     n = (p[0] - '0') * 10 + (p[1] - '0');
     hud_area_leave();     /* a new stage is loading: no place until play starts in it */
+    ach_player_invalidate(); /* Achievements: the player object dies with the old stage (row 1014) */
     if (n == s_stage) return;
     fprintf(stderr, "[AREA] t=%.1f Stg%02d (%s), game frame %u, flip %u\n",
             pad_now(), n, xbox_stage_name(n), s_game_frames, (unsigned)nv2a_gl_flips());
