@@ -231,13 +231,22 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "fov")) s_fov_cache = -1;
 }
 
-#if defined(XBOXRECOMP_ENCORE_MENU)
-/* Android: the window layer (nv2a_gl.c) reads and writes the settings
- * file through these, so the app has one copy of the file code and one
- * writer, and the menu's caches hear about its changes too. */
+/* The engine's first-use resolution of the D rows' saved values
+ * (port/lazy_cfg.h) reads the settings file through this reader, in
+ * every build of this menu core. It used to sit inside the Android
+ * block below, so on the Switch -- which builds this same core
+ * without XBOXRECOMP_ENCORE_MENU -- the weak reference in
+ * lazy_cfg.h was null and every saved D value waited for the first
+ * menu open, ORIGINAL STICK at the boot-time write and a saved
+ * voice-fix OFF included (Review 2 on 4de9697). */
 int  encore_cfg_get(const char *key, int def);
-void encore_cfg_set(const char *key, int val);
 int  encore_cfg_get(const char *key, int def) { return cfg_get(key, def); }
+
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* Android: the window layer (nv2a_gl.c) writes the settings file
+ * through this, so the app has one copy of the file code and one
+ * writer, and the menu's caches hear about its changes too. */
+void encore_cfg_set(const char *key, int val);
 static void touch_forget(void);
 void encore_cfg_set(const char *key, int val) { cfg_set(key, val); touch_forget(); }
 #endif
