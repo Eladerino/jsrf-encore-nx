@@ -8,6 +8,13 @@
  * the banner publish stubbed and counted, so the k_np_ids gate the
  * leg publishes through is the shipped one.
  *
+ * The file layer's name latch (row 989) is driven the same way:
+ * the real xbox_now_playing_notify_custom and the real
+ * xbox_NtCreateFile -- whose open path carries the DJ mix override
+ * and the custom-track carrier take -- against the stubbed publish,
+ * so the gate the watch publishes through is the shipped one there
+ * too.
+ *
  * Not covered here, stated plainly: the guest-thread wiring in
  * recomp_manual.c (the per-frame call beside bgm_watch and the
  * sub_00117060 wrapper) is not host-compilable; its placement is
@@ -200,11 +207,151 @@ static void test_leg_kernel(void)
     assert(s_publish_count == 2);
 }
 
+/* ---- the file layer's name latch, through the real file layer --- */
+void xbox_now_playing_notify_custom(const char *path);
+void xbox_music_mix_select(int set);
+
+static void oa_for(const char *xbox_path, XBOX_ANSI_STRING *name,
+                   XBOX_OBJECT_ATTRIBUTES *oa)
+{
+    name->Buffer = (PCHAR)xbox_path;
+    name->Length = (USHORT)strlen(xbox_path);
+    name->MaximumLength = (USHORT)(name->Length + 1);
+    oa->RootDirectory = NULL;
+    oa->ObjectName = name;
+    oa->Attributes = 0;
+}
+
+static void open_close_xbox(const char *xbox_path)
+{
+    XBOX_ANSI_STRING name;
+    XBOX_OBJECT_ATTRIBUTES oa;
+    XBOX_IO_STATUS_BLOCK ios;
+    HANDLE h = NULL;
+    oa_for(xbox_path, &name, &oa);
+    assert(xbox_NtCreateFile(&h, XBOX_GENERIC_READ, &oa, &ios, NULL, 0, 0,
+                             XBOX_FILE_OPEN,
+                             XBOX_FILE_SYNCHRONOUS_IO_NONALERT)
+           == STATUS_SUCCESS);
+    assert(xbox_NtClose(h) == STATUS_SUCCESS);
+}
+
+static void mkdirs(const char *path)
+{
+    char tmp[640];
+    char *p;
+    snprintf(tmp, sizeof tmp, "%s", path);
+    for (p = tmp + 1; *p; p++)
+        if (*p == '/') { *p = 0; mkdir(tmp, 0755); *p = '/'; }
+    mkdir(tmp, 0755);
+}
+
+static void put_file(const char *dir, const char *rel, const char *text)
+{
+    char path[640];
+    FILE *f;
+    snprintf(path, sizeof path, "%s/%s", dir, rel);
+    { char parent[640]; char *slash;
+      snprintf(parent, sizeof parent, "%s", path);
+      slash = strrchr(parent, '/');
+      if (slash) { *slash = 0; mkdirs(parent); } }
+    f = fopen(path, "wb");
+    assert(f);
+    fputs(text, f);
+    fclose(f);
+}
+
+static void test_file_latch_kernel(void)
+{
+    char root[512], game[512], save[512], custom[640], path[640];
+    const char *tmp = getenv("NPW_TEST_ROOT");
+    assert(tmp && *tmp);
+    snprintf(root, sizeof root, "%s", tmp);
+    snprintf(game, sizeof game, "%s/game", root);
+    snprintf(save, sizeof save, "%s/save", root);
+    xbox_path_init(game, save);
+    put_file(game, "Media/Z_ADX/BGM/s_set_01a.adx", "set 01a");
+    put_file(game, "Media/Z_ADX/BGM/s_set_02a.adx", "set 02a");
+    snprintf(custom, sizeof custom, "%s/custom", root);
+    mkdir(custom, 0755);
+    put_file(root, "custom/my jam.adx", "custom");
+    put_file(root, "custom/my jam.txt", "My Jam\nSome Artist\n");
+    put_file(root, "custom/raw_take.adx", "custom");
+
+    s_publish_count = 0; s_last[0] = 0;
+
+    /* Nothing resolved by the file layer: the watch's value fills
+     * the name, as it always has. */
+    xbox_now_playing_notify_id(0x3C);
+    assert(s_publish_count == 1);
+    assert(!strcmp(s_last, "Professor K|DJ Mix 01A"));
+
+    /* A custom track starts through the carrier: the file layer
+     * names it from its name file, and the watch settling on the
+     * carrier's id two frames later must not rename it. */
+    snprintf(path, sizeof path, "%s/my jam.adx", custom);
+    xbox_now_playing_notify_custom(path);
+    assert(s_publish_count == 2);
+    assert(!strcmp(s_last, "Some Artist|My Jam"));
+    xbox_now_playing_notify_id(0x3C);
+    xbox_now_playing_notify_id(0x3C);
+    assert(s_publish_count == 2);
+    assert(!strcmp(s_last, "Some Artist|My Jam"));
+
+    /* The same with no name file and no dictionary entry: the
+     * file name itself, verbatim, is the resolved name (the
+     * GameBanana pack shape), and it survives the watch too. */
+    snprintf(path, sizeof path, "%s/raw_take.adx", custom);
+    xbox_now_playing_notify_custom(path);
+    assert(s_publish_count == 3);
+    assert(!strcmp(s_last, "|raw_take.adx"));
+    xbox_now_playing_notify_id(0x3C);
+    assert(s_publish_count == 3);
+
+    /* A later, different track is a genuine change: its name
+     * replaces the custom one and retires the latch, so the
+     * carrier's stock name can publish again afterwards. */
+    xbox_now_playing_notify_id(0x26);
+    assert(s_publish_count == 4);
+    assert(!strcmp(s_last, "Hideki Naganuma|The Concept of Love"));
+    xbox_now_playing_notify_id(0x3C);
+    assert(s_publish_count == 5);
+    assert(!strcmp(s_last, "Professor K|DJ Mix 01A"));
+
+    /* The DJ mix has the same fault and the same fix: mix 3
+     * (s_set_02a) takes over the carrier's open and is named by
+     * the file layer at the open; the watch then settling on the
+     * game's own id for the stream must not rename it back. */
+    xbox_music_mix_select(3);
+    open_close_xbox("D:\\Media\\Z_ADX\\BGM\\s_set_01a.adx");
+    assert(s_publish_count == 6);
+    assert(!strcmp(s_last, "Professor K|DJ Mix 02A"));
+    xbox_now_playing_notify_id(0x3C);
+    assert(s_publish_count == 6);
+    xbox_now_playing_notify_id(0x26);
+    assert(s_publish_count == 7);
+    xbox_music_mix_select(0);
+
+    /* And the latch does not outlive the stream it named: with a
+     * custom name latched again, a natural open of the carrier
+     * leaf (no arm, no mix) retires it, and the stock set's own
+     * name publishes again. The open itself names nothing. */
+    snprintf(path, sizeof path, "%s/raw_take.adx", custom);
+    xbox_now_playing_notify_custom(path);
+    assert(s_publish_count == 8);
+    open_close_xbox("D:\\Media\\Z_ADX\\BGM\\s_set_01a.adx");
+    assert(s_publish_count == 8);
+    xbox_now_playing_notify_id(0x3C);
+    assert(s_publish_count == 9);
+    assert(!strcmp(s_last, "Professor K|DJ Mix 01A"));
+}
+
 int main(void)
 {
     test_watch();
     test_leg_pure();
     test_leg_kernel();
+    test_file_latch_kernel();
     printf("npw watch: all checks passed\n");
     return 0;
 }
