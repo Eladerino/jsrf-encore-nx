@@ -68,6 +68,9 @@ extern void recomp_cheat_teleport_request(float x, float y, float z);
 extern int  recomp_map_jump_available(void);
 extern void recomp_map_jump_request(uint32_t mission);
 extern int  recomp_mission_redirect_state(void);
+extern int  recomp_grfi_tag_count(void);
+extern int  recomp_grfi_tag_label(int idx, char *buf, size_t n);
+extern void recomp_grfi_remove_request(int idx);
 extern void recomp_mission_redirect_toggle(void);
 extern int  xbox_music_mix_override(void);
 extern void recomp_music_track_request(uint32_t bgm_id);
@@ -342,7 +345,7 @@ enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
        SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
        SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
-       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_COUNT };
+       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_COUNT };
 static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOG]       = { "JSRF_LOG",              "log",            1, 0, 0 },
     [SW_SAMPLE]    = { "JSRF_SAMPLE",           "sample",         0, 0, 0 },
@@ -371,6 +374,10 @@ static const DkSwitch k_sw[SW_COUNT] = {
      * jsrf_android.c at start, from this line of options.txt. On
      * the Switch the same key gates that side's own boot snapshot. */
     [SW_SAVE_BACKUPS] = { "JSRF_SAVE_BACKUPS", "save_backups", 1, 0, 0 },
+    /* REMOVE IMPORTED TAG's master switch (S3, row 968): default OFF
+     * in the first build that carries the redo. The engine resolves
+     * the same key lazily and refuses a removal while it is off. */
+    [SW_GRFI_REMOVE] = { "RECOMP_GRFI_REMOVE", "grfi_remove", 0, 0, 0 },
 };
 
 /* The Deko3D page's own switches, all read by the renderer at start. */
@@ -538,7 +545,8 @@ enum { ACT_NONE = DK_ACT_NONE, ACT_CHEAT_WARNING = DK_ACT_CHEAT_WARNING,
        ACT_REBUILD_PACK = DK_ACT_REBUILD_PACK, ACT_WARNINGS_OFF = DK_ACT_WARNINGS_OFF,
        ACT_RESET_ALL = DK_ACT_RESET_ALL, ACT_RESTART_TITLE = DK_ACT_RESTART_TITLE,
        ACT_NOTICE = DK_ACT_NOTICE, ACT_RESET_BUTTONS = DK_ACT_RESET_BUTTONS,
-       ACT_BIND = DK_ACT_BIND };
+       ACT_BIND = DK_ACT_BIND,
+       ACT_GRFI_REMOVE = DK_ACT_GRFI_REMOVE };
 static volatile int s_modal_action;
 static volatile uint32_t s_modal_param;
 static char s_modal_title[48];
@@ -1815,6 +1823,14 @@ static volatile int s_custom_choice;
 static const char *s_district_choices[DISTRICT_CHOICES_MAX];
 static int s_district_nchoices;
 
+/* REMOVE IMPORTED TAG's list (the GRAFFITI page): one label per
+ * ledger entry, rebuilt at every menu open by grfi_tag_seed;
+ * the fill count is what row_nchoices reports. */
+#define GRFI_TAG_CHOICES_MAX 280
+static char s_grfi_tag_text[GRFI_TAG_CHOICES_MAX][48];
+static const char *s_grfi_tag_choices[GRFI_TAG_CHOICES_MAX];
+static int s_grfi_tag_nchoices;
+
 /* The district rows' choice arrays have room for 8 names, but only
  * s_map_counts[d] slots are filled; the rest are NULL. Seven more
  * rows carry a trailing CUSTOM entry that exists only while a
@@ -1841,6 +1857,8 @@ static int row_nchoices(const DkRow *r)
         return s_custom_count;
     if (r->choices == s_district_choices)
         return s_district_nchoices;
+    if (r->choices == s_grfi_tag_choices)
+        return s_grfi_tag_nchoices;
     if (r->choices == k_scale_choices) return scale_custom() ? 8 : 7;
     if (r->choices == k_fpscap_choices) return fpscap_custom() ? 3 : 2;
     if (r->get == gpu_get) return gpu_custom() ? 5 : 4;
@@ -2418,7 +2436,7 @@ static const char *graffiti_about(intptr_t a, char *buf, size_t n)
 {
     const char *d = recomp_graffiti_import_dir(), *shown = strstr(d, "/Android/");
     (void)a;
-    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME THE GAME STARTS, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. TAKING A TAG BACK OUT IS THE GAME'S OWN GRAFFITI EDITOR'S JOB.", shown ? shown + 1 : d);
+    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME THE GAME STARTS, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. REMOVE IMPORTED TAG, ON THIS PAGE, TAKES A TAG YOU IMPORTED BACK OUT: ITS SAVE IS COPIED INTO THE SAVE-BACKUPS FOLDER FIRST, THEN DELETED BY NAME, FILE BY FILE, AND ITS ENTRY LEAVES THE IMPORT LIST. THE GAME'S OWN EDITOR HAS NO DELETE OF ITS OWN.", shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
     return buf;
@@ -2768,6 +2786,65 @@ static const DkRow k_music_rows[] = {
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
+/* REMOVE IMPORTED TAG: the list is the import ledger and nothing
+ * else, so a tag made in the game's own editor can never appear in
+ * it. The row only shows while its master switch (ALLOW TAG
+ * REMOVAL, above it on this page) is on. Picking one asks first
+ * (the modal names it); the confirm hands the ledger index to the
+ * engine, which runs the removal on its own thread (grfi_remove_tag,
+ * recomp_manual.c). If the game's graffiti list is open when it
+ * runs, the engine leaves the tag alone and says so in the log. */
+static int s_grfi_tag_pick;
+static int s_grfi_tag_empty = 1;
+
+static void grfi_tag_seed(void)
+{
+    int i, n = recomp_grfi_tag_count();
+    if (n > GRFI_TAG_CHOICES_MAX) n = GRFI_TAG_CHOICES_MAX;
+    for (i = 0; i < n; i++) {
+        if (!recomp_grfi_tag_label(i, s_grfi_tag_text[i],
+                                   sizeof s_grfi_tag_text[i]))
+            snprintf(s_grfi_tag_text[i], sizeof s_grfi_tag_text[i],
+                     "TAG %d", i + 1);
+        s_grfi_tag_choices[i] = s_grfi_tag_text[i];
+    }
+    s_grfi_tag_empty = (n == 0);
+    if (n == 0) {
+        snprintf(s_grfi_tag_text[0], sizeof s_grfi_tag_text[0],
+                 "NONE IMPORTED");
+        s_grfi_tag_choices[0] = s_grfi_tag_text[0];
+        n = 1;
+    }
+    s_grfi_tag_nchoices = n;
+    if (s_grfi_tag_pick >= n) s_grfi_tag_pick = 0;
+}
+
+static int grfi_tag_get(intptr_t a) { (void)a; return s_grfi_tag_pick; }
+
+static void grfi_tag_set(intptr_t a, int i)
+{
+    char body[320], name[48];
+    (void)a;
+    if (s_grfi_tag_empty || i < 0 || i >= s_grfi_tag_nchoices) return;
+    s_grfi_tag_pick = i;
+    if (!recomp_grfi_tag_label(i, name, sizeof name)) return;
+    snprintf(body, sizeof body,
+             "Take %s back out of the game's graffiti list?\n\n"
+             "Its save folder is copied into the save-backups "
+             "folder first, and the removal only runs when that "
+             "copy checks out. Then the save's two files and its "
+             "folder are deleted by name, and any character slot "
+             "using it falls back to its stock tag. The picture "
+             "stays in the import folder's done/ folder, so it "
+             "can be imported again. This cannot be undone.", name);
+    modal_open(ACT_GRFI_REMOVE, (uint32_t)i, "REMOVE IMPORTED TAG",
+               body);
+}
+
+static int grfi_tag_avail(intptr_t a)
+{ (void)a; return switch_get(&k_sw[SW_GRFI_REMOVE]) &&
+                   recomp_grfi_tag_count() > 0; }
+
 /* The GRAFFITI page: ADD GRAFFITI and its own help. The page leaves
  * room for more rows of its own (a count of imported tags is the
  * obvious next one); the import plumbing is shared with ADD CUSTOM
@@ -2775,6 +2852,8 @@ static const DkRow k_music_rows[] = {
 static const DkRow k_graffiti_rows[] = {
     SECTION("GRAFFITI"),
     BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time the game starts. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
+    CHECKA("ALLOW TAG REMOVAL", "The master switch for REMOVE IMPORTED TAG, below. Off, as this build ships: the list below stays hidden and no removal can run. On: REMOVE IMPORTED TAG shows your imported tags, and picking one -- after it asks, naming the tag -- copies its save into the save-backups folder, checks the copy, and only then deletes the save by name. Tags made in the game's own editor are never listed and never touched. Applies at once; kept in options.txt.", sw_get, sw_set, SW_GRFI_REMOVE),
+    CHOICEA("REMOVE IMPORTED TAG", "Take one of your imported tags back out of the game's graffiti list. The list is your imported tags only: tags made in the game's own editor never appear in it. Picking one asks first, naming it; its save is copied into the save-backups folder and verified before anything is deleted, any character slot using it falls back to its stock tag, and the picture stays in the import folder's done/ folder so it can be imported again. While the game's own graffiti list is open the removal will not run -- close it first.", grfi_tag_get, grfi_tag_set, s_grfi_tag_choices, 0, grfi_tag_avail),
     CHECK("GRAFFITI IMPORT", "The importer itself. On: pictures picked with ADD GRAFFITI, and .egt files dropped in the import folder, become tags when the game starts. Off is the kill switch: nothing is imported, and the game's own graffiti menu is left completely alone. Tags already imported stay in the game's list either way. Applies at once; kept in options.txt.", grfirow_get, grfirow_set),
     INFO("ABOUT ADD GRAFFITI", "What a tag is made from, the sizes, and where computer-made tags go.", graffiti_about),
 };
@@ -3284,6 +3363,9 @@ void xbox_MenuSetOpen(int on)
         __atomic_store_n(&s_track_choice, track_get(0), __ATOMIC_RELEASE);
         custom_scan();
         district_seed();
+#if defined(XBOXRECOMP_ENCORE_MENU)
+        grfi_tag_seed();
+#endif
         if (!__atomic_load_n(&s_tp_seeded, __ATOMIC_ACQUIRE)) tp_seed();
         /* The pad latch restarts clean, so a button held across the
          * open reads as a level, never a stale edge. */
@@ -3494,6 +3576,17 @@ static void modal_confirm(void)
     case ACT_RESET_BUTTONS:
         padmap_reset();
         break;
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    case ACT_GRFI_REMOVE:
+        /* The engine runs it on its own thread, at its gates;
+         * the menu shuts so play (and a closed graffiti list)
+         * is what it finds. Only the Encore menu can open this
+         * modal (the row is on its GRAFFITI page), so the case
+         * is Encore-only too. */
+        recomp_grfi_remove_request((int)param);
+        xbox_MenuSetOpen(0);
+        break;
+#endif
     default:
         break;
     }

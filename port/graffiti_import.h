@@ -1138,4 +1138,250 @@ static int grfi_partial_remove(const char *path, int (*del)(const char *xbox_pat
     return gone;
 }
 
+/* ---- removing an imported tag (REMOVE IMPORTED TAG, the S3 redo) -----
+ * The game itself has no delete for graffiti saves (checked against
+ * the matched decomp: XDeleteSaveGame's only caller is the save
+ * writer cleaning up its own failed write), so the overlay offers
+ * the removal. The first wired version (0.2.22) deleted through
+ * XDeleteSaveGame anyway; its folder walk escaped through dot
+ * handles, took game files, and the next boot's re-register cleanup
+ * took the player's saves (Handoffs row 968 is the post-mortem and
+ * the plan this redo follows). So, in order:
+ *
+ *   1. the gate: only while the tag builder/importer is idle, no
+ *      list scan is in flight and the graffiti screen is not live
+ *      (the wiring reads all three), and the row's master switch
+ *      is on;
+ *   2. verify: the folder comes from the ledger entry, and the name
+ *      line inside that folder's SaveMeta.xbx must match the tag's
+ *      GRAFFITInnn (the game's own title for the slot, below) --
+ *      a mismatch refuses, before anything is copied or deleted;
+ *   3. backup first: the whole UDATA title folder is copied into
+ *      save-backups/<stamp>-remove and every copied file verified
+ *      against its source; a failed or unverifiable copy refuses
+ *      the removal outright;
+ *   4. in-use clearing: the character-slot grids the texture-cache
+ *      builder (func_0002DBE0) walks -- 2 pages x 4 rows x 5
+ *      columns -- where a cell is custom (func_0003A870) and holds
+ *      this save (func_0003A820), restore the stock slot
+ *      (data_001EE470[row][column], through func_0003A7F0) and clear
+ *      the custom flag (func_0003A840) -- the exact sequence
+ *      func_0002DBE0 runs when a custom save fails to load;
+ *   5. a dry-run log line naming the three full paths and their
+ *      sizes, before anything is deleted;
+ *   6. the delete itself, in grfi_partial_remove's shape: each path
+ *      in full through the kernel delete (which fix B confines to
+ *      the save folders and logs, one [FILE] line per path) --
+ *      U:\<folder>\save.dat, U:\<folder>\SaveMeta.xbx, then
+ *      U:\<folder>. Never XDeleteSaveGame, never a bare name
+ *      against a folder handle;
+ *   7. the ledger entry drops LAST, and only when the delete
+ *      landed: any failed step leaves the entry in place, so a
+ *      half-removed tag stays listed and can be retried. The
+ *      clearing in step 4 is idempotent, so a retry is safe.
+ *
+ * The sequence here is pure and host-tested behind an ops table,
+ * like the buffer contract above; the wiring supplies the guest
+ * and host sides. The done/ copy of the container is never
+ * touched: the importer scans only the import folder itself, so
+ * the leftover file cannot re-import on its own. */
+
+static const char *const grfi_kind_label[GRFI_KIND_COUNT] = {
+    "SS", "S", "M", "L", "XL"
+};
+
+/* The game's own save title for a slot: func_0002D480 writes
+ * "GRAFFITI" and the three digits of slot + 1. */
+static void grfi_tag_name(int slot, char *buf, size_t n)
+{
+    snprintf(buf, n, "GRAFFITI%03d", slot + 1);
+}
+
+/* Which size class a save.dat of this many bytes is, by the
+ * writer's own block sizes; -1 when it matches none. */
+static int grfi_kind_of_file_size(uint32_t file_size,
+                                  const grfi_block_sizes *sizes)
+{
+    int k;
+    for (k = 0; k < GRFI_KIND_COUNT; k++)
+        if (grfi_file_size(&sizes[k]) == file_size) return k;
+    return -1;
+}
+
+/* A ledger folder is one path component and nothing else: no
+ * separators, no colon, not a dot handle, not leading-dot. The
+ * 0.2.22 walk escaped through exactly those, so they are refused
+ * here, before any path is built from the name. */
+static int grfi_remove_folder_ok(const char *folder)
+{
+    size_t i, n;
+    if (!folder) return 0;
+    n = strlen(folder);
+    if (n == 0 || n >= 64) return 0;
+    if (folder[0] == '.') return 0;
+    for (i = 0; i < n; i++) {
+        char c = folder[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'))
+            return 0;
+    }
+    if (strcmp(folder, ".") == 0 || strcmp(folder, "..") == 0) return 0;
+    return 1;
+}
+
+/* The name a SaveMeta.xbx carries, as a line of text. The file is
+ * read two ways: plain bytes, or UTF-16LE (printable ASCII with a
+ * zero high byte, with or without its BOM) decoded down. The name
+ * is the first line; trailing blanks and CR are trimmed. Returns 1
+ * and writes a NUL-terminated name when one was found, else 0. */
+static int grfi_savemeta_name(const uint8_t *data, size_t len,
+                              char *out, size_t cap)
+{
+    size_t i = 0, n = 0;
+    int utf16 = 0;
+    if (!data || !out || cap < 2) return 0;
+    if (len >= 2 && data[0] == 0xFF && data[1] == 0xFE) {
+        utf16 = 1;
+        i = 2;
+    } else if (len >= 4 && data[1] == 0 && data[3] == 0 &&
+               data[0] >= 0x20 && data[0] < 0x7F &&
+               data[2] >= 0x20 && data[2] < 0x7F) {
+        utf16 = 1;
+    }
+    for (;;) {
+        uint32_t ch;
+        if (utf16) {
+            if (i + 2 > len) break;
+            ch = (uint32_t)data[i] | ((uint32_t)data[i + 1] << 8);
+            i += 2;
+        } else {
+            if (i >= len) break;
+            ch = data[i++];
+        }
+        if (ch == '\r' || ch == '\n' || ch == 0) break;
+        if (ch < 0x20 || ch >= 0x7F) return 0;
+        if (n + 1 >= cap || n + 1 >= 128) return 0;
+        out[n++] = (char)ch;
+    }
+    while (n > 0 && out[n - 1] == ' ') n--;
+    out[n] = 0;
+    return n > 0;
+}
+
+struct grfi_remove_ops {
+    int  (*gate)(void *ctx);          /* 1 = safe to run now */
+    int  (*slot_custom)(void *ctx, int page, int row, int column);
+    int  (*slot_value)(void *ctx, int page, int row, int column);
+    void (*slot_restore)(void *ctx, int page, int row, int column,
+                         int stock);
+    void (*slot_clear)(void *ctx, int page, int row, int column);
+    /* The name line inside folder's SaveMeta.xbx is want_name. */
+    int  (*verify_target)(void *ctx, const char *folder,
+                          const char *want_name);
+    /* folder (and the whole title folder around it) copied into
+     * save-backups/<stamp>-remove and verified. 1 = safe to go. */
+    int  (*backup)(void *ctx, const char *folder);
+    /* Size of one full Xbox path in bytes, -1 when absent. */
+    long (*file_size)(void *ctx, const char *xbox_path);
+    /* The three full-path deletes; 1 = all three are gone. */
+    int  (*delete_save)(void *ctx, const char *folder);
+    void (*log)(void *ctx, const char *line);   /* one [GRFI] line */
+    void *ctx;
+};
+
+/* Remove one imported tag: slot is the tag's ledger slot, folder
+ * its ledger folder, hash_hex its ledger key, stock the game's
+ * stock slot table (data_001EE470, [row][column]). Returns 1 when
+ * the tag is out (save deleted, ledger entry dropped), 0 when a
+ * check or step failed (nothing was deleted; the ledger entry is
+ * kept, so the tag stays listed and the removal can be retried),
+ * and -1 when the gate refused and nothing ran at all. */
+static int grfi_remove_tag(const struct grfi_remove_ops *ops,
+                           const int stock[4][5], int slot,
+                           const char *folder,
+                           const char *ledger_path, const char *hash_hex)
+{
+    int page, row, column, cleared = 0;
+    char line[512], want[16], p_dat[160], p_meta[160], p_dir[160];
+    long s_dat, s_meta;
+
+    if (!ops->gate(ops->ctx)) return -1;
+    grfi_tag_name(slot, want, sizeof want);
+    if (!grfi_remove_folder_ok(folder)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused: the ledger folder "
+                 "\"%s\" is not one plain folder name",
+                 want, folder ? folder : "(null)");
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    if (!ops->verify_target(ops->ctx, folder, want)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused: the SaveMeta name in "
+                 "%s does not match; nothing was deleted",
+                 want, folder);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    if (!ops->backup(ops->ctx, folder)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused: the backup copy into "
+                 "save-backups failed or would not verify; "
+                 "nothing was deleted", want);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    for (page = 0; page < 2; page++)
+        for (row = 0; row < 4; row++)
+            for (column = 0; column < 5; column++) {
+                if (!ops->slot_custom(ops->ctx, page, row, column))
+                    continue;
+                if (ops->slot_value(ops->ctx, page, row, column) !=
+                    slot)
+                    continue;
+                ops->slot_restore(ops->ctx, page, row, column,
+                                  stock[row][column]);
+                ops->slot_clear(ops->ctx, page, row, column);
+                cleared++;
+            }
+    snprintf(p_dat, sizeof p_dat, "U:\\%s\\save.dat", folder);
+    snprintf(p_meta, sizeof p_meta, "U:\\%s\\SaveMeta.xbx", folder);
+    snprintf(p_dir, sizeof p_dir, "U:\\%s", folder);
+    s_dat = ops->file_size(ops->ctx, p_dat);
+    s_meta = ops->file_size(ops->ctx, p_meta);
+    if (s_dat < 0 || s_meta < 0) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused at the dry run: %s is "
+                 "not there to delete; nothing was deleted",
+                 want, s_dat < 0 ? p_dat : p_meta);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    snprintf(line, sizeof line,
+             "[GRFI] remove: dry run: %s (%ld bytes), %s (%ld "
+             "bytes), %s (the folder) -- deleting now",
+             p_dat, s_dat, p_meta, s_meta, p_dir);
+    ops->log(ops->ctx, line);
+    if (!ops->delete_save(ops->ctx, folder)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s would not fully delete; the "
+                 "tag stays in the list", want);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    if (!grfi_ledger_remove(ledger_path, hash_hex)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s deleted but its ledger entry "
+                 "would not drop; it stays listed", want);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    snprintf(line, sizeof line,
+             "[GRFI] remove: %s removed (%d slot(s) restored to "
+             "stock); its save is in save-backups", want, cleared);
+    ops->log(ops->ctx, line);
+    return 1;
+}
+
+
 #endif /* GRAFFITI_IMPORT_H */

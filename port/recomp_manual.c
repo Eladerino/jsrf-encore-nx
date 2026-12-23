@@ -4341,6 +4341,7 @@ void sub_00117060(void)
  * counts only, never a file's name (the [CUSTOM] rule).
  */
 #include "graffiti_import.h"
+#include "grfi_remove_fs.h"   /* S3: REMOVE IMPORTED TAG's verified backup */
 int xbox_delete_path(const char *xbox_path);   /* kernel_file.c */
 int xbox_host_path(const char *xbox_path, char *out, size_t cap);
 #if !defined(_WIN32)
@@ -4975,6 +4976,291 @@ static void grfi_watchdog(void)
     }
 }
 
+/* ---- REMOVE IMPORTED TAG (S3, row 968) ------------------------------
+ * The overlay's GRAFFITI page picks a tag from the ledger and, after
+ * its confirm, calls recomp_grfi_remove_request(idx); the request is
+ * taken here, on the sound manager's guest thread beside the boot
+ * import, never on the menu's own thread. The pure sequence (gate,
+ * verify, backup, in-use clearing, dry run, delete, ledger last) is
+ * grfi_remove_tag in graffiti_import.h; below is its guest and host
+ * side.
+ *
+ * The delete is NOT the game's XDeleteSaveGame (0.2.22's route, and
+ * the one whose folder walk escaped): it is grfi_partial_remove --
+ * the importer's own proven cleanup -- naming save.dat, then
+ * SaveMeta.xbx, then the folder, each in full through the kernel
+ * delete, which fix B confines to the save folders and logs. The
+ * backup is grfi_remove_fs.h's verified copy of the whole UDATA
+ * title folder into save-backups/<stamp>-remove.
+ *
+ * The slot accessors are member functions of the object at
+ * data_001EFFB0, this in ECX: guest_call_cdecl preserves ECX, so
+ * setting it before the call is the mission_at_step shape. */
+extern void sub_0003A820(void);   /* slot value (row, column, page) */
+#pragma weak sub_0003A820
+extern void sub_0003A870(void);   /* slot custom flag (row, column, page) */
+#pragma weak sub_0003A870
+extern void sub_0003A7F0(void);   /* set slot value (row, column, value, page) */
+#pragma weak sub_0003A7F0
+extern void sub_0003A840(void);   /* set custom flag (row, column, value, page) */
+#pragma weak sub_0003A840
+
+#define GRFI_SLOTOBJ_VA 0x001EFFB0u  /* data_001EFFB0: the slot-table object */
+#define GRFI_STOCK_VA   0x001EE470u  /* data_001EE470: stock slot, [row][column] */
+#define GRFI_SCREEN_IDX 0x1DE2u      /* game value: the graffiti screen object */
+
+static uint32_t grfi_slot_call(void (*fn)(void), uint32_t va, int nargs,
+                               const uint32_t *args)
+{
+    uint32_t sv = g_ecx, r;
+    g_ecx = GRFI_SLOTOBJ_VA;
+    r = guest_call_cdecl(fn, va, nargs, args);
+    g_ecx = sv;
+    return r;
+}
+
+static int grfi_slot_custom_guest(void *ctx, int page, int row, int column)
+{
+    uint32_t a[3];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column; a[2] = (uint32_t)page;
+    return (int)grfi_slot_call(sub_0003A870, 0x0003A870u, 3, a);
+}
+
+static int grfi_slot_value_guest(void *ctx, int page, int row, int column)
+{
+    uint32_t a[3];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column; a[2] = (uint32_t)page;
+    return (int)grfi_slot_call(sub_0003A820, 0x0003A820u, 3, a);
+}
+
+static void grfi_slot_restore_guest(void *ctx, int page, int row, int column,
+                                    int stock)
+{
+    uint32_t a[4];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column;
+    a[2] = (uint32_t)stock; a[3] = (uint32_t)page;
+    grfi_slot_call(sub_0003A7F0, 0x0003A7F0u, 4, a);
+}
+
+static void grfi_slot_clear_guest(void *ctx, int page, int row, int column)
+{
+    uint32_t a[4];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column;
+    a[2] = 0; a[3] = (uint32_t)page;
+    grfi_slot_call(sub_0003A840, 0x0003A840u, 4, a);
+}
+
+/* The row's master switch (options key grfi_remove, RECOMP_GRFI_REMOVE
+ * in the environment): default OFF in this build, resolved on use the
+ * lazy way, so the engine refuses even a request the menu should
+ * never have sent. */
+static int grfi_remove_enabled(void)
+{
+    return lazy_cfg_int("RECOMP_GRFI_REMOVE", "grfi_remove", 0) != 0;
+}
+
+static int grfi_remove_gate_guest(void *ctx)
+{
+    uint32_t game;
+    (void)ctx;
+    if (!grfi_remove_enabled()) return 0;
+    if (!grfi_enabled() || !grfi_guest_ready()) return 0;
+    if (!sub_0003A820 || !sub_0003A870 || !sub_0003A7F0 || !sub_0003A840)
+        return 0;
+    if (s_grfi_running) return 0;       /* the builder/importer is inside */
+    if (s_grfi_scan_t0 >= 0) return 0;   /* a list scan is in flight:
+                                          * value 0x1C8 not settled */
+    game = MEM32(0x0022FCE0u);
+    if (!game || !xbox_guest_span(game, 0x8000u)) return 0;
+    if (MEM32(game + 0x7868u + GRFI_SCREEN_IDX * 4u)) return 0;
+    return 1;
+}
+
+static int grfi_verify_target_guest(void *ctx, const char *folder,
+                                    const char *want_name)
+{
+    char xp[160], hp[1024], name[64];
+    uint8_t buf[512];
+    size_t len = 0;
+    (void)ctx;
+    snprintf(xp, sizeof xp, "U:\\%s\\SaveMeta.xbx", folder);
+    if (!xbox_host_path(xp, hp, sizeof hp)) return 0;
+    if (!grfir_read_file(hp, buf, sizeof buf, &len)) return 0;
+    if (!grfi_savemeta_name(buf, len, name, sizeof name)) return 0;
+    return strcmp(name, want_name) == 0;
+}
+
+static int grfi_backup_guest(void *ctx, const char *folder)
+{
+    char xp[160], hp[1024], root[1024], dest[1200], stamp[32];
+    const char *f = getenv("JSRF_SETTINGS_FILE");
+    const char *slash = f ? strrchr(f, '/') : NULL;
+    time_t now = time(NULL);
+    struct tm tmv;
+    size_t hl, fl;
+    int tries;
+    (void)ctx;
+    if (!slash) return 0;
+    snprintf(xp, sizeof xp, "U:\\%s", folder);
+    if (!xbox_host_path(xp, hp, sizeof hp)) return 0;
+    /* The title folder is the save folder's parent on the host. */
+    hl = strlen(hp);
+    fl = strlen(folder);
+    if (hl <= fl + 1 || strcmp(hp + hl - fl, folder) != 0) return 0;
+    snprintf(root, sizeof root, "%.*s", (int)(hl - fl - 1), hp);
+#if defined(_WIN32)
+    if (gmtime_s(&tmv, &now) != 0) return 0;
+#else
+    if (!gmtime_r(&now, &tmv)) return 0;
+#endif
+    if (strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv) == 0)
+        return 0;
+    dest[0] = 0;
+    for (tries = 0; tries < 10; tries++) {
+        if (tries == 0)
+            snprintf(dest, sizeof dest, "%.*s/save-backups/%s-remove",
+                     (int)(slash - f), f, stamp);
+        else
+            snprintf(dest, sizeof dest,
+                     "%.*s/save-backups/%s-remove-%d",
+                     (int)(slash - f), f, stamp, tries + 1);
+        if (!grfir_path_exists(dest)) break;
+        dest[0] = 0;
+    }
+    if (!dest[0]) return 0;
+    return grfir_backup_tree(root, grfi_ledger_path(), dest, folder);
+}
+
+static long grfi_file_size_guest(void *ctx, const char *xbox_path)
+{
+    char hp[1024];
+    long sz;
+    (void)ctx;
+    if (!xbox_host_path(xbox_path, hp, sizeof hp)) return -1;
+    if (!grfir_file_size(hp, &sz)) return -1;
+    return sz;
+}
+
+static int grfi_delete_save_guest(void *ctx, const char *folder)
+{
+    char xp[160], hp[1024];
+    int gone;
+    (void)ctx;
+    snprintf(xp, sizeof xp, "U:\\%s\\", folder);
+    gone = grfi_partial_remove(xp, xbox_delete_path);
+    if (gone != 3) return 0;
+    /* Prove it on the host: the folder itself is gone. (The old
+     * route's OPEN_EXISTING probe proved XDeleteSaveGame landed;
+     * here the three named deletes either went or they did not,
+     * and the folder's absence is the check that matters.) */
+    snprintf(xp, sizeof xp, "U:\\%s", folder);
+    if (xbox_host_path(xp, hp, sizeof hp) && grfir_path_exists(hp))
+        return 0;
+    return 1;
+}
+
+static const struct grfi_remove_ops grfi_remove_guest_ops = {
+    grfi_remove_gate_guest, grfi_slot_custom_guest, grfi_slot_value_guest,
+    grfi_slot_restore_guest, grfi_slot_clear_guest,
+    grfi_verify_target_guest, grfi_backup_guest, grfi_file_size_guest,
+    grfi_delete_save_guest, grfi_ops_log, NULL
+};
+
+static volatile int s_grfi_remove_idx = -1;
+
+void recomp_grfi_remove_request(int idx);
+void recomp_grfi_remove_request(int idx)
+{
+    __atomic_store_n(&s_grfi_remove_idx, idx, __ATOMIC_RELEASE);
+}
+
+static void grfi_remove_check(void)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int idx = __atomic_exchange_n(&s_grfi_remove_idx, -1, __ATOMIC_ACQ_REL);
+    int n, r, c, rc;
+    int stock[4][5];
+    if (idx < 0) return;
+    if (!grfi_remove_enabled()) {
+        fprintf(stderr, "[GRFI] remove: the master switch is off; "
+                        "nothing was removed\n");
+        return;
+    }
+    n = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    if (idx >= n) {
+        fprintf(stderr, "[GRFI] remove: the imported list changed "
+                        "under the menu; nothing was removed\n");
+        return;
+    }
+    for (r = 0; r < 4; r++)
+        for (c = 0; c < 5; c++)
+            stock[r][c] =
+                (int)MEM32(GRFI_STOCK_VA + (uint32_t)(r * 5 + c) * 4u);
+    rc = grfi_remove_tag(&grfi_remove_guest_ops, stock, entries[idx].slot,
+                         entries[idx].folder,
+                         grfi_ledger_path(), entries[idx].hash);
+    if (rc < 0)
+        fprintf(stderr, "[GRFI] remove: not now -- the game is "
+                        "scanning or its graffiti list is open; "
+                        "nothing was removed\n");
+}
+
+/* The menu's side of the list: how many imported tags there are, and
+ * one tag's row text ("GRAFFITI042 - XL" -- the size only when the
+ * game's own size tables read back sane and the save on disk matches
+ * one of them; otherwise the name alone). The save's size is read
+ * through the kernel's own path translation (row 946's follow-up:
+ * the old text read a save/UserData path that is not where saves
+ * live on this port). */
+int recomp_grfi_tag_count(void);
+int recomp_grfi_tag_count(void)
+{
+    return grfi_ledger_count(grfi_ledger_path());
+}
+
+int recomp_grfi_tag_label(int idx, char *buf, size_t n);
+int recomp_grfi_tag_label(int idx, char *buf, size_t n)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int count = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    char name[16];
+    int kind = -1, i, sane = 1;
+    if (idx < 0 || idx >= count) return 0;
+    grfi_tag_name(entries[idx].slot, name, sizeof name);
+    if (entries[idx].folder[0]) {
+        grfi_block_sizes sizes[GRFI_KIND_COUNT];
+        for (i = 0; i < GRFI_KIND_COUNT && sane; i++) {
+            uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)i;
+            sizes[i].a = MEM32(base);
+            sizes[i].b = MEM32(base + 4);
+            sizes[i].c = MEM32(base + 8);
+            sizes[i].pixels = MEM32(base + 12);
+            if (!sizes[i].a || !sizes[i].b || !sizes[i].c ||
+                !sizes[i].pixels)
+                sane = 0;
+        }
+        if (sane) {
+            char xp[160];
+            long sz;
+            snprintf(xp, sizeof xp, "U:\\%s\\save.dat",
+                     entries[idx].folder);
+            sz = grfi_file_size_guest(NULL, xp);
+            if (sz >= 0)
+                kind = grfi_kind_of_file_size((uint32_t)sz, sizes);
+        }
+    }
+    if (kind >= 0)
+        snprintf(buf, n, "%s - %s", name, grfi_kind_label[kind]);
+    else
+        snprintf(buf, n, "%s", name);
+    return 1;
+}
+
+
 /* The graffiti list's start functions are NOT hooked for import
  * any more (0.2.18): the import runs at boot; the overlay's
  * ADD GRAFFITI button only feeds it pictures for the next start.
@@ -5030,6 +5316,7 @@ void sub_00116E30(void)
     npw_watch(o);
     grfi_boot_check();
     grfi_watchdog();
+    grfi_remove_check();   /* S3: a confirmed REMOVE IMPORTED TAG lands here */
     voice_fix_boot_check();   /* D3: the one boot write, once the game has settled */
     if (!voice_log_on() || !xbox_guest_span(o, 0x200u)) return;
     s_sndmgr = o;
