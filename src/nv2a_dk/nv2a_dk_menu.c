@@ -78,6 +78,7 @@ extern void recomp_custom_track_request(const char *leaf);
 extern const char *recomp_custom_tracks_dir(void);   /* the folder: the card's on the Switch, the app's on Android */
 extern int  recomp_custom_track_state(void);
 extern const char *recomp_custom_track_name(void);
+extern void recomp_custom_track_label(const char *leaf, char *out, size_t n);   /* the name the Deck shows for it */
 extern int  recomp_district_music_get(uint32_t mission, uint32_t *id_out, char *leaf_out, size_t leaf_n);
 extern void recomp_district_music_set(uint32_t mission, int kind, uint32_t id, const char *leaf);
 extern void xbox_now_playing_enable(int on);
@@ -1793,7 +1794,9 @@ static int  map_avail(intptr_t a) { (void)a; return recomp_map_jump_available();
 #define CUSTOM_MAX 64
 #define CUSTOM_NAME_MAX 96
 static char s_custom_leaf[CUSTOM_MAX][CUSTOM_NAME_MAX];
-static const char *s_custom_names[CUSTOM_MAX];
+#define CUSTOM_LABEL_MAX 96
+static char s_custom_label[CUSTOM_MAX][CUSTOM_LABEL_MAX];   /* what each one is called: the Deck's name for it */
+static const char *s_custom_names[CUSTOM_MAX];              /* the lists show these */
 static int s_custom_count, s_custom_invalid, s_custom_capped;
 static volatile int s_custom_choice;
 
@@ -2121,9 +2124,10 @@ static int  track_pending(intptr_t a)
  * carrier stream through the kernel's one-shot host redirect (see
  * recomp_manual.c and kernel_file.c). The scan's storage is declared
  * up by row_nchoices, which reads the count. */
-/* CUSTOMSCAN-BEGIN -- the scan functions (libc only, over the storage
- * declared above row_nchoices): the host unit test extracts this span
- * verbatim, declares the same storage, and runs it against a
+/* CUSTOMSCAN-BEGIN -- the scan functions (libc and
+ * recomp_custom_track_label only, over the storage declared above
+ * row_nchoices): the host unit test (tests/custom_scan) extracts this
+ * span verbatim, declares the same storage, and runs it against a
  * synthetic folder. */
 static int custom_name_is_adx(const char *name)
 {
@@ -2172,6 +2176,49 @@ static int custom_foldcmp(const void *a, const void *b)
         x++; y++;
     }
 }
+/* One track as the lists sort it: by the name shown, then by file. */
+typedef struct { char label[CUSTOM_LABEL_MAX]; char leaf[CUSTOM_NAME_MAX]; } CustomRow;
+static int custom_rowcmp(const void *a, const void *b)
+{
+    const CustomRow *x = (const CustomRow *)a, *y = (const CustomRow *)b;
+    int c = custom_foldcmp(x->label, y->label);
+    return c ? c : custom_foldcmp(x->leaf, y->leaf);
+}
+/* The names for the lists. Two tracks can be given one name, and then
+ * both say which file they are; a name cut to fit ends on a whole
+ * character. */
+static void custom_label_rows(void)
+{
+    static CustomRow rows[CUSTOM_MAX];
+    char full[320];
+    int i;
+    for (i = 0; i < s_custom_count; i++) {
+        size_t n;
+        strcpy(rows[i].leaf, s_custom_leaf[i]);
+        recomp_custom_track_label(rows[i].leaf, full, sizeof full);
+        if (!full[0]) snprintf(full, sizeof full, "%s", rows[i].leaf);
+        n = strlen(full);
+        if (n >= CUSTOM_LABEL_MAX) {
+            n = CUSTOM_LABEL_MAX - 1;
+            while (n && ((unsigned char)full[n] & 0xC0) == 0x80) n--;
+        }
+        memcpy(rows[i].label, full, n);
+        rows[i].label[n] = 0;
+    }
+    if (s_custom_count > 1)
+        qsort(rows, (size_t)s_custom_count, sizeof rows[0], custom_rowcmp);
+    for (i = 0; i < s_custom_count; i++) {
+        int twin = (i > 0 && !custom_foldcmp(rows[i].label, rows[i - 1].label))
+                || (i + 1 < s_custom_count && !custom_foldcmp(rows[i].label, rows[i + 1].label));
+        strcpy(s_custom_leaf[i], rows[i].leaf);
+        if (twin && strcmp(rows[i].label, rows[i].leaf))
+            snprintf(s_custom_label[i], CUSTOM_LABEL_MAX, "%.*s (%.40s)",
+                     50, rows[i].label, rows[i].leaf);
+        else
+            strcpy(s_custom_label[i], rows[i].label);
+        s_custom_names[i] = s_custom_label[i];
+    }
+}
 static void custom_scan_dir(const char *dir)
 {
     DIR *d;
@@ -2203,12 +2250,9 @@ static void custom_scan_dir(const char *dir)
         s_custom_count++;
     }
     closedir(d);
-    /* FAT readdir order is arbitrary; the list reads alphabetically,
-     * like the track list above it. Names are re-pointed after the
-     * sort because qsort moves the leaf storage they point into. */
-    if (s_custom_count > 1)
-        qsort(s_custom_leaf, (size_t)s_custom_count, CUSTOM_NAME_MAX, custom_foldcmp);
-    for (i = 0; i < s_custom_count; i++) s_custom_names[i] = s_custom_leaf[i];
+    /* FAT readdir order is arbitrary; the list reads alphabetically by
+     * the names shown, like the track list above it. */
+    custom_label_rows();
 }
 /* CUSTOMSCAN-END */
 static void custom_scan(void)
@@ -2257,8 +2301,11 @@ static void custom_stage_step(const DkRow *row, int d)
 static const char *custom_status(intptr_t a, char *buf, size_t n)
 {
     int st = recomp_custom_track_state();
-    const char *nm = recomp_custom_track_name();
+    const char *leaf = recomp_custom_track_name();
+    char label[256];
+    const char *nm = leaf ? label : NULL;
     size_t off = 0;
+    recomp_custom_track_label(leaf, label, sizeof label);
     (void)a;
     if (s_custom_count > 0)
         off += (size_t)snprintf(buf + off, n - off, "FOLDER: %d CUSTOM TRACK(S) READY.", s_custom_count);
@@ -2522,10 +2569,12 @@ static const char *district_status(intptr_t a, char *buf, size_t n)
                                         off ? "\n" : "", name, id);
         } else {
             int found = 0;
+            char label[256];
+            recomp_custom_track_label(leaf, label, sizeof label);
             for (j = 0; j < s_custom_count; j++)
                 if (!strcmp(s_custom_leaf[j], leaf)) { found = 1; break; }
             off += (size_t)snprintf(buf + off, n - off, "%s%s: %s%s.",
-                                    off ? "\n" : "", name, leaf,
+                                    off ? "\n" : "", name, label,
                                     found ? "" : " (NOT IN THE FOLDER NOW - THE GAME'S MUSIC PLAYS)");
         }
     }
@@ -2547,7 +2596,7 @@ static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_g
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
 static const char *np_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A PICK FROM PLAY A TRACK, NEXT TRACK OR RANDOM TRACK, A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS THE TITLE ENCORE STUDIO GAVE IT, OR ITS FILE NAME EXACTLY AS IT IS. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
+{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A PICK FROM PLAY A TRACK, NEXT TRACK OR RANDOM TRACK, A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS THE NAME YOU GAVE IT, OR THE TITLE ENCORE STUDIO GAVE IT, OR ITS FILE NAME EXACTLY AS IT IS. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
 /* ── Audio (D5) ────────────────────────────────────────────────────
  * The AUDIO section at the foot of the Music page. The pre-check the
  * plan asked for -- does the game's own Options screen already have

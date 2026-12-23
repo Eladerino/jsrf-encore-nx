@@ -1939,6 +1939,7 @@ extern void xbox_custom_track_disarm(void);
 extern int  xbox_music_mix_override(void);
 extern void xbox_music_mix_select(int set);
 extern void xbox_now_playing_notify_id(uint32_t id);
+extern int  xbox_now_playing_id_replaced(uint32_t id);
 
 /* The custom_tracks folder, for the menu's scan (nv2a_dk_menu.c) and
  * the fires below: on the Switch the one beside the game on the card,
@@ -2066,6 +2067,50 @@ const char *recomp_custom_track_name(void)
 {
     return __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE)
         ? s_menu_custom_leaf : NULL;
+}
+
+extern int  xbox_custom_track_on_carrier(char *out, size_t n);
+extern void xbox_custom_track_label(const char *path, char *artist, size_t an, char *title, size_t tn);
+extern void xbox_now_playing_notify_custom(const char *path);
+
+/* The name a custom track shows, as one line: "Title - Artist", the
+ * title alone, or the file name when nothing names it. What the Deck's
+ * tape reads, so the menu and the tape always say the same. */
+void recomp_custom_track_label(const char *leaf, char *out, size_t n)
+{
+    char path[640], artist[96], title[192];
+    if (!out || !n) return;
+    out[0] = 0;
+    if (!leaf || !*leaf) return;
+    snprintf(path, sizeof path, "%s/%s", recomp_custom_tracks_dir(), leaf);
+    xbox_custom_track_label(path, artist, sizeof artist, title, sizeof title);
+    if (artist[0]) snprintf(out, n, "%s - %s", title, artist);
+    else snprintf(out, n, "%s", title);
+}
+
+/* The custom track sounding now, whoever started it (a pick or an
+ * area's assignment): 1 and its file name while the carrier is the
+ * game's current id and was last given a custom file. */
+int recomp_custom_track_playing(char *leaf, size_t n)
+{
+    char path[640];
+    const char *slash;
+    if (leaf && n) leaf[0] = 0;
+    if (recomp_music_now_id() != 0x3Cu) return 0;
+    if (!xbox_custom_track_on_carrier(path, sizeof path)) return 0;
+    slash = strrchr(path, '/');
+    if (leaf && n) snprintf(leaf, n, "%s", slash ? slash + 1 : path);
+    return 1;
+}
+
+/* A custom track was given a new name on the device. When it is the one
+ * playing, the tape takes the new name now instead of at its next start. */
+void recomp_custom_track_renamed(const char *leaf)
+{
+    char now[96], path[640];
+    if (!leaf || !recomp_custom_track_playing(now, sizeof now) || strcmp(now, leaf)) return;
+    snprintf(path, sizeof path, "%s/%s", recomp_custom_tracks_dir(), leaf);
+    xbox_now_playing_notify_custom(path);
 }
 
 /* ---- per-area soundtrack assignments: the District Soundtracks rows --
@@ -4101,7 +4146,9 @@ static void npw_publish_cb(uint32_t id, void *ctx)
 {
     (void)ctx;
     xbox_now_playing_notify_id(id);
-    ach_runtime_song((int)id);   /* Achievements runtime: inert unless on */
+    /* Achievements runtime: inert unless on. A custom track or another
+     * mix on this id's stream is not this song heard. */
+    if (!xbox_now_playing_id_replaced(id)) ach_runtime_song((int)id);
 }
 
 static NpwWatch s_npw;

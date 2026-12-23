@@ -22,7 +22,7 @@ root = pathlib.Path(__file__).resolve().parents[2]
 cases = [
     "hit", "fold_dup", "miss", "missing", "badversion", "garbage",
     "key_first", "badentry", "longtitle", "bigfile", "cap",
-    "orphan", "baseguard", "sidecar_order", "crlf",
+    "orphan", "baseguard", "sidecar_order", "folder_files", "crlf",
 ]
 
 with tempfile.TemporaryDirectory(prefix="track-titles-") as directory:
