@@ -15,7 +15,7 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 
 with tempfile.TemporaryDirectory(prefix="ws_43-") as directory:
     exe = str(pathlib.Path(directory) / "ws_43.exe")
-    subprocess.run(cc + ["-O2", "-std=gnu11", "-Wall", "-Wextra", "-Isrc/nv2a_dk", "-Iport",
+    subprocess.run(cc + ["-O2", "-std=gnu11", "-Wall", "-Wextra", "-Isrc/nv2a_dk", "-Iport", "-Isrc/nv2a_gl",
                          "tests/ws_43/test_main.c", "-o", exe, "-lm"],
                    cwd=root, check=True)
     try:

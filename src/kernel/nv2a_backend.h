@@ -124,6 +124,8 @@ typedef struct {
     float           vp_offset[4];
     uint32_t        ws_tag;             /* widescreen producer tag in stream order (0 none, 1 boost icon) */
     uint32_t        ws_mark;            /* widescreen menus mark in stream order (nv2a_wide.h; 0 none) */
+    uint32_t        ws_menu_fill;       /* the frame's FILL mark, on its own field: a STRIP can follow it with no draw between */
+    uint32_t        ws_menu_strip;      /* the frame's STRIP mark, likewise */
     uint32_t        ws_hud;             /* 1 after the port's HUD edge marker, until the flip */
     float           aa_sx, aa_sy;       /* logical -> real pixels */
     uint32_t        vp_start;           /* first program slot */

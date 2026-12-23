@@ -12,7 +12,9 @@
  *   2. The 4:3 band: which draws are cut (flat, squeezed, full-width clip,
  *      untagged, no HUD marker), where the band lies for a range of k, and
  *      that a piece parked past a 4:3 edge lands outside it while the 4:3
- *      picture stays inside.
+ *      picture stays inside. A widescreen-menus part at a side, across,
+ *      over the fill or with bars across is exempt: its scissor is its
+ *      own already.
  *   3. The caller walk: every call form ending at a return address is
  *      found at its own length, and no other; a stale return word from a
  *      call that went elsewhere is passed over; the chain hash tells
@@ -24,6 +26,7 @@
 
 #include "dk_ws_43.h"
 #include "ws_callers.h"
+#include "nv2a_wide.h"   /* NV2A_WIDE_HUD_*: the band exemption's sides */
 
 static int s_failures;
 
@@ -136,6 +139,22 @@ static void test_band(void)
     check(!dk_ws_band_wanted(1, 1, 1, 0.75f, 1, 1, 0), "the boost icon is never cut");
     check(!dk_ws_band_wanted(1, 1, 1, 0.75f, 1, 0, 1), "nothing after the HUD marker is cut");
     check(!dk_ws_band_wanted(1, 1, 1, 0.1f, 1, 0, 0), "a nonsense k is left alone");
+
+    /* Widescreen menus (S3): the band leaves a marked part alone when
+     * the part is at a side, goes across, lies over the fill or has
+     * bars across; an unmarked draw, a menu's map and a part in the
+     * middle still take the band. */
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_LEFT), "a part at the left edge is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_RIGHT), "a part at the right edge is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_LEFT_HALF), "a grid's left half is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_RIGHT_HALF), "a grid's right half is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_WHOLE), "the ticker is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_ACROSS), "a part across is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_OVER), "a part over the fill is left alone");
+    check(dk_ws_band_menu_exempt(NV2A_WIDE_HUD_BARS), "a part whose bars go across is left alone");
+    check(!dk_ws_band_menu_exempt(NV2A_WIDE_HUD_NONE), "an unmarked draw still takes the band");
+    check(!dk_ws_band_menu_exempt(NV2A_WIDE_HUD_LINES), "a menu's map still takes the band");
+    check(!dk_ws_band_menu_exempt(NV2A_WIDE_HUD_MIDDLE), "a part in the middle still takes the band");
 
     dk_ws_band_x(0.75f, 640, &x0, &x1);
     check(x0 == 80 && x1 == 560, "16:9 band is 80..560");

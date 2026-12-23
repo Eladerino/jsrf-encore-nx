@@ -3085,6 +3085,8 @@ static int      s_menu_side = NV2A_WIDE_HUD_NONE;  /* the part being drawn */
 static unsigned s_menu_piece;
 static unsigned s_menu_flags;
 static uint32_t s_menu_last_mark = 0xFFFFFFFFu;
+static uint32_t s_menu_last_fill = 0xFFFFFFFFu;   /* the last FILL value taken */
+static uint32_t s_menu_last_strip = 0xFFFFFFFFu;  /* the last STRIP value taken */
 static int      s_menu_fill;        /* this frame a plain menu draws in it */
 static int      s_menu_fill_last;   /* the frame before was filled */
 static unsigned s_menu_fill_piece;
@@ -3094,6 +3096,7 @@ static unsigned s_menu_strip;       /* STRIP's width + 1, or 0 */
 static float    s_menu_anchor;      /* a chain's anchor, NDC */
 static int      s_menu_anchor_ok;
 static int      s_menu_slab;        /* this draw is a grid: two copies */
+static uint32_t s_menu_slab_clip[4]; /* the grid's right copy's scissor, kept by surface_scissor */
 static int      s_menu_copy;        /* this draw gets the fill's copies */
 static float    s_menu_k0, s_menu_a0;   /* this draw's k/a, for its copies */
 static int      s_menu_fill_now;    /* present()'s, from the rotation */
@@ -3114,6 +3117,25 @@ static void menu_mark_update(const Nv2aRawBatch *b)
 {
     unsigned piece, flags;
     int side;
+    /* FILL and STRIP ride their own batch fields: they are the frame's,
+     * and a part's mark can follow either with no draw between, so each
+     * is taken as its own value changes. */
+    if (b->ws_menu_fill != s_menu_last_fill) {
+        s_menu_last_fill = b->ws_menu_fill;
+        if (b->ws_menu_fill
+            && nv2a_wide_hud_read(b->ws_menu_fill, &piece, &side, &flags)
+            && side == NV2A_WIDE_HUD_FILL) {
+            s_menu_fill = 1;
+            s_menu_fill_piece = piece;
+        }
+    }
+    if (b->ws_menu_strip != s_menu_last_strip) {
+        s_menu_last_strip = b->ws_menu_strip;
+        if (b->ws_menu_strip
+            && nv2a_wide_hud_read(b->ws_menu_strip, &piece, &side, &flags)
+            && side == NV2A_WIDE_HUD_STRIP)
+            s_menu_strip = piece + 1u;
+    }
     if (b->ws_mark == s_menu_last_mark)
         return;
     s_menu_last_mark = b->ws_mark;
@@ -3126,12 +3148,7 @@ static void menu_mark_update(const Nv2aRawBatch *b)
         s_menu_flags = 0;
         return;
     }
-    if (side == NV2A_WIDE_HUD_FILL) {
-        s_menu_fill = 1;
-        s_menu_fill_piece = piece;
-    } else if (side == NV2A_WIDE_HUD_STRIP) {
-        s_menu_strip = piece + 1u;
-    } else {
+    {
         static unsigned char told[256];
         s_menu_side = side; s_menu_piece = piece; s_menu_flags = flags;
         /* A part over a filled frame's sides moves nothing to an edge:
@@ -4336,6 +4353,8 @@ static void present(int show_loading)
     s_menu_strip = 0;
     s_menu_anchor_ok = 0;
     s_menu_last_mark = 0xFFFFFFFFu;
+    s_menu_last_fill = 0xFFFFFFFFu;
+    s_menu_last_strip = 0xFFFFFFFFu;
 
     if (s_up <= 0 || queue_failed("present"))
         return;
@@ -4387,9 +4406,10 @@ static void present(int show_loading)
     dkCmdBufBarrier(s_cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
     /* Widescreen menus: the side fill, on the frame as drawn, before it
      * is copied to the swapchain (and before post_present, which reads
-     * it through the 3D pipeline instead). Two self-blits, one column
-     * wide at the source, nearest, the source never overlapping the
-     * destination; then a barrier before the present reads it. Not
+     * it through the 3D pipeline instead). Self-blits, one column wide
+     * at the source, nearest, the source never overlapping the
+     * destination; the strip's blit under them; then a barrier before
+     * the present reads it. Not
      * tested on hardware: if the 2D engine refuses a surface onto
      * itself, this is where a scratch image would go instead. */
     if (!show_loading && s_last && (s_menu_fill_now || s_menu_strip_now)
@@ -4400,21 +4420,34 @@ static void present(int show_loading)
             DkImageView sv;
             dkImageViewDefaults(&sv, &fs->img);
             if (s_menu_fill_now) {
+                /* Each side is covered from the screen's edge up to its
+                 * source column, the right from the column past its
+                 * source: stopping at the picture's edges (l, r) left
+                 * the columns between a source and its edge with the
+                 * menu's ragged edge showing (S6), as GL's fill has it. */
                 DkImageRect scl = { (int)sl, 0, 0, 1, (int)fs->ph, 1 };
-                DkImageRect dcl = { 0, 0, 0, (int)l, (int)fs->ph, 1 };
+                DkImageRect dcl = { 0, 0, 0, (int)sl, (int)fs->ph, 1 };
                 DkImageRect scr = { (int)sr, 0, 0, 1, (int)fs->ph, 1 };
-                DkImageRect dcr = { (int)r, 0, 0, (int)(fs->pw - r), (int)fs->ph, 1 };
+                DkImageRect dcr = { (int)(sr + 1), 0, 0, (int)(fs->pw - sr - 1), (int)fs->ph, 1 };
                 dkCmdBufBlitImage(s_cmd, &sv, &scl, &sv, &dcl, DkBlitFlag_ModeBlit, 0);
                 dkCmdBufBlitImage(s_cmd, &sv, &scr, &sv, &dcr, DkBlitFlag_ModeBlit, 0);
             }
             if (s_menu_strip_now) {
-                uint32_t rows = s_menu_strip_now * NV2A_WIDE_STRIP_ROWS * fs->ph / 480u;
-                DkImageRect scl = { (int)sl, 0, 0, 1, (int)rows, 1 };
-                DkImageRect dcl = { 0, 0, 0, (int)l, (int)rows, 1 };
-                DkImageRect scr = { (int)sr, 0, 0, 1, (int)rows, 1 };
-                DkImageRect dcr = { (int)r, 0, 0, (int)(fs->pw - r), (int)rows, 1 };
-                dkCmdBufBlitImage(s_cmd, &sv, &scl, &sv, &dcl, DkBlitFlag_ModeBlit, 0);
-                dkCmdBufBlitImage(s_cmd, &sv, &scr, &sv, &dcr, DkBlitFlag_ModeBlit, 0);
+                /* The strip's rows take the row under them, from the
+                 * screen's left edge to where the strip runs into the
+                 * picture (nv2a_wide_fill_strip), in one blit after the
+                 * fill's: the row under the strip stretched over the
+                 * strip's rows. Repainting the sides' columns over it
+                 * hid nothing (S4). s_menu_strip_now is the strip's
+                 * width in title pixels plus one, as menu_mark_update
+                 * kept it. */
+                uint32_t x1, r0, r1;
+                if (nv2a_wide_fill_strip(fs->pw, fs->ph, nv2a_wide_squeeze(),
+                                          s_menu_strip_now - 1u, &x1, &r0, &r1)) {
+                    DkImageRect src = { 0, (int)r1, 0, (int)x1, 1, 1 };
+                    DkImageRect dst = { 0, (int)r0, 0, (int)x1, (int)(r1 - r0), 1 };
+                    dkCmdBufBlitImage(s_cmd, &sv, &src, &sv, &dst, DkBlitFlag_ModeBlit, 0);
+                }
             }
             dkCmdBufBarrier(s_cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
         }
@@ -4982,8 +5015,16 @@ static void surface_scissor(const uint32_t *r, const DkSurf *s, uint32_t sc[4])
                     break;
                 case NV2A_WIDE_HUD_ACROSS:
                     if (s_menu_slab) {
+                        uint32_t rx0 = gx0, rx1 = gx1;
                         x0 = gx0; x1 = gx1;
                         nv2a_wide_half_clip_x(s->w, sq, NV2A_WIDE_HUD_LEFT_HALF, &x0, &x1);
+                        /* The grid's right copy takes the RIGHT_HALF
+                         * clip, worked out now and kept for the second
+                         * draw: by then the scissor state holds this
+                         * left copy's clip, cut at the seam, so the
+                         * right copy's cannot come from it (S2). */
+                        nv2a_wide_half_clip_x(s->w, sq, NV2A_WIDE_HUD_RIGHT_HALF, &rx0, &rx1);
+                        phys_rect(s, rx0, y0, rx1, y1, s_menu_slab_clip);
                     } else { x0 = 0; x1 = s->w; }
                     break;
                 case NV2A_WIDE_HUD_OVER: case NV2A_WIDE_HUD_WHOLE:
@@ -5143,6 +5184,11 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s, int z
             dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
             memcpy(s_rs.sc, want.sc, sizeof want.sc);
             s_rs_banded = 0;
+            /* The banded fast path runs ahead of the same-state path
+             * below; the PRECISE DEPTH viewport flip that path makes
+             * still has to happen here (H2). */
+            if (zflip != s_vp_zflip)
+                surf_viewport(s, zflip);
             return;
         }
     }
@@ -6544,7 +6590,8 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
     }
     /* Widescreen menus (nv2a_wide.h): the batch's mark, applied after
      * the keep rules and the anchors above, per the plan's table. A
-     * marked draw ignores the flat keep rule (decision 1); frame, haze
+     * marked draw ignores the flat keep rule (decision 1), except a
+     * BARS part's draw the rule kept, which stays full width; frame, haze
      * and blur copies (decisions 3-5) keep k = 1 whatever the mark
      * says. The scissor half of the table is in surface_scissor. */
     if (screen && s_menu_side != NV2A_WIDE_HUD_NONE
@@ -6588,6 +6635,11 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
             k = s; a = 0.0f;
             break;
         case NV2A_WIDE_HUD_BARS:
+            /* A draw the flat keep rule left full width (decision 1)
+             * stays full width: setting k = s for it squeezed the
+             * title's full-width fades to the middle (S5). */
+            if (decision == 1)
+                break;
             k = (!flat && s_ws_box_ok && nv2a_wide_bar(b->vertex_count,
                     s_ws_box[1] - s_ws_box[0], s_ws_box[3] - s_ws_box[2])) ? 1.0f : s;
             a = 0.0f;
@@ -6627,6 +6679,11 @@ static void ws_band_apply(const Nv2aRawBatch *b, const uint32_t *r, const DkSurf
     if (!nv2a_wide_scene() || nv2a_ws_split() || !ws_clip43_on())
         return;
     if (!dk_ws_band_wanted(1, screen, flat, k, clip_full, b->ws_tag, 0))
+        return;
+    /* Widescreen menus: a part at a side, across, over the fill or with
+     * bars across already has its own scissor; the band would cut the
+     * piece of it that reached the edge (S3). */
+    if (dk_ws_band_menu_exempt(s_menu_side))
         return;
     if (b->ws_hud) {        /* the port's edge-moved HUD: never cut */
         s_ws_band_hud++;
@@ -6968,13 +7025,15 @@ static void dk_draw_raw_body(const Nv2aRawBatch *b)
         if (s_menu_slab) {
             UboVsDraw vd2 = vd;
             DkScissor sc;
-            uint32_t seam = phys_edge(nv2a_wide_half_seam(640, sq), s->scx);
-            uint32_t x = s_rs.sc[0] > seam ? s_rs.sc[0] : seam;
-            uint32_t xe = s_rs.sc[0] + s_rs.sc[2] < s->pw ? s_rs.sc[0] + s_rs.sc[2] : s->pw;
             vd2.wide[0] = sq; vd2.wide[1] = sq * nv2a_wide_half_move(sq) / 320.0f;
             dkCmdBufPushConstants(s_cmd, s_ubo + UBO_VSD, UBO_VSD_SZ, 0, sizeof vd2, &vd2);
-            if (xe > x) {
-                sc.x = x; sc.y = s_rs.sc[1]; sc.width = xe - x; sc.height = s_rs.sc[3];
+            /* The right copy's scissor is the RIGHT_HALF clip
+             * surface_scissor kept for it, not a piece of the scissor
+             * state: that holds the left copy's clip, cut at the seam,
+             * and the piece past the seam came out empty (S2). */
+            if (s_menu_slab_clip[2]) {
+                sc.x = s_menu_slab_clip[0]; sc.y = s_menu_slab_clip[1];
+                sc.width = s_menu_slab_clip[2]; sc.height = s_menu_slab_clip[3];
                 dkCmdBufSetScissors(s_cmd, 0, &sc, 1);
                 dkCmdBufDrawIndexed(s_cmd, (DkPrimitive)(b->prim - 1), n, 1, 0, 0, 0);
             }

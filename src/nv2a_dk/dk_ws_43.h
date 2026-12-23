@@ -95,6 +95,22 @@ static inline int dk_ws_band_wanted(int on, int screen, int flat, float k, int c
     return on && screen && flat && k > 0.2f && k < 0.9999f && clip_full && !ws_tag && !ws_hud;
 }
 
+/* Widescreen menus: a part the game side moved to a side, one that goes
+ * across the whole width, one over a filled frame's sides or one whose
+ * bars go across already has its own scissor (surface_scissor), so the
+ * band leaves it alone -- the band would cut the piece of it that
+ * reached the edge. menu_side is nv2a_wide.h's NV2A_WIDE_HUD_* value:
+ * LEFT -1, RIGHT 1, ACROSS 2, WHOLE 3, LEFT_HALF 4, RIGHT_HALF 5,
+ * OVER 7, BARS 8. NONE (0), LINES (10) and MIDDLE (11) are not exempt:
+ * an unmarked draw and those two parts still take the band. FILL (6)
+ * and STRIP (9) are the frame's marks, never a part's side here. */
+static inline int dk_ws_band_menu_exempt(int menu_side)
+{
+    return menu_side == -1 || menu_side == 1 || menu_side == 2
+        || menu_side == 3 || menu_side == 4 || menu_side == 5
+        || menu_side == 7 || menu_side == 8;
+}
+
 /* The band in surface pixels: where the 4:3 edges 0 and width land under
  * the squeeze about the middle (x' = c + (x - c) k, c = width / 2). Rounded
  * outward, so the cut never eats into the picture it frames. */
