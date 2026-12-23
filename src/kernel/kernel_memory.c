@@ -24,9 +24,15 @@
 /* Achievements player-pointer guard (port/ach_runtime.c, row 1026
  * check 2): the free paths in this file tell it the range they
  * unmap, and it drops the cached player pointer when the range
- * covers the player's page. Weak, and every call guarded: a flavour
+ * covers the player object. Weak, and every call guarded: a flavour
  * that links this file without the achievements runtime has no
- * pointer to guard. */
+ * pointer to guard.
+ *
+ * The same paths feed the page-readable bitmap (xbox_guest_readable,
+ * xbox_memory_layout.h, row 1039): a decommit clears the range's
+ * pages, a commit sets them, and xbox_MmSetAddressProtect below
+ * clears on PAGE_NOACCESS / PAGE_GUARD and sets otherwise -- the
+ * protect path was the unhooked way to make a page unreadable. */
 extern void ach_player_free_hook(uint32_t base, uint32_t size) __attribute__((weak));
 
 static DWORD xbox_protect_to_win32(ULONG xbox_protect)
@@ -198,8 +204,28 @@ ULONG __stdcall xbox_MmQueryAddressProtect(PVOID VirtualAddress)
 VOID __stdcall xbox_MmSetAddressProtect(PVOID BaseAddress, ULONG NumberOfBytes, ULONG NewProtect)
 {
     DWORD old_protect;
-    VirtualProtect(BaseAddress, NumberOfBytes, xbox_protect_to_win32(NewProtect), &old_protect);
+    DWORD wp = xbox_protect_to_win32(NewProtect);
+    VirtualProtect(BaseAddress, NumberOfBytes, wp, &old_protect);
     XBOX_TRACE(XBOX_LOG_MEM, "MmSetAddressProtect(%p, %u, 0x%X)", BaseAddress, NumberOfBytes, NewProtect);
+    /* Row 1039: a protect is the other way to make a guest page
+     * unreadable, and nothing fed the guard from here. Inside the
+     * guest view, record the page truth in the bitmap, and when the
+     * new protection takes access away (PAGE_NOACCESS, or a guard
+     * page) drop the cached player pointer like a free does. */
+    {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)BaseAddress;
+        if (view && a >= view && a - view < xbox_GetMappedSize()) {
+            uint32_t gbase = (uint32_t)(a - view);
+            if (wp == PAGE_NOACCESS || (NewProtect & 0x100u)) {
+                xbox_guest_pages_mark(gbase, NumberOfBytes, 0);
+                if (ach_player_free_hook)
+                    ach_player_free_hook(gbase, NumberOfBytes);
+            } else {
+                xbox_guest_pages_mark(gbase, NumberOfBytes, 1);
+            }
+        }
+    }
 }
 
 ULONG __stdcall xbox_MmQueryAllocationSize(PVOID BaseAddress)
@@ -283,6 +309,19 @@ NTSTATUS __stdcall xbox_NtAllocateVirtualMemory(
     *BaseAddress = result;
     XBOX_TRACE(XBOX_LOG_MEM, "NtAllocateVirtualMemory(%p, %u) = %p",
         *BaseAddress, (ULONG)*RegionSize, result);
+    /* Row 1039: a commit inside the guest view makes its pages
+     * readable again (unless the protection itself denies access);
+     * feed the bitmap, so a range decommitted earlier and committed
+     * back reads as readable. */
+    if (AllocationType & MEM_COMMIT) {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)result;
+        DWORD wp = xbox_protect_to_win32(Protect);
+        if (view && a >= view && a - view < xbox_GetMappedSize() &&
+            wp != PAGE_NOACCESS && !(Protect & 0x100u))
+            xbox_guest_pages_mark((uint32_t)(a - view),
+                                  (uint32_t)*RegionSize, 1);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -319,6 +358,7 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
             }
             XBOX_TRACE(XBOX_LOG_MEM, "NtFreeVirtualMemory(%p, 0x%X) in the guest view",
                 *BaseAddress, FreeType);
+            xbox_guest_pages_mark((uint32_t)(a - view), (uint32_t)size, 0);
             if (ach_player_free_hook)
                 ach_player_free_hook((uint32_t)(a - view), (uint32_t)size);
             return STATUS_SUCCESS;
@@ -335,16 +375,21 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
 
     XBOX_TRACE(XBOX_LOG_MEM, "NtFreeVirtualMemory(%p, 0x%X)", *BaseAddress, FreeType);
 
-    if (ach_player_free_hook) {
+    {
         uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
         uintptr_t a = (uintptr_t)*BaseAddress;
         if (view && a >= view && a - view < xbox_GetMappedSize()) {
             uint32_t gbase = (uint32_t)(a - view);
             /* MEM_RELEASE takes the whole region from its base; a
-             * decommit takes exactly the range it was given. */
-            ach_player_free_hook(gbase, (FreeType & MEM_RELEASE)
+             * decommit takes exactly the range it was given. The
+             * bitmap is fed the same ranges the hook is told about,
+             * whether or not the achievements runtime is linked. */
+            uint32_t range = (FreeType & MEM_RELEASE)
                 ? (uint32_t)(xbox_GetMappedSize() - gbase)
-                : (uint32_t)size);
+                : (uint32_t)size;
+            xbox_guest_pages_mark(gbase, range, 0);
+            if (ach_player_free_hook)
+                ach_player_free_hook(gbase, range);
         }
     }
 

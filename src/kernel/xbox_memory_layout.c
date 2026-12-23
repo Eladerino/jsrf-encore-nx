@@ -46,6 +46,12 @@ static ptrdiff_t g_memory_offset = 0;  /* actual_base - XBOX_BASE_ADDRESS */
 
 /* Actual mapped RAM for this run; see the header. Default retail 64 MB. */
 size_t g_xbox_total_ram = XBOX_TOTAL_RAM;
+
+/* The page-readable bitmap's storage (xbox_memory_layout.h, row
+ * 1039): one bit per 4 KB page of the largest RAM this build knows,
+ * 4 KB of bits, plus its all-set-on-first-use flag. */
+uint8_t g_xbox_page_readable[XBOX_GUEST_MAX_PAGES / 8u];
+int g_xbox_pages_ready;
 size_t g_xbox_map_size = 0;   /* 0 = same as RAM */
 
 void xbox_SetTotalRam(size_t bytes)

@@ -74,6 +74,79 @@ static inline int xbox_guest_span(uint32_t va, uint32_t bytes)
     return va >= XBOX_GUEST_LOW && va <= ram && bytes <= ram - va;
 }
 
+/* ---- guest page readability (row 1039) --------------------------------
+ * The span check above is a range check: it cannot see a page the
+ * kernel has since taken away -- a MEM_DECOMMIT, or an
+ * MmSetAddressProtect to PAGE_NOACCESS -- which is how the
+ * achievements tick faulted on a torn-down player object (row 1014):
+ * the pointer was still in range, the pages were PROT_NONE. This
+ * bitmap is the page truth the memory paths themselves maintain: one
+ * bit per 4 KB guest page, set while the page is readable. It starts
+ * all-set (the mapping starts readable; only an explicit take-away
+ * clears a bit), and the paths that change a page's access feed it
+ * through xbox_guest_pages_mark: NtFreeVirtualMemory's decommit
+ * clears, a commit or a readable protect sets, MmSetAddressProtect
+ * clears on PAGE_NOACCESS or PAGE_GUARD and sets otherwise, and the
+ * guest heap's MEM_RELEASE sets (it makes the block PAGE_READWRITE
+ * again first). A reader of a game object checks xbox_guest_readable
+ * beside the span check, so it cannot fault whatever order the frees,
+ * protects and re-points arrive in. The bits are written by the
+ * memory paths and read by the hand-written readers, all under the
+ * one guest lock, like the frees and ticks they guard. */
+#define XBOX_GUEST_PAGE_SHIFT   12u
+#define XBOX_GUEST_MAX_PAGES    (XBOX_DEVKIT_RAM >> XBOX_GUEST_PAGE_SHIFT)
+extern uint8_t g_xbox_page_readable[XBOX_GUEST_MAX_PAGES / 8u];
+extern int g_xbox_pages_ready;
+
+static inline void xbox_guest_pages_arm(void)
+{
+    if (!g_xbox_pages_ready) {
+        unsigned i;
+        for (i = 0; i < sizeof g_xbox_page_readable; i++)
+            g_xbox_page_readable[i] = 0xFFu;
+        g_xbox_pages_ready = 1;
+    }
+}
+
+/* Mark every page [va, va + len) touches as readable or not. An
+ * address at or past the run's RAM is ignored: a mirror shares the
+ * base pages' storage but not their protection, and the readers only
+ * ever ask about RAM. A zero length marks nothing. Clearing errs
+ * wide, like the frees it mirrors: a page the range only touches
+ * loses its bit, and a later commit sets it again. */
+static inline void xbox_guest_pages_mark(uint32_t va, uint32_t len, int readable)
+{
+    uint32_t ram = xbox_guest_ram();
+    uint32_t first, last, p;
+    xbox_guest_pages_arm();
+    if (!len || va >= ram) return;
+    if (len > ram - va) len = ram - va;
+    first = va >> XBOX_GUEST_PAGE_SHIFT;
+    last = (va + len - 1u) >> XBOX_GUEST_PAGE_SHIFT;
+    for (p = first; p <= last; p++) {
+        if (readable)
+            g_xbox_page_readable[p >> 3] |= (uint8_t)(1u << (p & 7u));
+        else
+            g_xbox_page_readable[p >> 3] &= (uint8_t)~(1u << (p & 7u));
+    }
+}
+
+/* Whether the bytes from va to va + len are all in the guest's RAM
+ * (the span check) AND every page they touch is currently readable. */
+static inline int xbox_guest_readable(uint32_t va, uint32_t len)
+{
+    uint32_t first, last, p;
+    if (!xbox_guest_span(va, len)) return 0;
+    xbox_guest_pages_arm();
+    if (!len) return 1;
+    first = va >> XBOX_GUEST_PAGE_SHIFT;
+    last = (va + len - 1u) >> XBOX_GUEST_PAGE_SHIFT;
+    for (p = first; p <= last; p++)
+        if (!(g_xbox_page_readable[p >> 3] & (1u << (p & 7u))))
+            return 0;
+    return 1;
+}
+
 /* How much guest address space to map, when that must exceed RAM.
  *
  * These are not the same quantity and conflating them is a bug. RAM is what

@@ -961,6 +961,9 @@ static void bridge_NtAllocateVirtualMemory(void)
             uint32_t hi = (base_hint + size + 0xFFFu) & ~0xFFFu;
             DWORD old;
             VirtualProtect((void *)XBOX_TO_NATIVE(lo), hi - lo, PAGE_READWRITE, &old);
+            /* The range is accessible again: feed the page-readable
+             * bitmap (row 1039). */
+            xbox_guest_pages_mark(lo, hi - lo, 1);
             /* the caller expects the rounded base/size back */
             if (base_ptr) BRIDGE_MEM32(base_ptr) = lo;
             if (size_ptr) BRIDGE_MEM32(size_ptr) = hi - lo;
@@ -1144,6 +1147,9 @@ static void bridge_NtFreeVirtualMemory(void)
             VirtualProtect((void *)XBOX_TO_NATIVE(base), blk, PAGE_READWRITE, &old);
             xbox_HeapFree(base);
             if (ach_player_free_hook) ach_player_free_hook(base, blk);
+            /* The block is PAGE_READWRITE again (just above): feed
+             * the page-readable bitmap the same range (row 1039). */
+            xbox_guest_pages_mark(base, blk, 1);
             if (base_ptr) BRIDGE_MEM32(base_ptr) = 0;
             if (size_ptr) BRIDGE_MEM32(size_ptr) = blk;
             g_eax = 0;
