@@ -1926,12 +1926,15 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
 {
     /* Single-threaded - no worker dispatch needed */
     (void)d;
-    /* g_config is a per-file stub (apu_shim.h); this file is the one that
-     * reads .hrtf, so the switch is set here. */
-    { const char *e = getenv("RECOMP_APU_HRTF");
-      g_config.audio.hrtf = e && atoi(e) > 0;
-      if (g_config.audio.hrtf)
-          fprintf(stderr, "  [APU] HRTF on for 3D voices (RECOMP_APU_HRTF=1)\n"); }
+    /* One reader (Review 2): this block used to read RECOMP_APU_HRTF
+     * itself, beside encore_hrtf_enabled above, and the two disagreed
+     * -- atoi(e) > 0 here, atoi(e) != 0 there, so =-1 read off here
+     * and on at the voice gate -- while the census label reads
+     * g_config, so it could say "off" until the first 3D voice
+     * resolved the gate's copy. Resolve through the gate's reader;
+     * it writes g_config itself. */
+    if (encore_hrtf_enabled())
+        fprintf(stderr, "  [APU] HRTF on for 3D voices (RECOMP_APU_HRTF=1)\n");
 }
 
 void mcpx_apu_vp_finalize(MCPXAPUState *d)
