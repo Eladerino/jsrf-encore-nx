@@ -192,62 +192,6 @@ static const NpName *np_name_for_stem(const char *stem)
     return NULL;
 }
 
-/* -- The file layer's name latch (row 989) --------------------------
- * Two file-layer paths name a stream themselves at open time: a
- * custom track served through the SET 01A carrier
- * (xbox_now_playing_notify_custom, from the carrier take below) and
- * a DJ mix's stream taking over a set's open
- * (switch_music_override_path). The game's own current-track field
- * knows nothing of either: it settles on the carrier's (or the
- * set's) stock id, and the now-playing watch then publishes that
- * id's stock name over the name the file layer just resolved -- a
- * custom track renamed to DJ Mix 01A about two frames after
- * kernel_file.c named it right. The latch records the one id the
- * file layer has named for the stream now sounding, and
- * xbox_now_playing_notify_id asks it before publishing:
- *  - the latched id itself may not publish (the file layer's name
- *    stands);
- *  - any other id clears the latch and publishes (the track
- *    genuinely changed, and its name replaces the old).
- * The latch also retires where the stream it names stops being the
- * file layer's: a natural open of the carrier leaf with no custom
- * arm behind it (the take below), and a set stream that opens
- * unrewritten, with no mix taking it over (the override below). */
-#define NP_CARRIER_ID 0x3Cu   /* SET 01A, the custom track's carrier */
-static uint32_t s_np_latch_id;
-static volatile int s_np_latch_live;
-
-static void np_latch_set(uint32_t id)
-{
-    s_np_latch_id = id;
-    __atomic_store_n(&s_np_latch_live, 1, __ATOMIC_RELEASE);
-}
-
-static void np_latch_clear(uint32_t id)
-{
-    if (__atomic_load_n(&s_np_latch_live, __ATOMIC_ACQUIRE)
-        && s_np_latch_id == id)
-        __atomic_store_n(&s_np_latch_live, 0, __ATOMIC_RELEASE);
-}
-
-/* 1 when an id publish may proceed, 0 when the file layer's name
- * for that id stands. A foreign id retires the latch. */
-static int np_latch_gate(uint32_t id)
-{
-    if (!__atomic_load_n(&s_np_latch_live, __ATOMIC_ACQUIRE)) return 1;
-    if (s_np_latch_id == id) return 0;
-    __atomic_store_n(&s_np_latch_live, 0, __ATOMIC_RELEASE);
-    return 1;
-}
-
-static uint32_t np_id_for_stem(const char *stem)
-{
-    size_t i;
-    for (i = 0; i < sizeof k_np_ids / sizeof k_np_ids[0]; i++)
-        if (!strcmp(k_np_ids[i].stem, stem)) return k_np_ids[i].id;
-    return 0xFFFFFFFFu;
-}
-
 /* A game leaf (with or without its .adx) started sounding. */
 void xbox_now_playing_notify_leaf(const char *leaf)
 {
@@ -277,7 +221,6 @@ void xbox_now_playing_notify_leaf(const char *leaf)
 void xbox_now_playing_notify_id(uint32_t id)
 {
     size_t i;
-    if (!np_latch_gate(id)) return;   /* the file layer named this stream */
     for (i = 0; i < sizeof k_np_ids / sizeof k_np_ids[0]; i++)
         if (k_np_ids[i].id == id) {
             xbox_now_playing_notify_leaf(k_np_ids[i].stem);
@@ -473,10 +416,6 @@ void xbox_now_playing_notify_custom(const char *path)
     char disp[160];
     size_t n;
     if (!path) return;
-    /* The stream this names sounds as the carrier, SET 01A: the
-     * name resolved here is the file layer's, and the latch keeps
-     * the watch's stock name for the carrier off it (row 989). */
-    np_latch_set(NP_CARRIER_ID);
     {
         const char *t = np_titles_lookup(path);
         if (t) {
@@ -546,16 +485,14 @@ int xbox_custom_track_armed(void)
 /* Claim the arm for this open, if it names the carrier stream. The
  * claim is a compare-exchange, so two racing opens cannot both take
  * it; a non-matching open never spends it. Caller guarantees out_n
- * room for a full path (MAX_PATH). An unarmed open of the carrier
- * leaf itself is the game's own SET 01A starting, and clears the
- * now-playing latch the file layer holds for the carrier. */
+ * room for a full path (MAX_PATH). */
 static int switch_custom_track_take(const char *path, char *out, size_t out_n)
 {
     const char *leaf, *p;
     char folded[MAX_PATH];
     size_t len, i;
     int want = 1;
-    if (!path)
+    if (!path || !__atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE))
         return 0;
     len = strlen(path);
     if (len >= sizeof folded)
@@ -572,14 +509,6 @@ static int switch_custom_track_take(const char *path, char *out, size_t out_n)
     leaf = leaf ? leaf + 1 : folded;
     if (strcmp(leaf, "s_set_01a.adx") != 0)
         return 0;
-    /* The carrier leaf, then. An open with no arm behind it is the
-     * game's own SET 01A starting: the name the file layer latched
-     * for the carrier (row 989) stops being this stream's name
-     * here, and the watch may name the stock set again. */
-    if (!__atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE)) {
-        np_latch_clear(NP_CARRIER_ID);
-        return 0;
-    }
     if (!__atomic_compare_exchange_n(&s_custom_track_armed, &want, 0, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return 0;   /* another open took it first */
@@ -603,8 +532,7 @@ static int switch_music_override_path(const char *path, char out[MAX_PATH])
     int selected = xbox_music_mix_override();
     char folded[14];
     int i;
-    uint32_t id;
-    if (!path)
+    if (!path || selected < 1 || selected > 18)
         return 0;
     leaf = strrchr(path, '/');
     {
@@ -626,16 +554,6 @@ static int switch_music_override_path(const char *path, char out[MAX_PATH])
      || (folded[8] != 'a' && folded[8] != 'b')
      || strcmp(folded + 9, ".adx") != 0)
         return 0;
-    /* A set stream, then: its game id is the one the watch will
-     * publish for it. If no mix takes the stream over, the game's
-     * own name stands and any name the file layer latched for this
-     * id (row 989) is retired. */
-    { char stem[10]; memcpy(stem, folded, 9); stem[9] = 0;
-      id = np_id_for_stem(stem); }
-    if (selected < 1 || selected > 18) {
-        np_latch_clear(id);
-        return 0;
-    }
     prefix = (size_t)(leaf - path);
     memcpy(out, path, prefix);
     p = out + prefix;
@@ -643,11 +561,6 @@ static int switch_music_override_path(const char *path, char out[MAX_PATH])
              (selected + 1) / 2, (selected & 1) ? 'a' : 'b');
     fprintf(stderr, "[MUSIC] next stream %s -> %s\n", leaf, p);
     xbox_now_playing_notify_leaf(p);   /* the mix's stream starts here */
-    /* The mix's name is the file layer's, for the id the game
-     * thinks is current: latch it against the watch. An identity
-     * rewrite published the stock name itself and latches nothing. */
-    if (strcmp(p, leaf) != 0) { if (id != 0xFFFFFFFFu) np_latch_set(id); }
-    else np_latch_clear(id);
     return 1;
 }
 #endif
