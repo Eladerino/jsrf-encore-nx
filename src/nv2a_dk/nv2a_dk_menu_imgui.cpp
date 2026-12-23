@@ -45,7 +45,6 @@
 #include "dk_hudkit.h"
 #include "dk_button_icons.h"
 #include "ach_card.h"   /* the achievements inlay card (port/ach_card.c) */
-#include "ach_touch.h"  /* the card's touch hit areas (port/ach_touch.h) */
 
 /* The achievements runtime's menu-side reads (port/ach_runtime.c),
  * weak like the HUD readers further down: a build without the
@@ -2953,14 +2952,6 @@ static void ach_card_frame(int fb_w, int fb_h)
 {
     const ach_state *st = ach_live();
     if (!st) return;
-    /* The card is the whole frame, so the panel rectangle
-     * feed_pointer tests taps against has to say so: it still
-     * holds the page list's rect (build_menu sets it only on the
-     * panel path this page short-circuits), and a tap starting
-     * and ending outside it shuts the menu -- on Android that is
-     * the card's whole left half (Handoffs row 990, point 2). */
-    g_panel_min = ImVec2(0.0f, 0.0f);
-    g_panel_max = ImVec2(float(fb_w), float(fb_h));
     ImGuiIO &io = ImGui::GetIO();
     if (dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
         const int lo = s_ach_pair ? 20 : 0, hi = lo + 19;
@@ -2970,27 +2961,6 @@ static void ach_card_frame(int fb_w, int fb_h)
             ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)) {
             s_ach_pair ^= 1;
             s_ach_sel = (s_ach_pair ? 20 : 0) + (s_ach_sel % 20);
-        }
-        /* Touch, the mechanical half of row 990: a tap on a drawn
-         * track row selects it, and a tap on a side letter of the
-         * pair not on show turns the card over -- the pad's own
-         * two moves (dpad, triggers), on the areas ach_card.c
-         * already draws (port/ach_touch.h). Nothing is drawn for
-         * touch here beyond the close plate below, and what that
-         * plate should do stays the design's call. */
-        if (touch_overlay() && ImGui::IsMouseClicked(0)) {
-            const float ck = fb_h / 720.0f;
-            const float cx = io.MousePos.x / ck, cy = io.MousePos.y / ck;
-            const int hit = ach_hit_track(cx, cy, s_ach_pair);
-            if (hit >= 0) {
-                s_ach_sel = hit;
-            } else {
-                const int side = ach_hit_side(cx, cy);
-                if (side >= 0 && side / 2 != s_ach_pair) {
-                    s_ach_pair ^= 1;
-                    s_ach_sel = (s_ach_pair ? 20 : 0) + (s_ach_sel % 20);
-                }
-            }
         }
     }
     const float K = fb_h / 720.0f;
