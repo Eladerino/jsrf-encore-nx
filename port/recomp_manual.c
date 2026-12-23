@@ -3774,6 +3774,7 @@ void sub_0018E584(void)
  */
 static volatile int s_voice_fix_row = -1;   /* the row's value; -1 = unpushed */
 static volatile int s_voice_fix_live;       /* the boot check's verdict */
+static volatile int s_voice_fix_logged;     /* the first routed call has logged its path */
 
 void encore_voice_fix_set_enabled(int on)
 { __atomic_store_n(&s_voice_fix_row, on ? 1 : 0, __ATOMIC_RELEASE); }
@@ -3853,6 +3854,12 @@ void sub_00118650(void)
                              ? (const char *)(m + prefix_va) : "";
         voice_fix_join((char *)(m + VOICE_FIX_PATH_BUF_VA), 0x100,
                        prefix, VOICE_FIX_FILE);
+        /* The first routed call names the path it built, once
+         * (Review 2): the join is the one artefact a log can check
+         * the routing against. */
+        if (!__atomic_exchange_n(&s_voice_fix_logged, 1, __ATOMIC_ACQ_REL))
+            fprintf(stderr, "[VOICEFIX] built %s\n",
+                    (const char *)(m + VOICE_FIX_PATH_BUF_VA));
         g_eax = VOICE_FIX_PATH_BUF_VA;
         g_esp += 4;   /* ret: pop the return address (cdecl: the caller cleans the argument) */
         return;
