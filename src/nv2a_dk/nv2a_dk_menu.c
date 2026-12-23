@@ -332,7 +332,7 @@ enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
        SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
        SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
-       SW_ACHIEVEMENTS, SW_COUNT };
+       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_COUNT };
 static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOG]       = { "JSRF_LOG",              "log",            1, 0, 0 },
     [SW_SAMPLE]    = { "JSRF_SAMPLE",           "sample",         0, 0, 0 },
@@ -357,6 +357,10 @@ static const DkSwitch k_sw[SW_COUNT] = {
     [SW_FENCEMIRROR] = { "RECOMP_FENCE_MIRROR", "RECOMP_FENCE_MIRROR", 0, 0, 0 },
     [SW_DKSERVER]  = { "JSRF_DKSERVER",         "dkserver",       0, 0, 0 },
     [SW_ACHIEVEMENTS] = { "RECOMP_ACHIEVEMENTS", "RECOMP_ACHIEVEMENTS", 0, 0, 0 },
+    /* The launch-time save backups (port/save_backup.h): read by
+     * jsrf_android.c at start, from this line of options.txt. On
+     * the Switch the same key gates that side's own boot snapshot. */
+    [SW_SAVE_BACKUPS] = { "JSRF_SAVE_BACKUPS", "save_backups", 1, 0, 0 },
 };
 
 /* The Deko3D page's own switches, all read by the renderer at start. */
@@ -661,6 +665,11 @@ static void log_export_run(intptr_t a)
     __atomic_store_n(&s_log_export, 1, __ATOMIC_RELEASE);
     xbox_MenuSetOpen(0);
 }
+/* sw_get / sw_set are defined with the Developer switches below;
+ * declared here for the SAVE BACKUPS row in k_file_rows. */
+static int  sw_get(intptr_t a);
+static void sw_set(intptr_t a, int on);
+
 static const DkRow k_file_rows[] = {
     { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
     INFO("BUILD", "The build you are running. The letters after the version are the source revision it was made from.", file_build_value),
@@ -669,6 +678,7 @@ static const DkRow k_file_rows[] = {
     BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched.", reset_run, NULL),
 #if defined(__ANDROID__)
     BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
+    CHECKA_NS("SAVE BACKUPS (RESTART)", "At every start, copy the game's saves and the imported graffiti tags into a save-backups folder in the app folder, keeping the newest five, so a lost or damaged save can be put back by copying one over. A start that changed nothing makes no new copy. From the next start; kept in options.txt.", sw_get, sw_set, SW_SAVE_BACKUPS),
 #endif
     BUTTON("CLOSE MENU", "Close the menu and go back to the game. The - button does the same.", close_run, NULL),
 };
@@ -3327,6 +3337,7 @@ static void reset_apply(void)
     switch_reset(&k_sw[SW_ACKPRIO], 1);
     switch_reset(&k_sw[SW_FENCEMIRROR], 0);
     switch_reset(&k_sw[SW_DKSERVER], 0);
+    switch_reset(&k_sw[SW_SAVE_BACKUPS], 1);
     /* Developer: deko3d (the switches' own defaults) */
     switch_reset(&k_dk_sw[DK_THREAD], 1);
     switch_reset(&k_dk_sw[DK_CACHED], 1);
