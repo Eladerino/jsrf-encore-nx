@@ -348,3 +348,7 @@ Reference credit -- Jet2Decomp and jsrf-decomp
   Changing skater anywhere (port/skater_swap.c) uses addresses and
   structure layouts read from these two decompilations of the game. The
   code was written here; none of theirs is in it.
+  True widescreen's handling of screens built for 4:3 (the graffiti
+  editor canvas sharing the boost's render target sizes, and 2D cut to
+  the centred 4:3 band) follows facts noted from ReJet's widescreen
+  work. The code here is this project's own.

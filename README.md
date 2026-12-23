@@ -47,11 +47,12 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   Info, with help text for the selected row. Choices are saved and survive
   restarts unless a row says it lasts one session.
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
-  option, or the original 4:3. Wide culling is a separate option, off by
-  default, and the extra scenery it draws costs performance. Precise
-  depth, also off by default and not yet tried on a Switch, keeps depth as
-  32-bit floating point so distant windows and signs should stop
-  flickering against their walls.
+  option (menus and the graffiti editor's canvas stay inside the centred
+  4:3 picture in it), or the original 4:3. Wide culling is a separate
+  option, off by default, and the extra scenery it draws costs
+  performance. Precise depth, also off by default and not yet tried on a
+  Switch, keeps depth as 32-bit floating point so distant windows and
+  signs should stop flickering against their walls.
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
   sharpening filters, all off by default. Smooth Cut-out Edges, also off

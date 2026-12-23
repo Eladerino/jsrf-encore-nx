@@ -3196,6 +3196,17 @@ static int s_wide_scene_said = -1;
  * is in progress, for the transition logs. */
 static double s_ws_hold_until = 0.0;
 static int s_ws_held = 0;
+/* The 4:3 screen census (JSRF_WS43_LOG, see ws43_census): the flow's
+ * state and mission as the flow wrapper last saw them, and when the menu
+ * frame (sub_00077730) last ran. */
+static uint32_t s_ws43_flow_state = 0xFFFFFFFFu, s_ws43_flow_mission = 0xFFFFFFFFu;
+static double s_ws43_menu_at = -1.0;
+static int ws43_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("JSRF_WS43_LOG") ? 1 : 0;
+    return on;
+}
 static int wide_log_on(void)
 {
     static int on = -1;
@@ -3608,6 +3619,13 @@ void sub_00051FC0(void)
               }
 #endif
           } }
+        if (ws43_log_on()) {
+            uint32_t st = *(uint32_t *)(m + flow + 0x5C), mi = *(uint32_t *)(m + flow + 0x58);
+            if (st != s_ws43_flow_state || mi != s_ws43_flow_mission)
+                fprintf(stderr, "[WS43] t=%.2f flow state %u mission %08X\n", pad_now(), st, mi);
+            s_ws43_flow_state = st;
+            s_ws43_flow_mission = mi;
+        }
         if (log_on && *(uint32_t *)(m + flow + 0x5C) != last_state) {
             last_state = *(uint32_t *)(m + flow + 0x5C);
             fprintf(stderr, "[FLOW] t=%.1f state %u mission %08X\n", pad_now(), last_state,
@@ -3690,11 +3708,30 @@ extern void sub_0007CFE0_gen(void);
  * table calls sub_00077730, so a plain wrapper is what keeps the symbol
  * contract under SKIP_RECOMP=1. A full regen would let this wrapper go
  * away. */
+/* RECOMP_WS_HOLD_MENU=1 makes it one again, for a flight that grades the
+ * map and pause menu at 4:3 against the session that turned it down; off by
+ * default, and only under true wide like every hold. */
+static int ws_hold_menu_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_WS_HOLD_MENU"); on = e && e[0] == '1'; }
+    return on;
+}
 void sub_00077730(void)
 {
     list_menu_stamp();
+    if (ws43_log_on()) {
+        double now = pad_now();
+        if (s_ws43_menu_at < 0.0 || now - s_ws43_menu_at > 0.5)
+            fprintf(stderr, "[WS43] t=%.2f menu frame (sub_00077730) running, flow state %u mission %08X\n",
+                    now, s_ws43_flow_state, s_ws43_flow_mission);
+        s_ws43_menu_at = now;
+    }
+    if (ws_hold_menu_on())
+        ws_hold43("sub_00077730");
     sub_00077730_gen();
 }
+
 WS_HOLD43(sub_0011AC50)   /* character select */
 WS_HOLD43(sub_0007D100)   /* VS setup */
 WS_HOLD43(sub_0007CFE0)   /* graffiti select */
@@ -7879,10 +7916,64 @@ static void ws_widen_culling(uint32_t cam)
     }
 }
 
+/* ---- the 4:3 screen census (JSRF_WS43_LOG=1) -------------------------------
+ * The map, the pause menu, the load screen and the Garage's pages are 3D
+ * sets built for a 4:3 screen, and true wide widens them like gameplay.
+ * Only their callers can tell them apart (ws_callers.h), and no caller
+ * address for them is confirmed on the US disc, so nothing here holds a
+ * screen: each new chain of return addresses into SetCamera is logged once,
+ * with the flow's state and whether the menu frame ran in the last 100 ms.
+ * Open each screen once in a session; the chains that only show up there
+ * are the hold sites to wire. Off, it costs one cached test per call. */
+#include "ws_callers.h"
+extern uint32_t g_xbox_code_lo, g_xbox_code_hi;
+static int ws43_read(void *ctx, uint32_t va, void *out, uint32_t n)
+{
+    (void)ctx;
+    if (!xbox_guest_span(va, n))
+        return 0;
+    memcpy(out, (const uint8_t *)g_xbox_mem_offset + va, n);
+    return 1;
+}
+static void ws43_census(uint32_t esp)
+{
+    static uint32_t seen[64];
+    static int nseen, said_full;
+    uint32_t chain[6], h;
+    int n, i;
+    n = wsc_chain(ws43_read, NULL, esp, g_xbox_code_lo, g_xbox_code_hi, 256u, chain, 6);
+    h = wsc_chain_hash(chain, n);
+    for (i = 0; i < nseen; i++)
+        if (seen[i] == h)
+            return;
+    if (nseen >= 64) {
+        if (!said_full) {
+            said_full = 1;
+            fprintf(stderr, "[WS43] 64 camera chains logged; later ones are not\n");
+        }
+        return;
+    }
+    seen[nseen++] = h;
+    {
+        double now = pad_now();
+        int menu = s_ws43_menu_at >= 0.0 && now - s_ws43_menu_at < 0.1;
+        char line[160];
+        int at = 0;
+        for (i = 0; i < n && at < (int)sizeof line - 12; i++)
+            at += snprintf(line + at, sizeof line - (size_t)at, " %08X", chain[i]);
+        line[at] = 0;
+        fprintf(stderr, "[WS43] t=%.2f camera chain #%d flow state %u mission %08X menu %d wide %d:%s\n",
+                now, nseen, s_ws43_flow_state, s_ws43_flow_mission, menu, nv2a_wide_scene(),
+                n ? line : " (none found)");
+    }
+}
+
 extern void sub_00153FE0_gen(void);
 void sub_00153FE0(void)
 {
     uint32_t cam = g_ecx;   /* thiscall: the camera device */
+    if (ws43_log_on() && nv2a_ws_true_wide())
+        ws43_census(g_esp);
     sub_00153FE0_gen();
     ws_widen_culling(cam);
 }
@@ -8133,6 +8224,27 @@ static int wide_menus_on(void)
     return on;
 }
 
+/* The HUD marker: from here to the flip, the HUD is being moved to the
+ * edges, so the renderer's 4:3 band must not cut what follows (dk_ws_43.h).
+ * Sent at every scope that moves something, not once a frame: the port has
+ * no frame boundary of its own on this thread, and a frame without it would
+ * cut the edge HUD. Two words a scope. */
+static unsigned ws_hud_marks, ws_hud_mark_fail;
+static void ws_mark_hud(void)
+{
+    static int on = -1;
+    uint32_t w[2];
+    /* Only the band reads it: with true wide off, or RECOMP_WS_CLIP43=0,
+     * nothing is sent. */
+    if (on < 0) on = ws_flag("RECOMP_WS_CLIP43");
+    if (!on || !nv2a_ws_true_wide())
+        return;
+    w[0] = (1u << 18) | 0x0100u;
+    w[1] = 0x57534801u;
+    if (ws_inject_words(w, 2) > 0) ws_hud_marks++;
+    else ws_hud_mark_fail++;
+}
+
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
  * changed. A failure also logs its first occurrence at once: a silent
@@ -8164,10 +8276,11 @@ static void ws_inj_summary(void)
         return;
     last = now;
     ws_inj_dirty = 0;
-    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u makespace %u ptr %08X thr %08X\n",
+    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
             now, ws_inj_ok, ws_inj_bad, ws_inj_reason[1], ws_inj_reason[2],
             ws_inj_reason[3], ws_inj_reason[4], ws_inj_reason[5], ws_inj_reason[6],
-            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail, ws_inj_makespace,
+            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail,
+            ws_hud_marks, ws_hud_mark_fail, ws_inj_makespace,
             ws_inj_last_ptr, ws_inj_last_thr);
 }
 
@@ -8212,6 +8325,8 @@ static void ws_enter(uint32_t addr)
         int screen = anchor / 3;
         float extra = ws_hud_on() ? ws_half_extra() : 0.0f;
         ws_inj_summary();
+        if (extra != 0.0f)
+            ws_mark_hud();
         if (addr == 0x00109B70u && extra != 0.0f) {
             if (ws_inject_tag(1) > 0) { s->tagged = 1; ws_boost_tags++; }
             else ws_boost_tag_fail++;
@@ -8245,8 +8360,16 @@ static void ws_enter(uint32_t addr)
         }
     } else if (anchor == 1 || anchor == -1) {
         float extra = ws_hud_on() ? ws_half_extra() : 0.0f;
-        if (extra != 0.0f)
+        if (extra != 0.0f) {
+            ws_mark_hud();
             ws_log_enter(addr, anchor, (float)anchor * extra);
+        }
+    } else if (anchor == 9 && ws_letterbox_on()) {
+        /* The bars are widened by 1/k so they reach the edges; cut to
+         * the band they would be a 4:3 strip again. */
+        float k = ws_current_k();
+        if (k > 0.2f && k < 0.9999f)
+            ws_mark_hud();
     }
 }
 
