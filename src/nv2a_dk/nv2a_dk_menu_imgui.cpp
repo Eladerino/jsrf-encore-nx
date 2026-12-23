@@ -2947,8 +2947,10 @@ static void ach_sans_draw(ImDrawList *dl, int n, float K)
 /* The page, full-frame over the menu's own scrim (the card draws its
  * dim first). Pad: up/down step the tracks, either trigger turns the
  * tape over; the bumpers stay the menu's page step, and B steps back
- * to the page's row (menu_frame). Touch gets the panel's way out, a
- * close plate top-right, drawn and hit-tested here. */
+ * to the page's row (menu_frame). Touch steps back the same way, on
+ * a close plate top-right, drawn and hit-tested here: the plate is
+ * the way back to the overlay menu's page list, not a way out of
+ * the menu (Brandon's call, Dec 23). */
 static void ach_card_frame(int fb_w, int fb_h)
 {
     const ach_state *st = ach_live();
@@ -2976,8 +2978,8 @@ static void ach_card_frame(int fb_w, int fb_h)
          * pair not on show turns the card over -- the pad's own
          * two moves (dpad, triggers), on the areas ach_card.c
          * already draws (port/ach_touch.h). Nothing is drawn for
-         * touch here beyond the close plate below, and what that
-         * plate should do stays the design's call. */
+         * touch here beyond the close plate below, and that plate
+         * does what B does: step back to the page's rows. */
         if (touch_overlay() && ImGui::IsMouseClicked(0)) {
             const float ck = fb_h / 720.0f;
             const float cx = io.MousePos.x / ck, cy = io.MousePos.y / ck;
@@ -3015,9 +3017,18 @@ static void ach_card_frame(int fb_w, int fb_h)
                     IM_COL32(240, 241, 244, 255), 3.0f);
         const ImVec2 mp = io.MousePos;
         if (ImGui::IsMouseClicked(0) &&
-            mp.x >= at.x - 6.0f && mp.x <= at.x + sz + 6.0f &&
-            mp.y >= at.y - 6.0f && mp.y <= at.y + sz + 6.0f)
-            xbox_MenuSetOpen(0);
+            ach_hit_close(mp.x, mp.y, (float)fb_w)) {
+            /* Brandon's call (Dec 23): an X on the achievements
+             * brings you back to the overlay menu -- this page's
+             * rows, the page list -- so the plate sets the very
+             * state pad B sets for the card (the back handling in
+             * dk_imgui_menu_frame), and nothing more. It must not
+             * call xbox_MenuSetOpen(0): that closed the whole menu
+             * to the game. The card's buffers go as B leaves them:
+             * kept while this page stands, released when the page
+             * changes (build_menu). */
+            s_ach_dismissed = true;
+        }
     }
 }
 
