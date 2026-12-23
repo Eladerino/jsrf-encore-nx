@@ -8532,7 +8532,21 @@ __attribute__((weak)) int nv_window_touch_look(float *dyaw, float *dpitch)
 
 static void rcam_note_pad(XBOX_INPUT_STATE *s)
 {
-    float x = (float)s->Gamepad.sThumbRX / 32767.0f, y = (float)s->Gamepad.sThumbRY / 32767.0f;
+    /* Row 967 fix (4): the camera reads the RAW right stick (the
+     * pad bridge notes it before shaping), not the shaped state the
+     * game gets -- the dead zone and curve below are the camera's
+     * own, and the D2 shaping on top of them double-shaped every
+     * turn. With no raw note yet (no pad poll has run), the state's
+     * axes are all there is. */
+    short raw_x, raw_y;
+    float x, y;
+    if (encore_stick_raw_right(&raw_x, &raw_y)) {
+        x = (float)raw_x / 32767.0f;
+        y = (float)raw_y / 32767.0f;
+    } else {
+        x = (float)s->Gamepad.sThumbRX / 32767.0f;
+        y = (float)s->Gamepad.sThumbRY / 32767.0f;
+    }
     float mag = sqrtf(x * x + y * y);
     if (mag < RCAM_DEAD) {
         x = y = 0.0f;
