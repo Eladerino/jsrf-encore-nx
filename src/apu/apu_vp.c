@@ -1872,6 +1872,52 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
     }
 }
 
+/* Row 991 rework: the retire-only pass, run in place of
+ * mcpx_apu_vp_frame while the menu pause hold has the voices frozen
+ * (apu_core.c). It walks the three voice lists exactly as the full
+ * frame does, but a voice that is still playing is left exactly
+ * where it stands -- no position advance, no envelope step, no
+ * mixing -- while a voice that has been switched off is reported
+ * idle, the report the full frame would have made. The switch-off
+ * itself already happened on the front-end path (voice_off clears
+ * the active bit when the game issues VOICE_OFF); only this report
+ * was missing under the freeze, and without it the title's handler
+ * never retires the voice, so a guest thread that stopped a sound
+ * during the hold would spin in the stop-pending wait until the
+ * menu closed (Review 2, row 991 item 2). */
+void mcpx_apu_vp_retire_frame(MCPXAPUState *d)
+{
+    for (int list = 0; list < 3; list++) {
+        hwaddr top, current, next;
+        top = voice_list_regs[list].top;
+        current = voice_list_regs[list].current;
+        next = voice_list_regs[list].next;
+
+        d->regs[current] = d->regs[top];
+
+        for (int i = 0; d->regs[current] != 0xFFFF; i++) {
+            if (i >= MCPX_HW_MAX_VOICES) {
+                DPRINTF("Voice list contains invalid entry!\n");
+                break;
+            }
+
+            uint16_t v = (uint16_t)d->regs[current];
+            d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+
+            if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
+                /* The same report, under the same front-end rule,
+                 * as the full frame's walk (see mcpx_apu_vp_frame). */
+                if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+                    == NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)
+                    fe_method(d, SE2FE_IDLE_VOICE, v);
+            }
+            d->regs[current] = d->regs[next];
+        }
+    }
+}
+
 /* ============================================================
  * VP Init / Finalize / Reset
  * ============================================================ */
