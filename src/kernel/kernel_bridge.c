@@ -8749,6 +8749,12 @@ static void kthread_report(void)
     for (i = 0; i < n && i < KTHREAD_SLOTS; i++) {
         const KThreadState *k = &g_kthreads[i];
         long long age = now - (k->left_ms ? k->left_ms : k->entered_ms);
+        /* G5 (row 988): a thread whose last call was PsTerminateSystemThread
+         * (ordinal 258) has exited -- the call never returns, so left_ms is
+         * never set and its row reads "INSIDE" for ever, naming a finished
+         * thread as the stuck one (the rows 976/979 false alarm). It is
+         * done, not stalled: leave it out of the report. */
+        if (k->ordinal == 258) continue;
         /* Mark the caller's own row. In a crash report the table names six
          * threads and the one that matters is the one that faulted; without
          * this the reader has to guess which, and the last kernel call that
@@ -8868,6 +8874,7 @@ static int kthread_all_stuck_ms(void)
         if (k->left_ms) continue;                 /* not inside a call */
         if (!kernel_call_blocks(k->ordinal)) continue;
         if (k->ordinal == 277) continue;          /* lock churn is the spin */
+        if (k->ordinal == 258) continue;          /* exited, not stuck (G5) */
         age = now - k->entered_ms;
         if (age > best) { second = best; best = age; }
         else if (age > second) second = age;
