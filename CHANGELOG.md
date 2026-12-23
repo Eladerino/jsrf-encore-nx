@@ -10,6 +10,17 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
+## Unreleased
+
+- **WIDE MENUS.** A Graphics setting (off by default for now, applies
+  from the next start): in TRUE WIDE the menus are laid out for the
+  wide screen instead of squeezed into the middle of it. The pause
+  menus spread to the edges, the loading and list menus fill the
+  sides, the result screens' choices sit under the banner's end, and
+  the title is shown wide. While it is on, HOLD 4:3 SCREENS does not
+  hold its screens. Ported from spriteice's JSRF-PC (commit cb69b65);
+  see NOTICE.
+
 ## 0.6.1 — 31 October 2026
 
 Widescreen: a 21:9 picture for ultrawide screens on Mac, Windows and Linux,

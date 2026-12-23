@@ -1019,6 +1019,10 @@ static int  wscull_get(intptr_t a)
 { (void)a; const char *e = getenv("RECOMP_WS_CULLING"); return e && e[0] == '1'; }
 static void wscull_set(intptr_t a, int on)
 { (void)a; setenv("RECOMP_WS_CULLING", on ? "1" : "0", 1); options_set("RECOMP_WS_CULLING", on ? "1" : "0"); }
+static int  wsmenus_get(intptr_t a)
+{ (void)a; const char *e = getenv("RECOMP_WIDE_MENUS"); return e && e[0] == '1'; }
+static void wsmenus_set(intptr_t a, int on)
+{ (void)a; setenv("RECOMP_WIDE_MENUS", on ? "1" : "0", 1); options_set("RECOMP_WIDE_MENUS", on ? "1" : "0"); }
 /* Precise depth: options.txt's precise_depth, exported by the launcher as
  * RECOMP_DK_PRECISE_DEPTH, which the renderer reads once before its first
  * depth buffer (nv2a_dk.c, zrev_on). Off unless it reads 1. */
@@ -1124,8 +1128,9 @@ static const DkRow k_graphics_rows[] = {
     SECTION("PICTURE"),
     CHOICE("WIDESCREEN", "4:3 shows the game's picture at its own shape, with black bars at the sides. STRETCH fills the whole screen with the 4:3 picture stretched to fit. TRUE WIDE shows more of the scene at the sides with nothing stretched. Split screen and some setup screens are not fully tested yet. 4:3 and STRETCH apply at once; a change to or from TRUE WIDE applies from the next start. Kept in the settings file and options.txt.", wide_get, wide_set, k_wide_choices),
     CHECK_NS("HUD AT SCREEN EDGES (RESTART)", "In TRUE WIDE, move the health bar, gauge and spray count out to the screen's edges instead of leaving them where the 4:3 picture had them. Off leaves the whole cluster in the middle. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshud_get, wshud_set),
-    CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
+    CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. While WIDE MENUS is on, this does not hold its screens: the wide menus lay those screens out instead. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
     CHECK_NS("WIDE CULLING (RESTART)", "In TRUE WIDE, keep scenery at the sides of the screen drawn instead of letting the game cull it for the 4:3 picture, so less pops in at the edges. Off by default: the extra scenery can slow heavy areas noticeably. The setting is read at start, so it applies from the next start. Kept in options.txt.", wscull_get, wscull_set),
+    CHECK_NS("WIDE MENUS (RESTART)", "In TRUE WIDE, lay the menus out for the wide screen instead of squeezing them into the middle of it: the pause menus spread to the edges, the loading and list menus fill the sides, the result screens' choices sit under the banner's end, and the title is shown wide. While this is on, HOLD 4:3 SCREENS does not hold its screens. Off by default for now. The setting is read at start, so it applies from the next start. Kept in options.txt.", wsmenus_get, wsmenus_set),
     CHECK_NS("SMOOTH CUT-OUT EDGES (RESTART)", "Removes the dark outline that leaves, fences and other cut-out textures pick up when the picture is drawn above 1x. Those textures are re-encoded once as they load, which takes a little more memory. Off is the original look. Applies from the next start; kept in options.txt.", dxtfix_get, dxtfix_set),
 #if defined(XBOXRECOMP_ENCORE_MENU)
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level; 16X is the default. The renderer reads it once at start, so it applies from the next start. Kept in the settings file.", ganiso_get, ganiso_set, k_aniso_choices),
@@ -3348,6 +3353,7 @@ static void reset_apply(void)
     wshud_set(0, 1);        /* HUD at the screen edges: on unless RECOMP_WS_HUD=0 */
     wshold_set(0, 1);       /* hold 4:3 screens: on unless RECOMP_WS_HOLD43=0 */
     wscull_set(0, 0);       /* wide culling: opt-in, off unless RECOMP_WS_CULLING=1 */
+    wsmenus_set(0, 0);      /* wide menus: opt-in, off unless RECOMP_WIDE_MENUS=1 */
     aniso_set(0, 2);        /* 4X: the shipped aniso=4 */
     pdepth_set(0, 0);       /* precise depth: the shipped precise_depth=0 */
     dxtfix_set(0, 0);       /* cut-outs as the disc has them */

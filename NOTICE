@@ -352,3 +352,17 @@ Reference credit -- Jet2Decomp and jsrf-decomp
   editor canvas sharing the boost's render target sizes, and 2D cut to
   the centred 4:3 band) follows facts noted from ReJet's widescreen
   work. The code here is this project's own.
+
+GPL -- Widescreen menus (spriteice, JSRF-PC)
+--------------------------------------------
+
+  The menus laid out for widescreen -- the pause menus spread to the
+  screen's edges, the side fill for the menus that move nothing, the
+  title shown wide, the result screens' choices under the banner's
+  end -- are ported from spriteice's JSRF-PC
+  (https://github.com/spriteice/JSRF-PC) at commit cb69b65,
+  GPL-2.0-or-later, used here under this program's GPL-3.0-only:
+  port/widescreen_menus.c and port/widescreen_menus.h, and the marks'
+  maths in src/nv2a_gl/nv2a_wide.c and src/nv2a_gl/nv2a_wide.h. The
+  marks themselves, and both renderers' handling of them, are this
+  project's own.

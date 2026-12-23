@@ -627,7 +627,7 @@ Playable, early, and not yet played from start to finish.
 | New Game through the tutorial, the DJ K scene and Dogenzaka Hill | works — the part played and tested most |
 | Skating, grinding, tricks, graffiti, the pause map | works |
 | Music, sound effects, voices | works |
-| Widescreen 16:9 and 21:9 (and the whole screen, on iPhone) | works in game; the title screen stays 4:3 |
+| Widescreen 16:9 and 21:9 (and the whole screen, on iPhone) | works in game; the title screen stays 4:3 unless WIDE MENUS is on |
 | Linux build | boots, menus, starting a new game; far less played than the Mac build |
 | Windows build | tested under Wine |
 | iPhone / iPad build | plays on iPhone; less tested on iPads |
@@ -782,7 +782,8 @@ empty tables in their place.
 - [xemu](https://xemu.app), for the NV2A and MCPX APU hardware models.
 - [JSRF-PC](https://github.com/spriteice/JSRF-PC), where the in-game menu's
   design and code come from, drawn with [Dear ImGui](https://github.com/ocornut/imgui)
-  by Omar Cornut.
+  by Omar Cornut. The widescreen menus are ported from it too (commit
+  cb69b65; see NOTICE).
 - [SMAA](https://github.com/iryoku/smaa), the anti-aliasing filter.
 - **Dan**, whose on-screen controls for Phantom Tracks (`DsPad.java`) are
   the design of the Android build's touch controls: the layout editor
