@@ -243,6 +243,16 @@ else()
 endif()
 set(RECOMP_REGS_BLOCK ${RECOMP_REGS_BLOCK_DEFAULT} CACHE BOOL
     "Guest registers in one thread-local block (Android)")
+# The block and JSRF_GUEST_REGS are two answers to the same cost and
+# cannot be combined: every header, extern and definition in the tree
+# tests RECOMP_REGS_BLOCK alone (the two block include sites used to
+# also test !JSRF_GUEST_REGS_IN_CPU, which left the definition site
+# disagreeing with them -- Review 2, finding 2). Refuse the pair here
+# so the one condition holds everywhere.
+if(ANDROID AND RECOMP_REGS_BLOCK AND JSRF_GUEST_REGS)
+    message(FATAL_ERROR
+        "RECOMP_REGS_BLOCK and JSRF_GUEST_REGS cannot be combined; turn one off.")
+endif()
 if(ANDROID AND RECOMP_REGS_BLOCK)
     add_compile_definitions(RECOMP_REGS_BLOCK=1)
 endif()

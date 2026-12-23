@@ -175,7 +175,7 @@ extern uint32_t g_xbox_code_hi;
 #  define RECOMP_TLS _Thread_local
 #endif
 
-#if defined(RECOMP_REGS_BLOCK) && !defined(JSRF_GUEST_REGS_IN_CPU)
+#if defined(RECOMP_REGS_BLOCK)
 /* Part of the register file as one thread-local block (Android; see
  * src/kernel/recomp_regs_block.h for the why, the measured count, and
  * why the registers-in-locals set -- eax..edi, esp, fp_stack, fp_top,

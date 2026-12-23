@@ -458,7 +458,7 @@ typedef union RecompXmm {
 } RecompXmm;
 #endif
 
-#if defined(RECOMP_REGS_BLOCK) && !defined(JSRF_GUEST_REGS_IN_CPU)
+#if defined(RECOMP_REGS_BLOCK)
 /* The guest register file as one thread-local block (Android): the
  * struct, its extern and the g_* field macros. The unions above are
  * what the block is built from. See recomp_regs_block.h. */
