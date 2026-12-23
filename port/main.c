@@ -127,7 +127,9 @@ int recomp_dispatch_init(void);
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
 #endif
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint32_t g_seh_ebp;
+#endif
 /* x87 and SSE state. Global for the same reason the volatile GPRs are: one
  * guest routine can lift to several C functions, so a value written in one
  * body is read in the next. Defined in xbox_memory_layout.c like the rest of
@@ -136,10 +138,12 @@ extern RECOMP_TLS double g_fp_stack[8];
 #if !defined(JSRF_GUEST_REGS_IN_CPU)
 extern RECOMP_TLS int g_fp_top;
 #endif
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint16_t g_fp_control_word;
 extern RECOMP_TLS int g_fp_cmp;
 extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 extern RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── XBE Constants ─────────────────────────────────────────── */

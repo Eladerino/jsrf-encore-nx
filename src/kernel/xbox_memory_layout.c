@@ -1488,7 +1488,9 @@ uint32_t g_xbox_code_hi = 0;
 /* Global registers for recompiled code (via recomp_types.h) */
 /* Each guest thread's TIB. The first thread uses the one the loader built;
  * a spawned thread gets its own from xbox_AllocThreadTib(). */
+#if !defined(RECOMP_REGS_BLOCK)
 RECOMP_TLS uint32_t g_fs_base = XBOX_TIB_MAIN;
+#endif
 
 /* The shape of the TLS block the loader built, so a new thread can be
  * given one just like it: where the initialised image data starts, how
@@ -1548,6 +1550,24 @@ extern RECOMP_TLS int g_fp_top;
 RECOMP_TLS uint32_t g_eax = 0, g_ecx = 0, g_edx = 0, g_esp = 0;
 RECOMP_TLS uint32_t g_ebx = 0, g_esi = 0, g_edi = 0;
 #define RECOMP_FP_DEFINED_HERE 1
+#endif
+
+#if defined(RECOMP_REGS_BLOCK)
+/* The block half of the register file (recomp_regs_block.h): one
+ * thread-local block carrying the reset values the separate
+ * definitions below carry in the other shapes (the TIB base, the
+ * EFLAGS image, the x87/SSE control defaults). Everything else in
+ * the block starts at zero, as the separate definitions do. The
+ * registers-in-locals set (eax..edi, esp, fp_stack, fp_top) is not
+ * in the block and keeps its separate definitions above and below,
+ * in every mode. */
+RECOMP_TLS struct RecompRegs g_recomp_regs = {
+    .fs_base = XBOX_TIB_MAIN,
+    .eflags = 0x00000202u,
+    .fp_control_word = 0x037Fu,
+    .fp_cc = 0x4000,
+    .mxcsr = 0x1F80u,
+};
 #endif
 
 /* Verify the register-block layout the generated code's leaf helpers
@@ -1718,7 +1738,9 @@ void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
 #endif
 
 /* SEH frame pointer bridge (see recomp_types.h for explanation) */
+#if !defined(RECOMP_REGS_BLOCK)
 RECOMP_TLS uint32_t g_seh_ebp = 0;
+#endif
 #ifdef RECOMP_FP_DEFINED_HERE   /* else in the REGISTER BLOCK above */
 RECOMP_TLS double g_fp_stack[8];
 #if !defined(JSRF_GUEST_REGS_IN_CPU)
@@ -1727,13 +1749,17 @@ RECOMP_TLS int g_fp_top = 0;
 #endif
 /* x87 control and status. The reset default masks every exception and
  * rounds to nearest, which is what the CRT expects before _control87. */
+#if !defined(RECOMP_REGS_BLOCK)
 RECOMP_TLS uint16_t g_fp_control_word = 0x037Fu;
 RECOMP_TLS uint32_t g_mxcsr = 0x1F80u;
 RECOMP_TLS int g_fp_cmp = 0;
 RECOMP_TLS uint16_t g_fp_cc = 0x4000;
+#endif
 
+#if !defined(RECOMP_REGS_BLOCK)
 /* Defined below, with the other guest registers. */
 extern RECOMP_TLS uint32_t g_ebp;
+#endif
 #if !defined(JSRF_GUEST_REGS_IN_CPU)
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi;
 #endif
@@ -1931,6 +1957,7 @@ void xbox_WatchdogStart(void)
         CloseHandle(h);
 }
 
+#if !defined(RECOMP_REGS_BLOCK)
 /* SSE. 128 bits of architectural state, per-thread like the rest. */
 RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
 RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
@@ -1951,6 +1978,7 @@ RECOMP_TLS int g_df = 0;
 /* EFLAGS: the image pushfd and popfd use (see recomp_types.h). Bit 1 is
  * always set and IF is on, as in any guest thread the kernel schedules. */
 RECOMP_TLS uint32_t g_eflags = 0x00000202u;
+#endif
 
 /* ICALL trace ring buffer */
 volatile uint32_t g_icall_trace[16] = {0};

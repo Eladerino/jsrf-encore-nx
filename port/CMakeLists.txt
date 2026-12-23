@@ -226,6 +226,27 @@ endif()
 set(JSRF_GUEST_REGS ${JSRF_GUEST_REGS_DEFAULT} CACHE BOOL
     "Guest registers as AArch64 global register variables (FIX2)")
 
+# RECOMP_REGS_BLOCK: the guest register file as ONE thread-local block
+# (src/kernel/recomp_regs_block.h) instead of a thread-local variable
+# per register. On Android every per-register variable is a separate
+# TLS symbol reached through a descriptor call -- 61,830 descriptor
+# call sites in the 0.2.29 engine objects -- while the block's fields
+# are reached at fixed offsets from one descriptor resolution. Default
+# ON for Android, OFF everywhere else: the Switch answers the same
+# cost with JSRF_GUEST_REGS above, and desktop builds keep the shipped
+# per-variable shape. The definition is only ever added for Android,
+# so a forced-on cache value cannot leak into another platform.
+if(ANDROID)
+    set(RECOMP_REGS_BLOCK_DEFAULT ON)
+else()
+    set(RECOMP_REGS_BLOCK_DEFAULT OFF)
+endif()
+set(RECOMP_REGS_BLOCK ${RECOMP_REGS_BLOCK_DEFAULT} CACHE BOOL
+    "Guest registers in one thread-local block (Android)")
+if(ANDROID AND RECOMP_REGS_BLOCK)
+    add_compile_definitions(RECOMP_REGS_BLOCK=1)
+endif()
+
 # JSRF_PGO_GENERATE / JSRF_PGO_USE (gen-PGO campaign): instrument the
 # generated TUs with -fprofile-generate, or rebuild them against a
 # collected profile with -fprofile-use. Mutually exclusive. Host TUs

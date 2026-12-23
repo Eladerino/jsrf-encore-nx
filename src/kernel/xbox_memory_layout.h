@@ -458,6 +458,13 @@ typedef union RecompXmm {
 } RecompXmm;
 #endif
 
+#if defined(RECOMP_REGS_BLOCK) && !defined(JSRF_GUEST_REGS_IN_CPU)
+/* The guest register file as one thread-local block (Android): the
+ * struct, its extern and the g_* field macros. The unions above are
+ * what the block is built from. See recomp_regs_block.h. */
+#include "recomp_regs_block.h"
+#endif
+
 #define XBOX_STACK_SIZE     (8 * 1024 * 1024)
 
 /** Base VA of the stack area (above last XBE section). */
@@ -484,7 +491,9 @@ typedef union RecompXmm {
  * thread gets its own from xbox_AllocThreadTib() and points g_fs_base at
  * it. */
 #define XBOX_TIB_MAIN       0x00001000
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint32_t g_fs_base;
+#endif
 #define XBOX_FS_BASE        g_fs_base
 
 /* Layout check for the fixed-offset TLS register block in
