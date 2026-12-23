@@ -12,8 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "dk_hudkit.c"   /* the kit's primitives are static to it;
-                          * card-reference.c includes it the same way */
+/* The kit's primitives come from dk_hudkit.h (dk_hudkit.c exports
+ * them since the bridge Brandon approved, Handoffs row 955); this
+ * file links against the kit's own object. */
 
 #include "ach_card.h"
 

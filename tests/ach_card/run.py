@@ -16,6 +16,7 @@ def main():
         "-I", os.path.join(ROOT, "src", "nv2a_dk"),
         os.path.join(HERE, "test_card.c"),
         os.path.join(ROOT, "port", "ach_card.c"),
+        os.path.join(ROOT, "src", "nv2a_dk", "dk_hudkit.c"),
         "-lm",
         "-o", OUT,
     ]

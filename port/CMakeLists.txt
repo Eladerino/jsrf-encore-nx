@@ -407,6 +407,7 @@ if(ANDROID)
         main.c
         recomp_manual.c
         draw_behind.c
+        ach_card.c
         camera_walls.c
         cutscene_skip.c
         resource_load.c
@@ -423,6 +424,7 @@ else()
         main.c
         recomp_manual.c
         draw_behind.c
+        ach_card.c
         camera_walls.c
         cutscene_skip.c
         resource_load.c
