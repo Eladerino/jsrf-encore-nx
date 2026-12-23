@@ -847,16 +847,30 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
 /* ── MmFreeContiguousMemory (ordinal 171) ─────────────────
  * VOID MmFreeContiguousMemory(PVOID BaseAddress)
  */
+/* Achievements player-pointer guard (port/ach_runtime.c, row 1026
+ * check 2): the free paths below tell it the range they unmap, and
+ * it drops the cached player pointer when the range covers the
+ * player's page. Weak, and every call guarded: a flavour that links
+ * this file without the achievements runtime has no pointer to
+ * guard, and the frees must not learn to fail over a diagnostic. */
+extern void ach_player_free_hook(uint32_t base, uint32_t size) __attribute__((weak));
+
 static void bridge_MmFreeContiguousMemory(void)
 {
     uint32_t addr = STACK_ARG(0);
-    contig_trace("free", addr, xbox_ContiguousBlockSize(addr));
+    uint32_t size = xbox_ContiguousBlockSize(addr);
+    contig_trace("free", addr, size);
     /* Contiguous blocks go back to the contiguous allocator. This used to call
      * the general heap's free, which does not know these addresses and
      * silently kept every one of them: JSRF's D3D frees its textures here on
      * every stage change, and after the tutorial the window was full. */
-    if (!xbox_ContiguousFree(addr))
+    if (!xbox_ContiguousFree(addr)) {
+        uint32_t blk = xbox_HeapBlockSize(addr);
         xbox_HeapFree(addr);
+        if (ach_player_free_hook) ach_player_free_hook(addr, blk);
+    } else if (ach_player_free_hook) {
+        ach_player_free_hook(addr, size);
+    }
     g_eax = 0;
 }
 
@@ -1129,6 +1143,7 @@ static void bridge_NtFreeVirtualMemory(void)
             DWORD old;
             VirtualProtect((void *)XBOX_TO_NATIVE(base), blk, PAGE_READWRITE, &old);
             xbox_HeapFree(base);
+            if (ach_player_free_hook) ach_player_free_hook(base, blk);
             if (base_ptr) BRIDGE_MEM32(base_ptr) = 0;
             if (size_ptr) BRIDGE_MEM32(size_ptr) = blk;
             g_eax = 0;

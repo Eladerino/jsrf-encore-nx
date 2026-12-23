@@ -89,6 +89,11 @@ static void ach_probe_spray(uint32_t player);
  * unless RECOMP_ACHIEVEMENTS=1. */
 void ach_on_map_jump(void);
 void ach_player_invalidate(void);
+void ach_load_begin(void);
+void ach_load_step(void);
+int ach_load_in_progress(void);
+void ach_player_set(uint32_t who);
+void ach_player_free_hook(uint32_t base, uint32_t size);
 void ach_runtime_tick(void);
 void ach_runtime_spot(int id);
 void ach_runtime_song(int id);
@@ -1225,7 +1230,8 @@ static void jsrf_robo_log(uint32_t va)
     nrails = t27 ? 2 : 5;
     cw = (const uint32_t *)(m + comp);
     cf = (const float *)(m + comp);
-    if (ride_cur < ride_n && now >= ride_t[ride_cur] && s_player_va) {
+    if (ride_cur < ride_n && now >= ride_t[ride_cur] && s_player_va
+        && xbox_guest_span(s_player_va, ACHP_PLAYER_SPAN)) {   /* row 1026 check 3: the span check the tick and probe already had */
         int rr = ride_rail[ride_cur], rp = ride_pt[ride_cur];
         uint32_t rl = rr >= 0 && rr < nrails ? robo_rail(m, cw[1 + rr]) : 0;
         ride_cur++;
@@ -2652,6 +2658,7 @@ void recomp_mission_redirect_toggle(void)
 static void mission_hook(const char *what)
 {
     static int init; static uint32_t from[4], to[4]; static double after; static int npairs;
+    ach_load_begin();   /* Achievements: no player re-point until the flow steps in the new stage (row 1026 check 1) */
     static uint32_t said[32]; static int nsaid;
     uint32_t *arg = (uint32_t *)((uint8_t *)g_xbox_mem_offset + g_esp + 4);
     uint32_t id = *arg; int i, seen = 0;
@@ -3387,6 +3394,7 @@ void sub_00051FC0(void)
     static int init = -1, log_on; static double t; static uint32_t id, last_state = 0xFFFFFFFFu;
     static uint32_t map_want, map_flow, map_state = 0xFFFFFFFFu;
     static double map_state_at;
+    ach_load_step();    /* Achievements: the first flow step of the new stage ends the load window (row 1026 check 1) */
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     uint32_t flow = g_ecx;
     if (init < 0) {
@@ -7480,7 +7488,7 @@ void sub_0003FEC0(void)
                * commits a part when the player is inside its six planes --
                * sub_0004A6F0, dot(plane point - P, normal) >= 0 for all six --
                * and the part does not already hold the player's design +0xC9C). */
-              if (s_player_va) {
+              if (s_player_va && xbox_guest_span(s_player_va, ACHP_PLAYER_SPAN)) {   /* row 1026 check 3 */
                   const uint32_t *pl = (const uint32_t *)(m + s_player_va);
                   const float *P = (const float *)(m + s_player_va + 0xCA4);
                   uint32_t np = q[0x98 / 4], pa = q[0x94 / 4], i2, mask = 0;
@@ -9073,7 +9081,7 @@ void sub_000A5070(void)
             const float *chf = (const float *)(m + who);
             s_player_pos[0] = chf[0xCA4 / 4]; s_player_pos[1] = chf[0xCA8 / 4];
             s_player_pos[2] = chf[0xCAC / 4];
-            s_player_va = who;
+            ach_player_set(who);    /* not a plain store: refused while a load is in progress (row 1026 check 1) */
         }
     }
     save_menu_open_step();

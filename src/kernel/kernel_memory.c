@@ -11,15 +11,23 @@
 
 #include "kernel.h"
 #include <string.h>
+#include "xbox_memory_layout.h"   /* the guest view, for MEM_DECOMMIT and the free hook below */
 #if defined(_WIN32)
 /* _aligned_malloc/_aligned_free; POSIX gets them from win32_compat.h */
 #include <malloc.h>
-#include "xbox_memory_layout.h"   /* the guest view, for MEM_DECOMMIT */
 #endif
 
 /* ============================================================================
  * Helper: Xbox protect flags → Win32 protect flags
  * ============================================================================ */
+
+/* Achievements player-pointer guard (port/ach_runtime.c, row 1026
+ * check 2): the free paths in this file tell it the range they
+ * unmap, and it drops the cached player pointer when the range
+ * covers the player's page. Weak, and every call guarded: a flavour
+ * that links this file without the achievements runtime has no
+ * pointer to guard. */
+extern void ach_player_free_hook(uint32_t base, uint32_t size) __attribute__((weak));
 
 static DWORD xbox_protect_to_win32(ULONG xbox_protect)
 {
@@ -311,6 +319,8 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
             }
             XBOX_TRACE(XBOX_LOG_MEM, "NtFreeVirtualMemory(%p, 0x%X) in the guest view",
                 *BaseAddress, FreeType);
+            if (ach_player_free_hook)
+                ach_player_free_hook((uint32_t)(a - view), (uint32_t)size);
             return STATUS_SUCCESS;
         }
     }
@@ -324,6 +334,19 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
     }
 
     XBOX_TRACE(XBOX_LOG_MEM, "NtFreeVirtualMemory(%p, 0x%X)", *BaseAddress, FreeType);
+
+    if (ach_player_free_hook) {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)*BaseAddress;
+        if (view && a >= view && a - view < xbox_GetMappedSize()) {
+            uint32_t gbase = (uint32_t)(a - view);
+            /* MEM_RELEASE takes the whole region from its base; a
+             * decommit takes exactly the range it was given. */
+            ach_player_free_hook(gbase, (FreeType & MEM_RELEASE)
+                ? (uint32_t)(xbox_GetMappedSize() - gbase)
+                : (uint32_t)size);
+        }
+    }
 
     if (FreeType & MEM_RELEASE)
         *BaseAddress = NULL;

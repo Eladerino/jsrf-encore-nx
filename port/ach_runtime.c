@@ -143,8 +143,9 @@ void ach_on_map_jump(void)
  * player object lives in them: the cached player pointer must die
  * with the stage. recomp_manual.c's stage_note calls this the
  * moment a stage file opens (the same point that leaves the Deck
- * strip's area), and the camera wrap re-points s_player_va when
- * play resumes in the new stage. Until then the 1 Hz frame below
+ * strip's area), and the camera wrap re-points it, through
+ * ach_player_set below, when play resumes in the new stage.
+ * Until then the 1 Hz frame below
  * and the probe's reads see no player: xbox_guest_span is a range
  * check only and cannot prove the pages are still backed, which is
  * how the tick faulted on a torn-down player (row 1014). Ungated
@@ -153,6 +154,59 @@ void ach_on_map_jump(void)
 void ach_player_invalidate(void)
 {
     s_player_va = 0;
+}
+
+/* Row 1026 check 1: the clear above is not enough on its own. The
+ * camera wrap runs on its own calls, and during Now Loading it can
+ * still be looking at the old stage's camera object, whose character
+ * is the player the load is tearing down: left alone it would store
+ * that player straight back into s_player_va after stage_note
+ * dropped it. So a mission load (recomp_manual.c's mission_hook, the
+ * .bin/.dat load point) raises this flag, the first flow step of the
+ * new stage (sub_00051FC0) drops it, and the camera wrap's re-point
+ * goes through ach_player_set, which refuses to store while the
+ * flag is up. */
+static int s_ach_loading;
+
+void ach_load_begin(void)
+{
+    s_ach_loading = 1;
+}
+
+void ach_load_step(void)
+{
+    s_ach_loading = 0;
+}
+
+int ach_load_in_progress(void)
+{
+    return s_ach_loading;
+}
+
+void ach_player_set(uint32_t who)
+{
+    if (s_ach_loading) return;
+    s_player_va = who;
+}
+
+/* Row 1026 check 2, belt and braces: a stage can also lose its
+ * player without a mission load (a map jump, a garage exit, a
+ * retry), and then nothing calls ach_player_invalidate. The kernel
+ * free paths (NtFreeVirtualMemory's decommit and release, and
+ * MmFreeContiguousMemory, in src/kernel) call this with the range
+ * they are about to unmap; when it covers the player object's first
+ * page, the pointer dies with the mapping instead of pointing into
+ * it. A zero size stands for the one page at the base: a free takes
+ * at least that much. A spurious drop costs nothing -- the camera
+ * wrap re-points on its next call -- while a missed one is the row
+ * 1014 fault, so the hook errs on the side of dropping. */
+void ach_player_free_hook(uint32_t base, uint32_t size)
+{
+    uint32_t va = s_player_va;
+    uint64_t lo = base, hi = lo + (size ? size : 0x1000u);
+    if (!va) return;
+    if (lo < (uint64_t)va + 0x1000u && (uint64_t)va < hi)
+        s_player_va = 0;
 }
 
 static int achr_gmvar459(void)
