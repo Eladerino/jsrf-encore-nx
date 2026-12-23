@@ -159,7 +159,7 @@ static int s_get_pub_ready;
 static uint32_t nv2a_publish_get(volatile uint32_t *get, uint32_t v, int copy_ok)
 {
     if (!s_get_pub_ready) { nv2a_get_publish_init(&s_get_pub, get); s_get_pub_ready = 1; }
-    return nv2a_get_publish_commit(&s_get_pub, v, copy_ok);
+    return nv2a_get_publish_commit(&s_get_pub, v, copy_ok, (uint32_t)GetTickCount());
 }
 
 /*
@@ -1233,16 +1233,25 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     static DWORD shown;
                     static uint32_t deepest;
                     static unsigned long takes0, refused0, walks0;
+                    static unsigned forced0, pubref0;
                     if (depth > deepest) deepest = depth;
                     if (now_ms - shown >= 10000) {
+                        unsigned forced = s_get_pub_ready
+                            ? nv2a_get_publish_forced_releases(&s_get_pub) : 0;
+                        unsigned pubref = s_get_pub_ready
+                            ? nv2a_get_publish_refused_total(&s_get_pub) : 0;
                         fprintf(stderr, "  [NV2A] eager GET: %lu copies taken in %lu walks, %lu held back "
-                                "(queue or copy full), deepest line %u in the last 10 s\n",
+                                "(queue or copy full), deepest line %u in the last 10 s; "
+                                "the publish unit refused %u copies and forced %u GET release(s)\n",
                                 s_pb_eager_takes - takes0, s_pb_eager_walks - walks0,
-                                s_pb_eager_refused - refused0, deepest);
+                                s_pb_eager_refused - refused0, deepest,
+                                pubref - pubref0, forced - forced0);
                         shown = now_ms;
                         takes0 = s_pb_eager_takes;
                         refused0 = s_pb_eager_refused;
                         walks0 = s_pb_eager_walks;
+                        forced0 = forced;
+                        pubref0 = pubref;
                         deepest = 0;
                     }
                 }

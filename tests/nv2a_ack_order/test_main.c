@@ -21,6 +21,9 @@
  * counted (the commit logs it), so a copy that can never complete
  * cannot pin the ring forever. A different target restarts the
  * count, and a completed copy still publishes normally afterwards.
+ * The same valve on the clock (Review 2): 250 ms of refusals of
+ * one target forces the release with only a few copies counted,
+ * driven here on the case's own clock (t_now).
  */
 #include <stdio.h>
 #include <string.h>
@@ -96,6 +99,7 @@ static int case_old(void)
 /* ---- the new ordering, the real unit ---- */
 static Nv2aGetPublish pub;
 static volatile uint32_t fake_get;
+static uint32_t t_now;   /* the publish unit's clock, driven by the cases */
 static uint32_t new_target;
 static int wait_rc;
 static long wait_slept;
@@ -119,7 +123,7 @@ static int case_new(void)
     pthread_create(&th, NULL, new_waiter, NULL);
     sleep_ms(50);                       /* the waiter is inside the wait */
     memset(words, 0xA5, sizeof words);   /* the copy, completing first */
-    if (nv2a_get_publish_commit(&pub, new_target, 1) != new_target) {
+    if (nv2a_get_publish_commit(&pub, new_target, 1, t_now) != new_target) {
         printf("new: commit did not publish\n");
         return 1;
     }
@@ -135,7 +139,7 @@ static int case_refused(void)
 {
     fake_get = 0;
     nv2a_get_publish_init(&pub, &fake_get);
-    if (nv2a_get_publish_commit(&pub, 0x4000, 0) != 0 || fake_get != 0) {
+    if (nv2a_get_publish_commit(&pub, 0x4000, 0, t_now) != 0 || fake_get != 0) {
         printf("refused: a failed copy moved GET to 0x%X\n", fake_get);
         return 1;
     }
@@ -143,7 +147,7 @@ static int case_refused(void)
         printf("refused: a waiter was woken by a copy that never completed\n");
         return 1;
     }
-    if (nv2a_get_publish_commit(&pub, 0x4000, 1) != 0x4000
+    if (nv2a_get_publish_commit(&pub, 0x4000, 1, t_now) != 0x4000
         || nv2a_get_publish_wait(&pub, 0x4000, 150) != 0) {
         printf("refused: the completed copy did not publish and wake\n");
         return 1;
@@ -159,7 +163,7 @@ static int case_forced(void)
     nv2a_get_publish_init(&pub, &fake_get);
     /* 99 refusals of one target: GET does not move, nothing forced. */
     for (i = 0; i < NV2A_GET_PUBLISH_REFUSAL_LIMIT - 1; i++)
-        if (nv2a_get_publish_commit(&pub, 0x4000, 0) != 0 || fake_get != 0) {
+        if (nv2a_get_publish_commit(&pub, 0x4000, 0, t_now) != 0 || fake_get != 0) {
             printf("forced: GET moved after %d refusals\n", i + 1);
             return 1;
         }
@@ -169,16 +173,16 @@ static int case_forced(void)
     }
     /* A different target restarts the count: one refusal of 0x8000,
      * then 0x4000 needs the full limit again. */
-    nv2a_get_publish_commit(&pub, 0x8000, 0);
+    nv2a_get_publish_commit(&pub, 0x8000, 0, t_now);
     for (i = 0; i < NV2A_GET_PUBLISH_REFUSAL_LIMIT - 1; i++)
-        nv2a_get_publish_commit(&pub, 0x4000, 0);
+        nv2a_get_publish_commit(&pub, 0x4000, 0, t_now);
     if (fake_get != 0 || nv2a_get_publish_forced_releases(&pub) != 0) {
         printf("forced: the count did not restart with the target\n");
         return 1;
     }
     /* The next refusal of 0x4000 reaches the limit: GET is released
      * to it, the release is counted, and a waiter wakes. */
-    if (nv2a_get_publish_commit(&pub, 0x4000, 0) != 0x4000 || fake_get != 0x4000) {
+    if (nv2a_get_publish_commit(&pub, 0x4000, 0, t_now) != 0x4000 || fake_get != 0x4000) {
         printf("forced: GET was not released at the limit\n");
         return 1;
     }
@@ -191,11 +195,37 @@ static int case_forced(void)
         return 1;
     }
     /* And a completed copy after a forced release publishes as ever. */
-    if (nv2a_get_publish_commit(&pub, 0x8000, 1) != 0x8000 || fake_get != 0x8000) {
+    if (nv2a_get_publish_commit(&pub, 0x8000, 1, t_now) != 0x8000 || fake_get != 0x8000) {
         printf("forced: the completed copy after a release did not publish\n");
         return 1;
     }
-    printf("forced: GET released after %d refused copies of one target; the count restarts per target\n",
+    /* The clock's bound, on a fresh unit: three refusals inside
+     * 250 ms of the first do nothing; the one at 250 ms forces the
+     * release, far below the count. */
+    fake_get = 0;
+    nv2a_get_publish_init(&pub, &fake_get);
+    t_now = 1000;
+    nv2a_get_publish_commit(&pub, 0x4000, 0, t_now);
+    t_now = 1100;
+    nv2a_get_publish_commit(&pub, 0x4000, 0, t_now);
+    t_now = 1249;
+    if (nv2a_get_publish_commit(&pub, 0x4000, 0, t_now) != 0 || fake_get != 0
+     || nv2a_get_publish_forced_releases(&pub) != 0) {
+        printf("forced: GET moved inside the 250 ms bound\n");
+        return 1;
+    }
+    t_now = 1250;
+    if (nv2a_get_publish_commit(&pub, 0x4000, 0, t_now) != 0x4000 || fake_get != 0x4000
+     || nv2a_get_publish_forced_releases(&pub) != 1) {
+        printf("forced: GET was not released at 250 ms of refusals\n");
+        return 1;
+    }
+    if (nv2a_get_publish_refused_total(&pub) != 4) {
+        printf("forced: the refused copies were not all counted\n");
+        return 1;
+    }
+    t_now = 0;
+    printf("forced: GET released after %d refused copies of one target; the count restarts per target; 250 ms of refusals forces it too\n",
            NV2A_GET_PUBLISH_REFUSAL_LIMIT);
     return 0;
 }

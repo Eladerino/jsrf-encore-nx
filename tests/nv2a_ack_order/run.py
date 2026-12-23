@@ -26,7 +26,7 @@ cases = {
     "old": ["old: waiter slept"],
     "new": ["new: waiter woke in"],
     "refused": ["refused: a failed copy leaves GET unmoved"],
-    "forced": ["forced: GET released after 100 refused copies of one target"],
+    "forced": ["forced: GET released after 100 refused copies of one target; the count restarts per target; 250 ms of refusals forces it too"],
 }
 
 with tempfile.TemporaryDirectory(prefix="nv2a_ack_order-") as directory:

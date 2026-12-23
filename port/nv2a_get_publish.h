@@ -34,9 +34,16 @@
  * would pin GET forever with it, and the title would spin in D3D's
  * make-space wait for the rest of the run. After
  * NV2A_GET_PUBLISH_REFUSAL_LIMIT refused copies of the SAME target,
- * commit releases GET to that target anyway and logs it. The count
- * is per target: while PUT still moves, the title is still writing,
- * not spinning, and each new target restarts the count.
+ * or NV2A_GET_PUBLISH_REFUSAL_MS of them (250 ms, Review 2: the
+ * count alone is really about 20 to 100 ms of laps, not the second
+ * the comment here used to claim), commit releases GET to that
+ * target anyway and logs it. The count and the clock are per
+ * target: while PUT still moves, the title is still writing, not
+ * spinning, and each new target restarts both. A forced release
+ * leaves the segment [published GET, target) uncopied -- the walk
+ * may skip or misread it; the log line says so, because the
+ * alternative reading of a forced release is that the data was
+ * fine.
  */
 #ifndef JSRF_NV2A_GET_PUBLISH_H
 #define JSRF_NV2A_GET_PUBLISH_H
@@ -48,14 +55,17 @@
 
 /* Row 967 fix (7): how many refused copies of one target GET waits
  * through before it is released anyway. The ack thread retries the
- * copy every lap (about a millisecond plus the walk), and a merely
- * full snapshot table clears within a lap or two once the walk
- * runs -- so 100 straight refusals of the same target is a stuck
- * snapshot allocation, not a transient. 100 laps also lands the
- * release at about the freeze watchdog's one-second scale, the
- * rescue that currently ends these waits, so the release is never
- * later than the rescue it replaces. */
+ * copy every lap, and a merely full snapshot table clears within a
+ * lap or two once the walk runs -- so 100 straight refusals of the
+ * same target is a stuck snapshot allocation, not a transient. */
+/* The same valve on the clock (Review 2): 100 laps is really about
+ * 20 to 100 ms -- a lap is the snapshot call plus a condition wait,
+ * not the millisecond-plus the count's comment once assumed -- so
+ * the count alone never bounded the guest's wait at the scale it
+ * claimed. 250 ms of refusals of one target forces the release
+ * too, whichever bound reaches first. */
 #define NV2A_GET_PUBLISH_REFUSAL_LIMIT 100
+#define NV2A_GET_PUBLISH_REFUSAL_MS 250u
 
 typedef struct {
     pthread_mutex_t mu;
@@ -64,6 +74,8 @@ typedef struct {
     uint32_t published;       /* the last GET value published under mu */
     uint32_t refused_target;  /* the target the refusals below are counting */
     unsigned refused;         /* consecutive refused copies of refused_target */
+    uint32_t refused_since;   /* the caller's clock at the first of them */
+    unsigned refused_total;   /* every refused copy, for the 10 s report */
     unsigned forced_releases; /* GET releases the refusal limit has forced */
 } Nv2aGetPublish;
 
@@ -75,18 +87,24 @@ static inline void nv2a_get_publish_init(Nv2aGetPublish *s, volatile uint32_t *r
     s->published = reg ? *reg : 0;
     s->refused_target = 0;
     s->refused = 0;
+    s->refused_since = 0;
+    s->refused_total = 0;
     s->forced_releases = 0;
 }
 
 /* Publish GET = v after the copy of the segment it covers completed.
  * copy_ok == 0 publishes nothing and wakes nobody: GET keeps the value
- * the last completed copy earned -- up to the refusal limit, after
+ * the last completed copy earned -- up to the refusal bounds, after
  * which GET is released to v anyway (and logged), so a copy that can
  * never complete cannot pin the ring for the rest of the run.
+ * now_ms is the caller's monotonic clock in milliseconds: the caller
+ * passes it in so the unit itself stays testable on a driven clock.
  * Returns the published value. */
-static inline uint32_t nv2a_get_publish_commit(Nv2aGetPublish *s, uint32_t v, int copy_ok)
+static inline uint32_t nv2a_get_publish_commit(Nv2aGetPublish *s, uint32_t v,
+                                               int copy_ok, uint32_t now_ms)
 {
-    uint32_t now;
+    uint32_t now, from = 0, elapsed = 0;
+    unsigned refused_n = 0;
     int forced = 0;
     pthread_mutex_lock(&s->mu);
     if (copy_ok) {
@@ -97,9 +115,14 @@ static inline uint32_t nv2a_get_publish_commit(Nv2aGetPublish *s, uint32_t v, in
     } else if (v == s->published) {
         s->refused = 0;   /* nothing to free: GET is already there */
     } else {
+        s->refused_total++;
         if (s->refused && s->refused_target == v) s->refused++;
-        else { s->refused_target = v; s->refused = 1; }
-        if (s->refused >= NV2A_GET_PUBLISH_REFUSAL_LIMIT) {
+        else { s->refused_target = v; s->refused = 1; s->refused_since = now_ms; }
+        if (s->refused >= NV2A_GET_PUBLISH_REFUSAL_LIMIT
+         || now_ms - s->refused_since >= NV2A_GET_PUBLISH_REFUSAL_MS) {
+            from = s->published;
+            refused_n = s->refused;
+            elapsed = now_ms - s->refused_since;
             if (s->reg) __atomic_store_n(s->reg, v, __ATOMIC_RELEASE);
             s->published = v;
             s->refused = 0;
@@ -111,10 +134,11 @@ static inline uint32_t nv2a_get_publish_commit(Nv2aGetPublish *s, uint32_t v, in
     now = s->published;
     pthread_mutex_unlock(&s->mu);
     if (forced)
-        fprintf(stderr, "  [NV2A] GET released to 0x%X after %d refused copies: "
-                        "the copy never completed, and a pinned GET leaves the "
-                        "game spinning in its make-space wait\n",
-                v, NV2A_GET_PUBLISH_REFUSAL_LIMIT);
+        fprintf(stderr, "  [NV2A] GET released to 0x%X after %u refused copies over "
+                        "%u ms: the segment [0x%X, 0x%X) was never copied, so the "
+                        "walk may skip or misread it; a pinned GET leaves the game "
+                        "spinning in its make-space wait\n",
+                v, refused_n, elapsed, from, v);
     return now;
 }
 
@@ -124,6 +148,16 @@ static inline unsigned nv2a_get_publish_forced_releases(Nv2aGetPublish *s)
     unsigned n;
     pthread_mutex_lock(&s->mu);
     n = s->forced_releases;
+    pthread_mutex_unlock(&s->mu);
+    return n;
+}
+
+/* Every refused copy so far, forced or not (the 10 s report). */
+static inline unsigned nv2a_get_publish_refused_total(Nv2aGetPublish *s)
+{
+    unsigned n;
+    pthread_mutex_lock(&s->mu);
+    n = s->refused_total;
     pthread_mutex_unlock(&s->mu);
     return n;
 }
