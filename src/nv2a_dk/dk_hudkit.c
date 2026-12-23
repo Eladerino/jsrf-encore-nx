@@ -7,21 +7,13 @@
 
 /* ---- colour ------------------------------------------------------------- */
 
-#define RGBA(r, g, b, a) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
 
 /* Colour has a job, so each one answers a single question at a glance:
  * yellow is the player's own (health, paint, a boost ready), cyan is
  * movement and progress (speed, tags, laps), red only danger (health under
  * a quarter), pink only while a boost runs. Black carries everything else,
  * as the frame does on the game's own screens. */
-#define C_INK      RGBA(12, 12, 18, 255)
-#define C_SHADOW   RGBA(0, 0, 0, 110)
 #define C_STRIP    RGBA(10, 10, 14, 228)
-#define C_EMPTY    RGBA(58, 60, 70, 235)
-#define C_DIM      RGBA(96, 98, 108, 255)
-#define C_WHITE    RGBA(248, 248, 242, 255)
-#define C_YEL_T    RGBA(255, 230, 70, 255)
-#define C_YEL_B    RGBA(246, 172, 0, 255)
 #define C_OCHRE    RGBA(160, 118, 26, 255)
 #define C_RED_T    RGBA(255, 108, 90, 255)
 #define C_RED_B    RGBA(214, 30, 38, 255)
@@ -50,7 +42,7 @@ static void tri(HkBuf *b, float x0, float y0, uint32_t c0, float x1, float y1, u
 
 /* Corners clockwise from top left; the top pair takes ct, the bottom cb,
  * which is the whole cel shade: a lit top running to a shaded bottom. */
-static void quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb)
+void quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb)
 {
     tri(b, p[0], p[1], ct, p[2], p[3], ct, p[4], p[5], cb);
     tri(b, p[0], p[1], ct, p[4], p[5], cb, p[6], p[7], cb);
@@ -112,7 +104,7 @@ static void strip(HkBuf *b, float x, float y, float w, float h, float u)
     quad(b, p, C_STRIP, C_STRIP);
 }
 
-static void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb)
+void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb)
 {
     enum { N = 24 };
     int i;
@@ -128,7 +120,7 @@ static void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, 
  * ends are left square and every point gets an octagon of the same
  * width (joint), whose flat sides lie along both the straight and the 45
  * degree strokes, so corners and cut corners join with no spike or notch. */
-static void stroke(HkBuf *b, float x0, float y0, float x1, float y1, float t, uint32_t c)
+void stroke(HkBuf *b, float x0, float y0, float x1, float y1, float t, uint32_t c)
 {
     float dx = x1 - x0, dy = y1 - y0, l = sqrtf(dx * dx + dy * dy), p[8];
     float nx, ny;
@@ -140,7 +132,7 @@ static void stroke(HkBuf *b, float x0, float y0, float x1, float y1, float t, ui
     quad(b, p, c, c);
 }
 
-static void joint(HkBuf *b, float x, float y, float t, uint32_t c)
+void joint(HkBuf *b, float x, float y, float t, uint32_t c)
 {
     const float r = t * 0.5f / 0.9238795f;     /* flats at t/2: r cos 22.5 */
     float px[8], py[8];
@@ -247,7 +239,7 @@ static const signed char *glyph(char c, float *adv)
  * apart, for its heavier strokes; Remade leans it and sets it tight. */
 static float s_lean = LEAN, s_track = 0;
 
-static float text_width(const char *s, float size)
+float text_width(const char *s, float size)
 {
     float u = size / 6.0f, w = 0, a;
     for (; *s; s++) {
@@ -282,7 +274,7 @@ static void text_pass(HkBuf *b, const char *s, float x, float y, float size, flo
 
 /* Lettering at (x, y) top left, `size` tall: a drop shadow, a wide pass in
  * ink for the keyline, then the colour over it. Returns its width. */
-static float text(HkBuf *b, const char *s, float x, float y, float size, uint32_t c)
+float text(HkBuf *b, const char *s, float x, float y, float size, uint32_t c)
 {
     const float t = size * 0.23f, k = size * 0.09f;
     text_pass(b, s, x + k * 1.2f, y + k * 1.4f, size, t + 2 * k, C_SHADOW);
@@ -293,7 +285,7 @@ static float text(HkBuf *b, const char *s, float x, float y, float size, uint32_
 
 /* Flat lettering with no keyline, for text on a plate or a strip that
  * already gives the contrast. */
-static float label(HkBuf *b, const char *s, float x, float y, float size, uint32_t c)
+float label(HkBuf *b, const char *s, float x, float y, float size, uint32_t c)
 {
     text_pass(b, s, x, y, size, size * 0.21f, c);
     return text_width(s, size);
@@ -775,7 +767,7 @@ static void soul_block(HkBuf *b, const HkState *s, float w, float h, float u)
 #define C_SLOW     RGBA(92, 62, 214, 255)
 #define C_FAST     RGBA(255, 62, 62, 255)
 
-static uint32_t mix(uint32_t a, uint32_t c, float t)
+uint32_t mix(uint32_t a, uint32_t c, float t)
 {
     uint32_t out = 0;
     int i;
@@ -786,7 +778,7 @@ static uint32_t mix(uint32_t a, uint32_t c, float t)
     return out;
 }
 
-static void rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb)
+void rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb)
 {
     float p[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
     quad(b, p, ct, cb);
@@ -1098,12 +1090,6 @@ int hk_draw(HkBuf *b, const HkState *s, float w, float h)
  * paint on it is sprayed (ragged edges, a little mist) rather than cut.
  * Every shape is drawn here; the ragged edges come from a fixed hash, so
  * the paint looks the same every frame instead of crawling. */
-#define C_PLATE    RGBA(18, 18, 26, 238)
-#define C_WINDOW   RGBA(10, 10, 15, 255)
-#define C_RIM      RGBA(44, 45, 56, 255)
-#define C_PRIMER   RGBA(46, 47, 58, 255)
-#define C_LAMP     RGBA(30, 31, 40, 255)
-#define C_SOFT     RGBA(200, 200, 208, 255)
 
 static float hrand(int i, int seed)
 {
@@ -1115,7 +1101,7 @@ static float hrand(int i, int seed)
 static uint32_t with_alpha(uint32_t c, unsigned a) { return (c & 0x00FFFFFFu) | (uint32_t)a << 24; }
 
 /* A rectangle with round corners, any width and height. */
-static void round_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint32_t c)
+void round_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint32_t c)
 {
     if (r * 2 > y1 - y0) r = (y1 - y0) / 2;
     if (r * 2 > x1 - x0) r = (x1 - x0) / 2;
@@ -1142,7 +1128,7 @@ static void dot(HkBuf *b, float x, float y, float r, uint32_t c)
  * to tb (at x1) and whose bottom is bot: ragged top and bottom edges, a
  * jagged tip, and a little mist past both edges. The band's full length
  * x0..x1 sets its slope, so a wedge fills along its own shape. */
-static void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float bot, float xe,
+void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float bot, float xe,
                        float u, int seed, uint32_t ct, uint32_t cb, int mist)
 {
     /* Every edge point and mist dot is pinned to its own place along the
@@ -1193,7 +1179,7 @@ static void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float b
 
 /* A tape reel: a white flange with three slots, a dark well and a cyan hub
  * with three spokes, turned ang radians (clockwise on screen). */
-static void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur)
+void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur)
 {
     /* blur: spinning too fast to see, so the slots and spokes smear into
      * faint copies round the turn */
@@ -1224,7 +1210,7 @@ static void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int 
 
 /* Rotate everything appended since n0 by ang (radians, clockwise on
  * screen) about (cx, cy): the one way the kit draws a tilted piece. */
-static void rotate_since(HkBuf *b, int n0, float cx, float cy, float ang)
+void rotate_since(HkBuf *b, int n0, float cx, float cy, float ang)
 {
     const float c = cosf(ang), s = sinf(ang);
     int i;

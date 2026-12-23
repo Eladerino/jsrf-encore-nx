@@ -176,6 +176,48 @@ int hk_draw_skip(HkBuf *b, const char *key, const char *verb, float fill, int ba
  * shapes (the host mockup only; nothing in game calls it). */
 int hk_draw_specimen(HkBuf *b, float w, float h);
 
+/* ---- The drawing primitives, exported for the achievements card -----
+ * port/ach_card.c draws the inlay card with this kit. The primitives
+ * used to be static here, with the card including dk_hudkit.c to reach
+ * them; Brandon approved exporting them instead (Handoffs row 955), so
+ * the card links against the kit's own object. The colour words and
+ * the RGBA packer move here with them: the card spells its plates in
+ * the kit's colours.
+ *
+ * Shared-state note: text() and text_width() read the kit's lean and
+ * track state. That state is only ever changed inside the Refined
+ * entry points, which restore it (lean, track 0) before returning,
+ * and drawing is sequential on one thread, so a caller between frames
+ * always sees the resting state. */
+#define RGBA(r, g, b, a) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
+#define C_INK      RGBA(12, 12, 18, 255)
+#define C_SHADOW   RGBA(0, 0, 0, 110)
+#define C_EMPTY    RGBA(58, 60, 70, 235)
+#define C_DIM      RGBA(96, 98, 108, 255)
+#define C_WHITE    RGBA(248, 248, 242, 255)
+#define C_YEL_T    RGBA(255, 230, 70, 255)
+#define C_YEL_B    RGBA(246, 172, 0, 255)
+#define C_PLATE    RGBA(18, 18, 26, 238)
+#define C_WINDOW   RGBA(10, 10, 15, 255)
+#define C_RIM      RGBA(44, 45, 56, 255)
+#define C_PRIMER   RGBA(46, 47, 58, 255)
+#define C_LAMP     RGBA(30, 31, 40, 255)
+#define C_SOFT     RGBA(200, 200, 208, 255)
+
+uint32_t mix(uint32_t a, uint32_t c, float t);
+void quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb);
+void rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb);
+void round_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint32_t c);
+void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb);
+void stroke(HkBuf *b, float x0, float y0, float x1, float y1, float t, uint32_t c);
+void joint(HkBuf *b, float x, float y, float t, uint32_t c);
+void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur);
+void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float bot, float xe, float u, int seed, uint32_t ct, uint32_t cb, int mist);
+float text(HkBuf *b, const char *s, float x, float y, float size, uint32_t c);
+float text_width(const char *s, float size);
+float label(HkBuf *b, const char *s, float x, float y, float size, uint32_t c);
+void rotate_since(HkBuf *b, int n0, float cx, float cy, float ang);
+
 #ifdef __cplusplus
 }
 #endif
