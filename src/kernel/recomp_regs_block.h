@@ -66,8 +66,13 @@
 #error "recomp_regs_block.h needs RecompMmx defined first (recomp_types.h or xbox_memory_layout.h)"
 #endif
 
+/* The SIMD fields are spelled xmm_0 / mm_0, not xmm0 / mm0: in a
+ * generated TU recomp_types.h defines xmm0 as a macro for g_xmm0, so a
+ * field named xmm0 would make g_xmm0 expand to g_recomp_regs.g_xmm0 --
+ * a member that does not exist (Review 2, finding 1). No field name in
+ * this struct is a macro anywhere in the tree. */
 struct RecompRegs {
-    RecompXmm xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7;
+    RecompXmm xmm_0, xmm_1, xmm_2, xmm_3, xmm_4, xmm_5, xmm_6, xmm_7;
     uint32_t ebp;
     uint32_t seh_ebp;
     uint32_t fs_base;
@@ -77,7 +82,7 @@ struct RecompRegs {
     int      fp_cmp;
     uint16_t fp_control_word;
     uint16_t fp_cc;
-    RecompMmx mm0, mm1, mm2, mm3, mm4, mm5, mm6, mm7;
+    RecompMmx mm_0, mm_1, mm_2, mm_3, mm_4, mm_5, mm_6, mm_7;
 } __attribute__((aligned(64)));
 
 extern RECOMP_TLS struct RecompRegs g_recomp_regs;
@@ -85,7 +90,7 @@ extern RECOMP_TLS struct RecompRegs g_recomp_regs;
 /* The unions' own promises, checked against the block's use of them. */
 _Static_assert(sizeof(RecompXmm) == 16, "RecompXmm must stay 16 bytes");
 _Static_assert(sizeof(RecompMmx) == 8, "RecompMmx must stay 8 bytes");
-_Static_assert(offsetof(struct RecompRegs, xmm0) % 16 == 0,
+_Static_assert(offsetof(struct RecompRegs, xmm_0) % 16 == 0,
                "xmm fields must stay 16-aligned inside the block");
 
 #define g_ebp   g_recomp_regs.ebp
@@ -97,21 +102,21 @@ _Static_assert(offsetof(struct RecompRegs, xmm0) % 16 == 0,
 #define g_fp_cmp g_recomp_regs.fp_cmp
 #define g_fp_control_word g_recomp_regs.fp_control_word
 #define g_fp_cc g_recomp_regs.fp_cc
-#define g_xmm0  g_recomp_regs.xmm0
-#define g_xmm1  g_recomp_regs.xmm1
-#define g_xmm2  g_recomp_regs.xmm2
-#define g_xmm3  g_recomp_regs.xmm3
-#define g_xmm4  g_recomp_regs.xmm4
-#define g_xmm5  g_recomp_regs.xmm5
-#define g_xmm6  g_recomp_regs.xmm6
-#define g_xmm7  g_recomp_regs.xmm7
-#define g_mm0   g_recomp_regs.mm0
-#define g_mm1   g_recomp_regs.mm1
-#define g_mm2   g_recomp_regs.mm2
-#define g_mm3   g_recomp_regs.mm3
-#define g_mm4   g_recomp_regs.mm4
-#define g_mm5   g_recomp_regs.mm5
-#define g_mm6   g_recomp_regs.mm6
-#define g_mm7   g_recomp_regs.mm7
+#define g_xmm0  g_recomp_regs.xmm_0
+#define g_xmm1  g_recomp_regs.xmm_1
+#define g_xmm2  g_recomp_regs.xmm_2
+#define g_xmm3  g_recomp_regs.xmm_3
+#define g_xmm4  g_recomp_regs.xmm_4
+#define g_xmm5  g_recomp_regs.xmm_5
+#define g_xmm6  g_recomp_regs.xmm_6
+#define g_xmm7  g_recomp_regs.xmm_7
+#define g_mm0   g_recomp_regs.mm_0
+#define g_mm1   g_recomp_regs.mm_1
+#define g_mm2   g_recomp_regs.mm_2
+#define g_mm3   g_recomp_regs.mm_3
+#define g_mm4   g_recomp_regs.mm_4
+#define g_mm5   g_recomp_regs.mm_5
+#define g_mm6   g_recomp_regs.mm_6
+#define g_mm7   g_recomp_regs.mm_7
 
 #endif /* RECOMP_REGS_BLOCK_H */
