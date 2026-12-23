@@ -3582,6 +3582,14 @@ void xbox_nv2a_swm_queue_state(uint32_t *head, uint32_t *tail, int *pending)
  * watchdog can say whether the line was silent or merely ignored. */
 static unsigned g_apu_raised, g_apu_claimed;
 
+/* An on-thread delivery of the APU's interrupt is running its
+ * handler right now (xbox_apu_irq_deliver_here, below).
+ * kernel_apu_tick checks this and leaves the line alone while it
+ * is set: the line is level-triggered, so a skipped tick only
+ * defers the delivery, and two handlers at once -- one inside the
+ * other, on two threads -- is a shape the console never has. */
+static volatile int g_apu_deliver_active;
+
 static void kernel_apu_tick(void)
 {
 #define raised g_apu_raised
@@ -3644,6 +3652,11 @@ static void kernel_apu_tick(void)
     /* Looked at again once this thread holds the lock: the line is level-
      * triggered, and the thread that held the lock may have taken it on
      * itself in the meantime (xbox_GuestCpuPreempt, recomp_guest_spin_yield). */
+    /* A guest thread is taking this interrupt on itself right
+     * now (xbox_apu_irq_deliver_here): leave the line to that
+     * delivery. */
+    if (__atomic_load_n(&g_apu_deliver_active, __ATOMIC_ACQUIRE)) return;
+
     xbox_guest_lock_acquire();
     claimed = forced || mcpx_apu_irq_pending_global()
             ? kernel_raise_interrupt_locked(APU_VECTOR) : -2;
@@ -8025,6 +8038,41 @@ static int kernel_raise_interrupt_here(uint32_t vector)
     g_spin_isrs++;
     return r;
 }
+
+/* Take the APU's interrupt on this thread -- the exported form of
+ * kernel_raise_interrupt_here for the one caller outside this file:
+ * the DirectSound stop-pending wait (port/recomp_manual.c,
+ * manual_sub_001A308E; Handoffs row 988, G1).
+ *
+ * The wait drops the guest lock between polls so kernel_apu_tick
+ * can deliver, but the timer thread is not the only contender for
+ * that lock, and in the 22 s Garage stall it never got in at all --
+ * while the waiting thread sat holding the very critical section
+ * the handler needs. That section is recursive per thread, so from
+ * the waiting thread the handler's own acquire succeeds at once,
+ * which is exactly what the console's preemption gives it. Same
+ * handler, same lock, same owner.
+ *
+ * Returns what the handler returned (>0 claimed it, 0 declined),
+ * or -1 when there was nothing to take: no interrupt pending, none
+ * connected, or a delivery already running (g_apu_deliver_active,
+ * which kernel_apu_tick also checks, so the two paths never run
+ * the handler at once). The caller must hold the guest lock, as
+ * every on-thread delivery does. */
+int xbox_apu_irq_deliver_here(void)
+{
+    extern int mcpx_apu_irq_pending_global(void) __attribute__((weak));
+    int r;
+    if (!mcpx_apu_irq_pending_global || !mcpx_apu_irq_pending_global())
+        return -1;
+    if (!xbox_GetConnectedInterrupt(APU_VECTOR)) return -1;
+    if (__atomic_exchange_n(&g_apu_deliver_active, 1, __ATOMIC_ACQ_REL))
+        return -1;
+    r = kernel_raise_interrupt_here(APU_VECTOR);
+    __atomic_store_n(&g_apu_deliver_active, 0, __ATOMIC_RELEASE);
+    return r;
+}
+
 /* The same offer at a loop back edge, in code lifted with --back-edge-yield
  * (a build from source; the release builds' generated code has no back-edge
  * calls), while some guest thread queues for the lock.

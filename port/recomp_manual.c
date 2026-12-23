@@ -76,6 +76,7 @@ typedef void (*recomp_func_t)(void);
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
 #include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
 #include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
+#include "voice_stop_wait.h"     /* G1/G2 (row 988): the DirectSound stop-pending wait */
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
 #include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
@@ -241,33 +242,100 @@ static int seeded_left_out(uint32_t va)
  * that lock: a livelock, seen as "held the guest lock for 143982 ms" with
  * one thread at 98.8% CPU. Same test, same bit, but the lock is dropped
  * for a moment between polls so the interrupt can land. The interrupt
- * itself is delivered by kernel_apu_tick() in the runtime. */
+ * itself is delivered by kernel_apu_tick() in the runtime.
+ *
+ * Row 988 (G1/G2): the wait no longer relies on that alone. Between
+ * polls it takes the interrupt itself when one is pending
+ * (xbox_apu_irq_deliver_here), asks the APU thread for one voice
+ * frame after 2 ms without progress (mcpx_apu_kick_frame), and --
+ * when a stop is pending but the retiring bit is not set, the shape
+ * the title's caller loops on -- takes a pending interrupt on entry
+ * too. The loop itself lives in port/voice_stop_wait.h, where the
+ * reasoning and the Garage evidence are written out. */
 extern void xbox_guest_lock_acquire(void);
 extern void xbox_guest_lock_release(void);
+/* G1 (row 988): the APU's interrupt, taken on this thread --
+ * kernel_bridge.c. voice_stop_wait.h says why the wait no longer
+ * leaves the delivery to the timer thread alone. */
+extern int xbox_apu_irq_deliver_here(void);
+/* G2 (row 988): one voice frame out of band -- apu_core.c. Weak, as
+ * the kernel's own APU references are: a build without the APU
+ * leaves the kick a no-op instead of a link error. */
+extern void mcpx_apu_kick_frame(void) __attribute__((weak));
 int g_manual_trace;
+
+/* The stop-pending wait's operations on the real guest.
+ * tests/voice_stop_wait drives the same loop
+ * (port/voice_stop_wait.h) with fakes. */
+typedef struct { uint32_t obj; } VswReal;
+static uint16_t vsw_real_flags(void *ctx)
+{
+    return MEM16(((VswReal *)ctx)->obj + 0x12);
+}
+static int vsw_real_deliver(void *ctx)
+{
+    (void)ctx;
+    return xbox_apu_irq_deliver_here();
+}
+static void vsw_real_kick(void *ctx)
+{
+    (void)ctx;
+    if (mcpx_apu_kick_frame) mcpx_apu_kick_frame();
+}
+static void vsw_real_yield(void *ctx)
+{
+    (void)ctx;
+    xbox_guest_lock_release();
+    usleep(100);
+    xbox_guest_lock_acquire();
+}
+static uint32_t vsw_real_now_ms(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)(jsrf_now() * 1000.0);
+}
+static void vsw_real_warn(void *ctx)
+{
+    static int said;
+    if (said++ < 3)
+        fprintf(stderr, "[MANUAL] sub_001A308E: voice %08X still "
+                "has its stop pending after 500 ms (flags %04X)\n",
+                ((VswReal *)ctx)->obj,
+                MEM16(((VswReal *)ctx)->obj + 0x12));
+}
 
 static void manual_sub_001A308E(void)
 {
     uint32_t obj = g_ecx;
     if (MEM8(obj + 0x12) & 1) {
-        unsigned polls = 0;
-        while (MEM16(obj + 0x12) & 0x8000) {
-            xbox_guest_lock_release();
-            usleep(100);
-            xbox_guest_lock_acquire();
-            if (++polls == 5000) {           /* half a second: say so, a few times */
-                static int said;
-                if (said++ < 3)
-                    fprintf(stderr, "[MANUAL] sub_001A308E: voice %08X still "
-                            "has its stop pending after 500 ms (flags %04X)\n",
-                            obj, MEM16(obj + 0x12));
+        VswReal real = { obj };
+        VoiceStopWait w = { vsw_real_flags, vsw_real_deliver, vsw_real_kick,
+                            vsw_real_yield, vsw_real_now_ms, vsw_real_warn,
+                            &real };
+        VoiceStopWaitResult r;
+        if (!(MEM16(obj + 0x12) & 0x8000)) {
+            /* A stop is pending but the voice is not being retired:
+             * the title's caller loops on this function until it
+             * is, and what retires it is the interrupt -- above all
+             * a trapped front end's, which asserts for as long as
+             * the trap stands. Take it here, on the caller's
+             * thread, rather than leave it to a timer thread that
+             * may not get the lock (the 22 s Garage stall, row
+             * 988). One attempt a millisecond at most: the caller
+             * can come back a hundred thousand times a second. */
+            static uint32_t last_entry;
+            uint32_t now = vsw_real_now_ms(&real);
+            if (now - last_entry >= VOICE_STOP_DELIVER_MS) {
+                last_entry = now;
+                xbox_apu_irq_deliver_here();
             }
         }
-        if (g_manual_trace && polls) {
+        r = voice_stop_wait(&w);
+        if (g_manual_trace && r.polls) {
             static unsigned n;
             if (n++ < 5)
                 fprintf(stderr, "[MANUAL] sub_001A308E: waited %u polls for "
-                        "voice %08X\n", polls, obj);
+                        "voice %08X\n", r.polls, obj);
         }
     }
     g_esp += 4; return;                      /* ret */
