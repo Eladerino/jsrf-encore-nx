@@ -331,7 +331,8 @@ static void switch_reset(const DkSwitch *sw, int target)
 enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
        SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
-       SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER, SW_COUNT };
+       SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
+       SW_ACHIEVEMENTS, SW_COUNT };
 static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOG]       = { "JSRF_LOG",              "log",            1, 0, 0 },
     [SW_SAMPLE]    = { "JSRF_SAMPLE",           "sample",         0, 0, 0 },
@@ -355,6 +356,7 @@ static const DkSwitch k_sw[SW_COUNT] = {
      * "the executor writes the real values, so do not mirror". */
     [SW_FENCEMIRROR] = { "RECOMP_FENCE_MIRROR", "RECOMP_FENCE_MIRROR", 0, 0, 0 },
     [SW_DKSERVER]  = { "JSRF_DKSERVER",         "dkserver",       0, 0, 0 },
+    [SW_ACHIEVEMENTS] = { "RECOMP_ACHIEVEMENTS", "RECOMP_ACHIEVEMENTS", 0, 0, 0 },
 };
 
 /* The Deko3D page's own switches, all read by the renderer at start. */
@@ -3010,15 +3012,24 @@ static const DkRow k_dev_rows[] = {
  * 0); everything else names pages through the enum. */
 #if defined(XBOXRECOMP_ENCORE_MENU)
 /* Android: TOUCH, the on-screen controls, follows the controller's page. */
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_GRAFFITI, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_GRAFFITI, PG_ACHIEVE, PG_DEV, PG_INFO, PG_COUNT };
 #else
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_ACHIEVE, PG_DEV, PG_INFO, PG_COUNT };
 #endif
 #if defined(XBOXRECOMP_ENCORE_MENU)
 #define DK_PAGES_CONST            /* filtered once for Android, below */
 #else
 #define DK_PAGES_CONST const
 #endif
+/* The Mixtape's page: one row, the master switch. With the runtime
+ * on, the inlay card itself takes the page over (the renderer draws
+ * it full-frame); B steps back to this row. */
+static const DkRow k_ach_rows[] = {
+    CHECKA_NS("ACHIEVEMENTS (RESTART)",
+        "The Mixtape: forty tracks for the streets, the moves, the paint and the encore, kept in achievements.txt beside your saves. What your save already proves is credited the first time it is read. From the next start; kept in options.txt.",
+        sw_get, sw_set, SW_ACHIEVEMENTS),
+};
+
 static DK_PAGES_CONST DkPage k_pages[PG_COUNT] = {
     [PG_DISPLAY]    = { "DISPLAY",    k_display_rows,    (int)(sizeof k_display_rows / sizeof k_display_rows[0]) },
     [PG_GRAPHICS]   = { "GRAPHICS",   k_graphics_rows,   (int)(sizeof k_graphics_rows / sizeof k_graphics_rows[0]) },
@@ -3031,6 +3042,7 @@ static DK_PAGES_CONST DkPage k_pages[PG_COUNT] = {
 #if defined(XBOXRECOMP_ENCORE_MENU)
     [PG_GRAFFITI]   = { "GRAFFITI",   k_graffiti_rows,   (int)(sizeof k_graffiti_rows / sizeof k_graffiti_rows[0]) },
 #endif
+    [PG_ACHIEVE]    = { "ACHIEVEMENTS", k_ach_rows,     (int)(sizeof k_ach_rows / sizeof k_ach_rows[0]) },
     [PG_DEV]        = { "DEVELOPER",  k_dev_rows,        (int)(sizeof k_dev_rows / sizeof k_dev_rows[0]) },
     [PG_INFO]       = { "INFO",       k_file_rows,       (int)(sizeof k_file_rows / sizeof k_file_rows[0]) },
 };
@@ -3310,6 +3322,7 @@ static void reset_apply(void)
     switch_reset(&k_sw[SW_BULK], 1);
     switch_reset(&k_sw[SW_NOCALL], 0);
     switch_reset(&k_sw[SW_PBSCAN], 0);
+        switch_reset(&k_sw[SW_ACHIEVEMENTS], 0);
     switch_reset(&k_sw[SW_EAGER], 0);
     switch_reset(&k_sw[SW_ACKPRIO], 1);
     switch_reset(&k_sw[SW_FENCEMIRROR], 0);
@@ -3445,6 +3458,10 @@ void dk_menu_set_page(int p)
 {
     set_page(((p % PG_COUNT) + PG_COUNT) % PG_COUNT);
 }
+
+/* The achievements page's index, for the renderer: the enum is
+ * local to this file, and the card draw keys off it. */
+int dk_menu_ach_page(void) { return PG_ACHIEVE; }
 
 int dk_menu_focus_row(void) { return s_row[s_page]; }
 
