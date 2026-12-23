@@ -3575,13 +3575,6 @@ static double pres_lock(double base, double *ref, double *refresh)
 }
 #endif /* !NV2A_GLES */
 
-/* Row 967 fix (3): the menu-pause hold's event service
- * (src/kernel/kernel_bridge.c calls it once per hold slice): pump
- * the window's events while the guest is held, so a Back press or a
- * Home-while-paused surface change is seen during the hold instead
- * of only after it. */
-void menu_pause_host_pump_events(void) { sdl_pump(); }
-
 static void sdl_pump(void)
 {
     SDL_Event ev;
