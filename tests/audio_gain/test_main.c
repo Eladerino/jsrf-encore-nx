@@ -3,7 +3,9 @@
  *
  * target: the gain matrix -- volume scales, the menu duck halves or
  *         zeroes only while the menu is open, mute and a muted
- *         background stand over everything, volume clamps.
+ *         background stand over everything, volume clamps, and the
+ *         menu pause hold (row 991) zeroes the target whatever the
+ *         volume and the duck say.
  * ramp:   the 10 ms ramp -- no step larger than the ramp slope,
  *         full scale reached in exactly the ramp's sample count,
  *         landing exactly on the target.
@@ -22,23 +24,28 @@ static int feq(float a, float b) { return fabsf(a - b) < 1e-6f; }
 
 static void case_target(void)
 {
-    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_HALF, 0, 1), 1.0f));
-    CHECK(feq(audio_gain_target(50, 0, 0, AUDIO_DUCK_HALF, 0, 1), 0.5f));
-    CHECK(feq(audio_gain_target(0, 0, 0, AUDIO_DUCK_FULL, 0, 1), 0.0f));
-    CHECK(feq(audio_gain_target(250, 0, 0, AUDIO_DUCK_FULL, 0, 1), 1.0f));  /* clamps */
-    CHECK(feq(audio_gain_target(-5, 0, 0, AUDIO_DUCK_FULL, 0, 1), 0.0f));
+    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_HALF, 0, 1, 0), 1.0f));
+    CHECK(feq(audio_gain_target(50, 0, 0, AUDIO_DUCK_HALF, 0, 1, 0), 0.5f));
+    CHECK(feq(audio_gain_target(0, 0, 0, AUDIO_DUCK_FULL, 0, 1, 0), 0.0f));
+    CHECK(feq(audio_gain_target(250, 0, 0, AUDIO_DUCK_FULL, 0, 1, 0), 1.0f));  /* clamps */
+    CHECK(feq(audio_gain_target(-5, 0, 0, AUDIO_DUCK_FULL, 0, 1, 0), 0.0f));
     /* The duck acts only while the menu is open. */
-    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_FULL, 0, 1), 1.0f));
-    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1), 0.5f));
-    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_OFF, 0, 1), 0.0f));
-    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_OFF, 0, 1), 1.0f));
+    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_FULL, 0, 1, 0), 1.0f));
+    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1, 0), 0.5f));
+    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_OFF, 0, 1, 0), 0.0f));
+    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_OFF, 0, 1, 0), 1.0f));
     /* Mute stands over volume and duck alike. */
-    CHECK(feq(audio_gain_target(100, 1, 0, AUDIO_DUCK_FULL, 0, 1), 0.0f));
-    CHECK(feq(audio_gain_target(100, 1, 1, AUDIO_DUCK_HALF, 0, 1), 0.0f));
+    CHECK(feq(audio_gain_target(100, 1, 0, AUDIO_DUCK_FULL, 0, 1, 0), 0.0f));
+    CHECK(feq(audio_gain_target(100, 1, 1, AUDIO_DUCK_HALF, 0, 1, 0), 0.0f));
     /* Background mutes only with its row on. */
-    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_FULL, 1, 1), 0.0f));
-    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_FULL, 1, 0), 1.0f));
-    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_FULL, 0, 1), 1.0f));
+    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_FULL, 1, 1, 0), 0.0f));
+    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_FULL, 1, 0, 0), 1.0f));
+    CHECK(feq(audio_gain_target(100, 0, 0, AUDIO_DUCK_FULL, 0, 1, 0), 1.0f));
+    /* The menu pause hold stands over volume and duck alike (row
+     * 991): MUSIC WHILE MENU OPEN applies only when not held. */
+    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_FULL, 0, 1, 1), 0.0f));
+    CHECK(feq(audio_gain_target(100, 0, 1, AUDIO_DUCK_HALF, 0, 1, 1), 0.0f));
+    CHECK(feq(audio_gain_target(50, 0, 0, AUDIO_DUCK_OFF, 0, 1, 1), 0.0f));
     printf("target: volume, duck only in menu, mute and background stand over\n");
 }
 

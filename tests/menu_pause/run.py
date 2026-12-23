@@ -8,6 +8,10 @@ host's redraw counter does, and no vblank is delivered. clock (in
 guest): after release the grid is re-anchored, so the first delivery
 lands within one period and the guest clock steps once, never in a
 burst. late: the shipped advance rule the release reuses.
+freeze: row 991's APU freeze as a fake pipeline -- a voice position
+gated by menu_pause_apu_freeze, the D5 stage fed by
+audio_gain_target's held input: still while held, silent in 10 ms,
+resumed on release.
 Requires GCC on PATH. CC, when set, is the compiler instead of gcc.
 """
 import os
@@ -24,6 +28,7 @@ cases = {
     "guest": ["guest: held guest presents nothing, host redraws, no vblank while held",
               "clock: first delivery after release within one period, single step"],
     "late": ["late: catch up under four periods, re-anchor beyond"],
+    "freeze": ["freeze: voices stand still while held, output ramps to 0 in 10 ms and back on release"],
 }
 
 with tempfile.TemporaryDirectory(prefix="menu_pause-") as directory:
