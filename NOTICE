@@ -39,9 +39,15 @@ LGPL-2.1-or-later — extracted from xemu
     src/apu/fpconv.h      (c) 2020-2025 Matt Borgerson
     src/nv2a/nv2a_regs.h  NV2A register definitions
                           (c) 2012 espes; 2015 Jannik Vogel
+    src/nv2a/nv2a_core.c  NV2A register handlers, adapted from xemu
+    src/nv2a/nv2a_state.h NV2A state, adapted from xemu's nv2a_int.h
+                          (c) 2012 espes; 2015 Jannik Vogel;
+                          2018-2025 Matt Borgerson
+    src/apu/apu.h         the extracted APU code's public header
 
-  src/apu/apu_shim.h is this project's own file but is released under the
-  same licence, because it exists only to host the extracted APU code.
+  src/apu/apu_shim.h and src/nv2a/qemu_shim.h come from the xboxrecomp
+  project and exist only to host the extracted code. apu_shim.h is released
+  under the same licence.
 
   Licensed under the GNU Lesser General Public License, version 2.1 or (at
   your option) any later version. The full text is in LICENSES/LGPL-2.1.txt;
@@ -124,6 +130,10 @@ MIT -- from JSRF-Recomp, by Miggas
   https://github.com/Miggas/JSRF-Recomp
 
     port/sse_p3.h         the Pentium III's rcpss / rsqrtss, bit for bit
+    port/recomp_manual.c  the widescreen HUD scopes: which HUD parts move
+                          to which edge, and how, ported from its
+                          jsrf_recomp/src/jsrf_widescreen.c and adapted
+                          to the Deko3D renderer
                           (c) 2026 Miggas
 
   port/recomp_manual.c's sub_0014C410 (the brake sparks and smoke) is this
@@ -148,23 +158,82 @@ Reference material (no code taken)
   its own matched addresses for the US disc, and no ReJet code was
   copied for them.
 
+  Jet2Decomp (https://github.com/2Jet2Set/Jet2Decomp) and jsrf-decomp
+  (https://github.com/andrewnakas/jsrf-decomp), two decompilations of the
+  game, both released under CC0, were read for the layout of the game's
+  draw list (port/draw_sort.h) and of its trick scoring
+  (port/recomp_manual.c). The code here is this project's own.
+
+  Shadow-nx (https://github.com/FurryLilManChild/Shadow-nx, GPL-3.0) is
+  where the ideas came from for the startup clock check and clock floor
+  (port/switch/jsrf_switch.c), the build stamp (port/CMakeLists.txt), the
+  wait monitor's signal history and the thread and stack reuse
+  (src/kernel/kernel_bridge.c, src/platform/win32_compat.c), the frame
+  pacing line of the performance report (src/nv2a_dk/nv2a_dk.c) and
+  tools/check_log.py. Each was written again here from a description of
+  the idea; none of its code was copied.
+
+  The JSRF Graffiti Tool by neodoso (GPL-3.0) and the JSRF Song Mod Tool by
+  chrisderwahre (MIT) documented the graffiti and song file layouts that
+  docs/mods.md describes. No code from either is here.
+
+  src/nv2a_gl/nv2a_hash.h takes the approach of XXH3, from Yann Collet's
+  xxHash (https://github.com/Cyan4973/xxHash, BSD 2-Clause), as spriteice
+  worked it out for JSRF-PC. The steps are written here; none of xxHash's
+  code is.
+
 
 Dear ImGui — in-game menu library
 ----------------------------------
 
-  third_party/imgui is Dear ImGui by Omar Cornut (MIT, see
-  LICENSES/imgui-MIT.txt), vendored unmodified. The menu drawn with
-  it (src/menu) is adapted from the in-game menu of JSRF-PC
-  (https://github.com/spriteice/JSRF-PC), a fork of the same upstream
-  project. That project's current public notice offers it under the
-  GNU General Public License, version 2 or (at your option) any later
-  version, with an additional permission for code made from the
-  player's own game program, and says releases up to and including
-  b1.4 were MIT and stay so. The exact revision adapted here is not
-  pinned in this repository, so no MIT claim is made for this
-  adaptation. Either published basis is compatible with distributing
-  this program as a whole under GPL-3.0-only, and the JSRF-PC work
-  keeps the rights and notices its authors published for it.
+  Dear ImGui by Omar Cornut (https://github.com/ocornut/imgui, MIT, see
+  LICENSES/imgui-MIT.txt) is here twice:
+
+    third_party/imgui     v1.93.0, unmodified, for the desktop and mobile
+                          builds
+    src/nv2a_dk/imgui     v1.92.9b (docking branch), as SwitchWakerHD
+                          carries it, with that project's small trace
+                          extension (wwhd_trace.h), for the Switch build
+
+  Both include Sean Barrett's stb_rectpack, stb_textedit and stb_truetype
+  (MIT or public domain) and, in imgui_draw.cpp, the ProggyClean font by
+  Tristan Grimmer and the ProggyForever font by Disco Hello and Tristan
+  Grimmer (both MIT). Their notices are in those files.
+
+
+MIT — from JSRF-PC, by spriteice
+---------------------------------
+
+  https://github.com/spriteice/JSRF-PC
+
+  JSRF-PC is a fork of the same upstream project. It was published under
+  the MIT License until 8 November 2026 (its commit 2337ac9), and its
+  releases up to and including b1.4 stay under it. These parts were taken
+  from it as it stood under MIT, and keep the MIT text in
+  LICENSES/MIT-xboxrecomp.txt, which is the text it was published with:
+
+    src/menu              the desktop in-game menu, adapted from the state
+                          of late October 2026 (closest to its commit
+                          9a5565a); the Switch menu's design follows it
+    port/camera_walls.c and its hooks in port/recomp_manual.c
+                          the follow camera kept out of walls (41f7a74)
+    port/recomp_manual.c  the graffiti camera option (9457edf, 4c57901)
+                          and recomp_unimpl (f31560d)
+    src/kernel/kernel_bridge.c
+                          handing the guest over at loop back edges
+                          (46ffe5b, dad7b40, 5b333cf)
+    src/nv2a_gl           multisampling (e406839), textures handed over as
+                          DXT, the wider content hash and the combiner
+                          constants as uniforms
+    tools/disasm, tools/recomp
+                          the pipeline that lifts the game from a clean
+                          default.xbe, and the check on function starts
+                          (36e08c1; docs/upstream.md)
+
+  The multisampling, the texture and speed work and the pipeline came
+  through JuMatt's JSRF Unleashed. port/resource_load.h, the guard against
+  a loader buffer released twice, follows spriteice's analysis and the
+  shape of their fix; its code is this project's own.
 
 
 GPL — APU voice fixes (spriteice, JSRF-PC)
@@ -182,19 +251,42 @@ GPL — APU voice fixes (spriteice, JSRF-PC)
   to this tree, written for its single-threaded voice frame.
 
 
-MIT — deko3d renderer basis (skeammer/jsrf-nx)
-----------------------------------------------
+From jsrf-nx, by skeammer
+--------------------------
 
-  MIT — the deko3d renderer basis: skeammer/jsrf-nx at commit
-  0014daf973c413e723dc6c0ea2ad76f1c4eb1f31, © skeammer
+  https://github.com/skeammer/jsrf-nx, at commit
+  0014daf973c413e723dc6c0ea2ad76f1c4eb1f31
 
-    https://github.com/skeammer/jsrf-nx
+  Used and adapted with skeammer's permission:
 
-  The deko3d renderer and shader-pack implementation in src/nv2a_dk
-  are adapted from skeammer's jsrf-nx, used with his permission. The
-  provenance is also recorded in src/nv2a_dk/README.md.
+    src/nv2a_dk           the deko3d renderer and the shader pack (the
+                          provenance is also in src/nv2a_dk/README.md)
+    src/kernel/nv2a_pb_exec_dk.c
+                          the pushbuffer executor that feeds it
+    src/kernel/kernel_file.c, src/kernel/xbox_memory_layout.c
+                          the file and GPU timing counters for the
+                          performance report
+    templates/runtime/recomp_types.h
+                          the register-local, vector and copy-loop support
+                          the passes below need
+    tools/regen           the passes over the generated code and their
+                          tests (tools/regen/README.md says which are
+                          adapted)
 
-  Copyright (c) skeammer
+  The renderer, the executor and the runtime files are from jsrf-nx's copy
+  of xboxrecomp, which carries the MIT License printed below with sp00nz's
+  copyright; the changes in it are skeammer's. The passes in tools/regen
+  are from its regen folder, which names no licence of its own, and are
+  here on skeammer's direct permission.
+
+  jsrf-nx credits nfsu2-sw by antoxa2584x
+  (https://github.com/antoxa2584x/nfsu2-sw), which it began from, and
+  jsrf-recomp by andeecollard (https://github.com/andeecollard/jsrf-recomp,
+  MIT), whose generator the passes were written for. One option of the
+  executor (RECOMP_PB_2D) is marked as coming from nfsu2-sw.
+
+  Copyright (c) 2026 sp00nz
+  Changes copyright (c) skeammer
 
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal
@@ -240,6 +332,43 @@ MPL-2.0 — debug server core (SwitchWakerHD)
   file's header.
 
 
+UAM, Mesa, deko3d and libnx -- the Switch build
+------------------------------------------------
+
+    https://github.com/devkitPro/uam
+    https://github.com/devkitPro/deko3d
+    https://github.com/switchbrew/libnx
+
+  src/third_party/uam is UAM, the deko3d shader compiler, Copyright (C)
+  2018-2020 fincs, under a zlib-style licence. It is linked into the Switch
+  build to make the shaders on the console. The files in its mesa-imported
+  folder are from the Mesa 3D graphics library, Copyright (C) 1999-2007
+  Brian Paul and the others named in each file, under Mesa's MIT licence.
+  Both texts are in LICENSES/uam-LICENSE.txt.
+
+  The Switch build also links deko3d by fincs (LICENSES/deko3d-zlib.txt)
+  and libnx by the Switchbrew authors (LICENSES/libnx-ISC.txt), from
+  devkitPro. Their source is not in this repository.
+
+
+SDL2 and libepoxy -- the desktop and mobile builds
+---------------------------------------------------
+
+  Linked by those builds and not in this repository: SDL2 by Sam Lantinga
+  and contributors (https://www.libsdl.org, zlib licence) and, on Windows,
+  libepoxy (https://github.com/anholt/libepoxy, MIT).
+
+
+ISC -- msvc-wine
+-----------------
+
+    https://github.com/mstorsjo/msvc-wine
+
+  tools/conformance/msvc-wine is Martin Storsjo's msvc-wine, under the ISC
+  licence in LICENSE.msvc-wine.txt beside it. It is a development tool, and
+  no build of the port contains it.
+
+
 OFL-1.1 -- Sedgwick Ave Display
 ---------------------------------
 
@@ -254,6 +383,24 @@ OFL-1.1 -- Sedgwick Ave Display
 
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md; its MIT
 licence text, with sp00nz's copyright, is LICENSES/MIT-xboxrecomp.txt.
+
+Two of the kernel's interrupt fixes (src/kernel/kernel_bridge.c and
+port/recomp_manual.c) are by Marice (https://github.com/Marice), through
+pull request #46 of JSRF Unleashed, under the same MIT License.
+
+
+Used with permission -- Phantom Tracks' touch controls, by Dan
+---------------------------------------------------------------
+
+  https://github.com/dguillot-gh/phantom-tracks
+
+  The Android build's on-screen controls and their layout editor
+  (launcher/android/java/io/github/eladerino/jsrfencore/TouchPadView.java
+  and TouchLayout.java) follow the design of Phantom Tracks' DsPad.java by
+  Dan (dguillot-gh), with his permission. The code is this project's own.
+  TouchStick.java is from the same project, from Eladerino's own commits
+  there. The Android menu's side panel (src/nv2a_dk/gl/encore_menu_gl.cpp)
+  follows the look of Phantom Tracks' game menu.
 
 
 Design credit -- ReJet, by Rossybergg

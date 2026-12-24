@@ -3,10 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Eladerino/jsrf-encore-nx/releases/latest"><b>Download</b></a> ·
+  <a href="https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.6.0"><b>Download v0.6.0</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#jsrf-encore-v060">v0.6.0</a> ·
+  <a href="#since-v060">Since v0.6.0</a> ·
   <a href="docs/switch-port.md">Port notes</a> ·
   <a href="#credits">Credits</a>
 </p>
@@ -25,7 +26,10 @@ itself over on the first launch, see [Coming from JSRF Unleashed NX](#coming-fro
 
 ## Status
 
-Encore v0.6.0 is an EXPERIMENTAL pre-release.
+Encore v0.6.0 is an EXPERIMENTAL pre-release, and it is the newest download.
+Work since then is in the source only; it is listed under
+[Since v0.6.0](#since-v060), and anything in Features marked *(since v0.6.0)*
+is not in that download.
 
 It boots and plays on real hardware: logos, title, saving and loading,
 character select and gameplay all work. The port aims at stock clocks
@@ -48,31 +52,26 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   restarts unless a row says it lasts one session.
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
   option, or the original 4:3. Wide culling is a separate option, off by
-  default, and the extra scenery it draws costs performance. Precise
-  depth, also off by default and not yet tried on a Switch, keeps depth as
-  32-bit floating point so distant windows and signs should stop
-  flickering against their walls.
+  default, and the extra scenery it draws costs performance.
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
-  sharpening filters, all off by default. Smooth Cut-out Edges, also off
-  by default, removes the dark outline leaves and fences can show above
-  1x (from the next start).
+  sharpening filters, all off by default. Precise Depth and Smooth
+  Cut-out Edges *(since v0.6.0)* are two more options, both off by default.
 - **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, an experimental option (off by default, not yet
-  tried on a console) that turns the game's own camera instead of the
-  picture so the game's wall test applies to every turn, an option to keep
-  the follow camera out of walls, and the Xbox's graffiti camera cuts on by
-  default.
-- **Quick Start.** An option on the Controller page, off by default: Start
-  or A hurries the graffiti warning before the title instead of waiting it
-  out (from the next start).
+  option to hold its view, and the Xbox's graffiti camera cuts are on by
+  default. An experimental option *(since v0.6.0)* keeps the stick's turns
+  out of walls.
+- **Quick Start** *(since v0.6.0)*. An option on the Controller page, off by
+  default: Start or A hurries the graffiti warning before the title instead
+  of waiting it out (from the next start).
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
-  folder. The Deck HUD's tape names each new song.
-- **Mods folder.** Packs in `mods/` beside the game folder stand in for
-  the game's own files, read-only, so graffiti and song packs need no
-  change to your game folder. Song and graffiti packs have both worked
-  on a Switch in development builds. See [docs/mods.md](docs/mods.md).
+  folder. Each new song is named on screen: by a banner in v0.6.0, on the
+  Deck HUD's tape since.
+- **Mods folder** *(since v0.6.0)*. Packs in `mods/` beside the game folder
+  stand in for the game's own files, read-only, so graffiti and song packs
+  need no change to your game folder. Song and graffiti packs have both
+  worked on a Switch in development builds. See [docs/mods.md](docs/mods.md).
 - **Cheats and map select.** Session-only effects are kept apart from map
   jumps that can affect your save. The 14 free-skate destinations follow
   JuMatt's 0.6.6 selector.
@@ -85,10 +84,10 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 
 ## JSRF Encore v0.6.0
 
-v0.6.0 is an EXPERIMENTAL pre-release. The work below is in the v0.6.0
-download unless a line says it is not. A hands on sitting was not done
-for this pre-release, so the rows named NOT TESTED below are exactly
-that, and no claim is made for them. Do not rename your working
+v0.6.0 is an EXPERIMENTAL pre-release, from 17 December 2026. The work below
+is in the v0.6.0 download unless a line says it is not. A hands on sitting
+was not done for this pre-release, so the rows named NOT TESTED below are
+exactly that, and no claim is made for them. Do not rename your working
 `sdmc:/switch/jsrf-unleashed/` folder by hand; the first launch moves it.
 
 In v0.6.0, with bounded hardware testing in development builds:
@@ -109,14 +108,10 @@ In v0.6.0, with bounded hardware testing in development builds:
   sprayed speed band. Deck is the default, and it
   is what resetting the settings returns to. Classic, the game's own
   display, is the other option. Those are the two HUD styles offered.
-  With SHOW TRACK NAMES on, the tape's label shows the song playing
-  (TAPE LABEL, Graphics page); it reads SIDE B until a song is named.
-  Deck names the area you are skating in, bottom left (SHOW LOCATION).
-  Both have been captured on real hardware. Deck also draws its own
-  score, combo, trick count, graffiti soul popup, area tag count and,
-  in races, the timer, place and lap; those are NOT TESTED on hardware
-  yet. Damage and low health, split
-  screen and dialogue are NOT TESTED hands on in this pre-release. [ReJet](https://github.com/Rossybergg/ReJet) by Rossybergg
+  Both have been captured on real hardware. In v0.6.0 the score, combo,
+  trick, timer, race and soul pieces stay the game's own. Damage and low
+  health, split screen and dialogue are NOT TESTED hands on in this
+  pre-release. [ReJet](https://github.com/Rossybergg/ReJet) by Rossybergg
   set the bar for presentation here, and earlier HUD exploration in this
   project was heavily inspired by its Velocity and other HUD work. Full
   credit to ReJet for that inspiration. Deck is drawn from scratch in
@@ -222,14 +217,49 @@ health and healing, true widescreen dialogue, letterbox cutscenes, the
 trick name picture, split screen and versus, general feel, sleep and
 wake, and docked play.
 
+## Since v0.6.0
+
+This work is on the main branch and in no release yet. Treat it as untested
+on a Switch unless a line says otherwise.
+
+- **Deck HUD.** The tape's label shows the song playing (TAPE LABEL and SHOW
+  TRACK NAMES), and reads SIDE B until a song is named. Deck names the area
+  you are in, bottom left (SHOW LOCATION). It also draws its own score,
+  combo, trick count, graffiti soul popup and area tag count and, in races,
+  the timer, place and lap.
+- **Mods folder**, for graffiti and song packs. Both kinds have worked on a
+  Switch in development builds. See [docs/mods.md](docs/mods.md).
+- **Song names.** A text file beside a custom or replaced track gives its
+  title and artist; without one the file or pack name is shown.
+- **More cheats, all for one session.** NO DAMAGE, FULL HEALTH, FULL SPRAY
+  CANS, RESTART TO TITLE, four position slots, and UNLOCK ALL STAGES, which
+  blocks saving until you load a save.
+- **Picture options, off by default.** PRECISE DEPTH keeps depth as 32-bit
+  floating point, so distant windows and signs should stop flickering
+  against their walls. SMOOTH CUT-OUT EDGES removes the dark outline leaves
+  and fences can show above 1x.
+- **TURNS KEPT OUT OF WALLS**, experimental and off by default: the right
+  stick turns the game's own camera, so the game's wall test applies to
+  every turn.
+- **QUICK START**, off by default: hurry past the graffiti warning.
+- **Sound.** One-shot sounds play to their last sample, and a sound command
+  no longer overwrites one that is still being handled. Both fixes come from
+  JSRF-PC.
+- **Android source.** The Android tree is on the main branch: Encore's menu
+  and Deck HUD, touch controls with a layout editor, and pictures turned
+  into graffiti. You build it from your own disc
+  ([launcher/android](launcher/android/README.md)). There is no Encore APK
+  to download.
 
 ## Install
 
 You need a Switch running Atmosphère with title takeover, and the
 standalone US *Jet Set Radio Future* disc.
 
-1. Download `jsrf-encore-v<version>.zip` from the
-   [latest release](https://github.com/Eladerino/jsrf-encore-nx/releases/latest).
+1. Download `jsrf-encore-v0.6.0.zip` from the
+   [v0.6.0 release](https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.6.0).
+   It is marked as a pre-release, so GitHub's "Latest" label still points at
+   v0.5.7, from before the rename.
 2. Extract it at the root of the SD card. It makes the folder
    `sdmc:/switch/jsrf-encore/` with `jsrf-encore.nro`, `options.txt`,
    `READ-ME-FIRST.txt`, the licence files and an empty `game/` folder.
@@ -349,7 +379,7 @@ you own.
 | iPhone and iPad, iOS 15 or later (iPhone XS or newer recommended) | [JSRF-Unleashed-iOS.ipa](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases/latest/download/JSRF-Unleashed-iOS.ipa) — less tested on iPads |
 | Windows 10 or 11, 64-bit | [JSRF-Unleashed-windows-x86_64.zip](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases/latest/download/JSRF-Unleashed-windows-x86_64.zip) — tested under Wine |
 | Android 10 or later, 64-bit, Snapdragon 8 Gen 1 or newer | [JSRF-Unleashed-android-arm64.apk](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases/latest/download/JSRF-Unleashed-android-arm64.apk) — tested in the Android emulator |
-| Nintendo Switch, Atmosphère (this fork) | [Latest Switch release](https://github.com/Eladerino/jsrf-encore-nx/releases/latest) — download the `jsrf-encore-v<version>.zip` file on that page (`jsrf-unleashed-` up to v0.5.7): the `.nro`, the settings file and an empty `game/` folder; see [Install](#install) above |
+| Nintendo Switch, Atmosphère (this fork) | [Switch releases](https://github.com/Eladerino/jsrf-encore-nx/releases) — download the `jsrf-encore-v<version>.zip` file (`jsrf-unleashed-` up to v0.5.7): the `.nro`, the settings file and an empty `game/` folder; see [Install](#install) above |
 
 Every version is on the [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases) page; what changed is in the [changelog](CHANGELOG.md).
 
@@ -744,53 +774,128 @@ empty tables in their place.
 
 ## Credits
 
+JSRF Encore stands on other people's work. [NOTICE](NOTICE) has the licence
+and the files for each part, and [CONTRIBUTORS.md](CONTRIBUTORS.md) has the
+people behind the recompilation toolkit.
+
+### What it is built on
+
 - **JuMatt**, creator of [JSRF Unleashed](https://github.com/JuMatt/JetSetRadioFuture-Unleashed),
-  the project this port is built on. The free-skate map names and mission
+  the project this port is a fork of. The free-skate map names and mission
   IDs follow its [0.6.6 selector](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/commit/df1af3d0c01fd93800876183f73976ad4aa92e29).
-- The Switch port: JSRF Encore, formerly JSRF Unleashed NX.
-- **Hise**, the Brazilian Portuguese translation.
+- **Ned Heller (sp00nz)**, creator of [xboxrecomp](https://github.com/sp00nznet/xboxrecomp),
+  the static recompilation toolkit underneath it all, and its contributors
+  **NoRain211**, **DarthSidious666** and **Diamond Lewis (dplewis)**. Its
+  documentation is in [docs/xboxrecomp-toolkit.md](docs/xboxrecomp-toolkit.md).
+- **The [xemu](https://xemu.app) project**: espes, Jannik Vogel and Matt
+  Borgerson, whose NV2A and MCPX APU hardware models the graphics and the
+  sound rest on.
 - **skeammer**, whose [jsrf-nx](https://github.com/skeammer/jsrf-nx) is the
-  basis of the Deko3D renderer and shader packs, used with his permission.
-  The stretch view's approach came from it too, and its findings log is a
-  second set of measurements to check against.
-- **centollOS**, whose [SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD)
-  provides the debug server core and the Dear ImGui Deko3D backend.
-- **Miggas**, whose [JSRF-Recomp](https://github.com/Miggas/JSRF-Recomp)
-  provides the Pentium III `rcpss` and `rsqrtss` results, bit for bit.
-- [xboxrecomp](https://github.com/sp00nznet/xboxrecomp), the static
-  recompilation toolkit underneath it all. Its documentation is in
-  [docs/xboxrecomp-toolkit.md](docs/xboxrecomp-toolkit.md).
-- [xemu](https://xemu.app), for the NV2A and MCPX APU hardware models.
-- [JSRF-PC](https://github.com/spriteice/JSRF-PC), where the in-game menu's
-  design and code come from, drawn with [Dear ImGui](https://github.com/ocornut/imgui)
-  by Omar Cornut.
-- [SMAA](https://github.com/iryoku/smaa), the anti-aliasing filter.
-- **Dan**, whose on-screen controls for Phantom Tracks (`DsPad.java`) are
-  the design of the Android build's touch controls: the layout editor
-  (drag to move, pinch or Smaller and Bigger to size, Hide / show, Reset
-  all, Done, a layout for each way the phone is held), the Touch page's
-  opacity, size, swap sides and vibration, and the joystick's floating
-  type, size, push distance, dead zone, speed curve, follow and hide.
-  Used with his permission; JSRF Encore's own code
-  (`launcher/android/java/.../TouchPadView.java`, `TouchLayout.java`).
-- devkitPro and libnx, the homebrew toolchain and library the Switch build
-  is made with.
+  basis of the Deko3D renderer, its command executor and its shader packs,
+  of the passes that make the recompiled code faster (`tools/regen`), and
+  of the performance reports. Used with his permission. The stretch view's
+  approach came from it too. His own credits name **Jlancaster94**, who
+  tested it on hardware, **antoxa2584x**, whose
+  [nfsu2-sw](https://github.com/antoxa2584x/nfsu2-sw) it began from, and
+  **andeecollard**, whose [jsrf-recomp](https://github.com/andeecollard/jsrf-recomp)
+  it generates its code with.
+
+### Code ported from other projects
+
+- **spriteice**, [JSRF-PC](https://github.com/spriteice/JSRF-PC): the
+  in-game menu's design and first code, the graffiti camera option, the
+  follow camera's wall test, the double-release fix for loading, two sound
+  fixes and the recompiler changes that lift the game from a clean disc.
+  Several of the speed fixes that came through JSRF Unleashed are theirs too.
+- **Miggas**, [JSRF-Recomp](https://github.com/Miggas/JSRF-Recomp): the code
+  that moves the HUD to the edges in true widescreen, the Pentium III's
+  `rcpss` and `rsqrtss` results, bit for bit, and the finding behind the
+  brake sparks.
+- **Marice**: the fixes for a hang where the picture stopped for good, found
+  while working on a separate port of the project
+  ([JSRF Unleashed #46](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/pull/46)).
+- **centollOS**, [SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD):
+  the debug server core and the Dear ImGui Deko3D backend.
+- **Dan (dguillot-gh)**, [Phantom Tracks](https://github.com/dguillot-gh/phantom-tracks):
+  the design of the Android build's touch controls, from its `DsPad.java`.
+  That covers the layout editor (drag to move, pinch or Smaller and Bigger
+  to size, Hide / show, Reset all, Done, a layout for each way the phone is
+  held), the Touch page's opacity, size, swap sides and vibration, and the
+  joystick's floating type, size, push distance, dead zone, speed curve,
+  follow and hide. Used with his permission; the code is JSRF Encore's own.
+  The Android menu's side panel follows Phantom Tracks' too.
+
+### Ideas and research
+
+No code from these projects is in Encore.
+
+- **Rossybergg**, [ReJet](https://github.com/Rossybergg/ReJet), whose menu
+  and HUD presentation, including Velocity, set the bar here. Earlier HUD
+  exploration in this project was heavily inspired by that work, and it
+  inspired the direction Encore is taking. Deck is drawn from scratch in
+  this project's own code, with its own lettering and no ReJet code, art,
+  fonts or sprites, but the inspiration is direct and the credit is
+  Rossybergg's. ReJet's research notes are also where several of the HUD's
+  numbers, the wall-tested camera turn and the measurements behind Precise
+  Depth come from.
+- **[Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp)** by 2Jet2Set and
+  **[jsrf-decomp](https://github.com/andrewnakas/jsrf-decomp)** by
+  andrewnakas, two decompilations of the game, for how some of its data is
+  laid out.
+- **[Shadow-nx](https://github.com/FurryLilManChild/Shadow-nx)** by
+  FurryLilManChild, for the ideas behind the clock floor, the build stamp
+  and some of the log's diagnostics.
+- **neodoso**, the JSRF Graffiti Tool, and **chrisderwahre**, the JSRF Song
+  Mod Tool, for the file layouts the [mods folder](docs/mods.md) uses.
+- **Fabian Giesen**, for the texture unswizzling technique, and **Yann
+  Collet**, whose xxHash is the approach behind the desktop texture check.
+- **[Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded)** and
+  **xboxdevwiki**, hardware and kernel references.
+
+### Libraries and tools
+
+- [Dear ImGui](https://github.com/ocornut/imgui) by Omar Cornut, with Sean
+  Barrett's stb libraries inside it, which draws the menu.
+- [deko3d](https://github.com/devkitPro/deko3d) and
+  [UAM](https://github.com/devkitPro/uam) by fincs, the Switch's graphics
+  library and shader compiler. UAM is built on the
+  [Mesa](https://www.mesa3d.org) project's work.
+- [devkitPro](https://devkitpro.org) and [libnx](https://github.com/switchbrew/libnx)
+  by the Switchbrew authors, the toolchain and library the Switch build is
+  made with.
+- [SMAA](https://github.com/iryoku/smaa) by Jorge Jimenez, Jose I.
+  Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez, the
+  anti-aliasing filter.
+- [SDL](https://www.libsdl.org) and [libepoxy](https://github.com/anholt/libepoxy)
+  in the desktop and mobile builds, [Capstone](https://www.capstone-engine.org)
+  in the recompiler, and Martin Storsjö's
+  [msvc-wine](https://github.com/mstorsjo/msvc-wine) and
+  [llvm-mingw](https://github.com/mstorsjo/llvm-mingw).
+
+### Art and lettering
+
 - The JSRF Encore banner and `.nro` icon are our own drawings, lettered in
-  Sedgwick Ave Display and Inter (both OFL), with sources in
-  [`docs/branding/`](docs/branding/README.md). The title lettering in the upstream banner (`docs/images/banner.png`) is
-  [Nise JSRF](https://www.dafont.com/nisejsrf.font), a free font by Yoyo.
+  [Sedgwick Ave Display](https://github.com/googlefonts/sedgwickave) by the
+  Sedgwick Ave Project Authors and Inter (both OFL), with sources in
+  [`docs/branding/`](docs/branding/README.md).
+- The title lettering in the upstream banner (`docs/images/banner.png`) is
+  [Nise JSRF](https://www.dafont.com/nisejsrf.font), a free font by **Yoyo**.
+
+### People
+
+- **Hise**, the Brazilian Portuguese translation.
+- **Woronokin**, **illutrator**, **maxmimikphone-cmyk** and **Marouanbou**,
+  whose bug reports, logs and patience on the
+  [issues page](https://github.com/Eladerino/jsrf-encore-nx/issues?q=is%3Aissue)
+  led to fixes for crashes on loading a save, the victory animation, enemy
+  lock-on, the version shown and true widescreen.
 - **Claude**, an AI coding collaborator on this port, including the Deck
   HUD work and the Side B cassette icon and banner.
-- **Rossybergg**, whose [ReJet](https://github.com/Rossybergg/ReJet)
-  menu and HUD presentation, including Velocity, set the bar here.
-  Earlier HUD exploration in this project was heavily inspired by that
-  work, and his presentation work inspired the direction Encore is
-  taking. Deck is drawn from scratch in this project's own code, with
-  its own lettering and no ReJet code, art, fonts or sprites used, but
-  the inspiration is direct and the credit is his.
-- Smilebit and SEGA, who made the game.
+- **Smilebit and SEGA**, who made the game.
 
-Licences and full attributions for third-party code are in [NOTICE](NOTICE).
+If your work is here and you are not, or a line is wrong, please
+[open an issue](https://github.com/Eladerino/jsrf-encore-nx/issues) and it
+will be put right.
 
 ## License
 
@@ -800,7 +905,7 @@ under the GNU General Public License, version 3 only (GPL-3.0-only;
 came from JSRF Unleashed and xboxrecomp was
 published under MIT and keeps that notice
 ([LICENSES/MIT-xboxrecomp.txt](LICENSES/MIT-xboxrecomp.txt)); the MCPX
-audio-processor code extracted from xemu stays LGPL-2.1-or-later. See
+audio-processor and NV2A code extracted from xemu stays LGPL-2.1-or-later. See
 [NOTICE](NOTICE) for every third-party part and its licence.
 
 ## Legal notice
