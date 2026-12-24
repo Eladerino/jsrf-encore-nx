@@ -26,6 +26,7 @@
  */
 
 #include "kernel.h"
+#include "cs_starve.h"   /* row 1057: the starved-section yield policy */
 #include <string.h>
 #include "xbox_memory_layout.h"
 #include "recomp_icall_feedback.h"
@@ -1444,6 +1445,7 @@ static void bridge_ExAllocatePoolWithTag(void)
  * reads, below; its state lives down there with it, so the cut-out host
  * test of that block (tests/cs_lean) keeps building. */
 static void dsloop_note_raise(void);
+static void dsloop_yield_check(void);
 
 /* ── KfRaiseIrql / KfLowerIrql (ordinals 160, 161, fastcall: level in cl)
  * Not STACK_ARG(0), for the reason ObfDereferenceObject gives: the level never
@@ -1456,6 +1458,7 @@ static void bridge_KfRaiseIrql(void)
      * the DirectSound-lock loop. It returns without a sound unless this
      * thread has held that one section for over a second. */
     dsloop_note_raise();
+    dsloop_yield_check();
     /* On an exempt thread a raise keeps nothing out: the timer thread's
      * DPCs are kept away only by the guest lock, which that thread does not
      * hold. Counted, so draw_behind can say how often it happens. */
@@ -1804,6 +1807,60 @@ static void bridge_KeQueryPerformanceFrequency(void)
     li = xbox_KeQueryPerformanceFrequency();
     g_eax = (uint32_t)li.LowPart;
     g_edx = (uint32_t)li.HighPart;
+}
+
+/* ── [DSLOOP] the remedy: let the kernel thread in (row 1057) ──
+ *
+ * The witness above only watches. This acts, on the same gate and the
+ * same call: when THIS thread has owned the DirectSound section for
+ * over CS_STARVE_AFTER_MS with a thread queued on it, the raise bridge
+ * drops the guest lock for CS_STARVE_SLEEP_US and takes it back, at
+ * most once per CS_STARVE_PERIOD_MS of the hold. The policy -- when,
+ * how often, never without a waiter -- is src/kernel/cs_starve.h,
+ * where the reasoning and the bounds are written out; this is only
+ * the wiring.
+ *
+ * Why here: a raise is the one call the looping holder provably keeps
+ * making (1,377,976 ordinal-160 calls in the frozen run), and the
+ * guest lock is the one thing the kernel thread needs that the holder
+ * has. The section itself is never released: ownership in the table
+ * does not change, the waiter still waits for the holder's real
+ * leave, and a thread that does not hold the guest lock (an exempt
+ * thread) never drops it. Defined below the section tables it reads,
+ * outside the block tests/cs_lean cuts out, so that host build is
+ * untouched. */
+static RECOMP_TLS CsStarve t_cs_starve;
+
+static void dsloop_yield_check(void)
+{
+    int h, i, waiter = 0;
+    unsigned long me;
+    long long now, held;
+
+    if (t_guest_exempt) return;
+    h = gcs_find_lean(DSLOOP_CS);
+    if (h < 0) return;
+    me = (unsigned long)GetCurrentThreadId();
+    if (g_gcs[h].owner != me) { cs_starve_reset(&t_cs_starve); return; }
+    now = (long long)GetTickCount64();
+    held = now - g_gcs[h].since;
+    if (held < CS_STARVE_AFTER_MS) return;
+    for (i = 0; i < GCS_SLOTS; i++)
+        if (g_gcs_wait[i].tid && g_gcs_wait[i].tid != me &&
+            g_gcs_wait[i].cs == DSLOOP_CS) { waiter = 1; break; }
+    if (!waiter) return;
+    if (!cs_starve_should_yield(&t_cs_starve, (uint32_t)now,
+                                 (uint32_t)held, 1))
+        return;
+    fprintf(stderr, "  [DSLOOP] tid %lu has held the DirectSound section "
+                    "%lld ms with a thread waiting on it; dropping the "
+                    "guest lock for 1 ms so the kernel thread can run "
+                    "(yield %u of this hold)\n",
+            me, held, t_cs_starve.yields);
+    fflush(stderr);
+    xbox_guest_lock_release();
+    usleep(CS_STARVE_SLEEP_US);
+    xbox_guest_lock_acquire();
 }
 
 /* ── KeQuerySystemTime (ordinal 128) ─────────────────────── */
