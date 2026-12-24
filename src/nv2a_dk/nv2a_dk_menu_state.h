@@ -46,7 +46,7 @@ typedef struct { const char *name; const DkRow *rows; int nrows; } DkPage;
 enum { DK_ACT_NONE, DK_ACT_CHEAT_WARNING, DK_ACT_MAP_JUMP, DK_ACT_REDIRECT,
        DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL,
        DK_ACT_RESTART_TITLE, DK_ACT_NOTICE, DK_ACT_RESET_BUTTONS, DK_ACT_BIND,
-       DK_ACT_GRFI_REMOVE };
+       DK_ACT_GRFI_REMOVE, DK_ACT_TRACK_REMOVE };
 
 /* Row flavour flags (dk_menu_row_flags). */
 enum {
@@ -57,6 +57,7 @@ enum {
     DK_ROW_F_MAP    = 1u << 1,  /* a district jump: picked from the list, never cycled into */
     DK_ROW_F_TPGATE = 1u << 2,  /* enabled() is the teleport-ready query, shared by its rows */
     DK_ROW_F_NEXTSTART = 1u << 6,  /* takes hold from the next start; on a SECTION it covers its rows */
+    DK_ROW_F_TRKRM  = 1u << 7,  /* the Music page's remove-track row: staged like CUSTOM, its own stage */
 };
 
 const DkPage *dk_menu_pages(int *count);
@@ -78,6 +79,8 @@ int  dk_menu_track_stage(void);
 void dk_menu_track_stage_step(const DkRow *r, int d);
 int  dk_menu_custom_stage(void);
 void dk_menu_custom_stage_step(const DkRow *r, int d);
+int  dk_menu_trkrm_stage(void);
+void dk_menu_trkrm_stage_step(const DkRow *r, int d);
 int  dk_menu_district_stage(const DkRow *r);
 void dk_menu_district_stage_step(const DkRow *r, int d);
 unsigned dk_menu_nowplaying_poll(char *artist, size_t an, char *title, size_t tn);

@@ -78,6 +78,7 @@ extern int  recomp_music_track_pending(void);
 extern void recomp_music_track_cancel(void);
 extern uint32_t recomp_music_now_id(void);
 extern void recomp_custom_track_request(const char *leaf);
+extern void recomp_track_remove_request(const char *leaf);
 extern const char *recomp_custom_tracks_dir(void);   /* the folder: the card's on the Switch, the app's on Android */
 extern int  recomp_custom_track_state(void);
 extern const char *recomp_custom_track_name(void);
@@ -546,7 +547,8 @@ enum { ACT_NONE = DK_ACT_NONE, ACT_CHEAT_WARNING = DK_ACT_CHEAT_WARNING,
        ACT_RESET_ALL = DK_ACT_RESET_ALL, ACT_RESTART_TITLE = DK_ACT_RESTART_TITLE,
        ACT_NOTICE = DK_ACT_NOTICE, ACT_RESET_BUTTONS = DK_ACT_RESET_BUTTONS,
        ACT_BIND = DK_ACT_BIND,
-       ACT_GRFI_REMOVE = DK_ACT_GRFI_REMOVE };
+       ACT_GRFI_REMOVE = DK_ACT_GRFI_REMOVE,
+       ACT_TRACK_REMOVE = DK_ACT_TRACK_REMOVE };
 static volatile int s_modal_action;
 static volatile uint32_t s_modal_param;
 static char s_modal_title[48];
@@ -2350,6 +2352,56 @@ static const char *custom_status(intptr_t a, char *buf, size_t n)
         snprintf(buf + off, n - off, "\nNOTHING LATCHED.");
     return buf;
 }
+
+/* ── Custom tracks: taking one back out ─────────────────────────────
+ * REMOVE CUSTOM TRACK shares the scan's list with PLAY A CUSTOM
+ * TRACK (the same s_custom_names / s_custom_leaf storage) but
+ * stages its own pick, so browsing one never moves the other.
+ * Confirming the list asks first, naming the track; the modal's
+ * confirm hands the leaf to the engine
+ * (recomp_track_remove_request), which runs the removal on the
+ * flow thread -- track_remove.h's sequence: the gate, the exact-
+ * name verify, the verified backup of the whole folder, the dry
+ * run, the delete. No ALLOW switch, by the owner's ask: the
+ * two-step (pick it from the list, then confirm it by name) is
+ * the gate, the same shape as REMOVE IMPORTED TAG's confirm. */
+static volatile int s_trkrm_choice;
+static int  trkrm_stage(void) { return __atomic_load_n(&s_trkrm_choice, __ATOMIC_ACQUIRE); }
+static int  trkrm_get(intptr_t a)
+{
+    int i = trkrm_stage();
+    (void)a;
+    if (i < 0) i = 0;
+    if (i >= s_custom_count) i = s_custom_count - 1;
+    return i < 0 ? 0 : i;
+}
+static void trkrm_set(intptr_t a, int i)   /* the commit: list confirm only */
+{
+    char body[320], label[256];
+    (void)a;
+    if (s_custom_count <= 0) return;
+    if (i < 0) i = 0;
+    if (i >= s_custom_count) i = s_custom_count - 1;
+    __atomic_store_n(&s_trkrm_choice, i, __ATOMIC_RELEASE);
+    recomp_custom_track_label(s_custom_leaf[i], label, sizeof label);
+    if (!label[0]) snprintf(label, sizeof label, "%s", s_custom_leaf[i]);
+    snprintf(body, sizeof body,
+             "Take %s out of the custom_tracks folder?\n\n"
+             "The whole folder is copied into save-backups first, "
+             "and the removal only runs when that copy checks out. "
+             "Then the track file and its name file are deleted by "
+             "name. This cannot be undone.", label);
+    modal_open(ACT_TRACK_REMOVE, (uint32_t)i, "REMOVE CUSTOM TRACK",
+               body);
+}
+static void trkrm_stage_step(const DkRow *row, int d)
+{
+    int nc = row_nchoices(row), v = trkrm_stage() + d;
+    if (nc <= 0) return;
+    if (v < 0) v = nc - 1;
+    else if (v >= nc) v = 0;
+    __atomic_store_n(&s_trkrm_choice, v, __ATOMIC_RELEASE);
+}
 #define CUSTOM_RULES "ONLY REAL CRI ADX FILES ARE LISTED: THE GAME DECODES ADX ITSELF, AND A FILE THAT IS NOT ADX CAN RAISE ITS DISC ERROR, SO ANYTHING ELSE IS KEPT OUT. LOOPS COME FROM THE FILE'S OWN HEADER, SO CONVERT WITH LOOP POINTS SET (VGAUDIO ENCODES ADX AND WRITES THEM). A PICK RIDES ON THE GAME'S SET 01A STREAM, WHICH IS WHY THE GAME'S OWN MUSIC DISPLAY CALLS IT SET 01A WHILE YOUR FILE PLAYS."
 #if defined(XBOXRECOMP_ENCORE_MENU)
 /* Android: the folder as a computer over USB shows it, from Android/
@@ -2359,7 +2411,7 @@ static const char *custom_about(intptr_t a, char *buf, size_t n)
 {
     const char *d = CUSTOM_DIR, *shown = strstr(d, "/Android/");
     (void)a;
-    snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (%s) EACH TIME THE MENU OPENS. ADD CUSTOM TRACKS COPIES FILES IN WITH THE PHONE'S FILE PICKER; A COMPUTER CONNECTED BY USB CAN PUT THEM THERE TOO. " CUSTOM_RULES,
+    snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (%s) EACH TIME THE MENU OPENS. ADD CUSTOM TRACKS COPIES FILES IN WITH THE PHONE'S FILE PICKER; A COMPUTER CONNECTED BY USB CAN PUT THEM THERE TOO. REMOVE CUSTOM TRACK TAKES A FILE BACK OUT: THE FOLDER IS COPIED INTO SAVE-BACKUPS AND CHECKED FIRST. " CUSTOM_RULES,
              shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
@@ -2443,7 +2495,7 @@ static const char *graffiti_about(intptr_t a, char *buf, size_t n)
 }
 #else
 static const char *custom_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS) EACH TIME THE MENU OPENS. " CUSTOM_RULES); return buf; }
+{ (void)a; snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS) EACH TIME THE MENU OPENS. REMOVE CUSTOM TRACK TAKES A FILE BACK OUT: THE FOLDER IS COPIED INTO SAVE-BACKUPS AND CHECKED FIRST. " CUSTOM_RULES); return buf; }
 #endif
 
 /* ── District soundtracks: an assignment per free-skate area ─────────
@@ -2743,6 +2795,7 @@ static const DkRow k_music_rows[] = {
     BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker: pick one or more .adx files, or a zip of them. The app then asks what each song is called, and copies them into the custom_tracks folder. Open this menu again to play them. A file that is not ADX is left out, and the app says so.", tracks_import_run, NULL),
     BUTTON("NAME CUSTOM TRACKS", "Closes this menu and lists your custom tracks, the one playing first: tap one to change its title and artist, or to hear it. The name shows here and on the Deck HUD's tape.", tracks_name_run, custom_avail),
 #endif
+    CHOICEA("REMOVE CUSTOM TRACK", "Take one of your own .adx files back out of the custom_tracks folder. The list is the folder's tracks, the same list PLAY A CUSTOM TRACK shows. Picking one asks first, naming it; the whole folder is copied into the save-backups folder and the copy is checked before anything is deleted, then the track's file and the name file you gave it are deleted by name. The track that is latched or playing cannot be removed: pick another track, or cancel the pending pick, first. An area you assigned the track to keeps its assignment and plays the game's own music while the file is gone, and uses it again if you put the file back.", trkrm_get, trkrm_set, s_custom_names, 0, custom_avail),
     CHOICEA("PLAY A CUSTOM TRACK", "Play one of your own .adx files from the custom_tracks folder in the app folder. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment and runs until the game changes the music itself. Picking a custom track also resets the DJ mix to USE AREA MIX. This session only.", custom_get, custom_set, s_custom_names, 0, custom_avail),
     INFO("CUSTOM STATUS", "What the custom folder holds, and what you have latched.", custom_status),
     INFO("ABOUT CUSTOM TRACKS", "What a custom track is, and the rules its file has to follow.", custom_about),
@@ -3587,6 +3640,12 @@ static void modal_confirm(void)
         xbox_MenuSetOpen(0);
         break;
 #endif
+    case ACT_TRACK_REMOVE:
+        /* The engine runs it on the flow thread, at its gates; the
+         * menu shuts so play is what it finds. */
+        recomp_track_remove_request(s_custom_leaf[param]);
+        xbox_MenuSetOpen(0);
+        break;
     default:
         break;
     }
@@ -3668,6 +3727,7 @@ unsigned dk_menu_row_flags(const DkRow *r)
     if (r->set == music_set) f |= DK_ROW_F_MUSIC;
     if (r->set == track_set) f |= DK_ROW_F_TRACK;
     if (r->set == custom_set) f |= DK_ROW_F_CUSTOM;
+    if (r->set == trkrm_set) f |= DK_ROW_F_TRKRM;
     if (r->set == district_set) f |= DK_ROW_F_DISTRICT;
     if (r->set == map_set) f |= DK_ROW_F_MAP;
     if (r->enabled == tp_ready) f |= DK_ROW_F_TPGATE;
@@ -3682,6 +3742,8 @@ int dk_menu_track_stage(void) { return track_stage(); }
 void dk_menu_track_stage_step(const DkRow *r, int d) { track_stage_step(r, d); }
 int dk_menu_custom_stage(void) { return custom_stage(); }
 void dk_menu_custom_stage_step(const DkRow *r, int d) { custom_stage_step(r, d); }
+int dk_menu_trkrm_stage(void) { return trkrm_stage(); }
+void dk_menu_trkrm_stage_step(const DkRow *r, int d) { trkrm_stage_step(r, d); }
 int dk_menu_district_stage(const DkRow *r) { return district_stage_of(r->arg); }
 void dk_menu_district_stage_step(const DkRow *r, int d) { district_stage_step(r, d); }
 unsigned dk_menu_nowplaying_poll(char *artist, size_t an,

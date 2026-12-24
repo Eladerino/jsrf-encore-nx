@@ -2115,6 +2115,146 @@ void recomp_custom_track_renamed(const char *leaf)
     xbox_now_playing_notify_custom(path);
 }
 
+
+/* ---- REMOVE CUSTOM TRACK ------------------------------------------
+ * The Music page's row picks a track from the scan's list and,
+ * after its confirm, calls recomp_track_remove_request(leaf); the
+ * request is taken here, in the flow wrapper beside the custom
+ * pick it can refuse, never on the menu's own thread. The pure
+ * sequence (gate, verify, verified backup, dry run, delete) is
+ * trkrm_remove_track in track_remove.h; below is its host side.
+ * The delete is two host remove() calls on full paths computed
+ * from the one leaf -- never a guest delete API: the
+ * custom_tracks folder is the player's own, on the host side of
+ * every path the kernel knows about. */
+#include "track_remove.h"
+#include "track_remove_fs.h"
+
+struct trkrm_wiring {
+    const char *dir;        /* recomp_custom_tracks_dir() */
+    const char *leaf;       /* the requested leaf */
+    char dest[1200];        /* the backup folder, once made */
+};
+
+/* The gate: the one pick that cannot go is the one in use. A
+ * latched pick would fire a file that is no longer there, and the
+ * playing one is the carrier's current stream. Anything else is
+ * fair game -- an area's assignment keeps its own fallback (the
+ * game's music) for as long as the file is gone. */
+static int trkrm_gate_wiring(void *vctx)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    if (recomp_custom_track_state() != 0) {
+        const char *nm = recomp_custom_track_name();
+        if (nm && strcmp(nm, w->leaf) == 0) return 0;
+    }
+    return 1;
+}
+
+static int trkrm_verify_wiring(void *vctx, const char *adx_path,
+                               const char *txt_path,
+                               long *adx_size, long *txt_size)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    if (!trkrm_find_exact(w->dir, w->leaf)) return 0;
+    if (!trkrm_stat_entry(adx_path, adx_size)) return 0;
+    if (!trkrm_stat_entry(txt_path, txt_size)) *txt_size = -1;
+    return 1;
+}
+
+/* The backup: the whole store into save-backups/<stamp>-removetrack
+ * under the store's parent -- the app's files folder on Android,
+ * where S2's and S3's backups live; the game's card folder on the
+ * Switch. The stamp is UTC, like save_backup.h's. */
+static int trkrm_backup_wiring(void *vctx)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    const char *slash = strrchr(w->dir, '/');
+    char stamp[32];
+    time_t now = time(NULL);
+    struct tm tmv;
+    int tries;
+    if (!slash || slash == w->dir) return 0;
+#if defined(_WIN32)
+    if (gmtime_s(&tmv, &now) != 0) return 0;
+#else
+    if (!gmtime_r(&now, &tmv)) return 0;
+#endif
+    if (strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv) == 0)
+        return 0;
+    w->dest[0] = 0;
+    for (tries = 0; tries < 10; tries++) {
+        if (tries == 0)
+            snprintf(w->dest, sizeof w->dest,
+                     "%.*s/save-backups/%s-removetrack",
+                     (int)(slash - w->dir), w->dir, stamp);
+        else
+            snprintf(w->dest, sizeof w->dest,
+                     "%.*s/save-backups/%s-removetrack-%d",
+                     (int)(slash - w->dir), w->dir, stamp, tries + 1);
+        if (!trkrm_path_exists(w->dest)) break;
+        w->dest[0] = 0;
+    }
+    if (!w->dest[0]) return 0;
+    if (!trkrm_backup_store(w->dir, w->dest)) return 0;
+    fprintf(stderr, "[TRACK] remove: backup: the custom_tracks "
+                    "folder is copied to %s and verified\n", w->dest);
+    return 1;
+}
+
+static int trkrm_remove_wiring(void *vctx, const char *host_path)
+{
+    (void)vctx;
+    return remove(host_path) == 0;
+}
+
+static int trkrm_exists_wiring(void *vctx, const char *host_path)
+{
+    (void)vctx;
+    return trkrm_path_exists(host_path);
+}
+
+static void trkrm_log_wiring(void *vctx, const char *line)
+{
+    (void)vctx;
+    fprintf(stderr, "%s\n", line);
+}
+
+static char s_trkrm_leaf[96];
+static volatile int s_trkrm_pending;
+
+void recomp_track_remove_request(const char *leaf);
+void recomp_track_remove_request(const char *leaf)
+{
+    if (!leaf || !*leaf) return;
+    snprintf(s_trkrm_leaf, sizeof s_trkrm_leaf, "%s", leaf);
+    __atomic_store_n(&s_trkrm_pending, 1, __ATOMIC_RELEASE);
+}
+
+static void track_remove_check(void)
+{
+    struct trkrm_wiring w;
+    struct trkrm_ops ops;
+    int rc;
+    if (!__atomic_exchange_n(&s_trkrm_pending, 0, __ATOMIC_ACQ_REL))
+        return;
+    w.dir = recomp_custom_tracks_dir();
+    w.leaf = s_trkrm_leaf;
+    w.dest[0] = 0;
+    memset(&ops, 0, sizeof ops);
+    ops.gate = trkrm_gate_wiring;
+    ops.verify_target = trkrm_verify_wiring;
+    ops.backup = trkrm_backup_wiring;
+    ops.remove_file = trkrm_remove_wiring;
+    ops.exists = trkrm_exists_wiring;
+    ops.log = trkrm_log_wiring;
+    ops.ctx = &w;
+    rc = trkrm_remove_track(&ops, w.dir, w.leaf);
+    if (rc < 0)
+        fprintf(stderr, "[TRACK] remove: %s is the track latched "
+                        "or playing; nothing was removed\n", w.leaf);
+}
+
 /* ---- per-area soundtrack assignments: the District Soundtracks rows --
  *
  * The Music page's District Soundtracks editor keeps one assignment
@@ -3542,6 +3682,9 @@ void sub_00051FC0(void)
         music_track_step(flow, map_state_at, now);
         /* A latched custom-track pick, under the same gate. */
         music_custom_step(flow, map_state_at, now);
+        /* A confirmed REMOVE CUSTOM TRACK, on this thread like the
+         * pick it can refuse (the latched or playing one). */
+        track_remove_check();
         /* An area's soundtrack assignment, on entry, under the same
          * gate -- after the picks, whose precedence it checks. */
         music_district_step(flow, map_state_at, now);
