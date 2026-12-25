@@ -25,6 +25,7 @@ import os
 import pathlib
 import shlex
 import subprocess
+import sys
 import tempfile
 
 root = pathlib.Path(__file__).resolve().parents[2]
@@ -80,3 +81,6 @@ with tempfile.TemporaryDirectory(prefix="camera_walls-") as directory:
                 raise SystemExit(f"{name}: no '{line}' in the log:\n{run.stderr}")
         print(run.stdout.strip())
 print("camera_walls: all", len(cases), "cases pass")
+
+# Run from here because the checks on GitHub only start each folder's run.py.
+subprocess.run([sys.executable, str(root / "tests/camera_walls/guest.py")], check=True)
