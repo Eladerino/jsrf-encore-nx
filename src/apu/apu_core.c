@@ -25,6 +25,10 @@
 #include "apu.h"
 #include "apu_xaudio2.h"
 #include "fpconv.h"
+#include "../../port/audio_gain.h"  /* D5: the output gain stage */
+#include "../../port/phone_tone.h"  /* the Encore phone's key sounds */
+#include "../../port/lazy_cfg.h"     /* row 967 fix 2: first-use resolution of the D5 values */
+#include "../../port/menu_pause.h"  /* D1/row 991: the menu pause hold */
 
 /* ============================================================
  * Globals
@@ -52,6 +56,98 @@ uint64_t g_dbg_muted_voices[4] = { 0 };
 
 /* Global audio mute — disables all AWD/mixer sound playback */
 volatile int g_audio_muted = 0;  /* 0 = audio enabled */
+
+/* ── D5: the output gain stage (port/audio_gain.h) ─────────────────
+ * One stage at the output, applied in mcpx_apu_monitor_frame just
+ * before the samples reach the sink (xa2_submit_samples on the
+ * SDL/CoreAudio/XAudio2 path, the waveOut copy on the legacy path),
+ * ramped over 10 ms so a change never clicks. The AUDIO rows push
+ * their values through the setters below; the window layer pushes
+ * focus through encore_audio_set_background. MUTE is a live gain of
+ * 0 through this stage -- the RECOMP_MUTE variable only seeds it.
+ *
+ * Row 991: the menu pause hold is a final zero at this same stage.
+ * While the guest is held, encore_audio_target passes the hold as
+ * audio_gain_target's held input, so the output ramps to silence
+ * over the stage's own 10 ms and back up on release -- and once
+ * the ramp has landed, the voices themselves freeze (se_frame
+ * stops stepping the voice processor, and a retire-only pass
+ * answers voice stops instead), which is what stops the stream
+ * voice looping its buffered second under the menu. */
+extern int xbox_MenuIsOpen(void) __attribute__((weak));
+/* Row 991: the menu pause hold, owned by kernel_bridge.c
+ * (port/menu_pause.h). Weak, like the menu query above: a build or
+ * host context without the bridge simply never holds. */
+extern int menu_pause_is_held(void) __attribute__((weak));
+static int encore_apu_held(void) { return menu_pause_is_held ? menu_pause_is_held() : 0; }
+static volatile int s_gain_volume = -1;      /* 0..100; -1 = unpushed (100) */
+static volatile int s_gain_duck = -1;        /* AUDIO_DUCK_*; -1 = half */
+static volatile int s_gain_mute_bg = -1;     /* -1 = on */
+static volatile int s_gain_muted = -1;       /* -1 = seed from RECOMP_MUTE */
+static volatile int s_gain_background;
+static AudioGain s_gain;                     /* the monitor frame's alone */
+static PhoneTone s_phone_tone;               /* the Encore phone's key sounds (port/phone_tone.h) */
+void encore_phone_tone(int kind);
+void encore_phone_tone(int kind) { phone_tone_ask(&s_phone_tone, kind); }
+/* Row 991 rework: the hold, latched once per output chunk in
+ * se_frame and read by encore_audio_target (through the monitor
+ * frame) as well as by se_frame's own voice gate, so a chunk's two
+ * halves can never disagree about whether the guest is held
+ * (Review 2; the latch is per chunk, not per frame, since
+ * Review 3 -- see se_frame). Written only by se_frame; note that
+ * encore_audio_target also runs from the light path in the EP
+ * thread, so a reader there sees the last chunk's latch, which is
+ * the point: the target must not move inside a chunk (Review 3
+ * #4). */
+static int s_frame_held;
+
+void encore_audio_set_volume(int pct) { __atomic_store_n(&s_gain_volume, pct < 0 ? 0 : pct > 100 ? 100 : pct, __ATOMIC_RELEASE); }
+void encore_audio_set_duck(int duck)  { __atomic_store_n(&s_gain_duck, duck, __ATOMIC_RELEASE); }
+void encore_audio_set_mute_background(int on) { __atomic_store_n(&s_gain_mute_bg, on ? 1 : 0, __ATOMIC_RELEASE); }
+/* The game's sound held at nothing while the phone's naming screen plays
+ * a song: apart from MUTE, whose value it leaves alone. */
+static volatile int s_gain_hold;
+void encore_audio_hold(int on);
+void encore_audio_hold(int on)        { __atomic_store_n(&s_gain_hold, on ? 1 : 0, __ATOMIC_RELEASE); }
+void encore_audio_set_muted(int on)   { __atomic_store_n(&s_gain_muted, on ? 1 : 0, __ATOMIC_RELEASE); }
+void encore_audio_set_background(int on) { __atomic_store_n(&s_gain_background, on ? 1 : 0, __ATOMIC_RELEASE); }
+
+static int encore_audio_muted(void)
+{
+    int m = __atomic_load_n(&s_gain_muted, __ATOMIC_ACQUIRE);
+    if (m < 0) {
+        m = lazy_cfg_int("RECOMP_MUTE", "muted", 0) != 0;
+        __atomic_store_n(&s_gain_muted, m, __ATOMIC_RELEASE);
+    }
+    return m;
+}
+/* An unpushed D5 value's first use: the saved setting, resolved
+ * once through port/lazy_cfg.h, so a restart acts on the file
+ * before the menu has ever opened. A push through the setters
+ * above lands first and is never overwritten by this: it only
+ * runs while the slot still says unpushed. */
+static int gain_lazy(volatile int *slot, const char *key, int def, int lo, int hi)
+{
+    int v = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = lazy_cfg_int(NULL, key, def);
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        __atomic_store_n(slot, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+static float encore_audio_target(void)
+{
+    return audio_gain_target(gain_lazy(&s_gain_volume, "volume", 100, 0, 100),
+                             encore_audio_muted() || __atomic_load_n(&s_gain_hold, __ATOMIC_ACQUIRE),
+                             xbox_MenuIsOpen ? xbox_MenuIsOpen() > 0 : 0,
+                             gain_lazy(&s_gain_duck, "menu_duck",
+                                       AUDIO_DUCK_HALF, AUDIO_DUCK_FULL, AUDIO_DUCK_OFF),
+                             __atomic_load_n(&s_gain_background, __ATOMIC_ACQUIRE),
+                             gain_lazy(&s_gain_mute_bg, "mute_background", 1, 0, 1),
+                             s_frame_held);
+}
 
 /* ============================================================
  * Debug frame markers (minimal stubs)
@@ -146,7 +242,9 @@ void mcpx_apu_debug_line(char *buf, unsigned long n)
              "turned off; the title has sent %u methods (%u VOICE_ON, "
              "%u VOICE_OFF); streaming: %lu segments finished, %lu SSL "
              "notifications, %lu persist notifications; voices processed "
-             "%lu (%lu in stream format, %lu paused)",
+             "%lu (%lu in stream format, %lu paused); idle-voice reports "
+             "%llu sent (%llu from behind another idle voice, longest wait "
+             "%u frames), %u queued, %llu stale skipped",
              (unsigned)qatomic_read(&d->regs[NV_PAPU_SECTL]),
              (unsigned)GET_MASK(qatomic_read(&d->regs[NV_PAPU_SECTL]),
                                 NV_PAPU_SECTL_XCNTMODE),
@@ -166,7 +264,11 @@ void mcpx_apu_debug_line(char *buf, unsigned long n)
              g_apu_notifies, g_apu_voice_offs,
              g_apu_fe_total, g_apu_fe_on, g_apu_fe_off,
              g_apu_seg_done, g_apu_notify_ssl, g_apu_notify_persist,
-             g_apu_voices_seen, g_apu_stream_voices, g_apu_voices_paused);
+             g_apu_voices_seen, g_apu_stream_voices, g_apu_voices_paused,
+             (unsigned long long)d->vp.idle_reports.delivered,
+             (unsigned long long)d->vp.idle_reports.held_back,
+             d->vp.idle_reports.longest_wait, d->vp.idle_reports.count,
+             (unsigned long long)d->vp.idle_reports.skipped);
 }
 
 /* The kernel does not know the APU's types: a plain query on the global. */
@@ -422,21 +524,14 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
          * the sound is worse than no sound. The APU keeps running: muting here
          * rather than at the source keeps the timing the title sees identical,
          * so this changes nothing except what reaches the speakers. */
-        { static int mute = -1;
-          /* The VALUE, not merely the presence of the variable.
-           *
-           * This used to mute whenever RECOMP_MUTE was set at all, so the
-           * documented way to turn sound on -- RECOMP_MUTE=0 -- muted exactly
-           * as hard as RECOMP_MUTE=1 did, and every measurement taken while
-           * "unmuted" was taken on a silenced output. */
-          if (mute < 0) { const char *v = getenv("RECOMP_MUTE");
-                          mute = v ? atoi(v) : 0; }
-          g_audio_muted = mute; }
-
-        if (g_audio_muted)
-            memset(d->monitor.frame_buf, 0, sizeof(d->monitor.frame_buf));
-        else
-            mixer_render(d->monitor.frame_buf, chunk);
+        /* D5: MUTE is a live gain of 0 at the output stage below, not
+         * a silence applied here -- so the mix is always rendered, and
+         * g_audio_muted (which the rest of this file reads) simply
+         * follows the live value. The variable only seeds it: the
+         * VALUE, not merely its presence -- RECOMP_MUTE=0 once muted
+         * exactly as hard as RECOMP_MUTE=1 did here. */
+        g_audio_muted = encore_audio_muted();
+        mixer_render(d->monitor.frame_buf, chunk);
 
         /* RECOMP_APU_STATS says whether anything is actually in it. "The
          * audio device opened" and "the audio device is playing sound" are
@@ -460,6 +555,12 @@ void mcpx_apu_monitor_frame(MCPXAPUState *d)
               }
           } }
 
+        /* The Encore phone's keys, under the same gain as the rest. */
+        phone_tone_mix(&s_phone_tone, (int16_t *)d->monitor.frame_buf, chunk);
+
+        /* D5: the one gain stage, before the sink. */
+        audio_gain_apply(&s_gain, (int16_t *)d->monitor.frame_buf, chunk,
+                         encore_audio_target());
         xa2_submit_samples((const int16_t *)d->monitor.frame_buf, chunk);
         return;
     }
@@ -552,7 +653,9 @@ static int ring_target_frames(void)
  * RECOMP_APU_PACE=1: one voice processor frame at a time (from spriteice's
  * JSRF-PC). 8: eight at a time, as before. Unset: 1 on the Switch (run 9:
  * the restart spin went from 2.3% of the game thread to about 0.5%, and the
- * sound played clean through 99th Street, Shibuya and Chuo Street), 8
+ * sound played clean through 99th Street, Shibuya and Chuo Street) and on
+ * Android (row 988, G3: made eight at a time there, a voice-stop wait could
+ * not retire until the next device pull -- one leg of the Garage lag), 8
  * elsewhere until it has been played there.
  *
  * Why it matters. To restart a sound, DirectSound turns the voice off and
@@ -580,7 +683,7 @@ static int pace_single(void)
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("RECOMP_APU_PACE");
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) || defined(__ANDROID__)
         v = !e || !*e || atoi(e) != 8;
 #else
         v = e && atoi(e) == 1;
@@ -589,6 +692,40 @@ static int pace_single(void)
                           : "[APU] paced eight frames at a time (RECOMP_APU_PACE=1 for one)\n");
     }
     return v;
+}
+
+/* The one-shot frame kick (row 988, G2), asked for by the
+ * stop-pending wait (port/voice_stop_wait.h) when a poll has seen
+ * no progress for 2 ms.
+ *
+ * A voice frame is what finds a stopped voice idle and raises the
+ * notification the APU interrupt then delivers; but frames are made
+ * to the output ring's target, so with the ring full the processor
+ * can sit out a whole device pull -- up to 43 ms on Android --
+ * while a title thread spins on the stop. The kick takes one frame
+ * out of that pacing: the frame thread's next pass makes it at
+ * once, ignoring the ring target for that one frame (throttle,
+ * below).
+ *
+ * Not while the front end is trapped: a trapped front end holds
+ * the voice processor's idle-voice reports until the trap is
+ * serviced, so a frame run then retires nothing -- and the trap
+ * asserts its own interrupt, which the waiter's delivery (G1)
+ * takes instead. */
+static volatile int g_apu_frame_kick;
+
+void mcpx_apu_kick_frame(void)
+{
+    extern MCPXAPUState *g_apu_state;
+    MCPXAPUState *d = g_apu_state;
+    uint32_t mode;
+    if (!d) return;
+    mode = qatomic_read(&d->regs[NV_PAPU_FECTL]) & NV_PAPU_FECTL_FEMETHMODE;
+    if (mode == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) return;
+    __atomic_store_n(&g_apu_frame_kick, 1, __ATOMIC_RELEASE);
+    qemu_mutex_lock(&d->lock);
+    qemu_cond_broadcast(&d->cond);
+    qemu_mutex_unlock(&d->lock);
 }
 
 /* What the device has yet to play of what this thread has made, in frames:
@@ -606,6 +743,12 @@ static int ring_ahead(MCPXAPUState *d, int ms_since_pull)
 
 static void throttle(MCPXAPUState *d)
 {
+    /* A kicked frame (mcpx_apu_kick_frame, above) is made at once:
+     * the ring target is not consulted for it. One kick, one
+     * frame. */
+    if (__atomic_exchange_n(&g_apu_frame_kick, 0, __ATOMIC_ACQ_REL))
+        return;
+
     const int single = pace_single();
     if (!single && d->ep_frame_div % 8) {
         return;
@@ -680,6 +823,21 @@ wall_clock:
 
 static void se_frame(MCPXAPUState *d)
 {
+    /* Row 991 rework: the voice gate below and the gain target
+     * (through the monitor frame) both read the one latched value,
+     * s_frame_held. Review 3: the latch is taken per output chunk,
+     * not per frame. The gain is applied once per 256-sample chunk
+     * in the monitor frame below, keyed on the frame that completes
+     * the chunk; sampling the hold per 32-sample frame let a
+     * mid-chunk release (or take) move the target inside the chunk,
+     * and the ramp then crossed as many as eight frame-steps of
+     * level in one chunk -- the click on menu close. Latching at
+     * the chunk's first frame bounds the edge to one frame-step of
+     * ramp; the cost is that a hold change waits for the next chunk
+     * boundary, at most 5.3 ms of edge latency. */
+    if (d->ep_frame_div % 8 == 0) s_frame_held = encore_apu_held();
+    const int held = s_frame_held;
+
     mcpx_apu_update_dsp_preference(d);
     mcpx_debug_begin_frame();
     g_dbg.gp_realtime = d->gp.realtime;
@@ -707,7 +865,29 @@ static void se_frame(MCPXAPUState *d)
     memset(mixbins, 0, sizeof(mixbins));
 
     { static int no_vp = -1; if (no_vp < 0) no_vp = getenv("RECOMP_APU_NO_VP") ? 1 : 0;
-      if (!no_vp) mcpx_apu_vp_frame(d, mixbins); }
+      /* Row 991, reworked (Review 2): while the menu pause holds
+       * the guest, the voices freeze -- but only once the gain
+       * stage has ramped the output to silence. Until the ramp
+       * lands the voice processor keeps stepping, so the fade has
+       * a signal to fade; stepping down at the hold's first frame
+       * cut that signal to zero inside one output chunk, a click
+       * on every menu open. Once frozen, play positions, envelopes
+       * and the stream voice stand where they were (the guest's
+       * ADX server is starved of its vblank tick by the same hold;
+       * an unstepped stream voice cannot loop its buffered second
+       * under the menu), and the retire-only pass walks the lists
+       * instead, so a voice the game stops during the hold still
+       * retires and no guest thread spins in the stop-pending wait
+       * until the menu closes. The DSP and monitor frames below
+       * keep running throughout: the output ramps to 0 through the
+       * gain stage and the sink keeps its cadence. On release the
+       * voices resume from the same sample. */
+      if (!no_vp) {
+          if (menu_pause_apu_freeze(held, s_gain.cur == 0.0f))
+              mcpx_apu_vp_retire_frame(d);
+          else
+              mcpx_apu_vp_frame(d, mixbins);
+      } }
     mcpx_apu_dsp_frame(d, mixbins);
     mcpx_apu_monitor_frame(d);
 

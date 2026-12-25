@@ -12,6 +12,7 @@
  * OpenGL build's own definitions are never duplicated.
  */
 #include <stdio.h>
+#include "../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
 #include <stdlib.h>
 #include <string.h>
 
@@ -71,7 +72,7 @@ float nv2a_wide_squeeze(void) { return g_wide_s; }
 int nv2a_widescreen(void)
 {
     if (g_wide < 0) {
-        const char *v = getenv("RECOMP_WIDESCREEN");
+        const char *v = encore_env_get("RECOMP_WIDESCREEN");
         int said = v && *v;
         if (said) g_wide = atoi(v) != 0;
         else g_wide = 0;
@@ -82,7 +83,7 @@ int nv2a_widescreen(void)
          * this covers any start path that reaches here first. Only
          * when widescreen itself is absent: an explicit widescreen=0
          * beside stretch=1 is the menu's 4:3, and must stay 4:3. */
-        if (!said && (v = getenv("JSRF_WIDE_STRETCH")) != NULL && atoi(v) != 0)
+        if (!said && (v = encore_env_get("JSRF_WIDE_STRETCH")) != NULL && atoi(v) != 0)
             g_wide = 1;
         if ((v = getenv("RECOMP_WIDE_ASPECT")) != NULL && atof(v) > 0.0)
             nv2a_set_wide_aspect((float)atof(v));
@@ -116,7 +117,7 @@ static int g_wide_stretch = -1;
 int nv2a_wide_stretch(void)
 {
     if (g_wide_stretch < 0) {
-        const char *v = getenv("JSRF_WIDE_STRETCH");
+        const char *v = encore_env_get("JSRF_WIDE_STRETCH");
         g_wide_stretch = !(v && *v && atoi(v) == 0);
     }
     return g_wide_stretch;
@@ -150,7 +151,7 @@ int nv2a_ws_hud_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *v = getenv("RECOMP_WS_HUD");
+        const char *v = encore_env_get("RECOMP_WS_HUD");
         on = !(v && v[0] == '0');
     }
     return on;
@@ -160,7 +161,7 @@ int nv2a_ws_hold43_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *v = getenv("RECOMP_WS_HOLD43");
+        const char *v = encore_env_get("RECOMP_WS_HOLD43");
         on = !(v && v[0] == '0');
     }
     return on;
@@ -175,7 +176,7 @@ int nv2a_ws_culling_on(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *v = getenv("RECOMP_WS_CULLING");
+        const char *v = encore_env_get("RECOMP_WS_CULLING");
         on = (v && v[0] == '1') ? 1 : 0;
         fprintf(stderr, "[WS] wide culling setting %s (RECOMP_WS_CULLING=%d, "
                         "opt-in, default off, restart-latched)\n",

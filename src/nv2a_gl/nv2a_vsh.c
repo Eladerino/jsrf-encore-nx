@@ -372,6 +372,8 @@ NV2A_GLSL_VERSION
 "uniform vec2 vpSurface; // render target size, for the NDC conversion\n"
 "uniform int  posMode;   // how to read what the program wrote to oPos\n"
 "uniform float wideShift; // widescreen: a framed 3D view moved toward the centre, pixels\n"
+"uniform float wideAcross; // widescreen menus: a marked part's stretch less one (nv2a_wide.h)\n"
+"uniform float wideOff;    // widescreen menus: a marked part's move, NDC\n"
 "uniform int  fogEnable; // NV097_SET_FOG_ENABLE\n"
 "uniform int  fogMode;   // NV097_SET_FOG_MODE: 0 linear, 1 exp, 2 exp2, +4 the _ABS forms\n"
 "uniform vec2 fogParam;  // NV097_SET_FOG_PARAMS 0 and 1\n"
@@ -565,6 +567,7 @@ static void emit_viewport_epilogue(SB *sb, int ff)
             "#else\n"
             "    gl_Position = vec4(ndc.xyz * ndc.w, ndc.w);\n"
             "#endif\n"
+            "    gl_Position.x = gl_Position.x * (1.0 + wideAcross) + wideOff * gl_Position.w;\n"
             "    oFogC = nv_fog(oFog.x);\n"
             "    gl_PointSize = max(oPts.x, 1.0);\n");
         return;
@@ -581,6 +584,7 @@ static void emit_viewport_epilogue(SB *sb, int ff)
         "        gl_Position = vec4(oPos.xy, 2.0 * oPos.z - oPos.w, oPos.w);\n"
         "#endif\n"
         "        gl_Position.x -= wideShift * 2.0 / vpSurface.x * oPos.w;\n"
+        "        gl_Position.x = gl_Position.x * (1.0 + wideAcross) + wideOff * gl_Position.w;\n"
         "    } else if (posMode == 2) {\n"
         "        // Screen space in pixels, converted with the render target's\n"
         "        // own size rather than the viewport registers -- which a\n"
@@ -601,6 +605,7 @@ static void emit_viewport_epilogue(SB *sb, int ff)
         "#endif\n"
         "        ndc.w = nv_away0(oPos.w);\n"
         "        gl_Position = vec4(ndc.xyz * ndc.w, ndc.w);\n"
+        "        gl_Position.x = gl_Position.x * (1.0 + wideAcross) + wideOff * gl_Position.w;\n"
         "    } else {\n"
         "    ndc.x = (oPos.x - wideShift - vpOff.x) / max(vpScale.x, 1e-9);\n"
         "    ndc.y = (oPos.y - vpOff.y) / (vpScale.y != 0.0 ? vpScale.y : 1.0);\n"
@@ -677,6 +682,7 @@ static void emit_viewport_epilogue(SB *sb, int ff)
         "    // nothing.\n"
         "    ndc.w = nv_away0(oPos.w);\n"
         "    gl_Position = vec4(ndc.xyz * ndc.w, ndc.w);\n"
+        "    gl_Position.x = gl_Position.x * (1.0 + wideAcross) + wideOff * gl_Position.w;\n"
         "    }\n"
         "    oFogC = nv_fog(oFog.x);\n"
         "    gl_PointSize = max(oPts.x, 1.0);\n");

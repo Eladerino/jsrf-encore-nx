@@ -108,11 +108,33 @@ def draw_master():
     d.polygon(box(L, B - ink*2.4, Rt, B), fill=INK)
 
     # --- a drip, because it is a game about paint --------------------------
+    # Encore's one drip shape (dk_hudkit.c's hk_drip), falling free here:
+    # a neck that thins to a tail at the top, swelling into a round bead,
+    # shaded from the light teal down to the teal. No keyline, as before.
     dx, dy = S * 0.200, S * 0.845
-    d.ellipse([dx - S*0.048, dy - S*0.048, dx + S*0.048, dy + S*0.048], fill=TEAL)
-    d.polygon([(dx - S*0.028, dy - S*0.040),
-               (dx + S*0.028, dy - S*0.040),
-               (dx, dy - S*0.165)], fill=TEAL)
+    def drop(g, top, bot):
+        w, r = S * 0.060, S * 0.048
+        y0, yb = dy - S * 0.175, dy
+        side = []
+        for i in range(15):
+            t = i / 14
+            half = w * (0.04 + 0.40 * t ** 1.25) + g
+            side.append((dx + half, y0 + (yb - y0) * t))
+        pts = side + [(dx - x + dx, y) for x, y in reversed(side)]
+        steps = 12
+        for k in range(steps):  # top to bottom in bands, so the shade runs down it
+            ya, yb2 = y0 - g + (yb + r + g - y0 + g) * k / steps, y0 - g + (yb + r + g - y0 + g) * (k + 1) / steps
+            t = (k + 0.5) / steps
+            c = tuple(int(top[j] + (bot[j] - top[j]) * t) for j in range(3))
+            band = Image.new("L", (S, S), 0)
+            bd = ImageDraw.Draw(band)
+            bd.polygon(pts, fill=255)
+            bd.ellipse([dx - r - g, yb - r * 1.1 - g, dx + r + g, yb + r - g * 0 + g], fill=255)
+            clip = Image.new("L", (S, S), 0)
+            ImageDraw.Draw(clip).rectangle([0, ya, S, yb2 + 1], fill=255)
+            from PIL import ImageChops
+            img.paste(Image.new("RGB", (S, S), c), (0, 0), ImageChops.multiply(band, clip))
+    drop(0, TEAL_LT, TEAL)
 
     # --- keep the rounded silhouette clean --------------------------------
     out = Image.new("RGBA", (S, S), (0, 0, 0, 0))

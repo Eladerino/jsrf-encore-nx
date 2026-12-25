@@ -46,6 +46,12 @@ launcher/AppIcon.icns
 *.zip
 *.ipa
 
+# Host-test binaries a run.py may still write in-tree on an old
+# checkout (the suites build in a temp dir now; Review 3, 947350d)
+tests/regs_block/test_regs_block
+tests/recomp_neg_cache/test_negcache
+tests/ach_card/test_card
+
 # The generated code: derived from the game's executable, never committed
 port/recomp/
 

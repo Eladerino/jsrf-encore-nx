@@ -72,7 +72,44 @@ typedef void (*recomp_func_t)(void);
 /* ── Register state (defined in xbox_memory_layout.c) ──────── */
 
 #include "recomp/gen/recomp_types.h"
+#include "skater_swap.h"
+#include "skater_names.h"
+#include "phone_map.h"
+#include "phone_tags.h"
+#include "hud_skater.h"            /* the DECK tape label's skater */
+#include "skater_names.h"          /* the skaters' names, shared with the phone */
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
+#include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
+#include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
+#include "voice_stop_wait.h"     /* G1/G2 (row 988): the DirectSound stop-pending wait */
+#include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
+#include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
+#include "lazy_cfg.h"               /* row 967 fix 2: first-use resolution of the D rows' values */
+#include "platform/encore_env.h"     /* item 15: live readers + jsrf_dbg_on */
+#include "recomp_neg_cache.h"     /* row 999 item 2: the lookup miss cache (Android) */
+#include "ach_probe.h"            /* Achievements stage 1 probe: the pure pieces (guest wiring in ach_probe.c, included at the end) */
+#include "achievements.h"         /* Achievements stage 2: the rules and storage (pure; guest wiring in ach_runtime.c, included at the end) */
+#include "nv2a_wide.h"            /* Widescreen menus: the marks' codec (src/nv2a_gl) */
+#include "widescreen_menus.h"    /* Widescreen menus: the game's half (the plain menus, the parts) */
+#include "dk_hudkit.h"           /* the Deck kit: the graffiti counter's marker reader (the ReadMisc wrap below) */
+#include "shuffle_seed.h"         /* item 39: the game's rand, reseeded from the clock */
+#include "music_buttons.h"        /* item 39: Black/White in play -- next track, HUD hide */
+#include "custom_handback.h"    /* the custom track's hand-back: the area's music returns at its end */
+static void ach_probe_tick(void);
+static void ach_probe_spot(uint32_t id);
+static void ach_probe_spray(uint32_t player);
+/* Achievements stage 3 runtime (ach_runtime.c, at the end): inert
+ * unless RECOMP_ACHIEVEMENTS=1. */
+void ach_on_map_jump(void);
+void ach_player_invalidate(void);
+void ach_load_begin(void);
+void ach_load_flow_step(uint32_t state, double now);   /* the load window's real end (ach_runtime.c) */
+int ach_load_in_progress(void);
+void ach_player_set(uint32_t who);
+void ach_player_free_hook(uint32_t base, uint32_t size);
+void ach_runtime_tick(void);
+void ach_runtime_spot(int id);
+void ach_runtime_song(int id);
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── Manual function overrides ─────────────────────────────── */
@@ -225,33 +262,100 @@ static int seeded_left_out(uint32_t va)
  * that lock: a livelock, seen as "held the guest lock for 143982 ms" with
  * one thread at 98.8% CPU. Same test, same bit, but the lock is dropped
  * for a moment between polls so the interrupt can land. The interrupt
- * itself is delivered by kernel_apu_tick() in the runtime. */
+ * itself is delivered by kernel_apu_tick() in the runtime.
+ *
+ * Row 988 (G1/G2): the wait no longer relies on that alone. Between
+ * polls it takes the interrupt itself when one is pending
+ * (xbox_apu_irq_deliver_here), asks the APU thread for one voice
+ * frame after 2 ms without progress (mcpx_apu_kick_frame), and --
+ * when a stop is pending but the retiring bit is not set, the shape
+ * the title's caller loops on -- takes a pending interrupt on entry
+ * too. The loop itself lives in port/voice_stop_wait.h, where the
+ * reasoning and the Garage evidence are written out. */
 extern void xbox_guest_lock_acquire(void);
 extern void xbox_guest_lock_release(void);
+/* G1 (row 988): the APU's interrupt, taken on this thread --
+ * kernel_bridge.c. voice_stop_wait.h says why the wait no longer
+ * leaves the delivery to the timer thread alone. */
+extern int xbox_apu_irq_deliver_here(void);
+/* G2 (row 988): one voice frame out of band -- apu_core.c. Weak, as
+ * the kernel's own APU references are: a build without the APU
+ * leaves the kick a no-op instead of a link error. */
+extern void mcpx_apu_kick_frame(void) __attribute__((weak));
 int g_manual_trace;
+
+/* The stop-pending wait's operations on the real guest.
+ * tests/voice_stop_wait drives the same loop
+ * (port/voice_stop_wait.h) with fakes. */
+typedef struct { uint32_t obj; } VswReal;
+static uint16_t vsw_real_flags(void *ctx)
+{
+    return MEM16(((VswReal *)ctx)->obj + 0x12);
+}
+static int vsw_real_deliver(void *ctx)
+{
+    (void)ctx;
+    return xbox_apu_irq_deliver_here();
+}
+static void vsw_real_kick(void *ctx)
+{
+    (void)ctx;
+    if (mcpx_apu_kick_frame) mcpx_apu_kick_frame();
+}
+static void vsw_real_yield(void *ctx)
+{
+    (void)ctx;
+    xbox_guest_lock_release();
+    usleep(100);
+    xbox_guest_lock_acquire();
+}
+static uint32_t vsw_real_now_ms(void *ctx)
+{
+    (void)ctx;
+    return (uint32_t)(jsrf_now() * 1000.0);
+}
+static void vsw_real_warn(void *ctx)
+{
+    static int said;
+    if (said++ < 3)
+        fprintf(stderr, "[MANUAL] sub_001A308E: voice %08X still "
+                "has its stop pending after 500 ms (flags %04X)\n",
+                ((VswReal *)ctx)->obj,
+                MEM16(((VswReal *)ctx)->obj + 0x12));
+}
 
 static void manual_sub_001A308E(void)
 {
     uint32_t obj = g_ecx;
     if (MEM8(obj + 0x12) & 1) {
-        unsigned polls = 0;
-        while (MEM16(obj + 0x12) & 0x8000) {
-            xbox_guest_lock_release();
-            usleep(100);
-            xbox_guest_lock_acquire();
-            if (++polls == 5000) {           /* half a second: say so, a few times */
-                static int said;
-                if (said++ < 3)
-                    fprintf(stderr, "[MANUAL] sub_001A308E: voice %08X still "
-                            "has its stop pending after 500 ms (flags %04X)\n",
-                            obj, MEM16(obj + 0x12));
+        VswReal real = { obj };
+        VoiceStopWait w = { vsw_real_flags, vsw_real_deliver, vsw_real_kick,
+                            vsw_real_yield, vsw_real_now_ms, vsw_real_warn,
+                            &real };
+        VoiceStopWaitResult r;
+        if (!(MEM16(obj + 0x12) & 0x8000)) {
+            /* A stop is pending but the voice is not being retired:
+             * the title's caller loops on this function until it
+             * is, and what retires it is the interrupt -- above all
+             * a trapped front end's, which asserts for as long as
+             * the trap stands. Take it here, on the caller's
+             * thread, rather than leave it to a timer thread that
+             * may not get the lock (the 22 s Garage stall, row
+             * 988). One attempt a millisecond at most: the caller
+             * can come back a hundred thousand times a second. */
+            static uint32_t last_entry;
+            uint32_t now = vsw_real_now_ms(&real);
+            if (now - last_entry >= VOICE_STOP_DELIVER_MS) {
+                last_entry = now;
+                xbox_apu_irq_deliver_here();
             }
         }
-        if (g_manual_trace && polls) {
+        r = voice_stop_wait(&w);
+        if (g_manual_trace && r.polls) {
             static unsigned n;
             if (n++ < 5)
                 fprintf(stderr, "[MANUAL] sub_001A308E: waited %u polls for "
-                        "voice %08X\n", polls, obj);
+                        "voice %08X\n", r.polls, obj);
         }
     }
     g_esp += 4; return;                      /* ret */
@@ -259,12 +363,27 @@ static void manual_sub_001A308E(void)
 
 static recomp_func_t hud_producer_hook(uint32_t va);   /* the HUD styles, at the end */
 
+#if defined(__ANDROID__)
+/* Row 999 item 2: the miss cache for the walk below (recomp_neg_cache.h
+ * has the shape and the safety argument). Android only, like the
+ * measured problem. Consulted after hud_producer_hook -- a remembered
+ * "no" must never shadow the hook -- and stored into only on the
+ * full-walk miss return at the bottom, downstream of the manual_on
+ * gate, so the first store happens after the environment has fixed
+ * what the walk consults. */
+static uint32_t s_neg_cache[RECOMP_NEG_CACHE_SLOTS];
+#endif
+
 recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
 {
     {
         recomp_func_t h = hud_producer_hook(xbox_va);
         if (h) return h;
     }
+#if defined(__ANDROID__)
+    if (recomp_neg_cache_hit(s_neg_cache, xbox_va))
+        return (recomp_func_t)0;
+#endif
     /*
      * TODO: Add your overrides here. Examples:
      *
@@ -336,6 +455,9 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
         }
     }
 
+#if defined(__ANDROID__)
+    recomp_neg_cache_store(s_neg_cache, xbox_va);
+#endif
     (void)xbox_va;
     return (recomp_func_t)0;
 }
@@ -1072,6 +1194,19 @@ static void cri_census(uint32_t va)
  * it starts a grind -- and log the player's position every 0.2 s for 5 s
  * after. */
 static float s_player_pos[3];
+/* The live player object's guest address, cached here by the camera
+ * wrap for the achievements wiring (ach_probe.c / ach_runtime.c,
+ * included at the end of this file) and read by the robo and spray
+ * diagnostics below. Its writers (the camera wrap's ach_player_set,
+ * the stage-load invalidate, the kernel free hook) and its readers
+ * (the 1 Hz tick, the probe) mostly run under the one guest lock --
+ * the exception is the stage-load invalidate, which stage_note runs
+ * from the file-open hook while the dispatcher has the guest lock
+ * dropped (review 3). So the ach wiring goes through __atomic loads
+ * and stores, each reader works from the one value it loads, and
+ * xbox_guest_readable is the backstop behind the pointer: no reader
+ * can catch it half-dropped, and a clear lost to a racing set still
+ * cannot be read on a dead page (row 1039). */
 static uint32_t s_player_va;
 static uint32_t robo_rail(const uint8_t *m, uint32_t h)
 {
@@ -1139,7 +1274,9 @@ static void jsrf_robo_log(uint32_t va)
     nrails = t27 ? 2 : 5;
     cw = (const uint32_t *)(m + comp);
     cf = (const float *)(m + comp);
-    if (ride_cur < ride_n && now >= ride_t[ride_cur] && s_player_va) {
+    uint32_t player_va = __atomic_load_n(&s_player_va, __ATOMIC_ACQUIRE);
+    if (ride_cur < ride_n && now >= ride_t[ride_cur] && player_va
+        && xbox_guest_readable(player_va, ACHP_PLAYER_SPAN)) {   /* row 1039: readable, not just in range (was row 1026 check 3's span check) */
         int rr = ride_rail[ride_cur], rp = ride_pt[ride_cur];
         uint32_t rl = rr >= 0 && rr < nrails ? robo_rail(m, cw[1 + rr]) : 0;
         ride_cur++;
@@ -1147,7 +1284,7 @@ static void jsrf_robo_log(uint32_t va)
             uint32_t pts = *(const uint32_t *)(m + rl + 4), n = *(const uint32_t *)(m + rl + 0x28), lo = 0;
             if (n && n < 64 && xbox_guest_span(pts, n * 24u)) {
                 const float *P = (const float *)(m + pts);
-                float *pl = (float *)((uint8_t *)g_xbox_mem_offset + s_player_va + 0xCA4);
+                float *pl = (float *)((uint8_t *)g_xbox_mem_offset + player_va + 0xCA4);
                 if (rp >= 0) lo = (uint32_t)(rp < (int)n ? rp : (int)n - 1);
                 else
                     for (k = 1; k < (int)n; k++)
@@ -1518,6 +1655,15 @@ const char *xbox_stage_name(int n)
 static volatile int s_hud_area_stage = -1;
 static void hud_area_leave(void) { __atomic_store_n(&s_hud_area_stage, -1, __ATOMIC_RELEASE); }
 
+/* Defined beside s_obj9 below: forgets the menu stage key and the
+ * object it was read from (review 3, dbf16aa). */
+void stage_key_forget(void);
+/* Defined with their state far below: a stage change forgets a
+ * put-on FOV's device and the mission manager (review 3, row
+ * 1093). */
+static void fov_forget(void);
+static void mission_mgr_forget(void);
+
 static void stage_note(const char *path)
 {
     static const char key[] = "\\Media\\Stage\\Stg";
@@ -1529,7 +1675,11 @@ static void stage_note(const char *path)
         return;
     n = (p[0] - '0') * 10 + (p[1] - '0');
     hud_area_leave();     /* a new stage is loading: no place until play starts in it */
+    ach_player_invalidate(); /* Achievements: the player object dies with the old stage (row 1014) */
     if (n == s_stage) return;
+    stage_key_forget();   /* Review 3 (dbf16aa): object 9 dies with the old stage too */
+    fov_forget();         /* Review 3 (row 1093): the FOV device dies with the old stage */
+    mission_mgr_forget(); /* Review 3 (row 1093): so does the mission manager */
     fprintf(stderr, "[AREA] t=%.1f Stg%02d (%s), game frame %u, flip %u\n",
             pad_now(), n, xbox_stage_name(n), s_game_frames, (unsigned)nv2a_gl_flips());
     s_stage = n;
@@ -1707,7 +1857,36 @@ int recomp_map_jump_available(void)
 void recomp_map_jump_request(uint32_t mission)
 {
     if (mission) __atomic_store_n(&s_menu_map_request, mission, __ATOMIC_RELEASE);
+    if (mission) ach_on_map_jump();   /* Achievements: a map jump latches the story-track block */
 }
+
+/* Change skater anywhere (skater_swap.h): the menu's row and, where the
+ * button map has one, its button. */
+int  recomp_skater_change_ready(void)   { return skater_swap_ready(); }
+void recomp_skater_change_request(void) { skater_swap_request(); }
+
+/* The phone's list of them, in the order of the game's change page, those
+ * you have met and only those; a pick needs none of the game's screens. */
+static int skater_nth(int i)
+{
+    static const signed char page[SKATERS] = { 0, 2, 1, 3, 9, 8, 4, 10, 6, 5, 20, 21, 12, 16, 14, 13, 15, 11, 17, 23, 19, 7, 18, 22 };
+    const uint32_t have = skater_swap_have();
+    int k;
+    for (k = 0; k < SKATERS; k++) if (have >> page[k] & 1u && i-- == 0) return page[k];
+    return -1;
+}
+int recomp_skater_count(void) { int n = 0; while (skater_nth(n) >= 0) n++; return n; }
+const char *recomp_skater_name(int i) { return skater_name(skater_nth(i)); }
+int recomp_skater_now(void)
+{
+    const int me = skater_swap_me();
+    int i, id;
+    for (i = 0; (id = skater_nth(i)) >= 0; i++) if (id == me) return i;
+    return -1;
+}
+void recomp_skater_pick(int i) { skater_swap_to(skater_nth(i)); }
+static int s_pad_down;   /* bit n: the pad on port n has a button down, as the game was last told */
+static volatile int s_pad_bw;   /* item 39: port 0's Black (bit 0) and White (bit 1) levels, as last told */
 
 /* ---- on-demand BGM: the menu's track pick --------------------------------
  *
@@ -1809,6 +1988,7 @@ extern void xbox_custom_track_disarm(void);
 extern int  xbox_music_mix_override(void);
 extern void xbox_music_mix_select(int set);
 extern void xbox_now_playing_notify_id(uint32_t id);
+extern int  xbox_now_playing_id_replaced(uint32_t id);
 
 /* The custom_tracks folder, for the menu's scan (nv2a_dk_menu.c) and
  * the fires below: on the Switch the one beside the game on the card,
@@ -1936,6 +2116,335 @@ const char *recomp_custom_track_name(void)
 {
     return __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE)
         ? s_menu_custom_leaf : NULL;
+}
+
+extern int  xbox_custom_track_on_carrier(char *out, size_t n);
+extern void xbox_custom_track_label(const char *path, char *artist, size_t an, char *title, size_t tn);
+extern void xbox_now_playing_notify_custom(const char *path);
+
+/* The name a custom track shows, as one line: "Title - Artist", the
+ * title alone, or the file name when nothing names it. What the Deck's
+ * tape reads, so the menu and the tape always say the same. */
+void recomp_custom_track_label(const char *leaf, char *out, size_t n)
+{
+    char path[640], artist[96], title[192];
+    if (!out || !n) return;
+    out[0] = 0;
+    if (!leaf || !*leaf) return;
+    snprintf(path, sizeof path, "%s/%s", recomp_custom_tracks_dir(), leaf);
+    xbox_custom_track_label(path, artist, sizeof artist, title, sizeof title);
+    if (artist[0]) snprintf(out, n, "%s - %s", title, artist);
+    else snprintf(out, n, "%s", title);
+}
+
+/* The custom track sounding now, whoever started it (a pick or an
+ * area's assignment): 1 and its file name while the carrier is the
+ * game's current id and was last given a custom file. */
+int recomp_custom_track_playing(char *leaf, size_t n)
+{
+    char path[640];
+    const char *slash;
+    if (leaf && n) leaf[0] = 0;
+    if (recomp_music_now_id() != 0x3Cu) return 0;
+    if (!xbox_custom_track_on_carrier(path, sizeof path)) return 0;
+    slash = strrchr(path, '/');
+    if (leaf && n) snprintf(leaf, n, "%s", slash ? slash + 1 : path);
+    return 1;
+}
+
+/* A custom track was given a new name on the device. When it is the one
+ * playing, the tape takes the new name now instead of at its next start. */
+void recomp_custom_track_renamed(const char *leaf)
+{
+    char now[96], path[640];
+    if (!leaf || !recomp_custom_track_playing(now, sizeof now) || strcmp(now, leaf)) return;
+    snprintf(path, sizeof path, "%s/%s", recomp_custom_tracks_dir(), leaf);
+    xbox_now_playing_notify_custom(path);
+}
+
+
+/* ---- REMOVE CUSTOM TRACK ------------------------------------------
+ * The Music page's row picks a track from the scan's list and,
+ * after its confirm, calls recomp_track_remove_request(leaf); the
+ * request is taken here, in the flow wrapper beside the custom
+ * pick it can refuse, never on the menu's own thread. The gate is
+ * read there, on the flow thread, where the state it reads is
+ * written; the sequence itself (verify, verified backup, dry run,
+ * delete) runs on a worker thread, so a removal's filesystem work
+ * never stalls play (Review 3: the first version ran the whole
+ * sequence -- and a whole-folder backup -- on the game thread).
+ * The pure sequence is trkrm_remove_track in track_remove.h;
+ * below is its host side. The delete is two host remove() calls
+ * on full paths computed from the one leaf -- never a guest
+ * delete API: the custom_tracks folder is the player's own, on
+ * the host side of every path the kernel knows about. */
+#include <pthread.h>      /* the removal sequence's worker thread */
+
+#include "track_remove.h"
+#include "track_remove_fs.h"
+#include "backup_prune.h"   /* row 1020: the removal backups are pruned */
+
+/* Free space kept for the game's own save after a removal's backup. */
+#define TRKRM_SAVE_RESERVE (4ull << 20)
+
+struct trkrm_wiring {
+    const char *dir;        /* recomp_custom_tracks_dir() */
+    const char *leaf;       /* the requested leaf */
+    char dest[1200];        /* the backup folder, once made */
+    long adx_size;          /* the verified sizes, for the backup's */
+    long txt_size;          /* free-space check (-1: no name file) */
+    int gate_ok;            /* the gate, read on the flow thread */
+};
+
+/* The gate: the one pick that cannot go is the one in use. A
+ * latched pick would fire a file that is no longer there, and the
+ * playing one is the carrier's current stream. Anything else is
+ * fair game -- an area's assignment keeps its own fallback (the
+ * game's music) for as long as the file is gone. */
+static int trkrm_gate_wiring(void *vctx)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    const char *picked = recomp_custom_track_state() != 0
+                       ? recomp_custom_track_name() : NULL;
+    char sounding[128];
+    /* Also the custom track the carrier is sounding now, whoever
+     * started it (a District Soundtracks assignment included): its
+     * stream holds the file open, and on the Switch an open file
+     * will not delete. */
+    if (!recomp_custom_track_playing(sounding, sizeof sounding))
+        sounding[0] = 0;
+    return trkrm_gate_decide(w->leaf, picked,
+                             sounding[0] ? sounding : NULL);
+}
+
+/* The sequence runs on the worker thread with the gate already
+ * read on the flow thread; this is that verdict, carried in. */
+static int trkrm_gate_precomputed(void *vctx)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    return w->gate_ok;
+}
+
+static int trkrm_verify_wiring(void *vctx, const char *adx_path,
+                               const char *txt_path,
+                               long *adx_size, long *txt_size)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    if (!trkrm_find_exact(w->dir, w->leaf)) return 0;
+    if (!trkrm_stat_entry(adx_path, adx_size)) return 0;
+    /* txt_path NULL: the name is Studio's titles.txt, which is
+     * never this track's name file (track_remove.h's guard). */
+    if (!txt_path || !trkrm_stat_entry(txt_path, txt_size))
+        *txt_size = -1;
+    w->adx_size = *adx_size;
+    w->txt_size = *txt_size;
+    return 1;
+}
+
+/* The backup: the track's own files only -- the track file and
+ * its name file -- into save-backups/<stamp>-removetrack under
+ * the store's parent (the app's files folder on Android, where
+ * S2's and S3's backups live; the game's card folder on the
+ * Switch). The stamp is UTC, like save_backup.h's. Review 3:
+ * the whole-store copy this replaces could run to hundreds of
+ * MB; what is backed up now is exactly what is about to be
+ * deleted, and the free space for it is checked before the
+ * first byte is copied. */
+static int trkrm_backup_wiring(void *vctx)
+{
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    const char *slash = strrchr(w->dir, '/');
+    char stamp[32];
+    char name_leaf[128];
+    const char *name_for_backup = NULL;
+    time_t now = time(NULL);
+    struct tm tmv;
+    int tries;
+    if (!slash || slash == w->dir) return 0;
+    if (trkrm_name_leaf(w->leaf, name_leaf, sizeof name_leaf) &&
+        w->txt_size >= 0 && !trkrm_studio_name(name_leaf))
+        name_for_backup = name_leaf;
+    {
+        /* The copy's size is the two files' verified sizes plus
+         * the manifest's slack, plus a reserve: the game's save
+         * writer deletes JSRFDATA.SAV before it writes it again,
+         * so a backup that only just fits could leave the storage
+         * full at the moment the save needs it. 4 MB is far more
+         * than the save and its backups take. The check is on the
+         * store's parent, the folder the backup lands under. */
+        char parent[1200];
+        unsigned long long need =
+            (unsigned long long)(w->adx_size > 0 ? w->adx_size : 0) +
+            (unsigned long long)(w->txt_size > 0 ? w->txt_size : 0) +
+            8192 + TRKRM_SAVE_RESERVE;
+        snprintf(parent, sizeof parent, "%.*s",
+                 (int)(slash - w->dir), w->dir);
+        if (!trkrm_space_enough(parent, need)) {
+            fprintf(stderr, "[TRACK] remove: backup: the storage "
+                            "holding %s has not got %llu free bytes "
+                            "for the backup; nothing was deleted\n",
+                    parent, need);
+            return 0;
+        }
+    }
+#if defined(_WIN32)
+    if (gmtime_s(&tmv, &now) != 0) return 0;
+#else
+    if (!gmtime_r(&now, &tmv)) return 0;
+#endif
+    if (strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv) == 0)
+        return 0;
+    w->dest[0] = 0;
+    for (tries = 0; tries < 10; tries++) {
+        if (tries == 0)
+            snprintf(w->dest, sizeof w->dest,
+                     "%.*s/save-backups/%s-removetrack",
+                     (int)(slash - w->dir), w->dir, stamp);
+        else
+            snprintf(w->dest, sizeof w->dest,
+                     "%.*s/save-backups/%s-removetrack-%d",
+                     (int)(slash - w->dir), w->dir, stamp, tries + 1);
+        if (!trkrm_path_exists(w->dest)) break;
+        w->dest[0] = 0;
+    }
+    if (!w->dest[0]) return 0;
+    if (!trkrm_backup_track(w->dir, w->leaf, name_for_backup,
+                            w->dest)) return 0;
+    fprintf(stderr, "[TRACK] remove: backup: %s%s%s copied to %s "
+                    "and verified\n", w->leaf,
+            name_for_backup ? " and " : "",
+            name_for_backup ? name_for_backup : "", w->dest);
+    /* Row 1020: the -removetrack family keeps its newest 10. The
+     * folder just written is protected from its own prune: with
+     * the clock behind the older stamps it would sort oldest and
+     * be pruned by the pass it triggered (Review 3). */
+    {
+        char sbroot[1200];
+        char pruned[16][BKPR_NAME_MAX];
+        const char *base = strrchr(w->dest, '/');
+        int np, i;
+        snprintf(sbroot, sizeof sbroot, "%.*s/save-backups",
+                 (int)(slash - w->dir), w->dir);
+        np = bkpr_prune(sbroot, "-removetrack", 10, pruned, 16,
+                        base ? base + 1 : NULL);
+        for (i = 0; i < np; i++)
+            fprintf(stderr, "[TRACK] remove: backup pruning: %s is "
+                            "out (the newest 10 -removetrack backups "
+                            "stay)\n", pruned[i]);
+    }
+    return 1;
+}
+
+static int trkrm_remove_wiring(void *vctx, const char *host_path)
+{
+    /* The gate again, at the delete itself: the backup runs on the
+     * worker and can take seconds for a large track, and the track
+     * may have been picked or started playing meanwhile. A refusal
+     * here is a delete that would not go, so the track stays listed
+     * with its backup made, and the log says why. */
+    struct trkrm_wiring *w = (struct trkrm_wiring *)vctx;
+    size_t hl = host_path ? strlen(host_path) : 0;
+    size_t ll = (w && w->leaf) ? strlen(w->leaf) : 0;
+    int is_track = ll && hl >= ll && strcmp(host_path + hl - ll, w->leaf) == 0;
+    if (is_track && !trkrm_gate_wiring(w)) {
+        fprintf(stderr, "[TRACK] remove: %s started playing during "
+                        "the backup; it was not deleted\n", w->leaf);
+        return 0;
+    }
+    return remove(host_path) == 0;
+}
+
+static int trkrm_exists_wiring(void *vctx, const char *host_path)
+{
+    (void)vctx;
+    return trkrm_path_exists(host_path);
+}
+
+static void trkrm_log_wiring(void *vctx, const char *line)
+{
+    (void)vctx;
+    fprintf(stderr, "%s\n", line);
+}
+
+static char s_trkrm_leaf[96];
+static volatile int s_trkrm_pending;
+static volatile int s_trkrm_busy;
+static char s_trkrm_job_leaf[96];
+static int s_trkrm_job_gate_ok;
+
+void recomp_track_remove_request(const char *leaf);
+void recomp_track_remove_request(const char *leaf)
+{
+    if (!leaf || !*leaf) return;
+    snprintf(s_trkrm_leaf, sizeof s_trkrm_leaf, "%s", leaf);
+    __atomic_store_n(&s_trkrm_pending, 1, __ATOMIC_RELEASE);
+}
+
+/* The sequence itself, on the worker thread: everything it does
+ * after the gate is host filesystem work (verify, the backup
+ * copy, the deletes), and none of it may stall the game thread
+ * (Review 3). */
+static void *trkrm_job_main(void *unused)
+{
+    struct trkrm_wiring w;
+    struct trkrm_ops ops;
+    int rc;
+    (void)unused;
+    w.dir = recomp_custom_tracks_dir();
+    w.leaf = s_trkrm_job_leaf;
+    w.dest[0] = 0;
+    w.adx_size = -1;
+    w.txt_size = -1;
+    w.gate_ok = s_trkrm_job_gate_ok;
+    memset(&ops, 0, sizeof ops);
+    ops.gate = trkrm_gate_precomputed;
+    ops.verify_target = trkrm_verify_wiring;
+    ops.backup = trkrm_backup_wiring;
+    ops.remove_file = trkrm_remove_wiring;
+    ops.exists = trkrm_exists_wiring;
+    ops.log = trkrm_log_wiring;
+    ops.ctx = &w;
+    rc = trkrm_remove_track(&ops, w.dir, w.leaf);
+    if (rc < 0)
+        fprintf(stderr, "[TRACK] remove: %s is the track picked "
+                        "or playing now; nothing was removed\n", w.leaf);
+    __atomic_store_n(&s_trkrm_busy, 0, __ATOMIC_RELEASE);
+    return NULL;
+}
+
+static void track_remove_check(void)
+{
+    struct trkrm_wiring probe;
+    if (__atomic_load_n(&s_trkrm_busy, __ATOMIC_ACQUIRE))
+        return;                     /* a removal is already running */
+    if (!__atomic_exchange_n(&s_trkrm_pending, 0, __ATOMIC_ACQ_REL))
+        return;
+    /* The gate is read here, on the flow thread, where the state
+     * it reads is written. A refusal is the whole run; a pass
+     * hands the sequence to the worker thread. */
+    memset(&probe, 0, sizeof probe);
+    probe.leaf = s_trkrm_leaf;
+    if (!trkrm_gate_wiring(&probe)) {
+        fprintf(stderr, "[TRACK] remove: %s is the track picked "
+                        "or playing now; nothing was removed\n",
+                s_trkrm_leaf);
+        return;
+    }
+    snprintf(s_trkrm_job_leaf, sizeof s_trkrm_job_leaf, "%s",
+             s_trkrm_leaf);
+    s_trkrm_job_gate_ok = 1;
+    __atomic_store_n(&s_trkrm_busy, 1, __ATOMIC_RELEASE);
+    {
+        pthread_t th;
+        if (pthread_create(&th, NULL, trkrm_job_main, NULL) == 0) {
+            pthread_detach(th);
+            return;
+        }
+    }
+    /* No thread could be had: run the sequence here rather than
+     * lose the removal (the pre-Review-3 behaviour, kept only as
+     * the fallback). trkrm_job_main clears the busy flag. */
+    trkrm_job_main(NULL);
 }
 
 /* ---- per-area soundtrack assignments: the District Soundtracks rows --
@@ -2180,7 +2689,7 @@ void xbox_now_playing_enable(int on)
 void recomp_now_playing_publish(const char *artist, const char *title)
 {
     long now;
-    if (!title || !*title || !np_enabled()) return;
+    if (!title || !*title) return;      /* kept with NOW PLAYING off too: the flip phone asks (below) */
     if (!artist) artist = "";
     now = (long)time(NULL);
     if (!strcmp(s_np_last_artist, artist) &&
@@ -2211,6 +2720,15 @@ int xbox_now_playing_poll(char *artist, size_t an,
     return 1;
 }
 
+/* The song that sounds, whatever NOW PLAYING and the HUD style are set to:
+ * the flip phone's tape, which has a setting of its own. 0 until one has. */
+unsigned xbox_now_playing_last(char *title, size_t tn)
+{
+    const unsigned s = __atomic_load_n(&s_np_seq, __ATOMIC_ACQUIRE);
+    if (s && title && tn) snprintf(title, tn, "%s", s_np_title);
+    return s;
+}
+
 /* ---- area names: the Deck location strip's stage -------------------
  * The flow step below keeps s_hud_area_stage current -- the stage
  * being played, or -1 outside play -- and xbox_hud_area names it for
@@ -2223,6 +2741,21 @@ int xbox_now_playing_poll(char *artist, size_t an,
  * Stage 10 also loads behind the title, which is why the title
  * mission leaves the strip blank instead of naming the stage
  * behind it. */
+/* The Encore phone (src/nv2a_dk/dk_phone.c) opens in play and nowhere else:
+ * the same gate as a map jump's, a second into an in-play state and not the
+ * title's. Stamped every flow update, so a load or a stop lets it go; the
+ * lists and the cutscenes are asked for in xbox_phone_in_play, below. */
+static uint32_t s_phone_play_ms;
+__attribute__((weak)) int dk_menu_phone_on(void);
+__attribute__((weak)) int dk_menu_phone_on(void) { return 0; }
+static void phone_goal_step(double now);
+static void phone_gate_step(uint32_t flow, uint32_t mission, double since, double now)
+{
+    const uint32_t state = *(uint32_t *)((uint8_t *)g_xbox_mem_offset + flow + 0x5Cu);
+    const int ok = (state == 15u || state == 31u) && mission != 0x5Au && now - since >= 1.0;
+    __atomic_store_n(&s_phone_play_ms, ok ? (uint32_t)(jsrf_now() * 1000.0) | 1u : 0u, __ATOMIC_RELEASE);
+}
+
 static void area_stage_step(uint32_t flow)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
@@ -2262,6 +2795,7 @@ void recomp_cheat_infinite_cans_toggle(void)
 static volatile int s_menu_refill_cans;
 
 #include "cheats.h"   /* Cheats batch 1: the pure gates (port/cheats.h) */
+#include "save_protect.h"   /* item 17: arm save protection where a jump happens */
 
 /* Top the spray cans up to 10 once, on the next frame the character
  * struct is live (consumed in test_hooks_step, beside the infinite
@@ -2386,8 +2920,52 @@ void recomp_cheat_full_cans(void)
  * current position and angles each frame, so a moved player
  * re-anchors it -- the same reason the teleport above works. */
 static volatile uint32_t s_obj9;            /* object 9, from its summary fill */
+
+/* JSRF_OBJ9_WATCH (row 1066's proof diagnostic): when set, the
+ * s_obj9 stores are logged, the take-aways that overlap object 9
+ * are logged by obj9_watch_note (the kernel's memory paths call it
+ * beside ach_player_free_hook, weakly), and the first stage-key
+ * read the readable guard refuses is logged. A phone run with it
+ * set names the path that took the object's tail page -- decommit
+ * or protect -- and whether a summary fill re-points s_obj9
+ * between swaps. Off by default; logging only. */
+static int obj9_watch_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("JSRF_OBJ9_WATCH") ? 1 : 0;
+    return on;
+}
+
+void obj9_watch_note(const char *kind, uint32_t base, uint32_t size);
+void obj9_watch_note(const char *kind, uint32_t base, uint32_t size)
+{
+    uint32_t obj9;
+    if (!obj9_watch_on() || !size) return;
+    obj9 = __atomic_load_n(&s_obj9, __ATOMIC_ACQUIRE);
+    if (!obj9) return;
+    /* The guarded span is the stage key's word: [obj9, obj9 +
+     * 0x1050) -- the same span teleport_step's readable check
+     * covers (review 3: one constant, not two). */
+    if (base < obj9 + 0x1050u && obj9 < base + size)
+        fprintf(stderr, "[OBJ9WATCH] %s takes [0x%08X, +0x%X): it overlaps "
+                "object 9 at 0x%08X (the stage key's page is 0x%08X)\n",
+                kind, base, size, obj9, (obj9 + 0x104Cu) & ~0xFFFu);
+}
+
 static volatile uint32_t s_menu_stage_key;
 static volatile int s_menu_stage_key_ok;
+
+/* Review 3 (dbf16aa): forget the cached stage key and the object
+ * it was read from. Called at a stage change (stage_note, above --
+ * hence the forward declaration there) and when a skater swap
+ * completes (port/skater_swap.c, weakly): object 9 dies with the
+ * old stage and with the old skater, and a key read from it must
+ * not outlive either. Not static: the swap calls it across files. */
+void stage_key_forget(void)
+{
+    __atomic_store_n(&s_obj9, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_menu_stage_key_ok, 0, __ATOMIC_RELEASE);
+}
 static volatile uint32_t s_menu_player_yaw; /* the +0xCC0 word, as bits */
 static volatile int s_cheat_pos_restore;
 static float s_cheat_pos_xyz[3];
@@ -2455,9 +3033,35 @@ static void teleport_step(float *chw)
         uint32_t *cw = (uint32_t *)chw;
         uint32_t obj9 = __atomic_load_n(&s_obj9, __ATOMIC_ACQUIRE);
         __atomic_store_n(&s_menu_player_yaw, cw[0xCC0 / 4], __ATOMIC_RELAXED);
-        if (obj9 && xbox_guest_span(obj9, 0x104Cu + 4u)) {
+        /* Row 1066: the readable guard, not the span check. Object 9
+         * straddles two pages and the stage key sits in the second;
+         * a skater swap's teardown decommits that page while s_obj9
+         * still points at the object, and the span check alone let
+         * this read fault on the first camera update after the
+         * second swap. On a dead page the key simply is not
+         * refreshed -- the position slot degrades instead of
+         * crashing, the shape the achievements readers settled in
+         * row 1039. Review 3 adds the other half: on a dead page
+         * the cached key is marked not-fresh (below), so no reader
+         * can act on the stale stage it names. */
+        if (obj9 && xbox_guest_readable(obj9, 0x104Cu + 4u)) {
             __atomic_store_n(&s_menu_stage_key, MEM32(obj9 + 0x104Cu), __ATOMIC_RELAXED);
             __atomic_store_n(&s_menu_stage_key_ok, 1, __ATOMIC_RELEASE);
+        } else {
+            /* Review 3 (dbf16aa): the key is marked not-fresh, not
+             * merely left stale. Without this a saved-position slot
+             * stayed usable on the dead object's stage key until
+             * the next successful read -- across a stage load or a
+             * swap, where the stale key names the WRONG stage. */
+            __atomic_store_n(&s_menu_stage_key_ok, 0, __ATOMIC_RELEASE);
+            if (obj9 && obj9_watch_on()) {
+                static int said;
+                if (!said) {
+                    said = 1;
+                    fprintf(stderr, "[OBJ9WATCH] stage key not refreshed: object 9 "
+                            "at 0x%08X is no longer readable\n", obj9);
+                }
+            }
         }
         if (__atomic_exchange_n(&s_cheat_pos_restore, 0, __ATOMIC_ACQ_REL)) {
             chw[0xCA4 / 4] = s_cheat_pos_xyz[0];
@@ -2541,6 +3145,13 @@ static void test_hooks_step(uint8_t *ch)
  * pairs, comma-separated, share the time: "0x10001:0x200FA,0x10064:0x200FA@45"
  * sends New Game's tutorial and Load Game's garage alike to 99th Street. */
 static uint32_t s_mission_mgr;   /* the object whose vtable requests missions */
+
+/* Review 3 (row 1093): the manager dies with the stage that loaded
+ * its .bin, and mission_at_step makes a virtual call through it
+ * (JSRF_MISSION_AT, test only). stage_note clears it on a stage
+ * change -- the review's clear-in-stage_note option; no vtable
+ * word is recorded anywhere to check it against. */
+static void mission_mgr_forget(void) { s_mission_mgr = 0; }
 static volatile int s_menu_mission_redirect;
 
 int recomp_mission_redirect_state(void)
@@ -2558,6 +3169,7 @@ void recomp_mission_redirect_toggle(void)
 static void mission_hook(const char *what)
 {
     static int init; static uint32_t from[4], to[4]; static double after; static int npairs;
+    ach_load_begin();   /* Achievements: the load window opens -- no player re-point until a new player is seen (row 1039) */
     static uint32_t said[32]; static int nsaid;
     uint32_t *arg = (uint32_t *)((uint8_t *)g_xbox_mem_offset + g_esp + 4);
     uint32_t id = *arg; int i, seen = 0;
@@ -2599,6 +3211,7 @@ static void mission_hook(const char *what)
             fprintf(stderr, "[MISSION] t=%.1f %s: redirecting mssn%02u%02u -> mssn%02u%02u\n",
                     pad_now(), what, from[i] >> 16, from[i] & 0xFFFF, to[i] >> 16, to[i] & 0xFFFF);
             *arg = to[i];
+            xbox_save_protect_arm("JSRF_MISSION redirect");   /* item 17 */
             break;
         }
     if (recomp_mission_redirect_state() && (id == 0x00010001u || id == 0x00010064u)) {
@@ -2606,6 +3219,7 @@ static void mission_hook(const char *what)
         const uint32_t target = 0x0009009Bu;
         fprintf(stderr, "[MISSION] menu redirect: %08X -> %08X (99th Street)\n", id, target);
         *arg = target;
+        xbox_save_protect_arm("menu mission redirect");   /* item 17 */
     }
 }
 /* ---- sub_00046FD0: fill in one storage device's record for the save menu
@@ -2705,8 +3319,11 @@ static void wide_reapply_step(void)
       } }
     if (!s_cam_dev || s_wide_applied < 0 || s_wide_applied == nv2a_wide_scene()) return;
     /* Only on the device the camera was set on, and only while it is still
-     * one: the graphics device class, vtable 0x1E0F00. */
-    if (!xbox_guest_span(s_cam_dev, 0x60u)
+     * one: the graphics device class, vtable 0x1E0F00. The readable
+     * guard, not the span check (row 1066's sibling): a cached device
+     * whose pages a teardown took away must read as gone, not fault
+     * on the vtable word. */
+    if (!xbox_guest_readable(s_cam_dev, 0x60u)
      || *(uint32_t *)(m + s_cam_dev) != 0x001E0F00u) { s_cam_dev = 0; return; }
     sv_eax = g_eax; sv_ecx = g_ecx; sv_edx = g_edx;
     g_esp -= 4; *(uint32_t *)(m + g_esp) = 0;   /* each callee's ret pops it */
@@ -2858,7 +3475,7 @@ static void menu_stick_mute(uint32_t saved[5][2], int *mask)
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     int i;
     *mask = 0;
-    if (off < 0) off = getenv("RECOMP_MENU_STICK_BOTH") ? 1 : 0;
+    if (off < 0) off = encore_env_get("RECOMP_MENU_STICK_BOTH") ? 1 : 0;
     if (off) return;
     for (i = 0; i < 5; i++) {
         uint32_t b = 0x00251DE0u + 0x40u * (uint32_t)i;
@@ -3019,6 +3636,17 @@ static int s_wide_scene_said = -1;
  * is in progress, for the transition logs. */
 static double s_ws_hold_until = 0.0;
 static int s_ws_held = 0;
+/* The 4:3 screen census (JSRF_WS43_LOG, see ws43_census): the flow's
+ * state and mission as the flow wrapper last saw them, and when the menu
+ * frame (sub_00077730) last ran. */
+static uint32_t s_ws43_flow_state = 0xFFFFFFFFu, s_ws43_flow_mission = 0xFFFFFFFFu;
+static double s_ws43_menu_at = -1.0;
+static int ws43_log_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("JSRF_WS43_LOG") ? 1 : 0;
+    return on;
+}
 static int wide_log_on(void)
 {
     static int on = -1;
@@ -3058,6 +3686,11 @@ __attribute__((constructor)) static void jsrf_wide_boot(void)
  * bail (it compares against sndmgr+0x9C before calling), so the
  * consumer does the same and says so instead of restarting it. */
 extern void sub_00116F50(void);
+/* Review 4: set when a pick or an area assignment fired a game track in
+ * this flow step, so the hand-back (later in the same step) never talks
+ * over it. Cleared at the head of each step's music block. */
+static int s_flow_music_fired;
+
 static void music_track_step(uint32_t flow, double state_at, double now)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
@@ -3073,7 +3706,7 @@ static void music_track_step(uint32_t flow, double state_at, double now)
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;   /* a newer pick landed in between; it fires next step */
     id = want - 1u;
-    if (xbox_guest_span(sm, 0x120u)) {
+    if (xbox_guest_readable(sm, 0x120u)) {   /* readable, not just in span (review 3, row 1093) */
         id9c = *(uint32_t *)(m + sm + 0x9Cu);
         idb8 = *(uint32_t *)(m + sm + 0xB8u);
     }
@@ -3086,9 +3719,145 @@ static void music_track_step(uint32_t flow, double state_at, double now)
       fprintf(stderr, "[TRACK] t=%.2f tid %u esp %08X: PlayBGM(%u, 0, 1) -- flow state %u mission %08X, was id9c %08X idb8 %08X\n",
               now, (unsigned)GetCurrentThreadId(), g_esp, id, state, mission, id9c, idb8);
       { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+        s_flow_music_fired = 1;
         fprintf(stderr, "[TRACK] PlayBGM(%u) returned %08X; watch for the [BGM] line and its [ADXOPEN]\n",
                 id, r);
         xbox_now_playing_notify_id(id); } }
+}
+/* ---- the custom hand-back: the area's music returns at the end -----
+ *
+ * Armed by both custom fire sites below (a menu pick in
+ * music_custom_step, a district assignment in music_district_step)
+ * with the id the game had current just before the fire. The pure
+ * machine is custom_handback.h; this is its host side: capture the
+ * resume target, read the sound manager's fields into the facts
+ * each flow step, and carry out the one re-fire.
+ *
+ * The resume target, by site:
+ *  - a pick: what the game had current when the pick fired -- the
+ *    [BGM] watcher's last published id, or the manager's own fields
+ *    when the watcher has published nothing yet. If that is the
+ *    carrier itself and the carrier stream is a custom file (an
+ *    earlier custom still sounding), the live arm's target is
+ *    inherited, so chained customs hand back to what played before
+ *    all of them; if the carrier stream is the game's own file, the
+ *    game's SET 01A is the honest target, re-fired unarmed.
+ *  - an assignment: the game's own entry id for the area, which the
+ *    district consumer captured from the watcher before deciding --
+ *    what the area would be playing had the assignment not fired.
+ *    Without one (the game made no entry request), the pick's rule.
+ *
+ * The re-fire is a plain PlayBGM(resume, 0, 1) through the same
+ * guest call the track consumer uses, never with the redirect
+ * armed: the stream that opens is the game's own file. */
+static struct custom_handback s_handback;
+static char s_handback_leaf[96];
+static const char *s_handback_kind;
+
+static const char *handback_drop_name(int drop)
+{
+    switch (drop) {
+    case CUSTOM_HANDBACK_DROP_GAME_CHANGED:  return "the game changed the music itself";
+    case CUSTOM_HANDBACK_DROP_MISSION:       return "the mission moved on";
+    case CUSTOM_HANDBACK_DROP_CARRIER_TAKEN: return "the carrier is the game's own again";
+    case CUSTOM_HANDBACK_DROP_GAME_STOPPED:  return "the game stopped the music";
+    case CUSTOM_HANDBACK_DROP_NEVER_CURRENT: return "the fire never landed";
+    case CUSTOM_HANDBACK_DROP_NO_TARGET:     return "nothing was playing before it";
+    default:                                 return "no reason recorded";
+    }
+}
+
+static uint32_t handback_resume_candidate(void)
+{
+    uint32_t id = recomp_music_now_id();
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    if (id != 0xFFFFFFFFu) return id;
+    if (s_bgm_sndmgr && xbox_guest_span(s_bgm_sndmgr, 0x120u)) {
+        uint32_t a = *(uint32_t *)(m + s_bgm_sndmgr + 0x9Cu);
+        uint32_t b = *(uint32_t *)(m + s_bgm_sndmgr + 0xB8u);
+        if (a != 0xFFFFFFFFu) return a;
+        if (b != 0xFFFFFFFFu) return b;
+    }
+    return 0xFFFFFFFFu;
+}
+
+static void handback_arm(const char *kind, const char *leaf,
+                         uint32_t mission, uint32_t forced_id,
+                         int forced_valid, double now)
+{
+    uint32_t resume;
+    int valid;
+    if (forced_valid) {
+        resume = forced_id;
+        valid = resume != 0xFFFFFFFFu;
+    } else {
+        resume = handback_resume_candidate();
+        valid = resume != 0xFFFFFFFFu;
+        if (valid && resume == CUSTOM_HANDBACK_CARRIER && s_handback.active
+         && s_handback.resume_valid) {
+            char path[640];
+            if (xbox_custom_track_on_carrier(path, sizeof path))
+                resume = s_handback.resume_id;   /* chained: keep the first target */
+        }
+    }
+    custom_handback_arm(&s_handback, resume, valid,
+                        recomp_music_now_seq(), mission, now);
+    snprintf(s_handback_leaf, sizeof s_handback_leaf, "%s", leaf ? leaf : "");
+    s_handback_kind = kind;
+    if (valid)
+        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': if it does not loop, id %u comes back when it ends\n",
+                now, kind, s_handback_leaf, resume);
+    else
+        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': nothing was playing before it; its end keeps the silence\n",
+                now, kind, s_handback_leaf);
+}
+
+static void music_handback_step(uint32_t flow, double state_at, double now)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    struct custom_handback_facts f;
+    uint32_t state, mission, sm = s_bgm_sndmgr, fire_id = 0;
+    int act;
+    if (!s_handback.active) return;
+    if (s_flow_music_fired) {
+        /* A pick or an assignment fired a game track in this same step:
+         * the player's choice wins, so the hand-back stands down. */
+        custom_handback_drop(&s_handback, CUSTOM_HANDBACK_DROP_GAME_CHANGED);
+        fprintf(stderr, "[HANDBACK] t=%.2f '%s': a pick fired this step; the hand-back stands down\n",
+                now, s_handback_leaf);
+        return;
+    }
+    state = *(uint32_t *)(m + flow + 0x5Cu);
+    mission = *(uint32_t *)(m + flow + 0x58u);
+    if ((state != 15u && state != 31u) || mission == 0x5Au || now - state_at < 1.0)
+        return;
+    if (!sm || !xbox_guest_span(sm, 0x120u)) return;
+    memset(&f, 0, sizeof f);
+    f.now_id = recomp_music_now_id();
+    f.now_seq = recomp_music_now_seq();
+    f.id9c = *(uint32_t *)(m + sm + 0x9Cu);
+    f.idb8 = *(uint32_t *)(m + sm + 0xB8u);
+    f.adx0 = f.adx1 = -1;
+    { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
+      if (h && xbox_guest_span(h, 2u)) f.adx0 = *(int8_t *)(m + h + 1); }
+    { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
+      if (h && xbox_guest_span(h, 2u)) f.adx1 = *(int8_t *)(m + h + 1); }
+    { char path[640]; f.on_carrier = xbox_custom_track_on_carrier(path, sizeof path); }
+    f.mission = mission;
+    f.now = now;
+    act = custom_handback_step(&s_handback, &f, &fire_id);
+    if (act == CUSTOM_HANDBACK_ACT_FIRE) {
+        uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
+        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s' ended; PlayBGM(%u, 0, 1) -- the area's music returns\n",
+                now, s_handback_kind, s_handback_leaf, fire_id);
+        { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+          fprintf(stderr, "[HANDBACK] PlayBGM(%u) returned %08X\n", fire_id, r);
+          xbox_now_playing_notify_id(fire_id); }
+    } else if (act == CUSTOM_HANDBACK_ACT_DROP) {
+        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': no hand-back (%s)\n",
+                now, s_handback_kind, s_handback_leaf,
+                handback_drop_name(s_handback.drop));
+    }
 }
 /* ---- the custom-track consumer: fire a latched pick on its carrier ---
  *
@@ -3121,7 +3890,7 @@ static void music_custom_step(uint32_t flow, double state_at, double now)
     if (!__atomic_compare_exchange_n(&s_menu_custom_state, &expected, 2, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;   /* a newer pick landed in between; it fires next step */
-    if (xbox_guest_span(sm, 0x120u)) {
+    if (xbox_guest_readable(sm, 0x120u)) {   /* readable, not just in span (review 3, row 1093) */
         id9c = *(uint32_t *)(m + sm + 0x9Cu);
         idb8 = *(uint32_t *)(m + sm + 0xB8u);
     }
@@ -3134,9 +3903,93 @@ static void music_custom_step(uint32_t flow, double state_at, double now)
               state, mission, id9c, idb8);
       { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
         xbox_custom_track_disarm();
-        fprintf(stderr, "[CUSTOM] PlayBGM(60) returned %08X; '%s' plays as SET 01A until the game changes the music\n",
+        fprintf(stderr, "[CUSTOM] PlayBGM(60) returned %08X; '%s' plays as SET 01A (the hand-back watches for its end)\n",
                 r, s_menu_custom_leaf); } }
+    handback_arm("pick", s_menu_custom_leaf, mission, 0, 0, now);
 }
+/* ---- the shuffle reseed: the game's own rand, from the clock --------
+ *
+ * Item 39, second half. The game's rand is one LCG over the state
+ * word at 0x251F28 (shuffle_seed.h has the step and the stage
+ * dispatcher's pick model), seeded the same every boot, so the
+ * first shuffled song after load is always the same. Once per area
+ * entry -- the mission change the district consumer below keys on
+ * -- write a clock-mixed state in, so each area's shuffle starts
+ * from a new place. The write is unconditional past the span
+ * check: the word is the game's own state, and a fresh value is
+ * always a legal one. */
+static void shuffle_reseed_step(uint32_t flow)
+{
+    static struct shuffle_reseed s_rs;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t mission = *(uint32_t *)(m + flow + 0x58u);
+    struct timespec ts;
+    uint32_t seed;
+    if (!shuffle_reseed_check(&s_rs, mission)) return;
+    {
+        /* RECOMP_SHUFFLE_RESEED=0 leaves the game's own rand alone, so a
+         * test or a repro can run the same way twice (review 4). */
+        const char *e = encore_env_get("RECOMP_SHUFFLE_RESEED");
+        if (e && e[0] == '0') return;
+    }
+    if (!xbox_guest_span(SHUFFLE_RAND_STATE_ADDR, 4u)) return;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    seed = shuffle_seed_from_clock((uint32_t)ts.tv_sec,
+                                   (uint32_t)(ts.tv_nsec / 1000));
+    *(uint32_t *)(m + SHUFFLE_RAND_STATE_ADDR) = seed;
+    fprintf(stderr, "[SHUFFLE] t=%.2f mission %08X: the game's rand reseeded from the clock (state %u)\n",
+            pad_now(), mission, seed);
+}
+
+/* ---- Black and White in play: next track, HUD hide (item 39) ---------
+ *
+ * The game never reads analog buttons 4 (Black) and 5 (White);
+ * Encore's pad bridges feed them from the host pad's shoulders,
+ * which is why the master list names them L and R. Levels arrive
+ * through the pad seam (s_pad_bw, from sub_001C3E14); the decision
+ * is music_buttons.h's pure machine, gated the way the music
+ * consumers are -- in-play state 15 or 31, not the title mission,
+ * the state a second old -- with the Encore menu shut on top, so
+ * a press in the menu is the menu's. Black runs the menu's NEXT
+ * TRACK through its export (the same latch a pick uses; weak, so
+ * a build without the menu simply has no button). White flips
+ * the HUD-hide flag the catches and the overlay read. */
+static volatile int s_hud_hidden;
+int recomp_hud_hidden(void)
+{
+    return __atomic_load_n(&s_hud_hidden, __ATOMIC_ACQUIRE);
+}
+extern int xbox_MenuIsOpen(void);
+__attribute__((weak)) extern void dk_ui_music_next_button(void);
+static void music_pad_step(uint32_t flow, double state_at, double now)
+{
+    static struct music_btn_state s_btn;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t state = *(uint32_t *)(m + flow + 0x5Cu);
+    uint32_t mission = *(uint32_t *)(m + flow + 0x58u);
+    int bw = __atomic_load_n(&s_pad_bw, __ATOMIC_ACQUIRE);
+    int gate = (state == 15u || state == 31u) && mission != 0x5Au
+            && now - state_at >= 1.0 && !xbox_MenuIsOpen();
+    struct music_btn_pulse p =
+        music_btn_step(&s_btn, bw & 1, (bw >> 1) & 1, gate);
+    if (p.next) {
+        if (dk_ui_music_next_button) {
+            dk_ui_music_next_button();
+            fprintf(stderr, "[MUSICBTN] t=%.2f Black: next track, through the menu's NEXT TRACK latch\n",
+                    now);
+        } else {
+            fprintf(stderr, "[MUSICBTN] t=%.2f Black: pressed, but this build has no menu to step the track\n",
+                    now);
+        }
+    }
+    if (p.hide) {
+        int on = !recomp_hud_hidden();
+        __atomic_store_n(&s_hud_hidden, on, __ATOMIC_RELEASE);
+        fprintf(stderr, "[MUSICBTN] t=%.2f White: HUD %s\n",
+                now, on ? "hidden" : "shown again");
+    }
+}
+
 /* ---- the district consumer: an area's assignment, on entry ----------
  *
  * Called from the flow wrapper after the two pick consumers, under
@@ -3242,7 +4095,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
         uint32_t sm = s_bgm_sndmgr;
         uint32_t id9c = 0xFFFFFFFFu, idb8 = 0xFFFFFFFFu;
         int mix = xbox_music_mix_override(), fm;
-        if (xbox_guest_span(sm, 0x120u)) {
+        if (xbox_guest_readable(sm, 0x120u)) {
             id9c = *(uint32_t *)(m + sm + 0x9Cu);
             idb8 = *(uint32_t *)(m + sm + 0xB8u);
         }
@@ -3261,6 +4114,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
                   now, (unsigned)GetCurrentThreadId(), g_esp, id, mission,
                   id9c, idb8);
           { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+            s_flow_music_fired = 1;
             fprintf(stderr, "[DISTRICT] PlayBGM(%u) returned %08X\n", id, r);
             xbox_now_playing_notify_id(id); } }
     } else {   /* DISTRICT_KIND_CUSTOM */
@@ -3281,12 +4135,48 @@ static void music_district_step(uint32_t flow, double state_at, double now)
                   now, (unsigned)GetCurrentThreadId(), g_esp, leaf, mission);
           { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
             xbox_custom_track_disarm();
-            fprintf(stderr, "[DISTRICT] PlayBGM(60) returned %08X; '%s' plays as SET 01A until the game changes the music\n",
+            fprintf(stderr, "[DISTRICT] PlayBGM(60) returned %08X; '%s' plays as SET 01A (the hand-back watches for its end)\n",
                     r, leaf); } }
+        handback_arm("district", leaf, mission, s_entry_id, s_entry_id_valid, now);
     }
 }
 static void cheats_restart_step(uint32_t flow, uint32_t mission);   /* Cheats batch 1, below */
+/* The flow's current mission is the title's (0x5A): the deko3d
+ * culling gate below reads it. wide_menus_on is defined with the
+ * widescreen menus' wrappers, far below; the flow gate and the
+ * culling gate both read it. */
+static int s_wm_title_mission;
+static int wide_menus_on(void);
+/* Side culling at rebuild frequency: the WIDE CULLING setting, or --
+ * on deko3d, under widescreen menus -- the title's mission, whose
+ * attract city is drawn wide and can drop pieces at the sides with
+ * culling off. The shared camera-set path below reads the same gate:
+ * there the setting alone decides, as before. */
+static int wm_culling_on(void)
+{
+    if (nv2a_ws_culling_on())
+        return 1;
+#if defined(JSRF_DEKO3D)
+    return wide_menus_on() && s_wm_title_mission;
+#else
+    return 0;
+#endif
+}
 extern void sub_00051FC0_gen(void);
+extern void sub_00078CC0(void);
+extern void sub_0003E930(void);
+/* A change from the phone (skater_swap_to): every wall as it stands goes
+ * into the save's copy first, as the pause screen's opening has it. */
+void skater_swap_keep_walls(void)
+{
+    const uint32_t was = g_ecx;
+    g_ecx = 0x002314B0u;
+    guest_call_cdecl(sub_0003E930, 0x0005BC00u, 0, NULL);
+    g_ecx = was;
+}
+/* CHANGE GRAFFITI's per-frame step: defined with the feature's
+ * section, below; called from this wrap beside the track picks. */
+static void grfi_change_step(uint32_t flow, double now, int pad_down);
 void sub_00051FC0(void)
 {
     static int init = -1, log_on; static double t; static uint32_t id, last_state = 0xFFFFFFFFu;
@@ -3302,9 +4192,13 @@ void sub_00051FC0(void)
     if (xbox_guest_span(flow, 0x1100u)) {
         uint32_t flow_state = *(uint32_t *)(m + flow + 0x5Cu);
         uint32_t flow_mission = *(uint32_t *)(m + flow + 0x58u);
-        if (flow_mission == 0x5Au) list_menu_stamp();   /* the title and its menu */
+        if (flow_mission == 0x5Au) { list_menu_stamp();   /* the title and its menu */
+            xbox_save_protect_disarm(); }   /* item 17: protection ends at the next normal title load (Review 3) */
         uint32_t picked = __atomic_exchange_n(&s_menu_map_request, 0, __ATOMIC_ACQ_REL);
         double now = pad_now();
+        skater_swap_step(m, flow, now, s_pad_down);
+        flow_state = *(uint32_t *)(m + flow + 0x5Cu);   /* the step may have moved it on */
+        ach_load_flow_step(flow_state, now);   /* Achievements: the load window ends back in play (review 3) */
         __atomic_store_n(&s_menu_map_available, 1, __ATOMIC_RELEASE);
         if (picked) map_want = picked;
         if (flow != map_flow || flow_state != map_state) {
@@ -3321,19 +4215,38 @@ void sub_00051FC0(void)
             *(uint32_t *)(m + flow + 0x4Cu) = map_want >> 16;
             *(uint32_t *)(m + flow + 0x54u) = map_want & 0xFFFFu;
             *(uint32_t *)(m + flow + 0x5Cu) = 93u;
+            xbox_save_protect_arm("map jump");   /* item 17: the jump just happened */
             map_want = 0;
         }
         /* A latched Music > Tracks pick, under the same gate (its own
          * fresh state read inside keeps a same-call map jump ahead of
          * it: the pick then fires once the new area settles). */
+        s_flow_music_fired = 0;
         music_track_step(flow, map_state_at, now);
         /* A latched custom-track pick, under the same gate. */
         music_custom_step(flow, map_state_at, now);
+        /* A confirmed REMOVE CUSTOM TRACK, on this thread like the
+         * pick it can refuse (the latched or playing one). */
+        track_remove_check();
+        /* A confirmed CHANGE GRAFFITI, on this thread like the
+         * picks above: it lands at its safe moment, or lapses.
+         * (Defined with the feature's section, below.) */
+        grfi_change_step(flow, now, s_pad_down);
         /* An area's soundtrack assignment, on entry, under the same
          * gate -- after the picks, whose precedence it checks. */
         music_district_step(flow, map_state_at, now);
+        /* The custom hand-back: a non-looping custom that ended
+         * gives the area its own music back. */
+        music_handback_step(flow, map_state_at, now);
+        /* The game's shuffle, reseeded from the clock on entry. */
+        shuffle_reseed_step(flow);
+        /* Black and White in play: next track, HUD hide (item 39). */
+        music_pad_step(flow, map_state_at, now);
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);
+        phone_gate_step(flow, flow_mission, map_state_at, now);
+        phone_goal_step(now);
+        phone_map_step(m, flow, dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
         /* A latched restart-to-title request (Cheats batch 1). */
         cheats_restart_step(flow, flow_mission);
         /* JSRF_GMVAR_SET="t:idx=val[,idx=val...]" (test only): write game
@@ -3359,6 +4272,7 @@ void sub_00051FC0(void)
                   }
                   p = (*end == ',') ? end + 1 : NULL;
               }
+              xbox_save_protect_arm("JSRF_GMVAR_SET");   /* item 17 */
           } }
         if (init == 1 && pad_now() >= t) {
             /* The way a mission ends: +0x4C/+0x54 the next chapter and
@@ -3371,6 +4285,7 @@ void sub_00051FC0(void)
             *(uint32_t *)(m + flow + 0x4C) = id >> 16;
             *(uint32_t *)(m + flow + 0x54) = id & 0xFFFF;
             *(uint32_t *)(m + flow + 0x5C) = 93;
+            xbox_save_protect_arm("JSRF_FLOW_GOTO");   /* item 17 */
         }
         { static int ms_init = -1; static uint32_t ms_id; static uint32_t ms_done;
           uint32_t st = *(uint32_t *)(m + flow + 0x5C);
@@ -3396,9 +4311,18 @@ void sub_00051FC0(void)
           if (st != 93 && st != 94) {
               static int title_wide = -1;
               int want;
-              if (title_wide < 0) title_wide = getenv("JSRF_WIDE_TITLE") ? 1 : 0;
+              if (title_wide < 0) {
+                  const char *e = getenv("JSRF_WIDE_TITLE");
+                  title_wide = e ? (e[0] == '0' ? 0 : 1) : 2;   /* 2: unset */
+              }
+              s_wm_title_mission = (mi == 0x5Au);
+              /* Widescreen menus: the title's mission is a wide scene
+               * too -- its bars are marked across and its press-start
+               * pack is laid out (port/widescreen_menus.h) -- unless
+               * JSRF_WIDE_TITLE=0 keeps the title 4:3. */
 #if defined(JSRF_DEKO3D)
-              want = (mi != 0x5Au) || title_wide;
+              want = (mi != 0x5Au) || title_wide == 1
+                  || (title_wide != 0 && wide_menus_on());
               /* Hold43: a hold site stamps a 50 ms window; while it is
                * fresh the screen stays 4:3 whatever the mission says.
                * The write below is unconditional: the gate as written
@@ -3418,7 +4342,8 @@ void sub_00051FC0(void)
                   fprintf(stderr, "[WS] widescreen again\n");
               }
 #else
-              want = (mi != 0x5Au) || title_wide;
+              want = (mi != 0x5Au) || title_wide == 1
+                  || (title_wide != 0 && wide_menus_on());
               if (want != s_wide_scene_said) {
                   s_wide_scene_said = want;
                   nv2a_set_wide_scene(want);
@@ -3428,6 +4353,13 @@ void sub_00051FC0(void)
               }
 #endif
           } }
+        if (ws43_log_on()) {
+            uint32_t st = *(uint32_t *)(m + flow + 0x5C), mi = *(uint32_t *)(m + flow + 0x58);
+            if (st != s_ws43_flow_state || mi != s_ws43_flow_mission)
+                fprintf(stderr, "[WS43] t=%.2f flow state %u mission %08X\n", pad_now(), st, mi);
+            s_ws43_flow_state = st;
+            s_ws43_flow_mission = mi;
+        }
         if (log_on && *(uint32_t *)(m + flow + 0x5C) != last_state) {
             last_state = *(uint32_t *)(m + flow + 0x5C);
             fprintf(stderr, "[FLOW] t=%.1f state %u mission %08X\n", pad_now(), last_state,
@@ -3451,7 +4383,15 @@ void sub_00051FC0(void)
               }
           } }
     }
+    ach_probe_tick();   /* Achievements probe: read-only, off unless RECOMP_ACH_PROBE=1 */
+    ach_runtime_tick(); /* Achievements runtime: inert unless RECOMP_ACHIEVEMENTS=1 */
     sub_00051FC0_gen();
+    { uint32_t menu = skater_swap_after(m, flow), was = g_ecx;
+      if (menu) {
+          g_ecx = menu;   /* the pause screen's own "select" */
+          guest_call_cdecl(sub_00078CC0, 0x00079740u, 0, NULL);
+          g_ecx = was;
+      } }
 }
 
 /* ---- Hold43: 4:3 screens ----------------------------------------------------
@@ -3466,8 +4406,17 @@ static int ws_hold_on(void)
     return nv2a_ws_hold43_on() && nv2a_ws_true_wide();
 }
 
+static int wide_menus_on(void);
+
 static void ws_hold43(const char *site)
 {
+    /* Widescreen menus: with RECOMP_WIDE_MENUS on the hold stands down --
+     * the menus are laid out or filled for the wide screen instead of
+     * held at 4:3. PR #53's band is what makes this safe on deko3d: its
+     * 128 and 512 render targets count as boost only while a boost is
+     * live, so the character select's preview isn't squeezed twice. */
+    if (wide_menus_on())
+        return;
     if (!ws_hold_on())
         return;
     s_ws_hold_until = pad_now() + 0.05;
@@ -3502,14 +4451,350 @@ extern void sub_0007CFE0_gen(void);
  * table calls sub_00077730, so a plain wrapper is what keeps the symbol
  * contract under SKIP_RECOMP=1. A full regen would let this wrapper go
  * away. */
+/* RECOMP_WS_HOLD_MENU=1 makes it one again, for a flight that grades the
+ * map and pause menu at 4:3 against the session that turned it down; off by
+ * default, and only under true wide like every hold. */
+static int ws_hold_menu_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_WS_HOLD_MENU"); on = e && e[0] == '1'; }
+    return on;
+}
 void sub_00077730(void)
 {
     list_menu_stamp();
+    if (ws43_log_on()) {
+        double now = pad_now();
+        if (s_ws43_menu_at < 0.0 || now - s_ws43_menu_at > 0.5)
+            fprintf(stderr, "[WS43] t=%.2f menu frame (sub_00077730) running, flow state %u mission %08X\n",
+                    now, s_ws43_flow_state, s_ws43_flow_mission);
+        s_ws43_menu_at = now;
+    }
+    if (ws_hold_menu_on())
+        ws_hold43("sub_00077730");
     sub_00077730_gen();
 }
-WS_HOLD43(sub_0011AC50)   /* character select */
+
+/* Character select is a hold site AND a plain menu
+ * (port/widescreen_menus.h): the stamp and the hold stay (the hold
+ * stands down under RECOMP_WIDE_MENUS, in ws_hold43 above), and its
+ * frames are filled like the other plain menus'. */
+void sub_0011AC50(void)
+{
+    int began;
+    list_menu_stamp();
+    ws_hold43("sub_0011AC50");
+    began = widescreen_menus_fill((const uint8_t *)g_xbox_mem_offset,
+                                  WIDE_PLAIN_CHARACTERS, g_ecx, 0,
+                                  wide_menus_on() && nv2a_wide_scene());
+    sub_0011AC50_gen();
+    widescreen_menus_fill_end(began);
+}
 WS_HOLD43(sub_0007D100)   /* VS setup */
 WS_HOLD43(sub_0007CFE0)   /* graffiti select */
+
+/* ---- The graffiti counter's marker: the ReadMisc wrap -------------------
+ * FileManager::ReadMisc (0x2F7F0, thiscall: this, file, misc) builds
+ * the Misc file's models. Its caller frees the file image as soon as
+ * it returns (the state machine at 0x3010F calls it and then releases
+ * the buffer), so the marker models -- Misc items 6 to 10, one per tag
+ * size -- can only be read inside the call, after the generated
+ * original has run: its RelocateModels has then made every node and
+ * mesh pointer an absolute guest address. The wrap resets the kit's
+ * copies at its head (hk_marker_reset: a Misc load replaces them, and
+ * Misc is global, never reloaded per area), calls the original, then
+ * walks the file's section 3 and hands each item's node tree to
+ * hk_marker_load_guest, which copies the shape into host memory.
+ * Nothing is read from the guest after this returns, so the freed
+ * pages cannot bite later. Checked before adding: nothing else wraps
+ * 0x2F7F0 -- no plain sub_0002F7F0 anywhere, and recomp_lookup_manual
+ * has no hook for it. */
+extern void sub_0002F7F0_gen(void);
+
+/* The kit links only where the menu composite does (Android, Switch,
+ * a GL build with the Encore menu: port/CMakeLists.txt beside
+ * ach_card.c). A plain desktop build, the Mac one included, has no
+ * dk_hudkit.c, so the two entry points are weak there and the wrap
+ * reads nothing when they are absent. */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma weak hk_marker_reset
+#pragma weak hk_marker_load_guest
+#pragma weak hk_marker_load_picture
+#define MISC_MARKER_KIT (hk_marker_reset && hk_marker_load_guest)
+#define MISC_MARKER_PICTURE (MISC_MARKER_KIT && hk_marker_load_picture)
+#else
+#define MISC_MARKER_KIT 1
+#define MISC_MARKER_PICTURE 1
+#endif
+
+/* The kit's read callback: the span check plus the page-readable
+ * bitmap, then the copy out of guest RAM. */
+static int misc_marker_read(void *ctx, uint32_t addr, void *dst, uint32_t n)
+{
+    (void)ctx;
+    if (!xbox_guest_readable(addr, n))
+        return 1;
+    memcpy(dst, (const uint8_t *)g_xbox_mem_offset + addr, n);
+    return 0;
+}
+
+static uint32_t misc_marker_u32(uint32_t addr, int *ok)
+{
+    uint32_t v = 0;
+    if (misc_marker_read(NULL, addr, &v, 4))
+        *ok = 0;
+    return v;
+}
+
+/* One line per item on what the marker draws with besides its
+ * triangles: the 0.2.34 log showed every item is two nodes and ten
+ * triangles, too few to be a ring with a letter, so the letter is most
+ * likely in a picture on a flat card (drawMode 5 draws per-part
+ * materials, billboard mode 6 among them). Counts and texture keys only,
+ * never pixels. Layout (matched decompilation): MiscFiles.sectionCopies
+ * at +0x3C, models at +0x84 (one Progress per item; its drawKind at
+ * +0x14, drawMode at +0x10, partTextures at +0x60 -- the copy of the
+ * item's section 2 entry: a count, then texture keys); a node's
+ * texture list at +0x04 and count at +0x6C, its parts at +0x70 and
+ * count at +0x74; a mesh's flags at +0x08 and vertex count at +0x04. */
+static void misc_marker_pictures(uint32_t misc, const uint32_t roots[5])
+{
+    int j;
+    if (!misc)
+        return;
+    for (j = 6; j <= 10; j++) {
+        int ok = 1, k, n;
+        uint32_t prog = misc_marker_u32(misc + 0x84 + (uint32_t)j * 4, &ok);
+        uint32_t copy = misc_marker_u32(misc + 0x3C + (uint32_t)j * 4, &ok);
+        uint32_t mode = 0, kind = 0, ptex = 0, cnt = 0, keys[4] = { 0, 0, 0, 0 };
+        uint32_t node = roots[j - 6];
+        char nodes_txt[160];
+        size_t at = 0;
+        if (!ok)
+            continue;
+        if (prog) {
+            mode = misc_marker_u32(prog + 0x10, &ok);
+            kind = misc_marker_u32(prog + 0x14, &ok);
+            ptex = misc_marker_u32(prog + 0x60, &ok);
+        }
+        if (copy) {
+            int okc = 1;
+            cnt = misc_marker_u32(copy, &okc);
+            for (k = 0; okc && k < 4 && (uint32_t)k < cnt; k++)
+                keys[k] = misc_marker_u32(copy + 4 + (uint32_t)k * 4, &okc);
+        }
+        nodes_txt[0] = 0;
+        /* the item's nodes in array order (the tree is two nodes) */
+        for (n = 0; node && n < 4; n++) {
+            int okn = 1;
+            uint32_t nd = node + (uint32_t)n * 0x80, mesh, texn, parts, mflags = 0, mverts = 0;
+            mesh = misc_marker_u32(nd, &okn);
+            texn = misc_marker_u32(nd + 0x6C, &okn);
+            parts = misc_marker_u32(nd + 0x74, &okn);
+            if (!okn)
+                break;
+            if (mesh) {
+                mflags = misc_marker_u32(mesh + 0x08, &okn);
+                mverts = misc_marker_u32(mesh + 0x04, &okn);
+            }
+            at += (size_t)snprintf(nodes_txt + at, sizeof nodes_txt - at,
+                                   "%s[mesh %s, %u verts, flags %08X, %u textures, %u parts]",
+                                   n ? " " : "", mesh ? "yes" : "no", mverts, mflags, texn, parts);
+            if (at >= sizeof nodes_txt)
+                break;
+            if (!misc_marker_u32(nd + 0x64, &okn) && !misc_marker_u32(nd + 0x60, &okn) && n >= 1)
+                break;   /* the last node of the array the tree reaches */
+        }
+        fprintf(stderr, "[MARKER] item %d pictures: drawMode %u, drawKind %u, part list %s, %u keys (%08X %08X %08X %08X); nodes %s\n",
+                j, mode, kind, ptex ? "yes" : "no", cnt, keys[0], keys[1], keys[2], keys[3], nodes_txt);
+    }
+}
+
+/* The texture record for key among the Misc file's own textures: its
+ * top-level sections 0 and 1 hold texture records (ReadMisc hands each
+ * to CTextureSlots::ParseTexture, matched decompilation 0x2F7F0), each
+ * entry's data offset at +0x00 and next offset at +0x04 counted from its
+ * section's base, size at +0x08. 0 when the file does not hold it. */
+static uint32_t misc_texture_record(uint32_t file, uint32_t key)
+{
+    int ok = 1, idx;
+    uint32_t count = misc_marker_u32(file + 4, &ok), entry = file + 0x10;
+    for (idx = 0; ok && idx < 2 && (uint32_t)idx < count; idx++) {
+        uint32_t off = misc_marker_u32(entry, &ok), size = misc_marker_u32(entry + 8, &ok);
+        if (ok && size) {
+            uint32_t sec = file + off, n = misc_marker_u32(sec + 4, &ok), e = sec + 0x10, j;
+            for (j = 0; ok && j < n && j < 16; j++) {
+                int oke = 1;
+                uint32_t eoff = misc_marker_u32(e, &oke), esize = misc_marker_u32(e + 8, &oke), next;
+                if (oke && esize && misc_marker_u32(sec + eoff, &oke) == key && oke)
+                    return sec + eoff;
+                next = misc_marker_u32(e + 4, &oke);
+                if (!oke || !next)
+                    break;
+                e = sec + next;
+            }
+        }
+        {
+            uint32_t next = misc_marker_u32(entry + 4, &ok);
+            if (!ok || !next)
+                break;
+            entry = file + next;
+        }
+    }
+    return 0;
+}
+
+/* An item whose model is not the ring (0.2.35: two boxes carrying the
+ * marker as a picture) is read from its part textures instead: the
+ * item's section 2 copy (MiscFiles +0x3C) is a count, then texture keys;
+ * the first key whose record makes a usable mask fills the item. */
+static int misc_marker_picture(uint32_t file, uint32_t misc, int j)
+{
+    int ok = 1, k;
+    uint32_t copy = misc_marker_u32(misc + 0x3C + (uint32_t)j * 4, &ok), cnt;
+    if (!ok || !copy)
+        return 0;
+    cnt = misc_marker_u32(copy, &ok);
+    for (k = 0; ok && k < 4 && (uint32_t)k < cnt; k++) {
+        uint32_t key = misc_marker_u32(copy + 4 + (uint32_t)k * 4, &ok), rec;
+        if (!ok)
+            break;
+        rec = misc_texture_record(file, key);
+        if (!rec) {
+            fprintf(stderr, "[MARKER] item %d picture %08X: no record for it in the Misc file\n", j, key);
+            continue;
+        }
+        if (hk_marker_load_picture(misc_marker_read, NULL, rec, j, NULL))
+            return 1;
+    }
+    return 0;
+}
+
+static void misc_marker_load(uint32_t file, uint32_t misc)
+{
+    int ok = 1, idx, j;
+    uint32_t count = misc_marker_u32(file + 4, &ok);
+    uint32_t entry = file + 0x10, sec = 0, scount = 0;
+    uint32_t roots[5];
+    memset(roots, 0, sizeof roots);
+
+    /* The file's top-level section table heads the file (count at
+     * +0x04, first entry at +0x10); entries hold their data offset at
+     * +0x00, chain by their +0x04 next offset from the table's base,
+     * and carry their size at +0x08 -- ReadMisc's own walk of it.
+     * Section 3 is the models. */
+    for (idx = 0; ok && idx < 16 && (uint32_t)idx < count; idx++) {
+        uint32_t next;
+        if (idx == 3) {
+            if (misc_marker_u32(entry + 8, &ok))
+                sec = file + misc_marker_u32(entry, &ok);
+            break;
+        }
+        next = misc_marker_u32(entry + 4, &ok);
+        if (!ok || !next)
+            break;
+        entry = file + next;
+    }
+    if (!ok)
+        sec = 0;
+    if (sec) {
+        uint32_t p = sec + 0x10;
+        scount = misc_marker_u32(sec + 4, &ok);
+        if (!ok)
+            sec = 0;
+        /* One pass over the section's own chain, keeping items 6..10:
+         * an item's node tree heads its data block, at +0x10. */
+        for (j = 0; sec && j <= 10 && (uint32_t)j < scount; j++) {
+            uint32_t next;
+            if (j >= 6) {
+                int okj = 1;
+                uint32_t size = misc_marker_u32(p + 8, &okj);
+                uint32_t off = misc_marker_u32(p, &okj);
+                if (okj && size)
+                    roots[j - 6] = sec + off + 0x10;
+            }
+            if (j == 10)
+                break;
+            next = misc_marker_u32(p + 4, &ok);
+            if (!ok || !next)
+                break;   /* the chain ends: later items are absent */
+            p = sec + next;
+        }
+    }
+    /* Every item gets its call, present or not, so the kit logs its
+     * one [MARKER] line per item for this Misc load. */
+    for (j = 6; j <= 10; j++)
+        if (!hk_marker_load_guest(misc_marker_read, NULL, roots[j - 6], j, NULL)
+            && misc && MISC_MARKER_PICTURE)
+            misc_marker_picture(file, misc, j);
+    misc_marker_pictures(misc, roots);
+}
+
+void sub_0002F7F0(void)
+{
+    uint32_t file = GARG(1);   /* ReadMisc(this, file, misc) */
+    uint32_t misc = GARG(2);
+    if (!MISC_MARKER_KIT) {    /* no Deck kit in this build */
+        sub_0002F7F0_gen();
+        return;
+    }
+    hk_marker_reset();
+    sub_0002F7F0_gen();
+    if (file)
+        misc_marker_load(file, misc);
+}
+
+/* ---- D4: BRIGHTNESS and the captured game ramp --------------------
+ * The row's value and the ramp the gamma wrap below captures, for
+ * the renderers' post passes (port/brightness.h has the maths).
+ * The brightness is kept in hundredths so it crosses threads as
+ * one atomic int; RECOMP_BRIGHTNESS seeds it, the saved brightness
+ * under it, and the row pushes it. */
+static uint8_t  s_game_ramp[768];           /* red, green, blue tables */
+static volatile int s_game_ramp_ident = 1;  /* identity until a ramp says otherwise */
+static volatile unsigned s_game_ramp_ver;   /* bumps when a different ramp lands */
+static int s_game_ramp_said;                /* the one-time non-identity log */
+static volatile int s_brightness_centi = -1; /* -1 = unpushed */
+
+void encore_brightness_set(float b)
+{
+    int c = (int)(b * 100.0f + (b >= 0.0f ? 0.5f : -0.5f));
+    if (c < 70) c = 70;
+    if (c > 150) c = 150;
+    __atomic_store_n(&s_brightness_centi, c, __ATOMIC_RELEASE);
+}
+
+float encore_brightness_value(void)
+{
+    int c = __atomic_load_n(&s_brightness_centi, __ATOMIC_ACQUIRE);
+    if (c < 0) {
+        const char *e = getenv("RECOMP_BRIGHTNESS");
+        if (e) {
+            float b = (float)atof(e);
+            if (b < 0.70f) b = 0.70f;
+            if (b > 1.50f) b = 1.50f;
+            c = (int)(b * 100.0f + 0.5f);
+        } else {
+            /* The saved brightness, on first use: a restart acts
+             * on the file before the menu has ever opened (the
+             * default is the same 1.00 the variable's absence
+             * always meant). */
+            c = lazy_cfg_int(NULL, "brightness", 100);
+            if (c < 70) c = 70;
+            if (c > 150) c = 150;
+        }
+        __atomic_store_n(&s_brightness_centi, c, __ATOMIC_RELEASE);
+    }
+    return c / 100.0f;
+}
+
+int encore_game_ramp_identity(void)
+{ return __atomic_load_n(&s_game_ramp_ident, __ATOMIC_ACQUIRE); }
+
+unsigned encore_game_ramp_version(void)
+{ return __atomic_load_n(&s_game_ramp_ver, __ATOMIC_ACQUIRE); }
+
+void encore_game_ramp_copy(uint8_t out[768]) { memcpy(out, s_game_ramp, 768); }
 
 /* ---- sub_0018E584: D3D's DAC gamma-ramp upload (CMiniport, runs in the
  * vblank DPC via sub_00193D10 when a SetGammaRamp is pending): writes the
@@ -3538,7 +4823,224 @@ void sub_0018E584(void)
             fflush(stderr);
         }
     }
+    {   /* D4: capture the ramp for the renderers, logged or not: a
+         * different table bumps the version, and the first one that
+         * is not the identity is said once -- it should be identity
+         * in normal play, so a real one is worth a line. */
+        uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+        uint32_t p = GARG(1);
+        if (xbox_guest_span(p, 0x300u)) {
+            const uint8_t *r = m + p;
+            if (memcmp(r, s_game_ramp, 0x300) != 0) {
+                int ident = brightness_ramp_is_identity(r);
+                memcpy(s_game_ramp, r, 0x300);
+                __atomic_store_n(&s_game_ramp_ident, ident, __ATOMIC_RELEASE);
+                __atomic_add_fetch(&s_game_ramp_ver, 1u, __ATOMIC_ACQ_REL);
+                if (!ident && !s_game_ramp_said) {
+                    s_game_ramp_said = 1;
+                    fprintf(stderr, "[GAMMA] non-identity ramp captured; the post pass applies it (D4)\n");
+                    fflush(stderr);
+                }
+            }
+        }
+    }
     sub_0018E584_gen();
+}
+
+/* ---- sub_00118650: the file path builder (D3) -------------------------
+ *
+ * The builder (decomp func_00118650) sprintf's "%s%s" -- the string
+ * its prefix pointer at 0x00224FE0 names, then entry `index` of a
+ * table of 57 names per set -- into the buffer at 0x002589F8 and
+ * returns that buffer. The player loaders hand it the sound bank
+ * id from the player sound map (0x001EE6B8), entry 7 (YoyoB:
+ * NT 3000) holding 0x13, Yoyo's own bank: NT 3000 speaks with
+ * Yoyo's voice, and the shared bank is freed when NT 3000 leaves
+ * after the chapter 7 garage, silencing Yoyo.
+ *
+ * D3 gives NT 3000 the bank his disc already carries: pv_yoyob.dat
+ * in Media/Sounds/SE, under the free bank id 57. The bank record
+ * table at 0x00224ED8 has 57 entries, so id 57's record pointer is
+ * the first word of the fallback table at 0x00224FBC -- a bank
+ * built with id 57 reads the fallback records and no table grows.
+ * (Checked against the decomp before shipping: the only readers of
+ * the sound map are the two player loaders, both feeding this
+ * builder and the bank loader; the only readers of the record
+ * table are the bank constructor and the play path, both of which
+ * take the fallback for an out-of-range id the same way; and the
+ * name table's only reader is this builder, which the wrap covers.
+ * No other per-bank array sized 57 is read with the id.)
+ *
+ * Two halves, one live flag:
+ *  - voice_fix_boot_check (called from the sound manager's update
+ *    below, once the game has settled) writes 57 into entry 7 --
+ *    but only with the row on AND pv_yoyob.dat really on the disc,
+ *    resolved through the file layer's own path translation. No
+ *    file: one log line, the map left alone, the flag stays down.
+ *  - The wrap: id 57 with the flag up is built here, the same
+ *    "%s%s" join into the same buffer, the name pv_yoyob.dat.
+ *    Every other call -- and every call with the flag down -- goes
+ *    to the generated body untouched, so the stock game is exact.
+ */
+static volatile int s_voice_fix_row = -1;   /* the row's value; -1 = unpushed */
+static volatile int s_voice_fix_live;       /* the boot check's verdict */
+static volatile int s_voice_fix_logged;     /* the first routed call has logged its path */
+
+void encore_voice_fix_set_enabled(int on)
+{ __atomic_store_n(&s_voice_fix_row, on ? 1 : 0, __ATOMIC_RELEASE); }
+
+int encore_voice_fix_enabled(void)
+{
+    int v = __atomic_load_n(&s_voice_fix_row, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        /* The variable, else the saved voice_fix, else ON -- on
+         * first use, so a saved OFF acts from this start, not
+         * from the first menu open. */
+        v = lazy_cfg_int("RECOMP_VOICE_FIX", "voice_fix", 1) != 0;
+        __atomic_store_n(&s_voice_fix_row, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+
+/* Is pv_yoyob.dat on the disc? Through xbox_translate_path, the
+ * file layer's own translation (src/kernel/kernel_path.c), then a
+ * plain host open. The host path is wide on Windows, bytes else. */
+#if defined(_WIN32)
+extern int xbox_translate_path(const char *, wchar_t *, unsigned int);
+#else
+extern int xbox_translate_path(const char *, char *, unsigned int);
+#endif
+static int voice_fix_file_present(void)
+{
+#if defined(_WIN32)
+    wchar_t host[1024];
+    FILE *f;
+    if (!xbox_translate_path(VOICE_FIX_GUEST_PATH, host, 1024)) return 0;
+    f = _wfopen(host, L"rb");
+#else
+    char host[1024];
+    FILE *f;
+    if (!xbox_translate_path(VOICE_FIX_GUEST_PATH, host, 1024)) return 0;
+    f = fopen(host, "rb");
+#endif
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+/* Part of a file for the phone (phone_tags.h), by the same road. */
+uint8_t *phone_file_part(const char *guest_path, size_t at, size_t len, size_t *n)
+{
+    uint8_t *b = NULL;
+    long end;
+    FILE *f;
+#if defined(_WIN32)
+    wchar_t host[1024];
+    if (!xbox_translate_path(guest_path, host, 1024)) return NULL;
+    f = _wfopen(host, L"rb");
+#else
+    char host[1024];
+    if (!xbox_translate_path(guest_path, host, 1024)) return NULL;
+    f = fopen(host, "rb");
+#endif
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) == 0 && (end = ftell(f)) > 0 && (size_t)end > at && fseek(f, (long)at, SEEK_SET) == 0) {
+        if (len > (size_t)end - at) len = (size_t)end - at;
+        b = (uint8_t *)malloc(len);
+        if (b && (*n = fread(b, 1, len, f)) != len) { free(b); b = NULL; }
+    }
+    fclose(f);
+    return b;
+}
+
+/* A file of the disc for the phone's map (phone_map.h), whole. */
+uint8_t *phone_map_file(const char *guest_path, size_t *n)
+{
+    const size_t most = 32u << 20;
+    uint8_t *b = phone_file_part(guest_path, 0, most, n);
+    if (b && *n == most) { free(b); b = NULL; }     /* no map of the game's is near it */
+    return b;
+}
+
+/* Once, a few seconds in (the point the graffiti boot check proved
+ * the game answers): the write itself. With the row off the check
+ * stays armed, so turning the row on starts the fix from the next
+ * start of a character load -- the map is read when a player loads,
+ * not per frame. */
+static void voice_fix_boot_check(void)
+{
+    static int done;
+    if (done) return;
+    if (!encore_voice_fix_enabled()) return;    /* stays armed */
+    if (s_game_frames < 180) return;
+    done = 1;
+    if (!voice_fix_file_present()) {
+        fprintf(stderr, "[VOICEFIX] pv_yoyob.dat is not in Media/Sounds/SE "
+                        "on this disc; NT 3000 keeps Yoyo's bank and the "
+                        "sound map is left alone\n");
+        return;
+    }
+    if (!xbox_guest_span(VOICE_FIX_ENTRY_VA, 4u)) return;
+    *(uint32_t *)((uint8_t *)g_xbox_mem_offset + VOICE_FIX_ENTRY_VA) = VOICE_FIX_NEW_ID;
+    __atomic_store_n(&s_voice_fix_live, 1, __ATOMIC_RELEASE);
+    fprintf(stderr, "[VOICEFIX] NT 3000 speaks with his own bank "
+                    "(pv_yoyob.dat, bank 57)\n");
+}
+
+extern void sub_00118650_gen(void);
+void sub_00118650(void)
+{
+    if (voice_fix_route((int)GARG(1),
+                        __atomic_load_n(&s_voice_fix_live, __ATOMIC_ACQUIRE))) {
+        uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+        uint32_t prefix_va = MEM32(VOICE_FIX_PREFIX_PTR_VA);
+        const char *prefix = (prefix_va && xbox_guest_span(prefix_va, 1u))
+                             ? (const char *)(m + prefix_va) : "";
+        voice_fix_join((char *)(m + VOICE_FIX_PATH_BUF_VA), 0x100,
+                       prefix, VOICE_FIX_FILE);
+        /* The first routed call names the path it built, once
+         * (Review 2): the join is the one artefact a log can check
+         * the routing against. */
+        if (!__atomic_exchange_n(&s_voice_fix_logged, 1, __ATOMIC_ACQ_REL))
+            fprintf(stderr, "[VOICEFIX] built %s\n",
+                    (const char *)(m + VOICE_FIX_PATH_BUF_VA));
+        g_eax = VOICE_FIX_PATH_BUF_VA;
+        g_esp += 4;   /* ret: pop the return address (cdecl: the caller cleans the argument) */
+        return;
+    }
+    sub_00118650_gen();
+}
+
+/* ---- sub_001678F0: the input device's SetProperty (D2) ---------------
+ *
+ * The game's input setup (sub_001638D0) sets the axis dead zone by
+ * calling this, slot 6 of the device wrapper, with the property
+ * passed as the value 5 and a 0x14-byte block: size 0x14, header
+ * size 0x10, object 0, how 0 (by device, every axis), and the value
+ * 2500 -- 25% of the 10000 scale. The poll (sub_00167180) then
+ * zeroes each axis separately below 2500 * 32767 / 10000 counts: a
+ * square dead zone a quarter of the stick's travel deep.
+ *
+ * D2 does the dead zone on the host instead, round and rescaled
+ * (port/stick_feel.h, in the pad bridge), so the property the game
+ * is handed is 0 -- no guest dead zone at all. ORIGINAL STICK
+ * hands it the stock 2500 again and turns the host shaping off, so
+ * the game plays exactly as it always did. Any other property, and
+ * any block that is not the dead zone's shape, passes untouched.
+ * (encore_stick_original is declared by stick_feel.h, above.) */
+extern void sub_001678F0_gen(void);
+void sub_001678F0(void)
+{
+    if (GARG(1) == 5u) {                    /* the dead zone property */
+        uint32_t hdr = GARG(2);
+        if (xbox_guest_span(hdr, 0x14u)) {
+            uint32_t *f = (uint32_t *)((uint8_t *)g_xbox_mem_offset + hdr);
+            if (f[0] == 0x14u && f[1] == 0x10u)
+                f[4] = (uint32_t)stick_guest_deadzone(
+                    encore_stick_original ? encore_stick_original() : 0);
+        }
+    }
+    sub_001678F0_gen();
 }
 
 /* ---- the player spawner (test only) --------------------------------------
@@ -3724,6 +5226,9 @@ static void npw_publish_cb(uint32_t id, void *ctx)
 {
     (void)ctx;
     xbox_now_playing_notify_id(id);
+    /* Achievements runtime: inert unless on. A custom track or another
+     * mix on this id's stream is not this song heard. */
+    if (!xbox_now_playing_id_replaced(id)) ach_runtime_song((int)id);
 }
 
 static NpwWatch s_npw;
@@ -3823,10 +5328,12 @@ void sub_00117060(void)
  * counts only, never a file's name (the [CUSTOM] rule).
  */
 #include "graffiti_import.h"
+#include "grfi_remove_fs.h"   /* S3: REMOVE IMPORTED TAG's verified backup */
 int xbox_delete_path(const char *xbox_path);   /* kernel_file.c */
 int xbox_host_path(const char *xbox_path, char *out, size_t cap);
 #if !defined(_WIN32)
 #include <dirent.h>
+#include <strings.h>   /* strcasecmp: the tag folder listing */
 #include <sys/stat.h>
 #else
 #include <direct.h>
@@ -3868,8 +5375,8 @@ static int grfi_enabled(void)
      * RECOMP_GRAFFITI_IMPORT the one options.txt and the menu use.
      * Both are honoured from options.txt (the Android launcher
      * passes raw RECOMP_ lines through before the engine starts). */
-    const char *a = getenv("RECOMP_GRFI_IMPORT");
-    const char *b = getenv("RECOMP_GRAFFITI_IMPORT");
+    const char *a = encore_env_get("RECOMP_GRFI_IMPORT");
+    const char *b = encore_env_get("RECOMP_GRAFFITI_IMPORT");
     if (a && a[0] == '0') return 0;
     if (b && b[0] == '0') return 0;
     return 1;
@@ -4457,6 +5964,1081 @@ static void grfi_watchdog(void)
     }
 }
 
+/* ---- REMOVE IMPORTED TAG (S3, row 968) ------------------------------
+ * The overlay's GRAFFITI page picks a tag from the ledger and, after
+ * its confirm, calls recomp_grfi_remove_request with the tag's
+ * ledger hash (Review 3: the hash, not the row index -- a list that
+ * changes between the menu and the engine must never remove the
+ * wrong tag); the request is taken here, on the sound manager's
+ * guest thread beside the boot import, never on the menu's own
+ * thread. The pure sequence (gate, verify, backup, in-use clearing,
+ * dry run, delete, ledger last) is grfi_remove_tag in
+ * graffiti_import.h; below is its guest and host side.
+ *
+ * The delete is NOT the game's XDeleteSaveGame (0.2.22's route, and
+ * the one whose folder walk escaped): it is grfi_partial_remove --
+ * the importer's own proven cleanup -- naming save.dat, then
+ * SaveMeta.xbx, then SaveImage.xbx, then the folder, each in full
+ * through the kernel delete, which fix B confines to the save
+ * folders and logs. The backup is grfi_remove_fs.h's verified copy
+ * of the whole UDATA title folder into save-backups/<stamp>-remove.
+ *
+ * The slot accessors are member functions of the object at
+ * data_001EFFB0, this in ECX: guest_call_cdecl preserves ECX, so
+ * setting it before the call is the mission_at_step shape. */
+extern void sub_0003A820(void);   /* slot value (row, column, page) */
+#pragma weak sub_0003A820
+extern void sub_0003A870(void);   /* slot custom flag (row, column, page) */
+#pragma weak sub_0003A870
+extern void sub_0003A7F0(void);   /* set slot value (row, column, value, page) */
+#pragma weak sub_0003A7F0
+extern void sub_0003A840(void);   /* set custom flag (row, column, value, page) */
+#pragma weak sub_0003A840
+
+#define GRFI_SLOTOBJ_VA 0x001EFFB0u  /* data_001EFFB0: the slot-table object */
+#define GRFI_STOCK_VA   0x001EE470u  /* data_001EE470: stock slot, [row][column] */
+#define GRFI_SCREEN_IDX 0x1DE2u      /* game value: the graffiti screen object */
+
+static uint32_t grfi_slot_call(void (*fn)(void), uint32_t va, int nargs,
+                               const uint32_t *args)
+{
+    uint32_t sv = g_ecx, r;
+    g_ecx = GRFI_SLOTOBJ_VA;
+    r = guest_call_cdecl(fn, va, nargs, args);
+    g_ecx = sv;
+    return r;
+}
+
+static int grfi_slot_custom_guest(void *ctx, int page, int row, int column)
+{
+    uint32_t a[3];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column; a[2] = (uint32_t)page;
+    return (int)grfi_slot_call(sub_0003A870, 0x0003A870u, 3, a);
+}
+
+static int grfi_slot_value_guest(void *ctx, int page, int row, int column)
+{
+    uint32_t a[3];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column; a[2] = (uint32_t)page;
+    return (int)grfi_slot_call(sub_0003A820, 0x0003A820u, 3, a);
+}
+
+static void grfi_slot_restore_guest(void *ctx, int page, int row, int column,
+                                    int stock)
+{
+    uint32_t a[4];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column;
+    a[2] = (uint32_t)stock; a[3] = (uint32_t)page;
+    grfi_slot_call(sub_0003A7F0, 0x0003A7F0u, 4, a);
+}
+
+static void grfi_slot_clear_guest(void *ctx, int page, int row, int column)
+{
+    uint32_t a[4];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column;
+    a[2] = 0; a[3] = (uint32_t)page;
+    grfi_slot_call(sub_0003A840, 0x0003A840u, 4, a);
+}
+
+/* The row's master switch (options key grfi_remove, RECOMP_GRFI_REMOVE
+ * in the environment): default OFF in this build, resolved on use the
+ * lazy way, so the engine refuses even a request the menu should
+ * never have sent. */
+static int grfi_remove_enabled(void)
+{
+    return lazy_cfg_int("RECOMP_GRFI_REMOVE", "grfi_remove", 0) != 0;
+}
+
+static int grfi_remove_gate_guest(void *ctx)
+{
+    uint32_t game;
+    (void)ctx;
+    if (!grfi_remove_enabled()) return 0;
+    if (!grfi_enabled() || !grfi_guest_ready()) return 0;
+    if (!sub_0003A820 || !sub_0003A870 || !sub_0003A7F0 || !sub_0003A840)
+        return 0;
+    if (s_grfi_running) return 0;       /* the builder/importer is inside */
+    if (s_grfi_scan_t0 >= 0) return 0;   /* a list scan is in flight:
+                                          * value 0x1C8 not settled */
+    game = MEM32(0x0022FCE0u);
+    /* The span must cover the read below: the screen-object index
+     * sits at +0x7868 + 0x1DE2*4 = +0xEFF0, past the 0x8000 the
+     * first version checked, so the gate read memory it had never
+     * proven readable (Review 3). */
+    if (!game || !xbox_guest_span(game,
+                                  0x7868u + GRFI_SCREEN_IDX * 4u + 4u))
+        return 0;
+    if (MEM32(game + 0x7868u + GRFI_SCREEN_IDX * 4u)) return 0;
+    return 1;
+}
+
+static int grfi_verify_target_guest(void *ctx, const char *folder,
+                                    const char *want_name)
+{
+    char xp[160], hp[1024], name[64];
+    uint8_t buf[512];
+    size_t len = 0;
+    (void)ctx;
+    snprintf(xp, sizeof xp, "U:\\%s\\SaveMeta.xbx", folder);
+    if (!xbox_host_path(xp, hp, sizeof hp)) return 0;
+    if (!grfir_read_file(hp, buf, sizeof buf, &len)) return 0;
+    if (!grfi_savemeta_name(buf, len, name, sizeof name)) return 0;
+    return strcmp(name, want_name) == 0;
+}
+
+static int grfi_backup_guest(void *ctx, const char *folder)
+{
+    char xp[160], hp[1024], root[1024], dest[1200], stamp[32];
+    const char *f = getenv("JSRF_SETTINGS_FILE");
+    const char *slash = f ? strrchr(f, '/') : NULL;
+    time_t now = time(NULL);
+    struct tm tmv;
+    size_t hl, fl;
+    int tries;
+    (void)ctx;
+    if (!slash) return 0;
+    snprintf(xp, sizeof xp, "U:\\%s", folder);
+    if (!xbox_host_path(xp, hp, sizeof hp)) return 0;
+    /* The title folder is the save folder's parent on the host. */
+    hl = strlen(hp);
+    fl = strlen(folder);
+    if (hl <= fl + 1 || strcmp(hp + hl - fl, folder) != 0) return 0;
+    snprintf(root, sizeof root, "%.*s", (int)(hl - fl - 1), hp);
+#if defined(_WIN32)
+    if (gmtime_s(&tmv, &now) != 0) return 0;
+#else
+    if (!gmtime_r(&now, &tmv)) return 0;
+#endif
+    if (strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv) == 0)
+        return 0;
+    dest[0] = 0;
+    for (tries = 0; tries < 10; tries++) {
+        if (tries == 0)
+            snprintf(dest, sizeof dest, "%.*s/save-backups/%s-remove",
+                     (int)(slash - f), f, stamp);
+        else
+            snprintf(dest, sizeof dest,
+                     "%.*s/save-backups/%s-remove-%d",
+                     (int)(slash - f), f, stamp, tries + 1);
+        if (!grfir_path_exists(dest)) break;
+        dest[0] = 0;
+    }
+    if (!dest[0]) return 0;
+    if (!grfir_backup_tree(root, grfi_ledger_path(), dest, folder))
+        return 0;
+    /* Row 1020: the -remove family keeps its newest 10. The
+     * folder just written is protected from its own prune, as
+     * in the track wiring (Review 3). */
+    {
+        char sbroot[1200];
+        char pruned[16][BKPR_NAME_MAX];
+        const char *base = strrchr(dest, '/');
+        int np, i;
+        snprintf(sbroot, sizeof sbroot, "%.*s/save-backups",
+                 (int)(slash - f), f);
+        np = bkpr_prune(sbroot, "-remove", 10, pruned, 16,
+                        base ? base + 1 : NULL);
+        for (i = 0; i < np; i++)
+            fprintf(stderr, "[GRFI] remove: backup pruning: %s is "
+                            "out (the newest 10 -remove backups "
+                            "stay)\n", pruned[i]);
+    }
+    return 1;
+}
+
+static long grfi_file_size_guest(void *ctx, const char *xbox_path)
+{
+    char hp[1024];
+    long sz;
+    (void)ctx;
+    if (!xbox_host_path(xbox_path, hp, sizeof hp)) return -1;
+    if (!grfir_file_size(hp, &sz)) return -1;
+    return sz;
+}
+
+static int grfi_delete_save_guest(void *ctx, const char *folder)
+{
+    char xp[160], hp[1024];
+    (void)ctx;
+    snprintf(xp, sizeof xp, "U:\\%s\\", folder);
+    grfi_partial_remove(xp, xbox_delete_path);
+    /* Prove it on the host: the folder and every file it held are
+     * gone. Not a count of the deletes (Review 3): the first shape
+     * demanded exactly three, and a real save's third file,
+     * SaveImage.xbx, was not one of the three the shape named --
+     * so it stayed, the folder would not go, the count never
+     * matched, and every retry refused the same way. A file that
+     * was never there is not a failure; anything still there is. */
+    {
+        static const char *const names[4] = {
+            "save.dat", "SaveMeta.xbx", "SaveImage.xbx", NULL
+        };
+        int i;
+        for (i = 0; names[i]; i++) {
+            snprintf(xp, sizeof xp, "U:\\%s\\%s", folder, names[i]);
+            if (xbox_host_path(xp, hp, sizeof hp) &&
+                grfir_path_exists(hp))
+                return 0;
+        }
+    }
+    snprintf(xp, sizeof xp, "U:\\%s", folder);
+    if (xbox_host_path(xp, hp, sizeof hp) && grfir_path_exists(hp))
+        return 0;
+    return 1;
+}
+
+/* Entries in the tag's folder other than the save's three files;
+ * -1 when the folder cannot be listed (and always on Windows, where
+ * the removal helpers refuse anyway). */
+static int grfi_unknown_files_guest(void *ctx, const char *folder)
+{
+#if defined(_WIN32)
+    (void)ctx; (void)folder;
+    return -1;
+#else
+    char xp[160], hp[1024];
+    DIR *d;
+    struct dirent *e;
+    int extra = 0;
+    (void)ctx;
+    snprintf(xp, sizeof xp, "U:\\%s", folder);
+    if (!xbox_host_path(xp, hp, sizeof hp)) return -1;
+    d = opendir(hp);
+    if (!d) return -1;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!strcasecmp(e->d_name, "save.dat") ||
+            !strcasecmp(e->d_name, "SaveMeta.xbx") ||
+            !strcasecmp(e->d_name, "SaveImage.xbx")) continue;
+        extra++;
+    }
+    closedir(d);
+    return extra;
+#endif
+}
+
+static const struct grfi_remove_ops grfi_remove_guest_ops = {
+    grfi_remove_gate_guest, grfi_slot_custom_guest, grfi_slot_value_guest,
+    grfi_slot_restore_guest, grfi_slot_clear_guest,
+    grfi_verify_target_guest, grfi_backup_guest, grfi_file_size_guest,
+    grfi_delete_save_guest, grfi_unknown_files_guest, grfi_ops_log, NULL
+};
+
+static char s_grfi_remove_hash[65];
+static volatile int s_grfi_remove_pending;
+
+void recomp_grfi_remove_request(const char *hash_hex);
+void recomp_grfi_remove_request(const char *hash_hex)
+{
+    if (!hash_hex || strlen(hash_hex) != 64) return;
+    snprintf(s_grfi_remove_hash, sizeof s_grfi_remove_hash, "%s",
+             hash_hex);
+    __atomic_store_n(&s_grfi_remove_pending, 1, __ATOMIC_RELEASE);
+}
+
+static void grfi_remove_check(void)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int n, i, idx = -1, r, c, rc;
+    int stock[4][5];
+    if (!__atomic_exchange_n(&s_grfi_remove_pending, 0, __ATOMIC_ACQ_REL))
+        return;
+    if (!grfi_remove_enabled()) {
+        fprintf(stderr, "[GRFI] remove: the master switch is off; "
+                        "nothing was removed\n");
+        return;
+    }
+    /* The entry is found by the hash the menu carried, in a fresh
+     * ledger read: the list may have changed since the menu drew
+     * it, and the hash still names the tag the player picked. */
+    n = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    for (i = 0; i < n; i++)
+        if (strcmp(entries[i].hash, s_grfi_remove_hash) == 0) {
+            idx = i;
+            break;
+        }
+    if (idx < 0) {
+        fprintf(stderr, "[GRFI] remove: the imported list changed "
+                        "under the menu; nothing was removed\n");
+        return;
+    }
+    for (r = 0; r < 4; r++)
+        for (c = 0; c < 5; c++)
+            stock[r][c] =
+                (int)MEM32(GRFI_STOCK_VA + (uint32_t)(r * 5 + c) * 4u);
+    rc = grfi_remove_tag(&grfi_remove_guest_ops, stock, entries[idx].slot,
+                         entries[idx].folder,
+                         grfi_ledger_path(), entries[idx].hash);
+    if (rc < 0)
+        fprintf(stderr, "[GRFI] remove: not now -- the game is "
+                        "scanning or its graffiti list is open; "
+                        "nothing was removed\n");
+}
+
+/* The menu's side of the list: how many imported tags there are, and
+ * one tag's row text ("GRAFFITI042 - XL" -- the size only when the
+ * game's own size tables read back sane and the save on disk matches
+ * one of them; otherwise the name alone). The save's size is read
+ * through the kernel's own path translation (row 946's follow-up:
+ * the old text read a save/UserData path that is not where saves
+ * live on this port). */
+int recomp_grfi_tag_count(void);
+int recomp_grfi_tag_count(void)
+{
+    return grfi_ledger_count(grfi_ledger_path());
+}
+
+/* One tag's ledger hash, for the remove request: the request
+ * carries the hash, not the row index, so a list that changes
+ * between the menu and the engine can never remove the wrong
+ * tag (Review 3). */
+int recomp_grfi_tag_hash(int idx, char *buf, size_t n);
+int recomp_grfi_tag_hash(int idx, char *buf, size_t n)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int count = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    if (idx < 0 || idx >= count || n < 65) return 0;
+    snprintf(buf, n, "%s", entries[idx].hash);
+    return 1;
+}
+
+int recomp_grfi_tag_label(int idx, char *buf, size_t n);
+int recomp_grfi_tag_label(int idx, char *buf, size_t n)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int count = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    char name[16];
+    int kind = -1, i, sane = 1;
+    if (idx < 0 || idx >= count) return 0;
+    grfi_tag_name(entries[idx].slot, name, sizeof name);
+    if (entries[idx].folder[0]) {
+        grfi_block_sizes sizes[GRFI_KIND_COUNT];
+        for (i = 0; i < GRFI_KIND_COUNT && sane; i++) {
+            uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)i;
+            sizes[i].a = MEM32(base);
+            sizes[i].b = MEM32(base + 4);
+            sizes[i].c = MEM32(base + 8);
+            sizes[i].pixels = MEM32(base + 12);
+            if (!sizes[i].a || !sizes[i].b || !sizes[i].c ||
+                !sizes[i].pixels)
+                sane = 0;
+        }
+        if (sane) {
+            char xp[160];
+            long sz;
+            snprintf(xp, sizeof xp, "U:\\%s\\save.dat",
+                     entries[idx].folder);
+            sz = grfi_file_size_guest(NULL, xp);
+            if (sz >= 0)
+                kind = grfi_kind_of_file_size((uint32_t)sz, sizes);
+        }
+    }
+    if (kind >= 0)
+        snprintf(buf, n, "%s - %s", name, grfi_kind_label[kind]);
+    else
+        snprintf(buf, n, "%s", name);
+    return 1;
+}
+
+
+/* ---- CHANGE GRAFFITI (row 1080) ----------------------------------
+ * The overlay's GRAFFITI page picks a design for one size class
+ * and, after its confirm, calls recomp_grfi_change_request(cls,
+ * idx); the request is taken here, on the flow thread beside the
+ * music steps, never on the menu's own thread. The pure half --
+ * the (value, flag) identity model, the list building, the gate
+ * table, the request's time box -- is grfi_change.h, host-tested;
+ * below is its guest and host side, in S3's shapes throughout:
+ * the slot accessors as guest calls with the save object in ECX,
+ * the importer's save probe for the saved designs, the ledger
+ * for the imported marks.
+ *
+ * The landing is the stock screen's two accessor writes for
+ * (page 0, row 0, the size's column), and nothing else (review 4).
+ * The stock exit's object 7 action 25 is left to the game: it
+ * mallocs two 1 MB blocks unchecked and its callers all run it
+ * behind the loading screen, and the live tag sheet is re-read only
+ * after the game frees it (a chapter's first mission, whose step 8
+ * runs the same rebuild from these cells, or the title). Only the
+ * graffiti screen and that builder read the cells, so writing them
+ * mid-play is inert until then. Object 7's busy field (+0x44 on
+ * Object_000265A0, the running action at +0x48) stays a gate, so
+ * the cells never move under a rebuild that is reading them.
+ *
+ * The menu's lists come from a snapshot taken on this thread at
+ * the menu's ask (the probe walks all 280 slots, as the boot
+ * import does): the current cells through the game's own
+ * getters, the stock designs through the unlock set at save
+ * +0xF8 (the bits func_0003A2B0 tests; the achievements probe
+ * reads the same words), each saved design's size from its own
+ * header byte 0, read host-side like the repair pass reads
+ * headers. No thumbnails: the game's pictures ride action 0x18,
+ * which this feature does not touch. */
+#include "grfi_change.h"
+
+
+#define GRFI_OBJ7_ID     7u          /* the async loader, object 7 */
+#define GRFI_OBJ7_BUSY   0x44u       /* Object_000265A0's busy field */
+#define GRFI_OBJ7_ACTION 0x48u       /* the running action, if any */
+
+/* Set a cell's source flag (sub_0003A840 with a value: S3's
+ * grfi_slot_clear_guest is the flag-0 case). The value write is
+ * grfi_slot_restore_guest, whose call is the general one. */
+static void grfi_slot_setflag_guest(void *ctx, int page, int row,
+                                    int column, int flag)
+{
+    uint32_t a[4];
+    (void)ctx;
+    a[0] = (uint32_t)row; a[1] = (uint32_t)column;
+    a[2] = (uint32_t)flag; a[3] = (uint32_t)page;
+    grfi_slot_call(sub_0003A840, 0x0003A840u, 4, a);
+}
+
+static uint32_t grfi_obj7_ptr(void)
+{
+    uint32_t game = MEM32(0x0022FCE0u), o;
+    if (!game || !xbox_guest_span(game, 0x8000u)) return 0;
+    o = MEM32(game + 0x98u + GRFI_OBJ7_ID * 4u);
+    return xbox_guest_span(o, GRFI_OBJ7_ACTION + 4u) ? o : 0;
+}
+
+/* 1 when object 7 is idle (nothing running), 0 when busy or
+ * not readable -- not readable reads as busy, never as idle. */
+static int grfi_obj7_idle(void)
+{
+    uint32_t o = grfi_obj7_ptr();
+    return o && MEM32(o + GRFI_OBJ7_BUSY) == 0;
+}
+
+/* JSRF_GRFI_WATCH=1 (test only): the settling diagnostic from
+ * the spec -- object 7's action starts and query answers, the
+ * JTX sheet writes, spray starts with the cells they sample,
+ * and object 7's state while a change is pending. Off by
+ * default; the hooks below and in the wraps only log. */
+static int grfi_watch_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("JSRF_GRFI_WATCH") ? 1 : 0;
+    return on;
+}
+
+static volatile int s_grfi_watch_jtx;   /* sheet writes seen */
+
+static void grfi_watch_sheet(int sheet)
+{
+    __atomic_fetch_add(&s_grfi_watch_jtx, 1, __ATOMIC_RELAXED);
+    if (grfi_watch_on())
+        fprintf(stderr, "[GRFIW] t=%.2f JTX sheet %d written\n",
+                pad_now(), sheet);
+}
+
+/* ---- the snapshot the menu's lists are built from --------------- */
+
+typedef struct {
+    int ready;
+    unsigned gen;                       /* bumped on every publish */
+    grfi_pick current[GRFI_CHANGE_CLASSES];
+    uint32_t bits[8];                   /* the unlock set, save +0xF8 */
+    grfi_change_saved saved[GRFI_SLOTS];
+    char folder[GRFI_SLOTS][16];        /* each one's, in the same places */
+    int nsaved;
+} grfi_change_snap;
+
+static grfi_change_snap s_grfi_change_snap;   /* flow thread: written under s_grfi_change_seq */
+/* Review 4: the flow thread publishes the snapshot while the menu
+ * thread reads it, so the publish is a sequence lock (odd while
+ * writing) and the menu works from its own copy, taken whole. */
+static unsigned s_grfi_change_seq;
+static grfi_change_snap s_grfi_change_menu;  /* menu thread's copy */
+static volatile int s_grfi_change_seed_want;
+
+/* A probed save's size class from its own header byte 0 (the
+ * format func_0002D570 validates), read host-side through the
+ * kernel's path translation, the repair pass's pattern. -1 when
+ * the save or a sane header is not there. */
+/* The first bytes of a host file, however long it is. grfir_read_file is a
+ * whole-file reader (it refuses a file longer than its buffer), so a 16-byte
+ * header read of a real save.dat always failed and CHANGE GRAFFITI listed no
+ * saved designs at all (0.2.35-test phone log, Dec 24). */
+static int grfi_read_head(const char *path, uint8_t *buf, size_t cap, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n;
+    if (!f) return 0;
+    n = fread(buf, 1, cap, f);
+    fclose(f);
+    if (len) *len = n;
+    return n > 0;
+}
+
+static int grfi_saved_kind_guest(const char *folder)
+{
+    char xp[160], hp[1024];
+    uint8_t buf[16];
+    size_t len = 0;
+    snprintf(xp, sizeof xp, "U:\\%s\\save.dat", folder);
+    if (!xbox_host_path(xp, hp, sizeof hp)) return -1;
+    if (!grfi_read_head(hp, buf, sizeof buf, &len)) return -1;
+    if (len < 1 || buf[0] >= GRFI_KIND_COUNT) return -1;
+    return (int)buf[0];
+}
+
+/* What the cells hold now, and the unlock set. Caller holds s_grfi_running. */
+static void grfi_change_read_now(grfi_change_snap *snap)
+{
+    int i;
+    for (i = 0; i < GRFI_CHANGE_CLASSES; i++) {
+        snap->current[i].value = grfi_slot_value_guest(NULL, 0, 0, i);
+        snap->current[i].custom = grfi_slot_custom_guest(NULL, 0, 0, i);
+    }
+    if (xbox_guest_span(GRFI_SLOTOBJ_VA, 0x7100u))
+        for (i = 0; i < 8; i++)
+            snap->bits[i] = MEM32(GRFI_SLOTOBJ_VA + 0xF8u + (uint32_t)i * 4u);
+}
+
+static void grfi_change_publish(grfi_change_snap *snap)
+{
+    snap->ready = 1;
+    snap->gen = s_grfi_change_snap.gen + 1;
+    __atomic_fetch_add(&s_grfi_change_seq, 1, __ATOMIC_ACQ_REL);   /* odd: writing */
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    memcpy(&s_grfi_change_snap, snap, sizeof *snap);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    __atomic_fetch_add(&s_grfi_change_seq, 1, __ATOMIC_ACQ_REL);   /* even: done */
+}
+
+/* The saved designs, a few slots a step: the 280 file opens in one step
+ * would be a stall in play, where the phone asks from. It starts by itself
+ * the first time play is reached, since the overlay's menu holds the game
+ * and a scan it asks for can't run until it shuts; and again whenever the
+ * overlay asks or the game's own graffiti screen has been open. */
+#define GRFI_CHANGE_SLOTS_A_STEP 8
+static int s_grfi_change_scan_slot = -1;        /* the next one, or -1 for no scan */
+
+static void grfi_change_scan_step(int start, double now)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    static unsigned char imported[GRFI_SLOTS];
+    static grfi_change_snap snap;
+    static double worst, next_look, not_before;
+    static int steps;
+    double t0;
+    int i, n;
+
+    if (start) s_grfi_change_scan_slot = 0;
+    if (!grfi_guest_ready() || !sub_0003A820 || !sub_0003A870 || now < not_before) return;
+    if (s_grfi_scan_t0 >= 0) return;    /* a list scan is in flight */
+    if (s_grfi_change_scan_slot < 0) {
+        /* Nothing asked: once a second, whether the cells or the unlocks moved. */
+        if (!s_grfi_change_snap.ready || now < next_look) return;
+        next_look = now + 1.0;
+        if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL)) return;
+        snap = s_grfi_change_snap;      /* this thread's own */
+        grfi_change_read_now(&snap);
+        __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+        if (memcmp(snap.current, s_grfi_change_snap.current, sizeof snap.current) ||
+            memcmp(snap.bits, s_grfi_change_snap.bits, sizeof snap.bits))
+            grfi_change_publish(&snap);
+        return;
+    }
+    if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL))
+        return;                          /* the importer holds the buffers: next step */
+    t0 = jsrf_now();
+    if (s_grfi_change_scan_slot == 0) {
+        memset(&snap, 0, sizeof snap);
+        memset(imported, 0, sizeof imported);
+        worst = 0;
+        steps = 0;
+        n = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+        for (i = 0; i < n; i++)
+            if (entries[i].slot >= 0 && entries[i].slot < GRFI_SLOTS)
+                imported[entries[i].slot] = 1;
+    }
+    if (s_grfi_bufs.scratch || grfi_buffers_up(1)) {
+        for (n = 0; n < GRFI_CHANGE_SLOTS_A_STEP && s_grfi_change_scan_slot < GRFI_SLOTS; n++) {
+            const int slot = s_grfi_change_scan_slot++;
+            char folder[64];
+            int kind;
+            if (!grfi_save_probe(slot, 3)) continue;  /* OPEN_EXISTING */
+            grfi_folder_of_path(folder, sizeof folder);
+            kind = grfi_saved_kind_guest(folder);
+            if (kind < 0) continue;   /* no proven class: not offered */
+            snap.saved[snap.nsaved].slot = slot;
+            snap.saved[snap.nsaved].kind = kind;
+            snap.saved[snap.nsaved].imported = imported[slot];
+            snprintf(snap.folder[snap.nsaved], sizeof snap.folder[0], "%s",
+                     strlen(folder) < sizeof snap.folder[0] ? folder : "");
+            snap.nsaved++;
+        }
+        if (s_grfi_change_scan_slot >= GRFI_SLOTS) {
+            grfi_change_read_now(&snap);
+            s_grfi_change_scan_slot = -1;
+        }
+    } else not_before = now + 10;       /* no room for its buffers: not again at once */
+    __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+    t0 = jsrf_now() - t0;
+    if (t0 > worst) worst = t0;
+    steps++;
+    if (s_grfi_change_scan_slot < 0) {
+        grfi_change_publish(&snap);
+        fprintf(stderr, "[GRFI] change: %d saved designs found, in %d steps, the longest %.1f ms\n",
+                snap.nsaved, steps, worst * 1000);
+    }
+}
+
+/* The per-class lists, rebuilt when the snapshot moves. Menu
+ * thread only (the labels, the staged pick, the request's
+ * resolution); the step below works from the armed pick alone. */
+static grfi_pick s_grfi_change_list[GRFI_CHANGE_CLASSES]
+                                   [GRFI_CHANGE_PER_CLASS + GRFI_SLOTS];
+static int s_grfi_change_list_n[GRFI_CHANGE_CLASSES];
+static unsigned s_grfi_change_list_gen;
+
+/* Menu thread: take the newest published snapshot whole into the
+ * menu's copy (a retry while a publish is under way). */
+static void grfi_change_menu_refresh(void)
+{
+    static grfi_change_snap tmp;
+    int tries;
+    for (tries = 0; tries < 8; tries++) {
+        unsigned a = __atomic_load_n(&s_grfi_change_seq, __ATOMIC_ACQUIRE), b;
+        if (a & 1u) continue;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        memcpy(&tmp, &s_grfi_change_snap, sizeof tmp);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        b = __atomic_load_n(&s_grfi_change_seq, __ATOMIC_ACQUIRE);
+        if (a == b) {
+            if (tmp.ready && tmp.gen != s_grfi_change_menu.gen)
+                memcpy(&s_grfi_change_menu, &tmp, sizeof tmp);
+            return;
+        }
+    }
+}
+
+static void grfi_change_lists(void)
+{
+    int c;
+    /* Its first snapshot when there is one; after that only when asked
+     * (recomp_grfi_change_seed, _refresh), so a list never moves under a
+     * pick: a place in it is what the menu hands over. */
+    if (!s_grfi_change_menu.ready) grfi_change_menu_refresh();
+    if (s_grfi_change_list_gen == s_grfi_change_menu.gen &&
+        s_grfi_change_menu.ready)
+        return;
+    for (c = 0; c < GRFI_CHANGE_CLASSES; c++)
+        s_grfi_change_list_n[c] =
+            grfi_change_build_list(c, s_grfi_change_menu.bits,
+                                   s_grfi_change_menu.saved,
+                                   s_grfi_change_menu.nsaved,
+                                   s_grfi_change_list[c],
+                                   GRFI_CHANGE_PER_CLASS + GRFI_SLOTS);
+    s_grfi_change_list_gen = s_grfi_change_menu.gen;
+}
+
+/* The menu's side: ask for a fresh snapshot, and whether the row
+ * can offer anything (the step keeps s_grfi_change_ok current:
+ * in play, no race or scene, the game's screen shut). */
+static volatile int s_grfi_change_ok;
+
+void recomp_grfi_change_seed(void);
+void recomp_grfi_change_seed(void)
+{
+    grfi_change_menu_refresh();
+    __atomic_store_n(&s_grfi_change_seed_want, 1, __ATOMIC_RELEASE);
+}
+
+/* The newest the flow thread has, without asking for a scan: after a change. */
+void recomp_grfi_change_refresh(void);
+void recomp_grfi_change_refresh(void) { grfi_change_menu_refresh(); }
+
+/* Whether a change could be made here, lists read or not. */
+int recomp_grfi_change_can(void);
+int recomp_grfi_change_can(void) { return __atomic_load_n(&s_grfi_change_ok, __ATOMIC_ACQUIRE); }
+
+int recomp_grfi_change_ready(void);
+int recomp_grfi_change_ready(void)
+{
+    grfi_change_lists();
+    return s_grfi_change_menu.ready &&
+           __atomic_load_n(&s_grfi_change_ok, __ATOMIC_ACQUIRE);
+}
+
+int recomp_grfi_change_size_name(int cls, char *buf, size_t n);
+int recomp_grfi_change_size_name(int cls, char *buf, size_t n)
+{
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES) return 0;
+    snprintf(buf, n, "%s", grfi_kind_label[cls]);
+    return 1;
+}
+
+int recomp_grfi_change_size_label(int cls, char *buf, size_t n);
+int recomp_grfi_change_size_label(int cls, char *buf, size_t n)
+{
+    char tail[40];
+    grfi_change_lists();
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready)
+        return 0;
+    grfi_change_pick_tail(s_grfi_change_menu.current[cls], cls,
+                          tail, sizeof tail);
+    snprintf(buf, n, "%s - %s", grfi_kind_label[cls], tail);
+    return 1;
+}
+
+int recomp_grfi_change_design_count(int cls);
+int recomp_grfi_change_design_count(int cls)
+{
+    grfi_change_lists();
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready)
+        return 0;
+    return s_grfi_change_list_n[cls];
+}
+
+int recomp_grfi_change_design_label(int cls, int idx, char *buf, size_t n);
+int recomp_grfi_change_design_label(int cls, int idx, char *buf, size_t n)
+{
+    grfi_change_lists();
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready)
+        return 0;
+    if (idx < 0 || idx >= s_grfi_change_list_n[cls]) return 0;
+    grfi_change_pick_label(s_grfi_change_list[cls][idx], cls, buf, n);
+    return 1;
+}
+
+int recomp_grfi_change_design_current(int cls);
+int recomp_grfi_change_design_current(int cls)
+{
+    grfi_change_lists();
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready)
+        return -1;
+    return grfi_change_find(s_grfi_change_list[cls],
+                            s_grfi_change_list_n[cls],
+                            s_grfi_change_menu.current[cls]);
+}
+
+/* Where a design in a size's list has its picture, for the phone
+ * (phone_tags.h). 0: no such design, or a save we can't place it in. */
+int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
+int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k)
+{
+    grfi_block_sizes s;
+    grfi_offsets o;
+    const uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)cls;
+    int i;
+    grfi_change_lists();
+    memset(k, 0, sizeof *k);
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready ||
+        idx < 0 || idx >= s_grfi_change_list_n[cls]) return 0;
+    k->size = cls;
+    k->value = s_grfi_change_list[cls][idx].value;
+    k->custom = s_grfi_change_list[cls][idx].custom;
+    if (!k->custom) return 1;
+    for (i = 0; i < s_grfi_change_menu.nsaved; i++)
+        if (s_grfi_change_menu.saved[i].slot == k->value) break;
+    if (i == s_grfi_change_menu.nsaved || !xbox_guest_span(base, 16u)) return 0;
+    memcpy(k->folder, s_grfi_change_menu.folder[i], sizeof s_grfi_change_menu.folder[i]);
+    s.a = MEM32(base); s.b = MEM32(base + 4); s.c = MEM32(base + 8); s.pixels = MEM32(base + 12);
+    if (s.a > (4u << 20) || s.b > (4u << 20) || s.c > (4u << 20) ||
+        s.pixels < grfi_dxt3_size(cls) || s.pixels > (4u << 20)) return 0;
+    grfi_offsets_of(&s, &o);
+    k->at = o.pixels;
+    return k->folder[0] != 0;
+}
+
+/* ---- the request and its step ------------------------------------ */
+
+static grfi_change_req s_grfi_change_req;   /* flow thread only */
+static volatile int s_grfi_change_live;   /* armed, not yet landed */
+/* Review 4: the menu thread hands a pick to the flow thread in one
+ * word -- bit 31 valid, bit 30 the source flag, bits 27..29 the size,
+ * bits 0..15 the value -- and the flow thread arms its own request
+ * from it, so the two threads never share the request itself. */
+static uint32_t s_grfi_change_post;
+static volatile int s_grfi_change_said;
+
+/* The last request's end: 0 none was made, 1 still waiting for its moment,
+ * 2 set, 3 no safe moment came, 4 the design wasn't there any more. */
+int recomp_grfi_change_result(void);
+int recomp_grfi_change_result(void) { return __atomic_load_n(&s_grfi_change_said, __ATOMIC_ACQUIRE); }
+
+void recomp_grfi_change_request(int cls, int idx);
+void recomp_grfi_change_request(int cls, int idx)
+{
+    char desc[48];
+    grfi_pick p;
+    grfi_change_lists();
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready)
+        return;
+    if (idx < 0 || idx >= s_grfi_change_list_n[cls]) return;
+    p = s_grfi_change_list[cls][idx];
+    if (p.value < 0 || p.value > 0xFFFF) return;
+    __atomic_store_n(&s_grfi_change_said, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_grfi_change_post,
+                     0x80000000u | (p.custom ? 0x40000000u : 0u) |
+                     ((uint32_t)cls << 27) | (uint32_t)p.value,
+                     __ATOMIC_RELEASE);
+    grfi_change_pick_describe(p, cls, desc, sizeof desc);
+    fprintf(stderr, "[GRFI] change: asked for %s\n", desc);
+}
+
+/* The scene the gates read, in skater_swap.c's terms (the game
+ * manager's objects, the pad driver, the skater it drives). */
+#define GRFIC_FLOW_STATE   0x5Cu
+#define GRFIC_FLOW_MISSION 0x58u
+#define GRFIC_FLOW_BUSY    0x1038u
+#define GRFIC_FLOW_SPAN    0x1070u
+#define GRFIC_MISSION_TITLE 0x5Au
+#define GRFIC_ST_PLAY      15u
+#define GRFIC_OBJ_DRIVER   0x0Cu
+#define GRFIC_DRV_CLASS    0x001CD570u
+#define GRFIC_DRV_PORT     0x8ACu
+#define GRFIC_DRV_MODE     0x8B4u    /* 0: the pad moves the skater */
+#define GRFIC_DRV_SKATER   0x8D4u
+#define GRFIC_PORT_ACTIVE  0x00251F20u
+#define GRFIC_CHR_MOVE     0xE50u
+#define GRFIC_CHR_SPRAY    0xE3Cu    /* the graffiti camera, asked for */
+#define GRFIC_VAR_PAUSE_KIND 0x1B3u
+#define GRFIC_VAR_COUNTDOWN  0x1B4u
+#define GRFIC_PAUSE_FULL   0x80000000u
+#define GRFIC_PAUSE_RACE   0x40000000u
+
+static int grfi_change_scene(uint32_t *gm_out, uint32_t *player_out)
+{
+    uint32_t gm = MEM32(0x0022FCE0u), drv, port, id, player;
+    if (!gm || !xbox_guest_span(gm, 0x8000u)) return 0;
+    drv = MEM32(gm + 0x98u + GRFIC_OBJ_DRIVER * 4u);
+    if (!drv || !xbox_guest_span(drv, GRFIC_DRV_SKATER + 4u)) return 0;
+    if (MEM32(drv) != GRFIC_DRV_CLASS || MEM32(drv + GRFIC_DRV_MODE) != 0)
+        return 0;
+    port = MEM32(drv + GRFIC_DRV_PORT);
+    if (port == 4u) port = MEM32(GRFIC_PORT_ACTIVE);
+    if (port >= 4u) return 0;
+    id = MEM32(drv + GRFIC_DRV_SKATER);
+    if (id >= 0x1DF4u) return 0;
+    player = MEM32(gm + 0x98u + id * 4u);
+    if (!player || !xbox_guest_span(player, 0xFC0u)) return 0;
+    *gm_out = gm;
+    *player_out = player;
+    return 1;
+}
+
+/* Re-prove a pick at the landing moment, against fresh reads:
+ * a stock design still unlocked, a saved design still there
+ * and still of its size. The caller holds s_grfi_running. */
+static int grfi_change_revalidate(grfi_pick pick, int cls)
+{
+    if (pick.custom) {
+        char folder[64];
+        if (!s_grfi_bufs.scratch && !grfi_buffers_up(1)) return 0;
+        if (!grfi_save_probe(pick.value, 3)) return 0;
+        grfi_folder_of_path(folder, sizeof folder);
+        return grfi_saved_kind_guest(folder) == cls;
+    }
+    if (!xbox_guest_span(GRFI_SLOTOBJ_VA, 0x7100u)) return 0;
+    {
+        uint32_t bits[8];
+        int i;
+        for (i = 0; i < 8; i++)
+            bits[i] = MEM32(GRFI_SLOTOBJ_VA + 0xF8u + (uint32_t)i * 4u);
+        return grfi_change_stock_unlocked(bits, cls,
+                                          pick.value -
+                                          cls * GRFI_CHANGE_PER_CLASS);
+    }
+}
+
+static void grfi_change_step(uint32_t flow, double now, int pad_down)
+{
+    grfi_change_env env;
+    uint32_t gm = 0, player = 0, missing;
+    int in_play = 0, race = 0, screen_open = 0, scene_ok;
+    static uint32_t s_watch_area;
+    static int s_watch_spray, s_watch_jtx_at_area;
+
+    /* A confirmed pick from the menu: arm the request here. */
+    {
+        uint32_t w = __atomic_exchange_n(&s_grfi_change_post, 0u, __ATOMIC_ACQ_REL);
+        if (w & 0x80000000u) {
+            grfi_pick p;
+            p.value = (int)(w & 0xFFFFu);
+            p.custom = (w & 0x40000000u) ? 1 : 0;
+            grfi_change_req_arm(&s_grfi_change_req, (int)((w >> 27) & 7u), p, now);
+            __atomic_store_n(&s_grfi_change_live, 1, __ATOMIC_RELEASE);
+        }
+    }
+
+    scene_ok = xbox_guest_span(flow, GRFIC_FLOW_SPAN) &&
+               grfi_change_scene(&gm, &player);
+    if (scene_ok) {
+        uint32_t kind = MEM32(gm + 0x7868u + GRFIC_VAR_PAUSE_KIND * 4u);
+        in_play = MEM32(flow + GRFIC_FLOW_STATE) == GRFIC_ST_PLAY &&
+                  MEM32(flow + GRFIC_FLOW_MISSION) != GRFIC_MISSION_TITLE &&
+                  MEM32(flow + GRFIC_FLOW_BUSY) == 0;
+        race = !(kind & GRFIC_PAUSE_FULL) || (kind & GRFIC_PAUSE_RACE) ||
+               MEM32(gm + 0x7868u + GRFIC_VAR_COUNTDOWN * 4u) != 0;
+        screen_open = MEM32(gm + 0x7868u + GRFI_SCREEN_IDX * 4u) != 0;
+    }
+
+    memset(&env, 0, sizeof env);
+    env.guest_ready = grfi_guest_ready();
+    env.accessors_linked = sub_0003A7F0 && sub_0003A840 &&
+                           sub_0003A820 && sub_0003A870;
+    env.importer_running = s_grfi_running;
+    env.removal_pending =
+        __atomic_load_n(&s_grfi_remove_pending, __ATOMIC_ACQUIRE) != 0;   /* 0.2.35's hash-named removal */
+    env.scan_in_flight = s_grfi_scan_t0 >= 0;
+    env.screen_open = screen_open;
+    env.in_play = in_play;
+    env.race_or_scene = race;
+    env.on_foot = 0;
+    env.pad_up = pad_down == 0;
+    env.spray_active = 0;
+    env.obj7_idle = grfi_obj7_idle();
+    if (scene_ok) {
+        uint32_t move = MEM32(player + GRFIC_CHR_MOVE);
+        env.on_foot = (move >= 1u && move <= 7u) || move == 12u;
+        env.spray_active = MEM32(player + GRFIC_CHR_SPRAY) != 0;
+    }
+    missing = grfi_change_gates_missing(&env);
+
+    {
+        static int was_open;
+        int start = 0;
+        if (screen_open) was_open = 1;
+        else if (env.guest_ready && !env.removal_pending) {
+            if (__atomic_exchange_n(&s_grfi_change_seed_want, 0, __ATOMIC_ACQ_REL)) start = 1;
+            if (was_open || (in_play && !s_grfi_change_snap.ready && s_grfi_change_scan_slot < 0)) start = 1;
+            was_open = 0;
+            grfi_change_scan_step(start, now);
+        }
+    }
+
+    /* The row's dimming: the context gates only (the moment
+     * gates are the step's own business). */
+    __atomic_store_n(&s_grfi_change_ok,
+                     env.guest_ready && env.accessors_linked &&
+                     in_play && !race && !screen_open,
+                     __ATOMIC_RELEASE);
+
+    /* The watch: spray starts, with the cells a spray samples
+     * and whether a rebuild has run since the area was entered. */
+    if (grfi_watch_on() && scene_ok) {
+        uint32_t area = MEM32(flow + GRFIC_FLOW_MISSION);
+        int spray = env.spray_active;
+        if (area != s_watch_area) {
+            s_watch_area = area;
+            s_watch_jtx_at_area =
+                __atomic_load_n(&s_grfi_watch_jtx, __ATOMIC_RELAXED);
+        }
+        if (spray && !s_watch_spray && env.accessors_linked &&
+            env.guest_ready) {
+            char cells[256];
+            size_t at = 0;
+            int c;
+            cells[0] = 0;
+            for (c = 0; c < GRFI_CHANGE_CLASSES; c++) {
+                grfi_pick cur;
+                char tail[40];
+                cur.value = grfi_slot_value_guest(NULL, 0, 0, c);
+                cur.custom = grfi_slot_custom_guest(NULL, 0, 0, c);
+                grfi_change_pick_tail(cur, c, tail, sizeof tail);
+                at += (size_t)snprintf(cells + at, sizeof cells - at,
+                                       "%s%s=%s", c ? " " : "",
+                                       grfi_kind_label[c], tail);
+                if (at >= sizeof cells) break;
+            }
+            fprintf(stderr, "[GRFIW] t=%.2f spray start: cells %s | "
+                            "rebuild since area entry: %s\n",
+                    now, cells,
+                    __atomic_load_n(&s_grfi_watch_jtx,
+                                    __ATOMIC_RELAXED) !=
+                    s_watch_jtx_at_area ? "yes" : "no");
+        }
+        s_watch_spray = spray;
+    }
+
+    /* The watch: object 7's state while a change is pending. */
+    if (grfi_watch_on()) {
+        if (__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) {
+            uint32_t o = grfi_obj7_ptr();
+            fprintf(stderr, "[GRFIW] t=%.2f pending: obj7 busy %d "
+                            "action %u, gates missing %08X\n",
+                    now, o ? (int)MEM32(o + GRFI_OBJ7_BUSY) : -1,
+                    o ? MEM32(o + GRFI_OBJ7_ACTION) : 0u, missing);
+        }
+    }
+
+    if (!__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) return;
+
+    /* The landing takes the importer's lock for its probe and
+     * writes; if the importer holds it, this step simply waits. */
+    {
+        int held = 0;
+        if (missing == 0) {
+            if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL))
+                missing |= GRFI_GATE_IMPORTER;
+            else
+                held = 1;
+        }
+        {
+        int act = grfi_change_req_step(&s_grfi_change_req, now, missing);
+        if (act == GRFI_STEP_LAPSE) {
+            __atomic_store_n(&s_grfi_change_live, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&s_grfi_change_said, 3, __ATOMIC_RELEASE);
+            fprintf(stderr, "[GRFI] change: no safe moment came: "
+                            "not changed (gates missing %03X)\n", missing);
+        } else if (act == GRFI_STEP_LAND) {
+            grfi_change_req *r = &s_grfi_change_req;
+            __atomic_store_n(&s_grfi_change_live, 0, __ATOMIC_RELEASE);
+            if (!grfi_change_revalidate(r->pick, r->cls)) {
+                __atomic_store_n(&s_grfi_change_said, 4, __ATOMIC_RELEASE);
+                fprintf(stderr, "[GRFI] change: the pick is no "
+                                "longer there to take; nothing "
+                                "was changed\n");
+            } else {
+                grfi_pick from;
+                char from_desc[48], to_tail[48];
+                from.value = grfi_slot_value_guest(NULL, 0, 0, r->cls);
+                from.custom = grfi_slot_custom_guest(NULL, 0, 0, r->cls);
+                grfi_slot_restore_guest(NULL, 0, 0, r->cls, r->pick.value);
+                grfi_slot_setflag_guest(NULL, 0, 0, r->cls, r->pick.custom);
+                /* Review 4: no rebuild here. Object 7's action 25 mallocs
+                 * two 1 MB blocks with no failure check and writes the
+                 * tag sheets; every stock caller runs it behind the
+                 * loading screen, the chapter path right after freeing
+                 * all resources. Mid-play it risks a failed allocation,
+                 * and it would not show anyway: the live sheet
+                 * (MARKDEFAULT) is read again only after the game frees
+                 * it -- the first mission of a chapter (digits 0x60),
+                 * whose step 8 also runs action 25 with argument 2, the
+                 * same branch as the stock screen's 4, or the title with
+                 * FREEMARK. Those rebuilds read these cells, so the
+                 * cells are all this needs to write. */
+                grfi_change_req_landed(r, 1);
+                if (s_grfi_change_snap.ready) {
+                    static grfi_change_snap snap;
+                    snap = s_grfi_change_snap;
+                    grfi_change_read_now(&snap);
+                    grfi_change_publish(&snap);
+                }
+                __atomic_store_n(&s_grfi_change_said, 2, __ATOMIC_RELEASE);
+                grfi_change_pick_describe(from, r->cls,
+                                          from_desc, sizeof from_desc);
+                grfi_change_pick_tail(r->pick, r->cls,
+                                      to_tail, sizeof to_tail);
+                fprintf(stderr, "[GRFI] change: %s -> %s; it shows once the game next rebuilds its graffiti (the next chapter, or loading the save)\n",
+                        from_desc, to_tail);
+            }
+        }
+        }
+        if (held)
+            __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+    }
+}
+
+
 /* The graffiti list's start functions are NOT hooked for import
  * any more (0.2.18): the import runs at boot; the overlay's
  * ADD GRAFFITI button only feeds it pictures for the next start.
@@ -4512,6 +7094,8 @@ void sub_00116E30(void)
     npw_watch(o);
     grfi_boot_check();
     grfi_watchdog();
+    grfi_remove_check();   /* S3: a confirmed REMOVE IMPORTED TAG lands here */
+    voice_fix_boot_check();   /* D3: the one boot write, once the game has settled */
     if (!voice_log_on() || !xbox_guest_span(o, 0x200u)) return;
     s_sndmgr = o;
     if (!init) { init = 1; memset(last, 0xFF, sizeof last); }
@@ -4519,7 +7103,7 @@ void sub_00116E30(void)
         uint32_t vs = *(uint32_t *)(m + o + soff[k]);
         uint32_t h = *(uint32_t *)(m + o + hoff[k]);
         uint32_t st, pz, f70;
-        if (!xbox_guest_span(h, 0x100u)) continue;
+        if (!xbox_guest_readable(h, 0x100u)) continue;   /* readable, not just span (review 3, row 1093) */
         st = (uint32_t)(int32_t)(int8_t)m[h + 1];
         pz = m[h + 0x72];
         f70 = m[h + 0x70] | (m[h + 0x6C] << 8);
@@ -4569,7 +7153,10 @@ void sub_00116810(void)
 extern void sub_0013AA80_gen(void);
 void sub_0013AA80(void)
 {
-    if (voice_log_on() && s_sndmgr) {
+    /* Review 3 (row 1093): the two manager words are read only
+     * while the manager's pages are readable -- it was cached by
+     * an update that may belong to a torn-down stage. */
+    if (voice_log_on() && s_sndmgr && xbox_guest_readable(s_sndmgr, 0x74u)) {
         uint8_t *m = (uint8_t *)g_xbox_mem_offset;
         uint32_t h = GARG(1);
         if (h == *(uint32_t *)(m + s_sndmgr + 0x6C) || h == *(uint32_t *)(m + s_sndmgr + 0x70))
@@ -4790,7 +7377,7 @@ static void fence_log(uint32_t from, uint32_t ecx, uint32_t at, uint32_t dist)
     double now;
 
     if (on < 0) {
-        const char *e = getenv("JSRF_FENCE_LOG");
+        const char *e = encore_env_get("JSRF_FENCE_LOG");
         on = (e && e[0] == '1') ? 1 : 0;
         if (on) fprintf(stderr, "  [FENCE] logging D3D's waits for the GPU once a second (JSRF_FENCE_LOG)\n");
     }
@@ -4873,11 +7460,11 @@ void sub_001910E0(void)
         force = (e && e[0] == '1') ? 1 : 0;
     }
     if (spin < 0) {
-        const char *e = getenv("RECOMP_NV2A_FLUSH_ACK");
+        const char *e = encore_env_get("RECOMP_NV2A_FLUSH_ACK");
         spin = (e && atoi(e) > 0) ? 1 : 0;
     }
     if (spin_log < 0) {
-        const char *e = getenv("JSRF_SPIN_LOG");
+        const char *e = encore_env_get("JSRF_SPIN_LOG");
         spin_log = (e && e[0] == '1') ? 1 : 0;
     }
     uint32_t at_dev = g_ecx, at_fence = g_edx;   /* JSRF_FENCE_LOG */
@@ -5284,6 +7871,7 @@ void sub_0002D8D0(void)
     uint32_t mgr = g_ecx;
     resource_load_graffiti_sheet(0, pad_now());
     sub_0002D8D0_gen();
+    grfi_watch_sheet(0);
     resource_load_graffiti_release((uint8_t *)g_xbox_mem_offset, mgr, xbox_HeapIsFreeSpace);
 }
 /* Sheet 1 written. */
@@ -5292,6 +7880,7 @@ void sub_0002D950(void)
     uint32_t mgr = g_ecx;
     resource_load_graffiti_sheet(1, pad_now());
     sub_0002D950_gen();
+    grfi_watch_sheet(1);
     resource_load_graffiti_release((uint8_t *)g_xbox_mem_offset, mgr, xbox_HeapIsFreeSpace);
 }
 /* A ready-made sheet copied. */
@@ -5501,7 +8090,7 @@ void sub_001C3BA1(void)
 {
     uint32_t type = GARG(1), port = GARG(2);
     g_eax = (pad_mask(type) >> port) & 1 ? (XPP_HANDLE_BASE | port) : 0;
-    if (getenv("JSRF_DBG")) fprintf(stderr, "[PAD] XInputOpen(type=%08X port=%u) = %08X\n", type, port, g_eax);
+    if (jsrf_dbg_on()) fprintf(stderr, "[PAD] XInputOpen(type=%08X port=%u) = %08X\n", type, port, g_eax);
     g_esp += 4 + 16;
 }
 /* XInputClose(h) */
@@ -5626,21 +8215,34 @@ static void boot_hurry_note_pad(uint32_t port, const XBOX_INPUT_STATE *ps)
     *was = down;
 }
 
+static void cskip_note_pad(uint32_t port, const XBOX_INPUT_STATE *s);   /* hold Start to skip, below */
 void sub_001C3E14(void)
 {
     uint32_t h = GARG(1), st = GARG(2); uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     XBOX_INPUT_STATE s;
     static uint16_t last_btn; static uint8_t last_a;
     if ((h & 0xFFFF0000u) != XPP_HANDLE_BASE || !st) { g_eax = 0x57; g_esp += 12; return; }
-    if (!pad_read(h & 3, &s)) { g_eax = 0x48F; g_esp += 12; return; }   /* ERROR_DEVICE_NOT_CONNECTED */
+    if (!pad_read(h & 3, &s)) {   /* ERROR_DEVICE_NOT_CONNECTED */
+        cskip_note_pad(h & 3, NULL);
+        g_eax = 0x48F; g_esp += 12; return;
+    }
     if ((h & 3) == 0) rcam_note_pad(&s);
     boot_hurry_note_pad(h & 3, &s);
+    cskip_note_pad(h & 3, &s);
+    { int i, down = s.Gamepad.wButtons != 0;
+      for (i = 0; i < 8; i++) down |= s.Gamepad.bAnalogButtons[i] > 30;
+      s_pad_down = (s_pad_down & ~(1 << (h & 3))) | down << (h & 3); }
+    if ((h & 3) == 0)
+        __atomic_store_n(&s_pad_bw,
+            (s.Gamepad.bAnalogButtons[XBOX_BUTTON_BLACK] > 30)
+          | ((s.Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] > 30) << 1),
+            __ATOMIC_RELEASE);
     *(uint32_t *)(m + st) = s.dwPacketNumber;
     *(uint16_t *)(m + st + 4) = s.Gamepad.wButtons;
     memcpy(m + st + 6, s.Gamepad.bAnalogButtons, 8);
     *(int16_t *)(m + st + 14) = s.Gamepad.sThumbLX; *(int16_t *)(m + st + 16) = s.Gamepad.sThumbLY;
     *(int16_t *)(m + st + 18) = s.Gamepad.sThumbRX; *(int16_t *)(m + st + 20) = s.Gamepad.sThumbRY;
-    if (getenv("JSRF_DBG") && (s.Gamepad.wButtons != last_btn || s.Gamepad.bAnalogButtons[0] != last_a)) {
+    if (jsrf_dbg_on() && (s.Gamepad.wButtons != last_btn || s.Gamepad.bAnalogButtons[0] != last_a)) {
         last_btn = s.Gamepad.wButtons; last_a = s.Gamepad.bAnalogButtons[0];
         fprintf(stderr, "[PAD] state buttons=%04X A=%u B=%u X=%u Y=%u\n", last_btn, last_a,
                 s.Gamepad.bAnalogButtons[1], s.Gamepad.bAnalogButtons[2], s.Gamepad.bAnalogButtons[3]);
@@ -5666,6 +8268,338 @@ void sub_001C3E85(void)
 void sub_001C3EBD(void)
 {
     g_eax = 0; g_esp += 4 + 4;
+}
+
+/* ---- hold Start to skip a cutscene (port/cutscene_skip.c) ------------------
+ *
+ * Not in the original game. Its cutscenes (the story scenes, and the
+ * fly-over that opens an area) are tasks whose update ends them early on a
+ * press of A or Start, but only once the cutscene's seen bit is set, so a
+ * first viewing can't be skipped. With this, holding Start for 0.6 s during
+ * a cutscene sets that bit and shows the update one Start press: the game's
+ * own skip ends it, with its own fade, and the flow goes on as after any
+ * skip. A tap does what it always did.
+ *
+ * The facts and the US addresses come from ReJet (Rossybergg's PC loader for
+ * the PAL disc, which has the same skip: its docs/PROGRESS.md, Alpha 9, and
+ * SUBSYSTEMS.md, "Cutscenes", with its table of US addresses); the code is
+ * this port's own.
+ *   sub_00023790  the cutscene task's update: slot 4 (0x1C4BB8) of its class
+ *   0x1F347C      the seen bits, 512 (the progress object 0x1EFFB0 + 0x34CC,
+ *                 the object the story-flag banks below sit in too)
+ *   0x251EE8      the active pad's buttons pressed this frame: Start 0x01,
+ *                 A 0x04 (the update tests the two together)
+ *   +0x8C         the cutscene's number in the task, on the PAL disc. Not
+ *                 confirmed on this disc: ReJet found some of the game's
+ *                 structures a word apart on the US one. So it is logged once
+ *                 a cutscene, a bit is set only for a number under 512 that
+ *                 held still through the hold, and a bit set for a skip the
+ *                 game did not take is put back (cutscene_skip.h).
+ * The hold comes from the pad as XInputGetState hands it to the game (any
+ * pad), not from the game's own words: ReJet gives 0x251EE0 as the held
+ * buttons, while this file's menu fix finds the held d-pad at 0x251EE0 + 4
+ * (menu_stick_mute), so which word holds Start is open. The first hold in
+ * each cutscene logs all four words; a console run settles it.
+ *
+ * On Android the pad state XInputGetState hands over is the merged host
+ * state (src/input/xinput_device.c): a paired controller's Start read fresh
+ * from SDL each poll, and the on-screen controls' START pill, which
+ * TouchPadView holds in its buttons word for exactly as long as the finger
+ * is down (a tap is stretched to 0.1 s there, far short of this hold). Both
+ * are levels, not events, so a held Plus reads held at every cutscene
+ * update in either scheme; the Encore menu is on Back, which is masked out
+ * of the game's state, and Start is never taken from the game.
+ *
+ * RECOMP_CUTSCENE_SKIP=0 (options.txt; the Controller page's CUTSCENE SKIP
+ * row sets it live) turns it off: no prompt, no skip, no log. Absent or 1
+ * is on. [CUTSKIP] lines in the log say what it did and saw. */
+#include "cutscene_skip.h"
+
+#define CS_UPDATE       0x00023790u  /* the cutscene task's update */
+#define CS_SLOT_UPDATE  0x10u        /* its place in the class's table: slot 4 */
+#define CS_NUMBER       0x8Cu        /* the cutscene's number in the task (PAL's place) */
+#define CS_SEEN         0x001F347Cu  /* the seen bits */
+#define CS_SEEN_WORDS   (CSKIP_SEEN_BITS / 32u)
+#define CS_PAD          0x00251EE0u  /* the active pad's words; +8 pressed this frame */
+#define CS_PAD_PRESSED  (CS_PAD + 8u)
+#define CS_BTN_START    0x01u
+
+static uint32_t s_cskip_pads;       /* Start held, a bit per port, as last read */
+static int s_cskip_on_flag = -1;    /* -1: not read from the environment yet */
+static CskipScene s_cskip[CSKIP_SCENES];
+/* For the overlay's thread: the cutscene last updated, in milliseconds of
+ * jsrf_now, and its bar in thousandths. */
+static struct { uint32_t began_ms, last_ms, fill, flags; } s_cskip_pub;
+#define CSKIP_PUB_SHOW 1u
+#define CSKIP_PUB_SEEN 2u
+static uint32_t s_scene_ms;                      /* when a cutscene last updated, whether or not it can be skipped */
+static uint32_t s_cskip_seen[CS_SEEN_WORDS];    /* the seen bits as last looked at */
+static int s_cskip_seen_have;
+static uint32_t s_cskip_last_number;             /* the number of the cutscene updated last */
+
+static int cskip_on(void)
+{
+    int on = __atomic_load_n(&s_cskip_on_flag, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *e = encore_env_get("RECOMP_CUTSCENE_SKIP");
+        int want = !(e && e[0] == '0'), unread = -1;
+        /* Only over "not read": a menu change made meanwhile stands. */
+        __atomic_compare_exchange_n(&s_cskip_on_flag, &unread, want, 0,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        on = __atomic_load_n(&s_cskip_on_flag, __ATOMIC_RELAXED);
+    }
+    return on;
+}
+/* The menu's CUTSCENE SKIP row (src/nv2a_dk/nv2a_dk_menu.c). */
+int xbox_cutscene_skip(void) { return cskip_on(); }
+void xbox_cutscene_skip_set(int on) { __atomic_store_n(&s_cskip_on_flag, on ? 1 : 0, __ATOMIC_RELAXED); }
+
+static void cskip_note_pad(uint32_t port, const XBOX_INPUT_STATE *s)
+{
+    uint32_t bit = 1u << (port & 3u);
+    if (s && (s->Gamepad.wButtons & XBOX_GAMEPAD_START))
+        __atomic_or_fetch(&s_cskip_pads, bit, __ATOMIC_RELAXED);
+    else
+        __atomic_and_fetch(&s_cskip_pads, ~bit, __ATOMIC_RELAXED);
+}
+
+/* The prompt for the overlay (nv2a_dk_menu_imgui.cpp): its strength, 0 to
+ * hide it, the bar's fill, and whether the cutscene was seen before (a tap
+ * already skips it). Read on the renderer's thread. */
+float xbox_cutscene_prompt(float *fill, int *seen)
+{
+    uint32_t flags = __atomic_load_n(&s_cskip_pub.flags, __ATOMIC_ACQUIRE);
+    double now = jsrf_now();
+    float f;
+    if (!(flags & CSKIP_PUB_SHOW) || !cskip_on()) return 0.0f;
+    f = (float)__atomic_load_n(&s_cskip_pub.fill, __ATOMIC_RELAXED) / 1000.0f;
+    if (fill) *fill = f;
+    if (seen) *seen = (flags & CSKIP_PUB_SEEN) != 0;
+    return cskip_alpha(now - __atomic_load_n(&s_cskip_pub.began_ms, __ATOMIC_RELAXED) / 1000.0,
+                       now - __atomic_load_n(&s_cskip_pub.last_ms, __ATOMIC_RELAXED) / 1000.0, f, 1);
+}
+
+/* 1 while the Encore phone may be up: in play (phone_gate_step), with none of
+ * the game's own list menus up and no cutscene running. Any thread. */
+int xbox_phone_in_play(void)
+{
+    const uint32_t at = __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
+    const uint32_t now = (uint32_t)(jsrf_now() * 1000.0), scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
+    if (!at || (int32_t)(now - at) > 250) return 0;
+    if (scene && (int32_t)(now - scene) < 250) return 0;
+    return !xbox_guest_list_menu_open();
+}
+
+/* Why not, for the log: 1 not in play, 2 a cutscene, 3 one of the game's list menus; 0 in play. */
+int xbox_phone_out_why(void)
+{
+    const uint32_t scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
+    if (xbox_phone_in_play()) return 0;
+    if (scene && (int32_t)((uint32_t)(jsrf_now() * 1000.0) - scene) < 250) return 2;
+    return xbox_guest_list_menu_open() ? 3 : 1;
+}
+
+/* The line of the mission you are on, for the phone's standby screen
+ * (phone_goal.h). Read on the flow's own thread, four times a second and
+ * only with the phone switched on, and handed over whole. */
+#include "phone_goal.h"
+static uint32_t hud_mem_rd32(void *ctx, uint32_t addr);
+static int hud_mem_rd8(void *ctx, uint32_t addr, uint8_t *out);
+static int phone_goal_rd32(void *ctx, uint32_t va, uint32_t *out)
+{
+    if (!xbox_guest_readable(va, 4u)) return 0;
+    *out = hud_mem_rd32(ctx, va);
+    return 1;
+}
+static int phone_goal_rd8(void *ctx, uint32_t va, uint8_t *out)
+{
+    return xbox_guest_readable(va, 1u) && hud_mem_rd8(ctx, va, out);
+}
+static pthread_mutex_t s_phone_goal_mu = PTHREAD_MUTEX_INITIALIZER;
+static char s_phone_goal[200];
+static void phone_goal_step(double now)
+{
+    static const PhoneGoalMem mem = { phone_goal_rd32, phone_goal_rd8, NULL };
+    static double next;
+    char line[sizeof s_phone_goal];
+    int fresh;
+    if (now >= next || now < next - 1.0) next = now + 0.25; else return;
+    line[0] = 0;
+    if (dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE))
+        phone_goal_read(&mem, line, sizeof line);
+    pthread_mutex_lock(&s_phone_goal_mu);
+    fresh = strcmp(line, s_phone_goal) != 0;
+    if (fresh) memcpy(s_phone_goal, line, sizeof line);
+    pthread_mutex_unlock(&s_phone_goal_mu);
+    if (fresh) fprintf(stderr, "[PHONE] goal: \"%s\"\n", line);
+}
+int xbox_phone_goal(char *out, size_t n);
+int xbox_phone_goal(char *out, size_t n)
+{
+    if (!out || !n) return 0;
+    pthread_mutex_lock(&s_phone_goal_mu);
+    snprintf(out, n, "%s", s_phone_goal);
+    pthread_mutex_unlock(&s_phone_goal_mu);
+    return out[0] != 0;
+}
+
+/* The pad's D-pad on its way to the game (src/input/xinput_device.c), and
+ * the presses on theirs to the phone (dk_phone_imgui.cpp). */
+#include "phone_pad.h"
+__attribute__((weak)) int dk_phone_is_up(void);
+__attribute__((weak)) int dk_phone_is_up(void) { return 0; }
+static PhonePad s_phone_pad;
+static pthread_mutex_t s_phone_pad_mu = PTHREAD_MUTEX_INITIALIZER;
+unsigned xbox_phone_pad_take(unsigned dpad, unsigned rt)
+{
+    const int have = dk_menu_phone_on() && xbox_phone_in_play(), up = dk_phone_is_up();
+    unsigned t;
+    pthread_mutex_lock(&s_phone_pad_mu);
+    t = phone_pad_take(&s_phone_pad, have, up, dpad, rt, jsrf_now());
+    pthread_mutex_unlock(&s_phone_pad_mu);
+    return t;
+}
+int xbox_phone_pad_poll(unsigned *held, unsigned char *press, int cap, int *spray)
+{
+    int n;
+    pthread_mutex_lock(&s_phone_pad_mu);
+    n = phone_pad_poll(&s_phone_pad, held, press, cap, spray);
+    pthread_mutex_unlock(&s_phone_pad_mu);
+    return n;
+}
+
+/* Bits of the seen bits that changed since they were last looked at: the
+ * game's own end sets the bit of the cutscene it ends, so this is how a
+ * console run shows which bit goes with which number (the number of the
+ * cutscene updated last, given as number). A save loading changes many at
+ * once: that is one line. */
+static void cskip_seen_diff(const uint8_t *m, const char *when, uint32_t number)
+{
+    const uint32_t *w = (const uint32_t *)(m + CS_SEEN);
+    uint32_t i, n = 0;
+    if (s_cskip_seen_have)
+        for (i = 0; i < CS_SEEN_WORDS; i++)
+            n += (uint32_t)__builtin_popcount(w[i] ^ s_cskip_seen[i]);
+    if (n > 8) {
+        fprintf(stderr, "[CUTSKIP] t=%.2f %u seen bits changed %s (a save loaded?)\n", jsrf_now(), n, when);
+    } else if (n) {
+        for (i = 0; i < CS_SEEN_WORDS; i++) {
+            uint32_t d = w[i] ^ s_cskip_seen[i];
+            while (d) {
+                uint32_t b = (uint32_t)__builtin_ctz(d);
+                d &= d - 1u;
+                fprintf(stderr, "[CUTSKIP] t=%.2f seen bit %u %s %s (the cutscene updated last: number %u at +0x8C)\n",
+                        jsrf_now(), i * 32u + b, (w[i] >> b) & 1u ? "set" : "cleared", when, number);
+            }
+        }
+    }
+    memcpy(s_cskip_seen, w, sizeof s_cskip_seen);
+    s_cskip_seen_have = 1;
+}
+
+/* Before one of the cutscene's updates: the hold, and on the update it
+ * completes, the seen bit. 1: show this update a Start press. */
+static int cskip_before(uint8_t *m, uint32_t self, uint32_t *number_out)
+{
+    double now = jsrf_now();
+    uint32_t cls, number, word, mask, *seen;
+    int held = __atomic_load_n(&s_cskip_pads, __ATOMIC_RELAXED) != 0, fresh, was, feed = 0;
+    CskipScene *s;
+    *number_out = 0;
+    if (!xbox_guest_span(self, CS_NUMBER + 4u)) return 0;
+    cls = *(const uint32_t *)(m + self);
+    /* Only a task whose own class has this update in slot 4: the layout
+     * the number is read from is that class's. */
+    if (!xbox_guest_span(cls + CS_SLOT_UPDATE, 4u)
+        || *(const uint32_t *)(m + cls + CS_SLOT_UPDATE) != CS_UPDATE) {
+        static int said;
+        if (!said++)
+            fprintf(stderr, "[CUTSKIP] t=%.2f update called for %08X, whose class %08X has not got it in slot 4: left alone\n",
+                    now, self, cls);
+        return 0;
+    }
+    number = *(const uint32_t *)(m + self + CS_NUMBER);
+    *number_out = number;
+    seen = (uint32_t *)(m + CS_SEEN);
+    cskip_seen_diff(m, "between cutscene updates", s_cskip_last_number);
+    s_cskip_last_number = number;
+    s = cskip_scene(s_cskip, self, now, number, held, &fresh);
+    if (fresh && xbox_guest_span(self, 0xA0u)) {
+        const uint32_t *f = (const uint32_t *)(m + self + 0x80u);
+        fprintf(stderr, "[CUTSKIP] t=%.2f cutscene task %08X (class %08X): number %u at +0x8C, seen bit %s%s; "
+                "+80..+9C %08X %08X %08X %08X %08X %08X %08X %08X\n",
+                now, self, cls, number,
+                cskip_seen_bit(number, &word, &mask) ? ((seen[word] & mask) ? "set" : "clear") : "none (past 511)",
+                s->hold.latched ? ", Start held from before (let go first)" : "",
+                f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]);
+    }
+    if (held && !(s->logged & CSKIP_LOG_WORDS)) {
+        const uint32_t *p = (const uint32_t *)(m + CS_PAD);
+        s->logged |= CSKIP_LOG_WORDS;
+        fprintf(stderr, "[CUTSKIP] t=%.2f Start held: the pad's words at 0x251EE0 +0 %08X +4 %08X +8 %08X +C %08X "
+                "(Start is 0x01 in the held word)\n", now, p[0], p[1], p[2], p[3]);
+    }
+    if (cskip_put_back(s) && cskip_seen_bit(s->bit_n, &word, &mask)) {
+        seen[word] &= ~mask;
+        s_cskip_seen[word] = seen[word];
+        fprintf(stderr, "[CUTSKIP] t=%.2f the game did not take the skip in %d updates: seen bit %u put back\n",
+                now, CSKIP_TAKE_FRAMES, s->bit_n);
+    }
+    if (cskip_step(&s->hold, held)) {
+        if (!cskip_number_ok(&s->number) || !cskip_seen_bit(number, &word, &mask)) {
+            fprintf(stderr, "[CUTSKIP] t=%.2f skip refused: the number at +0x8C reads %u (%s)\n", now, number,
+                    number >= CSKIP_SEEN_BITS ? "past the seen bits"
+                    : s->number.changes > 1 ? "it keeps changing, so it is not the number"
+                    : "it changed during the hold");
+        } else {
+            was = (seen[word] & mask) != 0;
+            seen[word] |= mask;
+            s_cskip_seen[word] = seen[word];
+            cskip_fired(s_cskip, s, number, was);
+            feed = 1;
+            fprintf(stderr, "[CUTSKIP] t=%.2f skip: Start held %d updates; seen bit %u set (it was %s), "
+                    "the update shown a Start press (pressed word %08X)\n",
+                    now, CSKIP_HOLD_FRAMES, number, was ? "set already" : "clear",
+                    *(const uint32_t *)(m + CS_PAD_PRESSED));
+        }
+    }
+    {
+        uint32_t flags = cskip_prompt_show(s) ? CSKIP_PUB_SHOW : 0u;
+        if (cskip_seen_bit(number, &word, &mask) && (seen[word] & mask)) flags |= CSKIP_PUB_SEEN;
+        __atomic_store_n(&s_cskip_pub.began_ms, (uint32_t)(s->began * 1000.0), __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cskip_pub.last_ms, (uint32_t)(now * 1000.0), __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cskip_pub.fill, (uint32_t)(cskip_fill(&s->hold) * 1000.0f), __ATOMIC_RELAXED);
+        __atomic_store_n(&s_cskip_pub.flags, flags, __ATOMIC_RELEASE);
+    }
+    return feed;
+}
+
+extern void sub_00023790_gen(void);
+void sub_00023790(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t self = g_ecx, number = 0, *pressed = (uint32_t *)(m + CS_PAD_PRESSED), had = 0;
+    int feed;
+    __atomic_store_n(&s_scene_ms, (uint32_t)(jsrf_now() * 1000.0) | 1u, __ATOMIC_RELEASE);
+    if (!cskip_on()) {
+        /* Off: the game's update alone. What the log knew of the seen
+         * bits is dropped, so turning it on again starts afresh. */
+        __atomic_store_n(&s_cskip_pub.flags, 0u, __ATOMIC_RELEASE);
+        s_cskip_seen_have = 0;
+        sub_00023790_gen();
+        return;
+    }
+    feed = cskip_before(m, self, &number);
+    if (feed) {
+        /* One update sees Start pressed; the bit is taken off again after,
+         * unless the pad had pressed it itself, so nothing else that reads
+         * the word this frame sees a press that wasn't made. */
+        had = *pressed & CS_BTN_START;
+        *pressed |= CS_BTN_START;
+    }
+    sub_00023790_gen();
+    if (feed && !had) *pressed &= ~CS_BTN_START;
+    cskip_seen_diff(m, "by the cutscene's update", number);
 }
 
 /* ---- DirectSound DSP doorbell (sub_001A1769) ----------------------------
@@ -6415,6 +9349,9 @@ void sub_000256A0(void)
 {
     uint32_t from = GARG(0), cmd = GARG(1), arg = GARG(2);
     sub_000256A0_gen();
+    if (cmd == 0x19u && grfi_watch_on())
+        fprintf(stderr, "[GRFIW] t=%.2f action 25 start arg %u -> %u from %08X\n",
+                jsrf_now(), arg, g_eax, from);
     if (ev_log_on() && ev_changed(from, cmd | 0x80000000u, arg, g_eax)) {
         fprintf(stderr, "[EVCMD] t=%.2f flip %u cmd %u arg %u (0x%X) -> %u from %08X\n",
                 jsrf_now(), nv2a_gl_flips(), cmd, arg, arg, g_eax, from);
@@ -6426,6 +9363,14 @@ void sub_000256C0(void)
 {
     uint32_t from = GARG(0), cmd = GARG(1), arg = GARG(2);
     sub_000256C0_gen();
+    if (cmd == 0x19u && grfi_watch_on()) {
+        static uint32_t last = 0xFFFFFFFFu;
+        if (g_eax != last) {
+            last = g_eax;
+            fprintf(stderr, "[GRFIW] t=%.2f query 25 arg %u -> %u from %08X\n",
+                    jsrf_now(), arg, g_eax, from);
+        }
+    }
     if (ev_log_on() && ev_changed(from, cmd, arg, g_eax)) {
         fprintf(stderr, "[EVQRY] t=%.2f flip %u query %u arg %u (0x%X) -> %u from %08X\n",
                 jsrf_now(), nv2a_gl_flips(), cmd, arg, arg, g_eax, from);
@@ -6896,9 +9841,10 @@ void sub_0003FEC0(void)
                * commits a part when the player is inside its six planes --
                * sub_0004A6F0, dot(plane point - P, normal) >= 0 for all six --
                * and the part does not already hold the player's design +0xC9C). */
-              if (s_player_va) {
-                  const uint32_t *pl = (const uint32_t *)(m + s_player_va);
-                  const float *P = (const float *)(m + s_player_va + 0xCA4);
+              uint32_t player_va = __atomic_load_n(&s_player_va, __ATOMIC_ACQUIRE);
+              if (player_va && xbox_guest_readable(player_va, ACHP_PLAYER_SPAN)) {   /* row 1039: readable, not just in range (was row 1026 check 3's span check) */
+                  const uint32_t *pl = (const uint32_t *)(m + player_va);
+                  const float *P = (const float *)(m + player_va + 0xCA4);
                   uint32_t np = q[0x98 / 4], pa = q[0x94 / 4], i2, mask = 0;
                   static uint32_t lastkey[128]; static double lastt[128];
                   float best = 1e9f;
@@ -7055,7 +10001,7 @@ static void ws_cull_summary(void)
 static void ws_cull_widen_in_place(void)
 {
     s_cull_rebuilds++;
-    if (nv2a_ws_culling_on() && nv2a_ws_true_wide() && !getenv("JSRF_WIDE_NOPROJ")) {
+    if (wm_culling_on() && nv2a_ws_true_wide() && !getenv("JSRF_WIDE_NOPROJ")) {
         float *f = (float *)((uint8_t *)g_xbox_mem_offset + 0x264E78u);
         float tan0 = f[5];
         s_cull_eligible++;
@@ -7178,7 +10124,7 @@ static void ws_widen_culling(uint32_t cam)
     sub_00153A90();
     g_eax = sv_eax; g_ecx = sv_ecx; g_edx = sv_edx;
     f = (float *)(m + 0x264E78u);
-    if (!nv2a_ws_culling_on()) {
+    if (!wm_culling_on()) {
         /* Default off is the control behaviour exactly: no widening at
          * rebuild frequency, and the side planes widened here, at a
          * camera set, as they were before the opt-in existed. */
@@ -7202,10 +10148,64 @@ static void ws_widen_culling(uint32_t cam)
     }
 }
 
+/* ---- the 4:3 screen census (JSRF_WS43_LOG=1) -------------------------------
+ * The map, the pause menu, the load screen and the Garage's pages are 3D
+ * sets built for a 4:3 screen, and true wide widens them like gameplay.
+ * Only their callers can tell them apart (ws_callers.h), and no caller
+ * address for them is confirmed on the US disc, so nothing here holds a
+ * screen: each new chain of return addresses into SetCamera is logged once,
+ * with the flow's state and whether the menu frame ran in the last 100 ms.
+ * Open each screen once in a session; the chains that only show up there
+ * are the hold sites to wire. Off, it costs one cached test per call. */
+#include "ws_callers.h"
+extern uint32_t g_xbox_code_lo, g_xbox_code_hi;
+static int ws43_read(void *ctx, uint32_t va, void *out, uint32_t n)
+{
+    (void)ctx;
+    if (!xbox_guest_span(va, n))
+        return 0;
+    memcpy(out, (const uint8_t *)g_xbox_mem_offset + va, n);
+    return 1;
+}
+static void ws43_census(uint32_t esp)
+{
+    static uint32_t seen[64];
+    static int nseen, said_full;
+    uint32_t chain[6], h;
+    int n, i;
+    n = wsc_chain(ws43_read, NULL, esp, g_xbox_code_lo, g_xbox_code_hi, 256u, chain, 6);
+    h = wsc_chain_hash(chain, n);
+    for (i = 0; i < nseen; i++)
+        if (seen[i] == h)
+            return;
+    if (nseen >= 64) {
+        if (!said_full) {
+            said_full = 1;
+            fprintf(stderr, "[WS43] 64 camera chains logged; later ones are not\n");
+        }
+        return;
+    }
+    seen[nseen++] = h;
+    {
+        double now = pad_now();
+        int menu = s_ws43_menu_at >= 0.0 && now - s_ws43_menu_at < 0.1;
+        char line[160];
+        int at = 0;
+        for (i = 0; i < n && at < (int)sizeof line - 12; i++)
+            at += snprintf(line + at, sizeof line - (size_t)at, " %08X", chain[i]);
+        line[at] = 0;
+        fprintf(stderr, "[WS43] t=%.2f camera chain #%d flow state %u mission %08X menu %d wide %d:%s\n",
+                now, nseen, s_ws43_flow_state, s_ws43_flow_mission, menu, nv2a_wide_scene(),
+                n ? line : " (none found)");
+    }
+}
+
 extern void sub_00153FE0_gen(void);
 void sub_00153FE0(void)
 {
     uint32_t cam = g_ecx;   /* thiscall: the camera device */
+    if (ws43_log_on() && nv2a_ws_true_wide())
+        ws43_census(g_esp);
     sub_00153FE0_gen();
     ws_widen_culling(cam);
 }
@@ -7433,6 +10433,453 @@ static int ws_inject_tag(uint32_t id)
     return ws_inject_words(w, 2);
 }
 
+/* Widescreen menus marker in stream order (port/widescreen_menus.h,
+ * nv2a_wide.h): NO_OPERATION carrying the menus magic beside the boost
+ * tag's, written the same way and intercepted the same way by both
+ * executors, which read the whole value. */
+int ws_inject_mark(unsigned piece, int side, unsigned flags)
+{
+    uint32_t w[2];
+    w[0] = (1u << 18) | 0x0100u;
+    w[1] = nv2a_wide_hud_mark(piece, side, flags);
+    return ws_inject_words(w, 2);
+}
+
+/* Whether the menus are spread over a wide screen (RECOMP_WIDE_MENUS,
+ * 0/1 only -- never 2): read once. The Graphics menu row of the same
+ * name writes the same key for the next start. */
+static int wide_menus_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = encore_env_get("RECOMP_WIDE_MENUS");
+                  on = v ? atoi(v) != 0 : 0; }
+    return on;
+}
+/* The deko3d renderer reads the same latch: its 4:3 band and its boost-only
+ * targets (dk_ws_43.h) come on with the menus, so a change made in the
+ * settings waits for the restart in both places. */
+int nv2a_ws_menus_on(void);
+int nv2a_ws_menus_on(void) { return wide_menus_on(); }
+
+/* The HUD marker: from here to the flip, the HUD is being moved to the
+ * edges, so the renderer's 4:3 band must not cut what follows (dk_ws_43.h).
+ * Sent at every scope that moves something, not once a frame: the port has
+ * no frame boundary of its own on this thread, and a frame without it would
+ * cut the edge HUD. Two words a scope. */
+static unsigned ws_hud_marks, ws_hud_mark_fail;
+static void ws_mark_hud(void)
+{
+    static int on = -1;
+    uint32_t w[2];
+    /* Only the band reads it: with true wide off, or the band off (the
+     * rule is dk_ws_on_from_env's), nothing is sent. */
+    if (on < 0) { const char *v = getenv("RECOMP_WS_CLIP43");
+                  on = v && v[0] ? v[0] != '0' : wide_menus_on(); }
+    if (!on || !nv2a_ws_true_wide())
+        return;
+    w[0] = (1u << 18) | 0x0100u;
+    w[1] = 0x57534801u;
+    if (ws_inject_words(w, 2) > 0) ws_hud_marks++;
+    else ws_hud_mark_fail++;
+}
+
+/* ---- Widescreen menus: the plain menus' side fill -------------------
+ * (port/widescreen_menus.h, ported from spriteice/JSRF-PC at cb69b65,
+ * GPL-2.0-or-later; see NOTICE.) The menus that move nothing -- save and
+ * load, Roboy's garage menus, the loading screens, VS setup -- get the
+ * side fill instead of a layout: each one's draw marks its frame before
+ * it draws (widescreen_menus_fill), and the renderer fits the frame's
+ * full-screen art into the 4:3 screen in its own shape and carries the
+ * column just inside each 4:3 edge out across that side. The mark is
+ * the frame's: it has no end, and holds until the frame is shown. */
+/* Every wrapper below asks this, not nv2a_wide_scene(): the scene is wide
+ * in ordinary play too, so the scene alone would lay the menus out with
+ * the setting off. */
+static int wm_menus_active(void)
+{
+    return wide_menus_on() && nv2a_wide_scene();
+}
+
+#define WM_FILL_WRAP(va, plain) \
+    void sub_##va(void) \
+    { \
+        int began = widescreen_menus_fill((const uint8_t *)g_xbox_mem_offset, \
+                                          plain, g_ecx, 0, wm_menus_active()); \
+        sub_##va##_gen(); \
+        widescreen_menus_fill_end(began); \
+    }
+/* One per line as well as inside the macro: the pipeline's manual_scan
+ * finds wrapped functions by these declarations, and emits each body as
+ * sub_X_gen only if it sees one. */
+extern void sub_0011DD10_gen(void);
+WM_FILL_WRAP(0011DD10, WIDE_PLAIN_SAVE)          /* save and load */
+extern void sub_0011C070_gen(void);
+WM_FILL_WRAP(0011C070, WIDE_PLAIN_GARAGE)        /* Roboy's garage menu */
+extern void sub_0011FEB0_gen(void);
+WM_FILL_WRAP(0011FEB0, WIDE_PLAIN_SYSTEM)        /* the garage's system menu */
+extern void sub_0011CF10_gen(void);
+WM_FILL_WRAP(0011CF10, WIDE_PLAIN_OPTIONS)       /* the garage's options menu */
+extern void sub_0011D740_gen(void);
+WM_FILL_WRAP(0011D740, WIDE_PLAIN_PRACTICE)      /* the garage's practice menu */
+extern void sub_0011F7D0_gen(void);
+WM_FILL_WRAP(0011F7D0, WIDE_PLAIN_MUSIC)         /* the garage's music menu */
+extern void sub_0011C750_gen(void);
+WM_FILL_WRAP(0011C750, WIDE_PLAIN_TEST_RUN)      /* the garage's test run menu */
+extern void sub_0011A490_gen(void);
+WM_FILL_WRAP(0011A490, WIDE_PLAIN_COURSE)        /* the test run's course screen */
+extern void sub_00066550_gen(void);
+WM_FILL_WRAP(00066550, WIDE_PLAIN_LOADING)       /* the loading screen */
+extern void sub_00066660_gen(void);
+WM_FILL_WRAP(00066660, WIDE_PLAIN_LOADING_HELD)  /* the loading screen held under a message box */
+extern void sub_00071100_gen(void);
+WM_FILL_WRAP(00071100, WIDE_PLAIN_VS)            /* VS mode's setup screen */
+
+/* sub_00127080: the garage's graffiti menu's draw (class 0x1DA300, slot
+ * +0xC; one argument, the pass, ret 4), filled on its pass 9 in its
+ * states 4 and 8 only (graffiti select's 3D scene, shown wide, draws in
+ * the others). */
+extern void sub_00127080_gen(void);
+void sub_00127080(void)
+{
+    int began = widescreen_menus_fill((const uint8_t *)g_xbox_mem_offset,
+                                      WIDE_PLAIN_GRAFFITI, g_ecx, GARG(1),
+                                      wm_menus_active());
+    sub_00127080_gen();
+    widescreen_menus_fill_end(began);
+}
+
+/* sub_00047690: the models' draw (class 0x1CAA8C, slot +0x14, the model
+ * in ecx, two arguments it passes on; it pops them), which every 3D
+ * model in the game goes through. While a plain menu draws, its
+ * animated models' moving rectangles are found from their animations
+ * (widescreen_menus_sliders_begin), and the node functions below mark
+ * each sliding node as it is drawn. */
+/* A part drawn through this wrapper while another part's wrapper is
+ * open -- the pause menu's models' draw is one of the parts' draws --
+ * runs as it is: the outer call owns the marks. */
+static int s_wm_model_open;
+extern void sub_00047690_gen(void);
+
+/* A menu backdrop's two copies (WIDE_MENU_EXTEND): the body once with the
+ * LEFT_HALF mark up (the move across the frame), the body once with
+ * RIGHT_HALF up (back again), so the two halves land side by side. The
+ * first call goes through guest_call_cdecl: it saves and restores the
+ * registers, and the body returns with the stack as it found it. If
+ * the move is 0 the halves would land on top of each other, and the
+ * draw runs once, unmarked. */
+static void wm_extend(unsigned piece)
+{
+    uint32_t args[2];
+    int marked = nv2a_wide_half_move(nv2a_wide_squeeze()) > 0.0f
+              && widescreen_menus_mark(piece, NV2A_WIDE_HUD_LEFT_HALF);
+    if (!marked) { sub_00047690_gen(); return; }
+    memcpy(args, (const uint8_t *)g_xbox_mem_offset + g_esp + 4, sizeof args);
+    guest_call_cdecl(sub_00047690_gen, 0x00047690u, 2, args);
+    widescreen_menus_unmark(piece, marked);
+    marked = widescreen_menus_mark(piece, NV2A_WIDE_HUD_RIGHT_HALF);
+    sub_00047690_gen();
+    widescreen_menus_unmark(piece, marked);
+}
+
+extern void sub_00047690_gen(void);
+void sub_00047690(void)
+{
+    const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
+    unsigned piece;
+    int side, marked, sliders;
+    if (s_wm_model_open) { sub_00047690_gen(); return; }
+    side = widescreen_menus_part(mem, g_ecx, &piece);
+    if (side == NV2A_WIDE_HUD_NONE) {
+        sliders = widescreen_menus_sliders_begin(mem, xbox_guest_ram(), g_ecx, GARG(1));
+        sub_00047690_gen();
+        widescreen_menus_sliders_end(sliders);
+        return;
+    }
+    s_wm_model_open = 1;
+    if (side == WIDE_MENU_EXTEND)
+        wm_extend(piece);
+    else {
+        marked = widescreen_menus_mark(piece, side);
+        sub_00047690_gen();
+        widescreen_menus_unmark(piece, marked);
+    }
+    s_wm_model_open = 0;
+}
+
+/* The node functions, one for each way the models' draw can draw a node
+ * (the table at 0x1FA1B0, by the model's mode: sub_0005BE50 for 0,
+ * sub_0005BD80 for 1, the fixed-function pass, sub_0005BF00 for 3,
+ * sub_0005C840 for 4, sub_0005C990 for 5, a vertex program's, and
+ * sub_0005CB90 for 6; 2's is empty), all cdecl, ret, with the model at
+ * +4 and the node at +8, which the pose's walk calls for each node with
+ * a mesh. While a plain menu's animated model draws, a node that its
+ * animation slides along x (widescreen_menus_slider), one of the moving
+ * rectangles, is drawn between marks of its own: stretched across the
+ * whole width, over the filled sides. */
+static void wm_node(void (*body)(void), uint32_t via)
+{
+    unsigned piece = 0;
+    int marked = 0;
+    if (widescreen_menus_slider(GARG(1), GARG(2), via, &piece) == NV2A_WIDE_HUD_OVER)
+        marked = widescreen_menus_mark(piece, NV2A_WIDE_HUD_OVER);
+    body();
+    widescreen_menus_unmark(piece, marked);
+}
+#define WM_NODE_WRAP(va) void sub_##va(void) { wm_node(sub_##va##_gen, 0x##va##u); }
+extern void sub_0005BE50_gen(void);
+WM_NODE_WRAP(0005BE50)
+extern void sub_0005BD80_gen(void);
+WM_NODE_WRAP(0005BD80)
+extern void sub_0005BF00_gen(void);
+WM_NODE_WRAP(0005BF00)
+extern void sub_0005C840_gen(void);
+WM_NODE_WRAP(0005C840)
+extern void sub_0005C990_gen(void);
+WM_NODE_WRAP(0005C990)
+extern void sub_0005CB90_gen(void);
+WM_NODE_WRAP(0005CB90)
+
+/* sub_0007DA30: the title's draw (class 0x1CCEF8; one argument, ret 4),
+ * by its state (+0x44): the scene is widened from its first frame (the
+ * flow's gate, above; JSRF_WIDE_TITLE=0 keeps the title 4:3). Widened,
+ * in every state but the city's, the bars it draws go across, between
+ * marks (widescreen_menus_title_bars): its opening parks its tall bars
+ * just past the 4:3 edges and sweeps them in, so stretched across they
+ * come in from the screen's edges; the rest is drawn as it is, and the
+ * city, another object's, fills the sides. */
+extern void sub_0007DA30_gen(void);
+void sub_0007DA30(void)
+{
+    int bars;
+    widescreen_menus_title((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now());
+    bars = widescreen_menus_title_bars((const uint8_t *)g_xbox_mem_offset, g_ecx,
+                                       wm_menus_active())
+        && widescreen_menus_mark(WIDE_MENU_PIECE_BARS, NV2A_WIDE_HUD_BARS);
+    sub_0007DA30_gen();
+    widescreen_menus_unmark(WIDE_MENU_PIECE_BARS, bars);
+}
+
+/* sub_0007D8B0: the title's state 6 draw (this in ecx, ret), the city
+ * with the top-left "please press start", its pack's model 1, which
+ * goes to the left edge, and the logo at the bottom right, its pack's
+ * model 0, which goes to the right edge (widescreen_menus_part, through
+ * the models' draw). */
+extern void sub_0007D8B0_gen(void);
+void sub_0007D8B0(void)
+{
+    int began = widescreen_menus_title_press_begin((const uint8_t *)g_xbox_mem_offset,
+                                                   g_ecx, wm_menus_active());
+    sub_0007D8B0_gen();
+    widescreen_menus_title_press_end(began);
+}
+
+
+/* ---- Widescreen menus: the pause family ------------------------------
+ * The pause menus are laid out, not filled: while one draws, its parts
+ * are found from its own table (widescreen_menus_begin) and each part's
+ * draw is marked for the side it goes to, through the models' draw, the
+ * signs, the header and the font call below. */
+
+/* The menus' draws: begin before, end after. The pass is each one's
+ * first argument. */
+#define WM_BEGIN_WRAP(va, kind) \
+    void sub_##va(void) \
+    { \
+        int began = widescreen_menus_begin((const uint8_t *)g_xbox_mem_offset, \
+                                           kind, g_ecx, wm_menus_active(), pad_now()); \
+        sub_##va##_gen(); \
+        widescreen_menus_end(began); \
+    }
+extern void sub_001129E0_gen(void);
+WM_BEGIN_WRAP(001129E0, WIDE_MENU_STREET_PAUSE)   /* the street pause menu */
+extern void sub_001133A0_gen(void);
+WM_BEGIN_WRAP(001133A0, WIDE_MENU_OTHER_PAUSE)    /* a race's or a mission's pause menu */
+extern void sub_00115030_gen(void);
+WM_BEGIN_WRAP(00115030, WIDE_MENU_NOTEBOOK)       /* the GG notebook */
+extern void sub_00115A40_gen(void);
+WM_BEGIN_WRAP(00115A40, WIDE_MENU_CHARACTERS)     /* the character select saving a graffiti opens */
+extern void sub_00111320_gen(void);
+WM_BEGIN_WRAP(00111320, WIDE_MENU_RACE_PREVIEW)   /* the race preview */
+
+/* The pause menus' 3D maps (modes 0 and 1) and the race preview's
+ * course map (mode 2): the whole draw between LINES marks, so the
+ * renderer keeps the map off the dark grid at the top and carries its
+ * yellow lines out to the wide screen's edges. */
+#define WM_MAP_WRAP(va, mode, piece) \
+    void sub_##va(void) \
+    { \
+        int marked = widescreen_menus_map(mode, wm_menus_active()) \
+                  && widescreen_menus_mark(piece, NV2A_WIDE_HUD_LINES); \
+        sub_##va##_gen(); \
+        widescreen_menus_unmark(piece, marked); \
+    }
+extern void sub_00114A80_gen(void);
+WM_MAP_WRAP(00114A80, 0, WIDE_MENU_PIECE_MAP)
+extern void sub_001137B0_gen(void);
+WM_MAP_WRAP(001137B0, 1, WIDE_MENU_PIECE_MAP)
+extern void sub_00112470_gen(void);
+WM_MAP_WRAP(00112470, 2, WIDE_MENU_PIECE_COURSE)
+
+/* sub_000FC370: the HUD signs' draw (class 0x1D1B68, this in ecx). The
+ * map makes one too, an area's name: the strip at the top left of the
+ * street pause menu, which goes to the left edge with that menu's
+ * left-hand parts. The banner with an area's name under the arrow as
+ * the player nears another area goes there too, the arrow staying
+ * where it is. So does the word FLAG under the same arrow in a flag
+ * chase, its x (+WIDE_MENU_SIGN_X) moved further left for its draw, to
+ * the banner's gap (widescreen_menus_sign_x), and put back after, word
+ * for word: only the sign's maker writes it. The result screens'
+ * banners go to the right edge. The HUD's own signs stay in the
+ * middle, as they were: Encore moves its HUD its own way. */
+extern void sub_000FC370_gen(void);
+void sub_000FC370(void)
+{
+    const uint8_t *mem = (const uint8_t *)g_xbox_mem_offset;
+    uint32_t sign = g_ecx, x = 0;
+    unsigned piece = 0;
+    int side = wm_menus_active()
+        ? widescreen_menus_sign(mem, xbox_guest_ram(), sign, pad_now(), &piece)
+        : NV2A_WIDE_HUD_NONE;
+    int marked = side != NV2A_WIDE_HUD_NONE && widescreen_menus_mark(piece, side);
+    float move = marked && piece == WIDE_MENU_PIECE_FLAG
+               ? widescreen_menus_sign_x(mem, xbox_guest_ram(), sign) : 0.0f;
+    if (move != 0.0f) {
+        float f;
+        memcpy(&x, mem + sign + WIDE_MENU_SIGN_X, sizeof x);
+        memcpy(&f, &x, sizeof f);
+        f += move;
+        memcpy(mem + sign + WIDE_MENU_SIGN_X, &f, sizeof f);
+    }
+    sub_000FC370_gen();
+    if (move != 0.0f) memcpy(mem + sign + WIDE_MENU_SIGN_X, &x, sizeof x);
+    widescreen_menus_unmark(piece, marked);
+}
+
+/* sub_000F7F00: the draw of a header (class 0x1D0770, this in ecx),
+ * which other screens use too. The other pause menu's header, the
+ * menu's first child, goes to the left edge with that menu's left-hand
+ * parts, and so does the race preview's, the race's name; every other
+ * header stays as it is. */
+extern void sub_000F7F00_gen(void);
+void sub_000F7F00(void)
+{
+    int marked = wm_menus_active()
+              && widescreen_menus_child((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now())
+              && widescreen_menus_mark(WIDE_MENU_PIECE_CHILD, NV2A_WIDE_HUD_LEFT);
+    sub_000F7F00_gen();
+    widescreen_menus_unmark(WIDE_MENU_PIECE_CHILD, marked);
+}
+
+/* sub_00115F40: the ticker's draw (class 0x1D3770, or the race
+ * preview's 0x1D07F8; this in ecx), a line of text that scrolls in
+ * from the right along a pause menu's top bar in a mission, or the
+ * race preview's, drawn after the menu. Its text runs the whole
+ * width, through the font call's override below. */
+extern void sub_00115F40_gen(void);
+void sub_00115F40(void)
+{
+    int began = widescreen_menus_ticker_begin((const uint8_t *)g_xbox_mem_offset, g_ecx,
+                                              wm_menus_active(), pad_now());
+    sub_00115F40_gen();
+    widescreen_menus_ticker_end(began);
+}
+
+/* sub_0003D5D0: the game's font call (x, y, depth, colour, x scale,
+ * y scale, text; cdecl), which queues the text for the font's one draw
+ * late in the frame, with every other piece of text. While a piece
+ * with text runs, marked, its text goes instead through sub_0003D610,
+ * the font's call that takes the same arguments and draws at once,
+ * through the font's own batch: so it is drawn between the piece's
+ * marks, and moves and is clipped with it, as the piece's digits are.
+ * Called in its place, with the stack as the caller left it, it
+ * returns to the caller as sub_0003D5D0 would. While a menu draws, its
+ * text is drawn at once the same way, between marks of its own for the
+ * side its x is on (widescreen_menus_text_side): the float at +4.
+ * While the ticker draws, its text is drawn at once across the whole
+ * width, its x spread out from the middle (widescreen_menus_ticker_x)
+ * and put back after. */
+extern void sub_0003D5D0_gen(void);
+extern void sub_0003D610(void);
+void sub_0003D5D0(void)
+{
+    uint8_t *arg_x = (uint8_t *)g_xbox_mem_offset + g_esp + 4;
+    unsigned piece;
+    float x, wide_x;
+    int side;
+    /* A result screen's choice drawing: its label, between its marks. */
+    if (widescreen_menus_result_text()) {
+        sub_0003D610();
+        return;
+    }
+    memcpy(&x, arg_x, sizeof x);
+    side = widescreen_menus_ticker_x(x, nv2a_wide_squeeze(), &wide_x, &piece);
+    if (side != NV2A_WIDE_HUD_NONE) {
+        int marked = widescreen_menus_mark(piece, side);
+        if (marked) memcpy(arg_x, &wide_x, sizeof wide_x);
+        sub_0003D610();
+        memcpy(arg_x, &x, sizeof x);    /* sub_0003D610 has returned: x is no longer at +4 */
+        widescreen_menus_unmark(piece, marked);
+        return;
+    }
+    {
+        float y;
+        memcpy(&y, arg_x + 4, sizeof y);
+        side = widescreen_menus_text_side(x, y, &piece);
+    }
+    if (side != NV2A_WIDE_HUD_NONE) {
+        int marked = widescreen_menus_mark(piece, side);
+        sub_0003D610();
+        widescreen_menus_unmark(piece, marked);
+        return;
+    }
+    sub_0003D5D0_gen();
+}
+
+/* ---- Widescreen menus: the result screens ----------------------------
+ * Their own step, as the plan has them: the choice and the race time,
+ * each marked to the right edge under the banner. */
+
+/* A result screen's part's draw (widescreen_menus_result): between
+ * marks for the right edge for its draw. */
+static void wm_result(int which, void (*gen)(void))
+{
+    unsigned piece = widescreen_menus_results[which].piece;
+    int began = widescreen_menus_result((const uint8_t *)g_xbox_mem_offset, which, g_ecx,
+                                        MEM32(g_esp + 4), wm_menus_active());
+    int marked = began && widescreen_menus_mark(piece, NV2A_WIDE_HUD_RIGHT);
+    gen();
+    widescreen_menus_unmark(piece, marked);
+    widescreen_menus_result_end(which, began);
+}
+/* sub_0010F670: the result screen's choice's draw (class 0x1D24F0): the
+ * return to title and restart icons, the grey static bar and its label. */
+extern void sub_0010F670_gen(void);
+void sub_0010F670(void)
+{
+    wm_result(WIDE_RESULT_CHOICE, sub_0010F670_gen);
+}
+/* sub_0010EC10: the race time's draw (class 0x1D23F0), the result
+ * screen's under the banner (modes 4 and 6) and the race HUD's timer
+ * (modes 2 and 3), which isn't moved. The result screen's is marked as
+ * the choice is and, for its draw only, its mode's places moved right
+ * so its right end comes under the banner's
+ * (widescreen_menus_result_time_begin), then put back as they were. */
+extern void sub_0010EC10_gen(void);
+void sub_0010EC10(void)
+{
+    uint8_t *mem = (uint8_t *)g_xbox_mem_offset;
+    uint32_t self = g_ecx;
+    WideTimePlaces places;
+    int began = widescreen_menus_result(mem, WIDE_RESULT_TIME, self, MEM32(g_esp + 4),
+                                        wm_menus_active());
+    int marked = began && widescreen_menus_mark(WIDE_MENU_PIECE_TIME, NV2A_WIDE_HUD_RIGHT);
+    int moved = began && widescreen_menus_result_time_begin(mem, self, &places);
+    sub_0010EC10_gen();
+    widescreen_menus_result_time_end(mem, &places, moved);
+    widescreen_menus_unmark(WIDE_MENU_PIECE_TIME, marked);
+    widescreen_menus_result_end(WIDE_RESULT_TIME, began);
+}
+
 /* Minimal HUD counters: injection success/failure and the spray
  * digits queue shift, one line at most every 10 s while anything
  * changed. A failure also logs its first occurrence at once: a silent
@@ -7464,10 +10911,11 @@ static void ws_inj_summary(void)
         return;
     last = now;
     ws_inj_dirty = 0;
-    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u makespace %u ptr %08X thr %08X\n",
+    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
             now, ws_inj_ok, ws_inj_bad, ws_inj_reason[1], ws_inj_reason[2],
             ws_inj_reason[3], ws_inj_reason[4], ws_inj_reason[5], ws_inj_reason[6],
-            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail, ws_inj_makespace,
+            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail,
+            ws_hud_marks, ws_hud_mark_fail, ws_inj_makespace,
             ws_inj_last_ptr, ws_inj_last_thr);
 }
 
@@ -7512,6 +10960,8 @@ static void ws_enter(uint32_t addr)
         int screen = anchor / 3;
         float extra = ws_hud_on() ? ws_half_extra() : 0.0f;
         ws_inj_summary();
+        if (extra != 0.0f)
+            ws_mark_hud();
         if (addr == 0x00109B70u && extra != 0.0f) {
             if (ws_inject_tag(1) > 0) { s->tagged = 1; ws_boost_tags++; }
             else ws_boost_tag_fail++;
@@ -7545,8 +10995,16 @@ static void ws_enter(uint32_t addr)
         }
     } else if (anchor == 1 || anchor == -1) {
         float extra = ws_hud_on() ? ws_half_extra() : 0.0f;
-        if (extra != 0.0f)
+        if (extra != 0.0f) {
+            ws_mark_hud();
             ws_log_enter(addr, anchor, (float)anchor * extra);
+        }
+    } else if (anchor == 9 && ws_letterbox_on()) {
+        /* The bars are widened by 1/k so they reach the edges; cut to
+         * the band they would be a 4:3 strip again. */
+        float k = ws_current_k();
+        if (k > 0.2f && k < 0.9999f)
+            ws_mark_hud();
     }
 }
 
@@ -7909,6 +11367,8 @@ __attribute__((weak)) int nv_window_pref_rstick_ease(void);
 __attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: upstream's ease back */
 __attribute__((weak)) int nv_window_pref_rstick_holdview(void);
 __attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /* no switch: the ease back runs as it always has */
+/* D2: CAMERA STICK SPEED and the INVERT CAMERA rows read the pad
+ * bridge's runtime (declared by stick_feel.h, above). */
 
 #define RCAM_DEAD   0.20f      /* of full deflection: a resting stick drifts */
 /* The speed: what is past the dead zone, to the power 1.5 -- fine near the
@@ -7962,7 +11422,21 @@ __attribute__((weak)) int nv_window_touch_look(float *dyaw, float *dpitch)
 
 static void rcam_note_pad(XBOX_INPUT_STATE *s)
 {
-    float x = (float)s->Gamepad.sThumbRX / 32767.0f, y = (float)s->Gamepad.sThumbRY / 32767.0f;
+    /* Row 967 fix (4): the camera reads the RAW right stick (the
+     * pad bridge notes it before shaping), not the shaped state the
+     * game gets -- the dead zone and curve below are the camera's
+     * own, and the D2 shaping on top of them double-shaped every
+     * turn. With no raw note yet (no pad poll has run), the state's
+     * axes are all there is. */
+    short raw_x, raw_y;
+    float x, y;
+    if (encore_stick_raw_right(&raw_x, &raw_y)) {
+        x = (float)raw_x / 32767.0f;
+        y = (float)raw_y / 32767.0f;
+    } else {
+        x = (float)s->Gamepad.sThumbRX / 32767.0f;
+        y = (float)s->Gamepad.sThumbRY / 32767.0f;
+    }
     float mag = sqrtf(x * x + y * y);
     if (mag < RCAM_DEAD) {
         x = y = 0.0f;
@@ -7970,6 +11444,14 @@ static void rcam_note_pad(XBOX_INPUT_STATE *s)
         float k = ((mag > 1.0f ? 1.0f : mag) - RCAM_DEAD) / (1.0f - RCAM_DEAD) / mag;
         x *= k; y *= k;
     }
+    /* D2: the speed scales, and the inverts flip, what the dead
+     * zone above leaves -- at 100% with neither invert this is
+     * exactly the shape the camera has always had. */
+    stick_cam_shape(x, y,
+                    encore_stick_cam_speed ? encore_stick_cam_speed() : 100,
+                    encore_stick_cam_invert_x ? encore_stick_cam_invert_x() : 0,
+                    encore_stick_cam_invert_y ? encore_stick_cam_invert_y() : 0,
+                    &x, &y);
     s_rcam.rx = x;
     s_rcam.ry = y;
     {   /* Whether the skater is being steered, for the hold-the-view
@@ -8022,7 +11504,7 @@ static int rcam_walltest_on(void)
 {
     int on = __atomic_load_n(&s_rcam_walltest, __ATOMIC_RELAXED);
     if (on < 0) {
-        const char *e = getenv("RECOMP_RCAM_WALLTEST");
+        const char *e = encore_env_get("RECOMP_RCAM_WALLTEST");
         int want = e && e[0] == '1', unread = -1;
         /* Only over "not read": a menu change made meanwhile stands. */
         __atomic_compare_exchange_n(&s_rcam_walltest, &unread, want, 0,
@@ -8303,117 +11785,45 @@ static int cam_pad_steered(const uint8_t *m, uint32_t who)
     return 0;
 }
 
-/* ---- the rider, for the DECK HUD's label ------------------------------------
+/* ---- the skater, for the DECK HUD's label ----------------------------------
  *
- * The rider is chosen on the game's own select screen, and the player's
- * skater is the one its player manager steers from the pad (cam_pad_steered,
- * the game's own test). Which word of that skater says which rider it is,
- * and what each rider is called, is learned from the game, so neither is in
- * this source: a player's options name them, after one logging run on their
- * own disc.
+ * The label can show the skater being played (TAPE LABEL: SKATER). Which
+ * one that is comes from the game manager's variable 0x0D, the one the
+ * change-skater chain sets (skater_swap_current), read here on the game
+ * thread from the skater's own update and published with its time; the
+ * overlay only reads the published number (review 3, row 1093). The old
+ * hook hunted a word inside the skater object instead (RECOMP_DK_HUD_RIDER
+ * and RECOMP_DK_HUD_RIDER_LOG); that object can be freed under the overlay,
+ * and the number is now the game's own, so the hunt is gone.
  *
- *   RECOMP_DK_HUD_RIDER_LOG=1   log the player's skater: every small whole
- *                               number in it when it is first seen, then
- *                               each one that changes when the skater (or
- *                               its rider) changes. Pick two or three
- *                               riders; the word that follows the pick is
- *                               the one to name.
- *   RECOMP_DK_HUD_RIDER         off=<byte offset into the skater>
- *   RECOMP_DK_HUD_RIDER_NAMES   NAME0|NAME1|... in the order of that word's
- *                               values, as the player reads them in game
- *
- * With either unset, or a value past the names, the label reads SIDE B.
- * Nothing here changes what the game does: it only reads. */
-/* The rider option's parser: "name=..." at the start of e. */
-static const char *hud_item(const char *e, const char *n)
-{
-    size_t k = strlen(n);
-    return !strncmp(e, n, k) && e[k] == '=' ? e + k + 1 : NULL;
-}
-#define RIDER_SPAN   0xCB0u        /* the skater's size the update already reads */
-#define RIDER_SMALL  64u           /* a rider id is a small whole number */
-static uint32_t s_rider_chr;       /* the player's skater, last seen */
-static double   s_rider_seen;
-
-static int rider_logging(void)
-{
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("RECOMP_DK_HUD_RIDER_LOG"); on = e && *e == '1'; }
-    return on;
-}
-
-static void rider_log(const uint8_t *m, uint32_t chr)
-{
-    static uint32_t prev[RIDER_SPAN / 4], prev_chr;
-    static int have;
-    static double next;
-    const uint32_t *w = (const uint32_t *)(m + chr);
-    double now = jsrf_now();
-    int i, lines = 0, changed_chr = chr != prev_chr;
-    if (!changed_chr && now < next)
-        return;
-    next = now + 2.0;
-    if (!have || changed_chr)
-        fprintf(stderr, "[RIDER] t=%.1f player skater %08X%s\n", now, chr,
-                have ? " (new: words that changed since the last one follow)" : " (first seen: small words follow)");
-    for (i = 0; i < (int)(RIDER_SPAN / 4); i++) {
-        uint32_t v = w[i];
-        int show = have ? v != prev[i] && v < RIDER_SMALL && prev[i] < RIDER_SMALL
-                        : v < RIDER_SMALL && v != 0;
-        if (show && lines < 48) {
-            if (have) fprintf(stderr, "[RIDER]   +0x%03X  %u -> %u\n", i * 4, prev[i], v);
-            else      fprintf(stderr, "[RIDER]   +0x%03X  %u\n", i * 4, v);
-            lines++;
-        }
-        prev[i] = v;
-    }
-    if (lines == 48) fprintf(stderr, "[RIDER]   (more not shown)\n");
-    if (lines) fflush(stderr);
-    prev_chr = chr;
-    have = 1;
-}
+ * The names are port/skater_names.h's table, shared with the flip phone's
+ * skater list; an optional options.txt line renames them,
+ *     RECOMP_DK_HUD_RIDER_NAMES=NAME0|NAME1|...
+ * in the same order (port/hud_skater.h). SIDE B only for a number the
+ * table doesn't have, or when no skater is loaded. Nothing here changes what the game does: it only reads. */
+static volatile uint32_t s_rider_id;      /* the game's skater number, as last read */
+static volatile int s_rider_id_have;
+static double s_rider_seen;               /* when it was read */
 
 static void rider_seen(uint32_t self)
 {
-    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
-    if (!xbox_guest_span(self, RIDER_SPAN) || !cam_pad_steered(m, self))
+    uint32_t id;
+    (void)self;
+    if (!skater_swap_current((const uint8_t *)g_xbox_mem_offset, &id) || !hud_skater_valid(id))
         return;
-    s_rider_chr = self;
+    __atomic_store_n(&s_rider_id, id, __ATOMIC_RELAXED);
     s_rider_seen = jsrf_now();
-    if (rider_logging())
-        rider_log(m, self);
+    __atomic_store_n(&s_rider_id_have, 1, __ATOMIC_RELEASE);
 }
 
-/* The rider's name for the HUD's label, or "" (the label then reads
+/* The skater's name for the HUD's label, or "" (the label then reads
  * SIDE B). Read once per presented frame by the overlay. */
 void xbox_hud_rider(char *out, size_t n)
 {
-    static int init;
-    static uint32_t off = 0xFFFFFFFFu;
-    static char names[512];
-    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
-    uint32_t id;
-    const char *p;
-    size_t k = 0;
-    if (!n) return;
-    out[0] = 0;
-    if (!init) {
-        const char *e = getenv("RECOMP_DK_HUD_RIDER"), *v = e ? hud_item(e, "off") : NULL;
-        const char *nm = getenv("RECOMP_DK_HUD_RIDER_NAMES");
-        if (v) off = (uint32_t)strtoul(v, NULL, 0);
-        if (off >= RIDER_SPAN || off & 3u) off = 0xFFFFFFFFu;
-        if (nm) snprintf(names, sizeof names, "%s", nm);
-        init = 1;
-    }
-    if (off == 0xFFFFFFFFu || !names[0] || !s_rider_chr || jsrf_now() - s_rider_seen > 0.5
-        || !xbox_guest_span(s_rider_chr, RIDER_SPAN))
-        return;
-    id = *(const uint32_t *)(m + s_rider_chr + off);
-    for (p = names; id && *p; p++)      /* skip to the id'th name */
-        if (*p == '|') id--;
-    if (id) return;
-    while (*p && *p != '|' && k + 1 < n) out[k++] = *p++;
-    out[k] = 0;
+    int have = __atomic_load_n(&s_rider_id_have, __ATOMIC_ACQUIRE);
+    uint32_t id = __atomic_load_n(&s_rider_id, __ATOMIC_ACQUIRE);
+    hud_skater_label(encore_env_get("RECOMP_DK_HUD_RIDER_NAMES"), skater_name((int)id), have, id,
+                     s_rider_seen, jsrf_now(), out, n);
 }
 
 /* The menu's GRAFFITI CAMERA row and RECOMP_CAM_GRAFFITI: absent or 1
@@ -8421,7 +11831,7 @@ void xbox_hud_rider(char *out, size_t n)
  * (setenv), so a toggle applies from the next camera update. */
 static int cam_graffiti_on(void)
 {
-    const char *e = getenv("RECOMP_CAM_GRAFFITI");
+    const char *e = encore_env_get("RECOMP_CAM_GRAFFITI");
     return !(e && e[0] == '0');
 }
 
@@ -8465,7 +11875,7 @@ void sub_000A5070(void)
             const float *chf = (const float *)(m + who);
             s_player_pos[0] = chf[0xCA4 / 4]; s_player_pos[1] = chf[0xCA8 / 4];
             s_player_pos[2] = chf[0xCAC / 4];
-            s_player_va = who;
+            ach_player_set(who);    /* not a plain store: refused while a load is in progress (row 1026 check 1) */
         }
     }
     save_menu_open_step();
@@ -8661,7 +12071,7 @@ static void camera_walls(uint32_t cam, struct camwall *w)
     int k, by;
     /* The camera device, as the widescreen re-set checks it: not set yet,
      * the view's size is not known, and only the eye's line is tested. */
-    if (!xbox_guest_span(s_cam_dev, DEV_TAN_HALF + sizeof(float))
+    if (!xbox_guest_readable(s_cam_dev, DEV_TAN_HALF + sizeof(float))
      || *(const uint32_t *)(m + s_cam_dev) != DEV_CLASS)
         half = ahead = 0;
     else {
@@ -8917,6 +12327,106 @@ static void rcam_wall_post(uint8_t *m, uint32_t cam)
     }
 }
 
+/* ---- D8: FIELD OF VIEW --------------------------------------------------
+ * The row's value lives here (port/fov_scale.h has the maths); the
+ * menu pushes it through encore_fov_set, and an unpushed value's
+ * first use resolves RECOMP_FOV, then the saved fov. The
+ * scaling itself is done on the camera device the camera was last
+ * set on (s_cam_dev), at this hook, which already sees the published
+ * eye: after the game publishes, the device's angle (+0x48) and its
+ * tan (+0x54) are replaced by the chosen field of view's, so the
+ * projection build and the culling build draw and cull the wider
+ * (or narrower) view; before the game next runs, what it had is put
+ * back, the published eye's own discipline (camwall_take_off), so
+ * its camera work -- and anything else that reads the device -- sees
+ * its own stock values, and the preset constants at 0x2153AC and
+ * 0x2153D4 are never written at all. At 75 nothing is put on: the
+ * stock projection, bit for bit. Put on before cam_walls_apply, so
+ * the view kept out of walls is tested at the width actually drawn.
+ * Whether the lock-on and graffiti cameras frame correctly at 90 is
+ * a hardware check, owed while the console is down. */
+#define DEV_FOV_ANGLE      0x48u       /* the field of view itself, 0x10000 to a turn (SetCamera) */
+
+static volatile int s_fov_deg = -1;   /* -1 = unpushed */
+
+void encore_fov_set(int deg)
+{
+    __atomic_store_n(&s_fov_deg, jsrf_fov_clamp(deg), __ATOMIC_RELEASE);
+}
+
+int encore_fov_value(void)
+{
+    int d = __atomic_load_n(&s_fov_deg, __ATOMIC_ACQUIRE);
+    if (d < 0) {
+        d = jsrf_fov_clamp(lazy_cfg_int("RECOMP_FOV", "fov", FOV_STOCK));
+        __atomic_store_n(&s_fov_deg, d, __ATOMIC_RELEASE);
+    }
+    return d;
+}
+
+static struct {
+    uint32_t dev;
+    int on;
+    float game_tan, our_tan;
+    uint32_t game_angle, our_angle;
+} s_fov_put;
+
+/* Review 3 (row 1093): a stage change forgets a put-on FOV. The
+ * device it scaled dies with the old stage, and fov_take_off runs
+ * at the next camera update: it would otherwise write the game's
+ * own values back into whatever now sits at the address. */
+static void fov_forget(void)
+{
+    s_fov_put.on = 0;
+}
+
+/* The game's own angle and tan back on the device, unless something
+ * else has changed them since they were scaled. */
+static void fov_take_off(uint8_t *m)
+{
+    float *tanp;
+    uint32_t *angp;
+    if (!s_fov_put.on) return;
+    s_fov_put.on = 0;
+    /* Review 3 (row 1093): the swapfix pattern -- the device word
+     * and both fields are touched only while the pages are
+     * actually readable and the word still names the graphics
+     * device. A span check alone let this write the game's values
+     * back into a torn-down (or reused) device after a stage
+     * change. The span covers the angle word too (0x48 + 4 <
+     * 0x54 + 4). */
+    if (!xbox_guest_readable(s_fov_put.dev, DEV_TAN_HALF + sizeof(float))
+     || *(const uint32_t *)(m + s_fov_put.dev) != DEV_CLASS) return;
+    tanp = (float *)(m + s_fov_put.dev + DEV_TAN_HALF);
+    angp = (uint32_t *)(m + s_fov_put.dev + DEV_FOV_ANGLE);
+    if (*tanp == s_fov_put.our_tan) *tanp = s_fov_put.game_tan;
+    if (*angp == s_fov_put.our_angle) *angp = s_fov_put.game_angle;
+}
+
+/* The chosen field of view onto the device the camera was last set
+ * on, if that is the device it looks like. */
+static void fov_put_on(uint8_t *m)
+{
+    int deg = encore_fov_value();
+    float *tanp;
+    uint32_t *angp;
+    if (deg == FOV_STOCK) return;
+    if (!xbox_guest_readable(s_cam_dev, DEV_TAN_HALF + sizeof(float))
+     || *(const uint32_t *)(m + s_cam_dev) != DEV_CLASS) return;
+    tanp = (float *)(m + s_cam_dev + DEV_TAN_HALF);
+    angp = (uint32_t *)(m + s_cam_dev + DEV_FOV_ANGLE);
+    s_fov_put.dev = s_cam_dev;
+    s_fov_put.game_tan = *tanp;
+    s_fov_put.game_angle = *angp;
+    *tanp = jsrf_fov_scaled_tan(*tanp, deg);
+    *angp = jsrf_fov_scaled_angle(*angp, deg);
+    s_fov_put.our_tan = *tanp;
+    s_fov_put.our_angle = *angp;
+    s_fov_put.on = 1;
+}
+
+/* A pass-through: generated code made while this was wrapped names the body
+ * sub_000A6100_gen, so the wrapper stays. */
 extern void sub_000A6100_gen(void);
 void sub_000A6100(void)
 {
@@ -8954,8 +12464,10 @@ void sub_000A28B0(void)
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     uint32_t cam = g_ecx;
     jsrf_camcnt[0]++;
+    fov_take_off(m);
     rcam_restore(m, cam);
     sub_000A28B0_gen();
+    fov_put_on(m);                  /* D8: the projection at the chosen field of view */
     rcam_apply(m, cam);
 }
 extern void sub_000A2960_gen(void);
@@ -9131,6 +12643,7 @@ void sub_0014C410(void)
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
 #include "hud_skip.h"
+#include "hud_streak.h"
 #include "hud_name.h"
 enum { HUD_HEALTH, HUD_GAUGE, HUD_SPRAY, HUD_BOOST, HUD_PIECES };
 enum { LK_FLOOR, LK_END, LK_MGR, LK_MGR_NEED, LK_TABLE, LK_ID_MAX,
@@ -9326,6 +12839,9 @@ static struct {
     int32_t base, mult, accum, total;
     float fade;
     uint32_t tricks, tricks_case;   /* shown; consumed at the setter's count case */
+    unsigned long case_seq;         /* count cases seen: the game's own end of each combo */
+    int finished;                   /* the combo has ended (hud_streak.h), not just dipped */
+    int live;                       /* a combo is running: dips and gaps don't end it */
 } s_trio;
 static uint32_t s_trio_seq;
 static unsigned long s_cnt_trio_skip, s_cnt_count_skip;
@@ -9350,7 +12866,7 @@ int xbox_hud_style(void)
 {
     int v = __atomic_load_n(&s_hud_style, __ATOMIC_ACQUIRE);
     if (v < 0) {
-        const char *e = getenv("RECOMP_DK_HUD");
+        const char *e = encore_env_get("RECOMP_DK_HUD");
         /* Two styles only: an explicit 0 is CLASSIC; absent, 3, the
          * old 1 and 2, and anything malformed are all DECK. */
         v = e && !strcmp(e, "0") ? 0 : 3;
@@ -9629,8 +13145,10 @@ static void cheats_restart_step(uint32_t flow, uint32_t mission)
  * picture spilled out of its squeezed frame. The blur samples the same
  * texture, so the pass has to say which draw it is, and it says so in the
  * push buffer: this function only queues the quad, and the GPU's thread
- * draws it after the function has returned. The deko3d build shows this
- * screen at 4:3 (Hold43) and needs no marker. */
+ * draws it after the function has returned. On deko3d the screen was
+ * held at 4:3 (Hold43) and needed no marker; with widescreen menus on
+ * the hold stands down, so it is tagged there too -- ws_squeeze_set
+ * already leaves a tagged 512 paste squeezed. */
 #define WS_TAG_FRAMED 2u     /* nv2a_gl.c has the same number */
 extern void sub_00050690_gen(void);
 #pragma weak sub_00050690_gen
@@ -9638,10 +13156,12 @@ void sub_00050690(void)
 {
     int tagged = 0;
     if (!sub_00050690_gen) { g_esp += 4 + 4; return; }
-#if !defined(JSRF_DEKO3D)
-    if (nv2a_wide_scene() && xbox_guest_span(g_esp, 8u) && MEM32(g_esp + 4u) == 0x14u)
-        tagged = ws_inject_tag(WS_TAG_FRAMED) > 0;
+    if (nv2a_wide_scene() && xbox_guest_span(g_esp, 8u) && MEM32(g_esp + 4u) == 0x14u
+#if defined(JSRF_DEKO3D)
+        && wide_menus_on()      /* off, the Switch's screen is as it was */
 #endif
+       )
+        tagged = ws_inject_tag(WS_TAG_FRAMED) > 0;
     sub_00050690_gen();
     if (tagged) ws_inject_tag(0);
 }
@@ -10120,6 +13640,10 @@ static void hud_caught(int piece)
      * Flag among them). */
     if (piece == HUD_BOOST && !hud_slot_idle(node, chr, now, skip))
         skip = 0;
+    /* HUD hide (item 39): while White has the HUD off, a visible
+     * piece is left out whichever the style -- the host draws
+     * nothing in its place. */
+    if (!skip && visible && recomp_hud_hidden()) skip = 1;
     if (!visible) s_hud_reason = "hidden";
     else if (skip) s_hud_reason = "none";
     if (skip) { s_cnt_skip[piece]++; g_esp += 8; return; }  /* ret 4 */
@@ -10607,6 +14131,12 @@ static void hud_name_caught(void)
                 node, id, kind, lang, verdict, len, bad, identity_ok,
                 visible, (double)fade, (double)slide,
                 skip ? "skip" : "through");
+    if (!skip && identity_ok && visible && recomp_hud_hidden()) {
+        /* HUD hide (item 39): the name goes too, and nothing is
+         * published -- the overlay is holding its side back too. */
+        s_cnt_name_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
     if (skip) {
         __atomic_add_fetch(&s_name_seq, 1u, __ATOMIC_ACQ_REL);
         s_name.seen = now;
@@ -10710,7 +14240,29 @@ static void hud_trio_caught(void)
      * HUD log still grades both against what the score gains. */
     total = calc;
     if (hud_logging()) hud_grade_combo(visible, fade, accum, calc, now);
-    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+    /* The headline is the streak's total through one set of tricks:
+     * fade dips and segments the game starts over don't end it; the
+     * game's own count case does (hud_streak.h). */
+    {
+        static struct hud_streak streak;
+        int32_t shown;
+        int finished;
+        const int32_t was = streak.carry;
+        /* Logged in every build (review of 58a2c11): one line per carry.
+         * The game zeroes its combo score (not its trick count) each time
+         * the skater lands on a rail and while a grind is slow
+         * (CPlayer::resetCombo_MAYBE 0x9BB10, from PlayerGrindView), so a
+         * carry is the normal rail-to-rail case; the 0.2.35-test log shows
+         * the headline climbing through them. */
+        if (hud_streak_sample(&streak, visible, fade, calc, s_trio.case_seq,
+                              s_trio.case_valid, &shown, &finished))
+            fprintf(stderr, "[HUDCOMBO] t=%.2f segment started over inside a combo: "
+                    "carried %d, now %d + %d = %d\n", now, was, streak.carry, calc, shown);
+        total = shown;
+        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+        s_trio.finished = finished;
+        s_trio.live = streak.active && !streak.ended && s_trio.case_valid;
+    }
     s_trio.base = base;
     s_trio.mult = mult;
     s_trio.accum = accum;
@@ -10727,7 +14279,8 @@ static void hud_trio_caught(void)
      * the guest would draw and the host would not is exactly the
      * duplication the replacement exists to remove. Only the host
      * draw gates on visible, through the snapshot the reader reads. */
-    if (hud_trio_skip(hud_skip_style(), identity_ok, life_call)) {
+    if (hud_trio_skip(hud_skip_style(), identity_ok, life_call)
+        || hud_trio_hide(recomp_hud_hidden(), identity_ok, life_call)) {
         s_cnt_trio_skip++;
         hud_census_emit(SC_TRIO, "skip");
         g_esp += 8; return;   /* ret 4 */
@@ -10815,7 +14368,8 @@ static void hud_count_caught(void)
      * skips like any other call -- the deliberate contrast with
      * the trio, whose call-1-through answers the census's +0x29
      * byte write, a write this node does not have. */
-    if (hud_count_skip(hud_skip_style(), identity_ok, s_trio.tricks_valid)) {
+    if (hud_count_skip(hud_skip_style(), identity_ok, s_trio.tricks_valid)
+        || hud_count_hide(recomp_hud_hidden(), identity_ok)) {
         s_cnt_count_skip++;
         hud_census_emit(SC_COUNT, "skip");
         g_esp += 8; return;   /* ret 4 */
@@ -10858,6 +14412,14 @@ void sub_001077D0(void)
             s_trio.tricks_case = MEM32(ses + s_hud_soff[SO_COUNT]);
             s_trio.tricks_seen = jsrf_now();
             s_trio.case_valid = 1;
+            /* The count case is the game's own end of a combo: the
+             * streak headline (hud_streak.h) runs until it arrives. */
+            s_trio.case_seq++;
+            /* Every build: one line per combo the game ends (EndCombo,
+             * 0x9C350, the only caller of the count case), so a phone log
+             * shows a rail jump's combo running on to its real end. */
+            fprintf(stderr, "[HUDCOMBO] t=%.2f count case: combo ended by the game, "
+                    "tricks %u\n", s_trio.tricks_seen, s_trio.tricks_case);
             /* The getter's count is the one shown when there is one
              * (the count catch); this stays its cross-check. */
             if (!s_stat_fn) {
@@ -10908,7 +14470,7 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
     core_live = sn.valid && now >= sn.multi_until
         && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
     if (tr.valid && now >= tr.multi_until && now >= sn.multi_until) {
-        if (tr.visible && now - tr.seen < 0.1) {
+        if ((tr.visible || tr.live) && now - tr.seen < 0.1) {
             *show_combo = 1;
             /* The headline is the streak's own total, published only
              * on the combo's gate: no standing plate, so between
@@ -10919,8 +14481,10 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
             *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
             *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
             *total = tr.total < 0 ? 0u : (uint32_t)tr.total;
-            *fade = tr.fade;
-            *finished = tr.fade < 1.0f;
+            /* Finished only when the game ended the combo; a dip
+             * between rails keeps the strip up at full strength. */
+            *finished = tr.finished;
+            *fade = tr.finished ? tr.fade : 1.0f;
         }
         if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1) {
             *show_tricks = 1;
@@ -11060,7 +14624,7 @@ static void hud_soul_caught(void)
         __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
     }
     if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
-    if (hud_skip_style() != 0 && ok && state < HUD_SOUL_DONE) {
+    if ((hud_skip_style() != 0 || recomp_hud_hidden()) && ok && state < HUD_SOUL_DONE) {
         s_cnt_soul_skip++;
         hud_census_soul(node, arg, 1, no, state, fade, ses, found, ok, "skip");
         g_esp += 8; return;   /* ret 4 */
@@ -11077,7 +14641,7 @@ static void hud_title_caught(void)
 {
     double now = jsrf_now();
     if (hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == s_hud_lk[LK_DRAW_PASS]
-        && hud_skip_style() != 0 && now >= s_snap.multi_until
+        && (hud_skip_style() != 0 || recomp_hud_hidden()) && now >= s_snap.multi_until
         && hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
         s_cnt_title_skip++;
         g_esp += 8; return;   /* ret 4 */
@@ -11208,6 +14772,8 @@ void sub_0004D460(void)
      * (Cheats batch 1): its +0x104C is the key the game's own garage
      * constructor snapshots per stage. */
     __atomic_store_n(&s_obj9, self, __ATOMIC_RELEASE);
+    if (obj9_watch_on())
+        fprintf(stderr, "[OBJ9WATCH] s_obj9 = 0x%08X (a summary fill)\n", self);
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
     if (hud_ptr_ok(g_esp, 8u)) buf = MEM32(g_esp + 4u);
     sub_0004D460_gen();
@@ -11265,7 +14831,7 @@ static void hud_tags_caught(void)
      * goes -- but only the player's own completion popup (B6): the
      * stamp the completion wrap left names it, and any other count on
      * this node (the police, a partner's) stays the game's own. */
-    if (hud_skip_style() != 0 && tag && player) {
+    if ((hud_skip_style() != 0 || recomp_hud_hidden()) && tag && player) {
         s_cnt_tags_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -11335,6 +14901,24 @@ void sub_00106D90(void)
     if (!sub_00106D90_gen) return;
     sub_00106D90_gen();
     if (have && kind == 0) hud_left_completion(id);
+    if (have && kind == 0) ach_probe_spot(id);   /* Achievements probe: log only */
+    if (have && kind == 0) ach_runtime_spot((int)id);   /* Achievements runtime: inert unless on */
+}
+
+/* The player's graffiti-region update, wrapped for the Achievements
+ * probe only: the generated body runs untouched; afterwards the probe
+ * logs the spray team/colour words and the import ledger's view of
+ * them (ach_probe_spray). Weak, like the completion wrap above, so a
+ * build whose generated code has no function at this address still
+ * links. */
+extern void sub_0008D280_gen(void);
+#pragma weak sub_0008D280_gen
+void sub_0008D280(void)
+{
+    uint32_t player = g_ecx;
+    if (!sub_0008D280_gen) return;
+    sub_0008D280_gen();
+    ach_probe_spray(player);
 }
 
 /* The overlay's view of the area's tags: the count while the core is
@@ -11446,7 +15030,7 @@ static void hud_timer_caught(void)
                     secs, mode, ok ? "taken" : "the game's", s_cnt_timer_skip);
         }
     }
-    if (hud_skip_style() != 0 && ok) {
+    if ((hud_skip_style() != 0 || recomp_hud_hidden()) && ok) {
         s_cnt_timer_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -11487,7 +15071,7 @@ static void hud_place_caught(void)
                     take ? "taken" : ok ? "agrees, lap not taken" : "the game's", s_cnt_place_skip);
         }
     }
-    if (hud_skip_style() != 0 && take) {
+    if ((hud_skip_style() != 0 && take) || (recomp_hud_hidden() && ok)) {
         s_cnt_place_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -11523,7 +15107,7 @@ static void hud_lap_caught(void)
                     take ? "taken" : ok ? "agrees, place not taken" : "the game's", s_cnt_lap_skip);
         }
     }
-    if (hud_skip_style() != 0 && take) {
+    if ((hud_skip_style() != 0 && take) || (recomp_hud_hidden() && ok)) {
         s_cnt_lap_skip++;
         g_esp += 8; return;   /* ret 4 */
     }
@@ -11562,3 +15146,9 @@ void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
     *lap = px.lap;
     *laps = px.laps;
 }
+
+/* ---- Achievements stage 1 probe: guest wiring (logging only) ------ */
+#include "ach_probe.c"
+
+/* ---- Achievements stage 3: guest runtime (reader, gate, banners) -- */
+#include "ach_runtime.c"

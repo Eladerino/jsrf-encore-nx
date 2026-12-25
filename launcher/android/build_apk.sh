@@ -54,6 +54,16 @@ cmake -S "$SDLSRC" -B "$W/sdl" -G "$GENERATOR" -DCMAKE_TOOLCHAIN_FILE="$TC" \
 cmake --build "$W/sdl" -j"$JOBS" > "$W/sdl-build.log"
 cmake --install "$W/sdl" > /dev/null
 
+# The generated code compiles against the gen folder's own copy of the
+# runtime header. Refresh it from templates/runtime the way the Switch
+# build does (tools/switch/build.sh), or a stale copy leaves the
+# generated objects naming registers the runtime no longer defines --
+# with the register block that is a link error, not a warning.
+if ! cmp -s "$repo/templates/runtime/recomp_types.h" "$GEN/recomp_types.h"; then
+    cp "$repo/templates/runtime/recomp_types.h" "$GEN/recomp_types.h"
+    echo "refreshed $GEN/recomp_types.h from templates/runtime (all generated code recompiles)"
+fi
+
 echo "== the engine (libmain.so)"
 cmake -S "$repo/port" -B "$W/engine" -G "$GENERATOR" -DCMAKE_TOOLCHAIN_FILE="$TC" \
       -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API -DCMAKE_BUILD_TYPE=Release \

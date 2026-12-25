@@ -21,6 +21,7 @@
  *     (nv2a_dk_menu.c, pages_for_android).
  */
 #include <atomic>
+#include "../../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -246,7 +247,7 @@ float       dk_ui_scale_fixed(void) { return -1.0f; }
 const char *dk_ui_scale_name(void)
 {
     static char name[8];
-    const char *e = getenv("RECOMP_GL_SCALE");
+    const char *e = encore_env_get("RECOMP_GL_SCALE");
     int v = e ? atoi(e) : 1;
     snprintf(name, sizeof name, "%dX", v < 1 ? 1 : v);
     return name;

@@ -5,6 +5,8 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "nv2a_wide.h"   /* the menus marks' codec */
+
 uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va);
 
 #define GUEST_SPAN 0x90000000u
@@ -18,6 +20,9 @@ static uint8_t *s_guest;
 static uint32_t s_put;
 static uint32_t s_drawn[8];         /* the marker each draw was made under */
 static int s_flag_at[8];            /* the queueing function's flag, then */
+static int s_mark_side[8];          /* the menus mark each draw was made under */
+static unsigned s_mark_piece[8];
+static int s_mark_fill[8];
 static unsigned s_draws, s_swm;
 static volatile int s_flag;
 static int s_failures;
@@ -28,6 +33,14 @@ void test_on_draw(uint32_t tag)
 {
     if (s_draws < 8) { s_drawn[s_draws] = tag; s_flag_at[s_draws] = s_flag; }
     s_draws++;
+}
+void test_on_mark(int side, unsigned piece, int fill)
+{
+    if (s_draws < 8) {
+        s_mark_side[s_draws] = side;
+        s_mark_piece[s_draws] = piece;
+        s_mark_fill[s_draws] = fill;
+    }
 }
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); s_failures++; } } while (0)
@@ -89,6 +102,43 @@ int main(void)
     draw();
     walk();
     CHECK(s_draws == 2 && s_drawn[0] == 2 && s_drawn[1] == 0);
+
+    /* The menus marker, through the same walk: open, then close. */
+    put(NOP, nv2a_wide_hud_mark(7, NV2A_WIDE_HUD_LEFT, 0));
+    draw();
+    put(NOP, nv2a_wide_hud_mark(0, NV2A_WIDE_HUD_NONE, 0));
+    draw();
+    walk();
+    CHECK(s_draws == 2);
+    CHECK(s_mark_side[0] == NV2A_WIDE_HUD_LEFT && s_mark_piece[0] == 7);
+    CHECK(s_mark_side[1] == NV2A_WIDE_HUD_NONE);
+    CHECK(s_swm == 0);              /* a mark never becomes a software method */
+
+    /* An unreadable code is dropped: the part it fell in is unchanged. */
+    put(NOP, nv2a_wide_hud_mark(7, NV2A_WIDE_HUD_LEFT, 0));
+    put(NOP, NV2A_WIDE_MARK_TAG | (3u << 8) | 14u);   /* a code past the table */
+    draw();
+    put(NOP, nv2a_wide_hud_mark(0, NV2A_WIDE_HUD_NONE, 0));
+    walk();
+    CHECK(s_draws == 1 && s_mark_side[0] == NV2A_WIDE_HUD_LEFT);
+    CHECK(s_swm == 0);
+
+    /* A lost closing menus mark ends at the flip, like the tag's. */
+    put(NOP, nv2a_wide_hud_mark(9, NV2A_WIDE_HUD_RIGHT, 0));
+    draw();
+    put(FLIP_STALL, 0);
+    draw();
+    walk();
+    CHECK(s_draws == 2 && s_mark_side[0] == NV2A_WIDE_HUD_RIGHT
+          && s_mark_side[1] == NV2A_WIDE_HUD_NONE);
+
+    /* A FILL mark arms the frame's fill; the draws after it see it. */
+    put(NOP, nv2a_wide_hud_mark(0, NV2A_WIDE_HUD_FILL, 0));
+    draw();
+    put(NOP, nv2a_wide_hud_mark(0, NV2A_WIDE_HUD_NONE, 0));
+    walk();
+    CHECK(s_draws == 1 && s_mark_fill[0] == 1);
+    CHECK(s_swm == 0);
 
     if (s_failures) return 1;
     printf("ws_tag: all cases pass\n");

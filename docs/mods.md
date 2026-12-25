@@ -49,7 +49,9 @@ Studio builds:
   tape: the title on the first line, the artist on the second (optional),
   UTF-8. Without one, the pack's folder name is shown, never the stock
   song's name. A `.txt` beside a track in `custom_tracks` names it the same
-  way; without one its file name is shown.
+  way, and wins over Encore Studio's `titles.txt`; with neither, its file name
+  is shown. On Android the MUSIC page's ADD CUSTOM TRACKS and NAME CUSTOM
+  TRACKS write these files.
 
 A pack can only replace a file the game already opens. A new file under a
 new name is not found, because the game asks for its files by name and

@@ -73,24 +73,53 @@ def label_strip(x, y, w, h, word, size, p):
     out.append(f'<path d="{d}" fill="{WHITE}"/>')
     return "\n".join(out), tw
 
-def drip(x, y, w, h, fill):
-    r = w / 2
-    return (f'<path d="M{x:.1f} {y:.1f} V{y+h-r:.1f} A{r:.1f} {r:.1f} 0 0 0 {x+w:.1f} {y+h-r:.1f} V{y:.1f} Z" '
-            f'fill="{fill}" stroke="{INK}" stroke-width="{max(2.5, w*0.3):.1f}" stroke-linejoin="round"/>')
+def drip(x, y, w, h, fill, g=0.0):
+    """Encore's one paint drip (the HUD kit's hk_drip, same profile): it grows
+    out of the edge at y, wide at a curved shoulder, thinning down a neck to a
+    round bead. x is its left edge as before; g grows it all round, so the same
+    call with g draws its ink keyline. Draw the keyline before the shape it
+    hangs from and the paint after, and the two read as one."""
+    w = w * 1.2; cx = x + w / 2.4; n = 14
+    ry = 0.76 * w; y0 = y - 0.45 * w; yb = y + h - ry
+    side = []
+    for i in range(n + 1):
+        t = i / n
+        if t < 0.22:
+            q = 1 - t / 0.22; half = w * (0.48 + 1.05 * q * q)
+        else:
+            q = (t - 0.22) / 0.78; half = w * (0.48 - 0.22 * q + 0.36 * q ** 3)
+        side.append((half + g, y0 - (g if i == 0 else 0) + (yb - y0) * t))
+    pts = [(cx - a, b) for a, b in side] + [(cx + a, b) for a, b in reversed(side)]
+    pp = " ".join(f"{a:.1f},{b:.1f}" for a, b in pts)
+    return (f'<polygon points="{pp}" fill="{fill}"/>'
+            f'<ellipse cx="{cx:.1f}" cy="{yb:.1f}" rx="{0.66 * w + g:.1f}" ry="{ry + g:.1f}" fill="{fill}"/>')
+
+def drip_fill(fill, t=1.0):
+    """The paint a drip carries: the shape's own colour where the drip leaves
+    it, t of the way down the shape's gradient, so there is no seam where a
+    gradient fill would restart at the drip's own top."""
+    def mixh(a, b):
+        a = [int(a[i:i + 2], 16) for i in (1, 3, 5)]; b = [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+        t2 = max(0.0, min(1.0, t))
+        return "#" + "".join(f"{round(x + (y - x) * t2):02x}" for x, y in zip(a, b))
+    if fill.endswith("yel)"): return mixh(YEL_T, YEL_B)
+    if fill.endswith("cya)"): return mixh(CYA_T, CYA_B)
+    return fill
 
 def tag(cx, base, size, p, rot=-8, extrude=None, fill=None, keyline=None, dl=1.0):
     """Encore as the handstyle tag: shadow, cyan extrude, yellow face, ink keyline, drips."""
     fill = fill or f"url(#{p}yel)"; k = keyline or size * 0.065; e = extrude or size * 0.055
     d, w, top, bot = text(SEDG, "Encore", cx, base, size, anchor="middle", track=-size * 0.02)
     x0 = cx - w / 2
-    drips = []
-    for fx, fl, fw in ((0.10, 0.55, 0.050), (0.36, 0.34, 0.040), (0.62, 0.70, 0.052), (0.86, 0.30, 0.036)):
-        drips.append(drip(x0 + w * fx, base - size * 0.14, size * fw, size * fl * dl, fill))
-    g = [f'<g transform="rotate({rot} {cx:.1f} {base:.1f})">', *drips,
+    runs = ((0.10, 0.55, 0.050), (0.36, 0.34, 0.040), (0.62, 0.70, 0.052), (0.86, 0.30, 0.036))
+    ink = [drip(x0 + w * fx, base - size * 0.14, size * fw, size * fl * dl, INK, k / 2) for fx, fl, fw in runs]
+    paint = [drip(x0 + w * fx, base - size * 0.14, size * fw, size * fl * dl,
+                  drip_fill(fill, (base - size * 0.14 - size * fw * 0.6 - top) / max(1.0, bot - top))) for fx, fl, fw in runs]
+    g = [f'<g transform="rotate({rot} {cx:.1f} {base:.1f})">', *ink,
          f'<path d="{d}" fill="#000" fill-opacity=".43" stroke="#000" stroke-opacity=".43" stroke-width="{k:.1f}" stroke-linejoin="round" transform="translate({e*1.6:.1f} {e*1.9:.1f})"/>',
          f'<path d="{d}" fill="url(#{p}cya)" stroke="{INK}" stroke-width="{k:.1f}" stroke-linejoin="round" transform="translate({e:.1f} {e:.1f})"/>',
          f'<path d="{d}" fill="none" stroke="{INK}" stroke-width="{k:.1f}" stroke-linejoin="round"/>',
-         f'<path d="{d}" fill="{fill}"/>',
+         f'<path d="{d}" fill="{fill}"/>', *paint,
          '</g>']
     return "\n".join(g), w
 
@@ -102,10 +131,19 @@ def band(x, y, w, h, fill, rot, seed=1):
     pts.append((x + w, y + h * 0.1)); pts.append((x + w - h * 0.1, y + h))
     for i in range(11, 0, -1): pts.append((x + w * i / 12, y + h + r.uniform(-1, 1) * h * 0.08))
     pp = " ".join(f"{a:.1f},{b:.1f}" for a, b in pts)
-    out = [f'<g transform="rotate({rot} {x+w/2:.1f} {y+h/2:.1f})">',
-           f'<polygon points="{pp}" fill="{fill}" stroke="{INK}" stroke-width="{h*0.07:.1f}" stroke-linejoin="round"/>']
-    for i in range(5):
-        dx = x + w * r.uniform(0.1, 0.9); out.append(drip(dx, y + h * 0.8, h * 0.09, h * r.uniform(0.35, 0.8), fill))
+    runs = [(x + w * r.uniform(0.1, 0.9), h * r.uniform(0.35, 0.8)) for i in range(5)]
+    out = [f'<g transform="rotate({rot} {x+w/2:.1f} {y+h/2:.1f})">']
+    ink_at = len(out)
+    out.append(f'<polygon points="{pp}" fill="{fill}" stroke="{INK}" stroke-width="{h*0.07:.1f}" stroke-linejoin="round"/>')
+    ys = [b for _, b in pts]; y_top, y_bot = min(ys), max(ys)
+    edge = sorted((a, b) for a, b in pts if b > y + h * 0.5)
+    def foot(dx):  # the band's ragged bottom edge at dx, so each drip leaves from the paint itself
+        for (a0, b0), (a1, b1) in zip(edge, edge[1:]):
+            if a0 <= dx <= a1: return b0 + (b1 - b0) * (dx - a0) / max(1e-6, a1 - a0)
+        return y + h
+    runs = [(dx, dl, foot(dx + h * 0.09 * 0.5)) for dx, dl in runs]
+    out[ink_at:ink_at] = [drip(dx, fy - h * 0.02, h * 0.09, dl, INK, h * 0.035) for dx, dl, fy in runs]
+    out += [drip(dx, fy - h * 0.02, h * 0.09, dl, drip_fill(fill, (fy - h * 0.06 - y_top) / (y_bot - y_top))) for dx, dl, fy in runs]
     out.append("</g>")
     return "\n".join(out)
 

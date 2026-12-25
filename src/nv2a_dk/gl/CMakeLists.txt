@@ -14,6 +14,12 @@ add_library(xbox_encore_menu STATIC
     ../nv2a_dk_menu.c
     ../nv2a_dk_menu_imgui.cpp
     ../nv2a_dk_menu_skin.cpp
+    ../dk_phone_imgui.cpp
+    ../dk_phone.c
+    ../dk_phone_lcd.c
+    ../dk_phone_map.c
+    ../dk_phone_tag.c
+    ../dk_phone_packs.c
     ../dk_hudkit.c
     ${_imgui}/imgui.cpp ${_imgui}/imgui_draw.cpp
     ${_imgui}/imgui_tables.cpp ${_imgui}/imgui_widgets.cpp
@@ -32,9 +38,23 @@ target_compile_definitions(xbox_encore_menu PUBLIC
     XBOXRECOMP_MENU=1 XBOXRECOMP_DK_MENU=1 XBOXRECOMP_ENCORE_MENU=1)
 target_compile_definitions(xbox_encore_menu PRIVATE
     IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS
-    IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS IMGUI_IMPL_OPENGL_ES3)
+    IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS IMGUI_IMPL_OPENGL_ES3
+    # The achievements page is up to 80,000 vertices in one list, and
+    # the GL ES backend has no vertex offsets to reach past 65,536 with
+    # 16-bit indices. Every ImGui source is in this target.
+    ImDrawIdx=ImU32)
 find_package(SDL2 REQUIRED)
 target_include_directories(xbox_encore_menu PRIVATE ${SDL2_INCLUDE_DIRS})
 target_link_libraries(xbox_encore_menu PRIVATE SDL2::SDL2 GLESv3)
 target_compile_options(xbox_encore_menu PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti> -O2)
+
+# The achievements inlay card's header lives with the port;
+# the renderer includes it for the composite.
+target_include_directories(xbox_encore_menu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../../port)
+
+# The Encore phone's pictures, taken in by the assembler from phone/*.eph.
+file(GLOB _phone_art CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../phone/*.eph)
+set_source_files_properties(../dk_phone_packs.c PROPERTIES
+    COMPILE_DEFINITIONS "PHONE_ART_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../phone\""
+    OBJECT_DEPENDS "${_phone_art}")

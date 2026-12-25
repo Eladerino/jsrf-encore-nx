@@ -161,8 +161,9 @@ Reference material (no code taken)
   Jet2Decomp (https://github.com/2Jet2Set/Jet2Decomp) and jsrf-decomp
   (https://github.com/andrewnakas/jsrf-decomp), two decompilations of the
   game, both released under CC0, were read for the layout of the game's
-  draw list (port/draw_sort.h) and of its trick scoring
-  (port/recomp_manual.c). The code here is this project's own.
+  draw list (port/draw_sort.h), of its trick scoring
+  (port/recomp_manual.c) and of what changing skater anywhere needs
+  (port/skater_swap.c). The code here is this project's own.
 
   Shadow-nx (https://github.com/FurryLilManChild/Shadow-nx, GPL-3.0) is
   where the ideas came from for the startup clock check and clock floor
@@ -283,7 +284,9 @@ From jsrf-nx, by skeammer
   (https://github.com/antoxa2584x/nfsu2-sw), which it began from, and
   jsrf-recomp by andeecollard (https://github.com/andeecollard/jsrf-recomp,
   MIT), whose generator the passes were written for. One option of the
-  executor (RECOMP_PB_2D) is marked as coming from nfsu2-sw.
+  executor (RECOMP_PB_2D, a debug trace) is marked as coming from
+  nfsu2-sw. It is in jsrf-nx at the commit above with that same mark, and
+  reached this tree only through it.
 
   Copyright (c) 2026 sp00nz
   Changes copyright (c) skeammer
@@ -381,6 +384,34 @@ OFL-1.1 -- Sedgwick Ave Display
   download: the lettering is stored as outlines in the branding SVGs
   and as raster art in the banner and icon.
 
+
+Encore phone -- drawings, lettering and picture packs
+-----------------------------------------------------
+
+  The flip phone (src/nv2a_dk/dk_phone*.c, .cpp and .h, and the pictures
+  in src/nv2a_dk/phone) was drawn and written for JSRF Encore: the body,
+  its covers, the four charms, the icons and both alphabets on its
+  displays. Nothing in it comes from a game's files. The small kana on
+  the keys are set in M PLUS 1p (Copyright 2016 The M+ Project Authors,
+  SIL Open Font License, Version 1.1) and are in the pictures only: no
+  font file is included here or in the download. The packs' compression
+  follows the QOI image format's published specification
+  (https://qoiformat.org, by Dominic Szablewski); the reader in
+  src/nv2a_dk/dk_phone_art.h is this project's own.
+
+
+CC0-1.0 -- Input Prompts, by Kenney
+-----------------------------------
+
+  https://kenney.nl
+
+  The button pictures on the menu's Controller page are from Kenney's
+  Input Prompts, released into the public domain (CC0); the licence text
+  is in LICENSES/CC0-Kenney-Input-Prompts.txt. The SVGs used are in
+  tools/button_icons/, and src/nv2a_dk/dk_button_icons.h is made from
+  them. They came here through spm-nx, which uses the same set.
+
+
 Contributors to xboxrecomp itself are credited in CONTRIBUTORS.md; its MIT
 licence text, with sp00nz's copyright, is LICENSES/MIT-xboxrecomp.txt.
 
@@ -401,6 +432,21 @@ Used with permission -- Phantom Tracks' touch controls, by Dan
   TouchStick.java is from the same project, from Eladerino's own commits
   there. The Android menu's side panel (src/nv2a_dk/gl/encore_menu_gl.cpp)
   follows the look of Phantom Tracks' game menu.
+
+
+Design credit -- press to bind, from FrightWorks and spm-nx
+-----------------------------------------------------------
+
+  https://github.com/FrightWorks/FrightWorks-no100f
+  https://github.com/Eladerino/no100f-nx
+  https://github.com/Eladerino/spm-nx
+
+  The button remapping's prompt follows FrightWorks' controller page as
+  no100f-nx carries it: only a button that goes down while the prompt is
+  up counts, a job can have a second button, and running out of time
+  changes nothing. Pressing a job's own button to take it off, a check
+  that no choice can lock the player out, and the button pictures follow
+  spm-nx's Controls page. The code was written here.
 
 
 Design credit -- ReJet, by Rossybergg
@@ -429,3 +475,54 @@ Design credit -- ReJet, by Rossybergg
   and shapes. Deck is drawn from scratch in this project's own code,
   with its own lettering. No ReJet code, art, fonts or sprites are
   included here. The design credit is Rossybergg's regardless.
+
+  The cutscene skip (port/cutscene_skip.c and its hooks in
+  port/recomp_manual.c) follows ReJet's: how the game's own skip and
+  its seen bits work, and their addresses on the US disc, come from
+  ReJet's documentation and its table of US addresses. The code was
+  written here from those notes; none of ReJet's code is in it.
+
+  True widescreen's handling of screens built for 4:3 (the graffiti
+  editor canvas sharing the boost's render target sizes, and 2D cut to
+  the centred 4:3 band) follows facts noted from ReJet's widescreen
+  work. The code here is this project's own.
+
+
+GET publish ordering -- JSRF-PC (spriteice)
+--------------------------------------------
+
+  port/nv2a_get_publish.h, and its use in src/kernel/xbox_memory_layout.c
+  and src/kernel/nv2a_pb_scan.c (D10)
+
+  The ordering -- DMA_GET reports how far the walk has actually read
+  rather than being set to DMA_PUT first, is published only after the
+  pushbuffer copy it covers completes, and the publish signals waiters
+  under the same lock -- is after spriteice's JSRF-PC
+  (https://github.com/spriteice/JSRF-PC, GPL version 2 or later;
+  compatible with this program's GPL-3.0-only as a whole): their
+  f62e007 (GET follows the walk) and d76ce9c (the NV2A queue and
+  interrupt registers modelled at MMIO access). The mechanism is
+  theirs; the code here is this project's own, written for its ack
+  thread and snapshot copies. The rest of d76ce9c (the full MMIO
+  register model) was not ported: this tree has no nv2a_device.c /
+  nv2a_intr.c split to receive it, its interrupt registers are plain
+  RAM with their own long-tested acknowledgement discipline, and the
+  stall counts named the GET ordering, which is what landed.
+
+
+GPL -- Widescreen menus (spriteice, JSRF-PC)
+--------------------------------------------
+
+  The menus laid out for widescreen -- the pause menus spread to the
+  screen's edges, the side fill for the menus that move nothing, the
+  title shown wide, the result screens' choices under the banner's
+  end -- are ported from spriteice's JSRF-PC
+  (https://github.com/spriteice/JSRF-PC) at commit cb69b65,
+  GPL-2.0-or-later, used here under this program's GPL-3.0-only:
+  port/widescreen_menus.c and port/widescreen_menus.h, the marks' maths
+  in src/nv2a_gl/nv2a_wide.c and src/nv2a_gl/nv2a_wide.h, the menus'
+  wrappers in port/recomp_manual.c, the marked draws, their copies
+  and the draw-by-draw side fill in src/nv2a_gl/nv2a_gl.c, and the
+  same per-draw table kept for the deko3d renderer in
+  src/nv2a_dk/nv2a_dk.c. The marks' own tag and the side fill at the
+  flip are this project's own.

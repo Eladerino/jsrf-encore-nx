@@ -48,6 +48,8 @@
 #endif
 #include "xiso.h"
 #include "../xbe_check.h"
+#include "../safe_write.h"   /* D6 rework: boot-time .bak restore */
+#include "../../src/platform/encore_env.h" /* item 15: freeze before the engine thread */
 
 /* Thread pointer in TPIDR_EL0 (JSRF_TP_EL0, set by CMakeLists.txt when the
  * compiler takes -mtp=tpidr_el0).
@@ -378,7 +380,9 @@ static void drop_custom_tracks_readme(const char *dir)
 "A pick plays through the game's own music changer, riding on the\n"
 "SET 01A stream, and lasts until the game changes the music itself.\n"
 "\n"
-"The name on the Deck HUD's tape is the title Encore Studio gave the\n"
+"The name on the Deck HUD's tape is the one in a text file beside the\n"
+"track, song.txt for song.adx: the title on the first line, the artist\n"
+"on the second. Without one it is the title Encore Studio gave the\n"
 "track, or else the file name exactly as it is.\n",
         f);
     fclose(f);
@@ -823,6 +827,14 @@ __attribute__((constructor(102))) static void switch_env(void)
         SWITCH_BASE "/options.txt", SWITCH_BASE "/env.txt", SWITCH_BASE "/env",
     };
     int n;
+    /* D6 rework, row 900 (b): restore a missing options file from
+     * its .bak before the reads below, so a store lost to a crash
+     * mid-write comes back for every reader. */
+    for (n = 0; n < 3; n++) safe_restore_missing(names[n]);
+    /* Review 3 (row 1114): the graffiti ledger is a covered store
+     * too. It is restored here but never parsed by the loop below:
+     * it is not an options file. */
+    safe_restore_missing(SWITCH_BASE "/graffiti_ledger.txt");
     for (n = 0; n < 3; n++) {
         FILE *f = fopen(names[n], "r");
         char line[512];
@@ -1974,6 +1986,7 @@ int nv_switch_main(int argc, char **argv, int (*host)(void))
 
     call.host = host;
     call.rc = 1;
+    encore_env_freeze();   /* item 15: all startup exports are in, before the engine thread */
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 16u << 20);
     if (pthread_create(&t, &a, host_thread, &call) != 0) {

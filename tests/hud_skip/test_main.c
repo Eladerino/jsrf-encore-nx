@@ -226,6 +226,19 @@ int main(int argc, char **argv)
                              FAKE_ID_MAX) != 0u)
             fail("slotid: no table");
         printf("slotid: id resolves onto the node, fail closed\n");
+    } else if (!strcmp(name, "hide")) {
+        /* HUD hide (item 39): identity-gated like the skips it
+         * stands beside; the trio keeps its first-call rule, the
+         * count has none; style is not an input -- hidden hides
+         * under either HUD. */
+        if (!hud_trio_hide(1, 1, 2)) fail("trio hide at call 2");
+        if (hud_trio_hide(1, 1, 1)) fail("trio hide at call 1");
+        if (hud_trio_hide(1, 0, 5)) fail("trio hide without identity");
+        if (hud_trio_hide(0, 1, 5)) fail("trio hide while shown");
+        if (!hud_count_hide(1, 1)) fail("count hide");
+        if (hud_count_hide(1, 0)) fail("count hide without identity");
+        if (hud_count_hide(0, 1)) fail("count hide while shown");
+        printf("hide: white hides the trio and the count, identity-gated\n");
     } else if (!strcmp(name, "ready")) {
         /* the plain piece skip (row 798): Deck and visible are not
          * enough on their own -- until the host front-end reports

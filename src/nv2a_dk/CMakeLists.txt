@@ -13,6 +13,8 @@ endif()
 # generators, and uam compiles it.
 add_library(xbox_nv2a_dk STATIC
     nv2a_dk.c
+    # Widescreen menus' maths, shared with the GL renderer (nv2a_wide.h).
+    ../nv2a_gl/nv2a_wide.c
     nv2a_dk_menu.c
     nv2a_dk_compat.c
     # The shared debug server core (debug_server.*, vendored from
@@ -34,6 +36,12 @@ add_library(xbox_nv2a_dk STATIC
     # VERSION.txt and the headers of the two .cpp files).
     nv2a_dk_menu_imgui.cpp
     nv2a_dk_menu_skin.cpp
+    dk_phone_imgui.cpp
+    dk_phone.c
+    dk_phone_lcd.c
+    dk_phone_map.c
+    dk_phone_tag.c
+    dk_phone_packs.c
     nv2a_dk_imgui_dk.cpp
     imgui/imgui.cpp
     imgui/imgui_draw.cpp
@@ -42,6 +50,7 @@ add_library(xbox_nv2a_dk STATIC
 )
 target_include_directories(xbox_nv2a_dk PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../nv2a_gl
     ${CMAKE_CURRENT_SOURCE_DIR}/../kernel
     ${CMAKE_CURRENT_SOURCE_DIR}/../d3d
     ${CMAKE_CURRENT_SOURCE_DIR}/../platform
@@ -99,3 +108,13 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/nv2a_vs_fixed.glsl
     ${CMAKE_CURRENT_SOURCE_DIR}/shaders/nv2a_dk_shaders.stamp
     ${CMAKE_CURRENT_SOURCE_DIR}/nv2a_dk_shaders.h)
+
+# The achievements inlay card's header lives with the port;
+# the renderer includes it for the composite.
+target_include_directories(xbox_nv2a_dk PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../port)
+
+# The Encore phone's pictures, taken in by the assembler from phone/*.eph.
+file(GLOB _phone_art CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/phone/*.eph)
+set_source_files_properties(dk_phone_packs.c PROPERTIES
+    COMPILE_DEFINITIONS "PHONE_ART_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/phone\""
+    OBJECT_DEPENDS "${_phone_art}")

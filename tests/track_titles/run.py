@@ -22,7 +22,7 @@ root = pathlib.Path(__file__).resolve().parents[2]
 cases = [
     "hit", "fold_dup", "miss", "missing", "badversion", "garbage",
     "key_first", "badentry", "longtitle", "bigfile", "cap",
-    "orphan", "baseguard", "sidecar_order", "crlf",
+    "orphan", "baseguard", "sidecar_order", "folder_files", "crlf",
 ]
 
 with tempfile.TemporaryDirectory(prefix="track-titles-") as directory:
@@ -32,6 +32,7 @@ with tempfile.TemporaryDirectory(prefix="track-titles-") as directory:
                "tests/track_titles/test_main.c",
                "src/kernel/kernel_path.c", "src/kernel/kernel_mods.c",
                "src/kernel/kernel_file.c", "src/platform/win32_compat.c",
+               "src/platform/encore_env.c",
                "-o", exe, "-lm", "-lpthread"]
     subprocess.run(command, cwd=root, check=True)
     for case in cases:

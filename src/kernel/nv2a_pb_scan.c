@@ -1,4 +1,5 @@
 #include <stddef.h>
+#include "../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
 /*
  * Read-only survey of the pushbuffer a title submits.
  *
@@ -372,7 +373,7 @@ static uint32_t pb_tail_end(uint32_t from, uint32_t limit)
     static int on = -1;
     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
     uint32_t va = from;
-    if (on < 0) { const char *e = getenv("RECOMP_PB_TAILSCAN");
+    if (on < 0) { const char *e = encore_env_get("RECOMP_PB_TAILSCAN");
                   on = e ? atoi(e) != 0 : 1; }
     if (!on) return 0;
     if (limit > 0x84000000u) limit = 0x84000000u;
@@ -411,7 +412,7 @@ static void snap_ensure(uint32_t lo, uint32_t hi)
     static int on = -1;
     uint32_t cur = lo;
     size_t budget = 0x400000u;
-    if (on < 0) { const char *e = getenv("RECOMP_PB_CALLSNAP");
+    if (on < 0) { const char *e = encore_env_get("RECOMP_PB_CALLSNAP");
                   on = e ? atoi(e) != 0 : 1; }
     if (!on || !s_snap_live) return;
     if (hi > (XBOX_CONTIG_BASE | XBOX_CONTIG_SIZE)) hi = XBOX_CONTIG_BASE | XBOX_CONTIG_SIZE;
@@ -456,12 +457,15 @@ static int snap_take(uint32_t last_put, uint32_t put, uint32_t tag)
     }
 }
 
-void nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put);
-void nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put)
+/* 1 when the copy was taken whole. D10: the caller publishes GET from
+ * this, so a refused copy (the table or the buffer full) must say so
+ * instead of being silently dropped, as it was while GET moved anyway. */
+int nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put);
+int nv2a_pb_snapshot_take(uint32_t last_put, uint32_t put)
 {
     s_snap_live = 1;
     s_nwin = 0;
-    (void)snap_take(last_put, put, 0);
+    return snap_take(last_put, put, 0);
 }
 
 /* RECOMP_PB_EAGER (xbox_memory_layout.c): copy [last_put, put) as copy
@@ -572,7 +576,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
     if (s_exec_enabled < 0)
         s_exec_enabled = getenv("RECOMP_PB_EXEC") != NULL;
     if (s_scan_enabled < 0)
-        s_scan_enabled = getenv("RECOMP_PB_SCAN") != NULL;
+        s_scan_enabled = encore_env_get("RECOMP_PB_SCAN") != NULL;
     if (!(s_scan_enabled || s_exec_enabled) || end_va <= start_va)
         return 0;
 
@@ -637,7 +641,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
         if ((w & 3u) == 2u) {
             static int nocall = -1;
             uint32_t tgt = 0x80000000u | ((w & ~3u) & 0x0FFFFFFFu);
-            if (nocall < 0) nocall = getenv("RECOMP_PB_NOCALL") != NULL;
+            if (nocall < 0) nocall = encore_env_get("RECOMP_PB_NOCALL") != NULL;
             s_tot_calls++;
             if (s_tot_calls <= 12 || (s_tot_calls & (s_tot_calls - 1)) == 0)
                 fprintf(stderr, "[PB] call #%u at %08X -> %08X%s\n", s_tot_calls,
@@ -664,7 +668,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va)
             int noninc = (w & 0xE0000000u) == 0x40000000u;
             static int bulk = -1;
             const uint32_t *params = NULL;
-            if (bulk < 0) { const char *e = getenv("RECOMP_PB_BULK");
+            if (bulk < 0) { const char *e = encore_env_get("RECOMP_PB_BULK");
                             bulk = e ? atoi(e) != 0 : 1; }
 
             /* Index runs whole (nv2a_pb_exec_indices): they are most of
@@ -825,7 +829,7 @@ int nv2a_pb_walk_range(uint32_t from_va, uint32_t to_va, uint32_t *stop_va)
     static int on = -1;
     uint32_t va = from_va;
     int hops = 0;
-    if (on < 0) { const char *e = getenv("RECOMP_PB_WALKFIX");
+    if (on < 0) { const char *e = encore_env_get("RECOMP_PB_WALKFIX");
                   on = e ? atoi(e) != 0 : 1; }
     if (!on) {
         (void)nv2a_pb_scan(from_va, to_va);

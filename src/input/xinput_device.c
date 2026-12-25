@@ -105,6 +105,102 @@ static int input_script(DWORD port, XBOX_INPUT_STATE *pState)
     return 0;
 }
 
+/* ── D2: stick feel (port/stick_feel.h) ─────────────────────────────
+ * The runtime the CONTROLLER rows push, and the shaping itself.
+ * Each backend shapes the physical pad's axes as it reads them --
+ * before kb_merge (whose keyboard and on-screen sticks replace the
+ * pad's wholesale when they are used, and so keep their own feel)
+ * and before the state reaches the game. The game's own dead zone
+ * is zeroed at its source by the SetProperty wrap in
+ * port/recomp_manual.c; ORIGINAL STICK turns both halves off. */
+#include "../../port/stick_feel.h"
+#include "../../port/lazy_cfg.h"   /* row 967 fix 2: first-use resolution of the rows' values (declares the weak encore_cfg_get) */
+static volatile int s_stick_dz = -1;       /* percent; -1 = unpushed */
+static volatile int s_stick_orig = -1;     /* -1 = unpushed */
+static volatile int s_cam_speed = -1;      /* percent; -1 = unpushed */
+static volatile int s_cam_inv = -1;        /* bit0 X, bit1 Y; -1 = unpushed */
+
+void encore_stick_set_deadzone(int pct)
+{ __atomic_store_n(&s_stick_dz, pct < 0 ? 0 : pct > 40 ? 40 : pct, __ATOMIC_RELEASE); }
+void encore_stick_set_original(int on)
+{ __atomic_store_n(&s_stick_orig, on ? 1 : 0, __ATOMIC_RELEASE); }
+void encore_stick_set_cam_speed(int pct)
+{ __atomic_store_n(&s_cam_speed, pct < 50 ? 50 : pct > 200 ? 200 : pct, __ATOMIC_RELEASE); }
+void encore_stick_set_cam_invert(int x, int y)
+{ __atomic_store_n(&s_cam_inv, (x ? 1 : 0) | (y ? 2 : 0), __ATOMIC_RELEASE); }
+
+int encore_stick_deadzone(void)
+{
+    int v = __atomic_load_n(&s_stick_dz, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+#if defined(__ANDROID__)
+        v = lazy_cfg_int("RECOMP_STICK_DEADZONE", "stick_deadzone", 10);   /* Android pads: the plan's default */
+#else
+        v = lazy_cfg_int("RECOMP_STICK_DEADZONE", "stick_deadzone", 12);   /* the Switch (and elsewhere): 12 */
+#endif
+        if (v < 0) v = 0;
+        if (v > 40) v = 40;
+        __atomic_store_n(&s_stick_dz, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int encore_stick_original(void)
+{
+    int v = __atomic_load_n(&s_stick_orig, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        /* First use resolves the saved key itself, through
+         * port/lazy_cfg.h (the same resolution port/stick_feel.h's
+         * stick_original_saved spells out: the RECOMP_ variable
+         * stands over the settings file): the SetProperty wrap asks
+         * at boot, before the menu's first open could push the
+         * value, and the guest dead-zone property it writes from
+         * this answer is the one the stock game keeps for the
+         * whole run (D2). */
+        v = lazy_cfg_int("RECOMP_STICK_ORIGINAL", "stick_original", 0) != 0;
+        __atomic_store_n(&s_stick_orig, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int encore_stick_cam_speed(void)
+{
+    int v = __atomic_load_n(&s_cam_speed, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = lazy_cfg_int("RECOMP_CAM_SPEED", "cam_speed", 100);
+        if (v < 50) v = 50;
+        if (v > 200) v = 200;
+        __atomic_store_n(&s_cam_speed, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+static int encore_stick_cam_inv(void)
+{
+    int v = __atomic_load_n(&s_cam_inv, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        v = (lazy_cfg_int("RECOMP_CAM_INVERT_X", "cam_invert_x", 0) ? 1 : 0)
+          | (lazy_cfg_int("RECOMP_CAM_INVERT_Y", "cam_invert_y", 0) ? 2 : 0);
+        __atomic_store_n(&s_cam_inv, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int encore_stick_cam_invert_x(void) { return encore_stick_cam_inv() & 1; }
+int encore_stick_cam_invert_y(void) { return encore_stick_cam_inv() & 2; }
+
+/* Shape one pad's four axes (LX LY RX RY) with the rows' values. */
+static void stick_shape_pad_axes(short axes[4])
+{
+    stick_shape_axes(axes, encore_stick_deadzone(), encore_stick_original());
+}
+
+/* The raw right stick's storage (port/stick_feel.h has the note,
+ * the per-poll zero and the read; every backend below notes
+ * through them, and each poll of player one's pad begins by
+ * noting (0,0), so a source that goes silent reads as centred). */
+volatile int stick_raw_rx, stick_raw_ry, stick_raw_valid;
+int encore_stick_raw_right(short *x, short *y)
+{
+    return stick_raw_read(x, y);
+}
+
 #if !defined(_WIN32) || defined(XBOXRECOMP_WIN_GL)
 /* The window's keyboard, merged in rather than instead.
  *
@@ -134,12 +230,29 @@ __attribute__((weak)) int nv_window_touch_rstick(short *x, short *y)
     return 0;
 }
 
+/* The Encore phone (port/recomp_manual.c, port/phone_pad.h): told player
+ * one's D-pad and right trigger at every poll, it answers with the
+ * directions it keeps from the game. Weak "none" as above. */
+__attribute__((weak)) unsigned xbox_phone_pad_take(unsigned dpad, unsigned rt);
+__attribute__((weak)) unsigned xbox_phone_pad_take(unsigned dpad, unsigned rt)
+{
+    (void)dpad; (void)rt;
+    return 0;
+}
+
 /* The window's Nintendo-layout preference (nv2a_gl): 1 when the face
  * buttons are to reach the game by their printed Switch names rather
  * than by Xbox position. A weak definition that says "off", which the
  * window's replaces -- a build with no window has no swap. */
 __attribute__((weak)) int nv_window_pref_nintendo_layout(void);
 __attribute__((weak)) int nv_window_pref_nintendo_layout(void) { return 0; }
+
+/* Which Xbox input each button drives (the Controller page's BUTTONS
+ * rows, nv2a_dk_menu.c). Weak for the same reason: a build without that
+ * menu gets the plain pad. */
+#include "pad_remap.h"
+__attribute__((weak)) PadRoute nv_window_pref_pad_route(void);
+__attribute__((weak)) PadRoute nv_window_pref_pad_route(void) { return pad_route_default(); }
 
 static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes[4])
 {
@@ -174,6 +287,7 @@ static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes
         if (rx || ry) {
             short v = (rx && ry) ? 23170 : 32767;
             axes[2] = (short)(rx * v); axes[3] = (short)(ry * v);
+            stick_raw_note((int)dwPort, axes[2], axes[3]);
         }
     }
     /* The on-screen stick moves the left stick by as much as the thumb
@@ -182,7 +296,7 @@ static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes
         short tx = 0, ty = 0;
         if (nv_window_touch_stick(&tx, &ty)) { axes[0] = tx; axes[1] = ty; }
         tx = ty = 0;
-        if (nv_window_touch_rstick(&tx, &ty)) { axes[2] = tx; axes[3] = ty; }
+        if (nv_window_touch_rstick(&tx, &ty)) { axes[2] = tx; axes[3] = ty; stick_raw_note((int)dwPort, tx, ty); }
     }
     return 1;
 }
@@ -229,6 +343,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
         return ERROR_DEVICE_NOT_CONNECTED;
 
+    stick_raw_poll_begin((int)dwPort);
     result = XInputGetState(dwPort, &xi_state);
     if (result != ERROR_SUCCESS) {
         g_controller_connected[dwPort] = FALSE;
@@ -257,10 +372,16 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_LTRIGGER] = xi_state.Gamepad.bLeftTrigger;
     pState->Gamepad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] = xi_state.Gamepad.bRightTrigger;
 
-    pState->Gamepad.sThumbLX = xi_state.Gamepad.sThumbLX;
-    pState->Gamepad.sThumbLY = xi_state.Gamepad.sThumbLY;
-    pState->Gamepad.sThumbRX = xi_state.Gamepad.sThumbRX;
-    pState->Gamepad.sThumbRY = xi_state.Gamepad.sThumbRY;
+    {   /* D2: the round dead zone, on the physical pad's axes. */
+        short ax[4] = { xi_state.Gamepad.sThumbLX, xi_state.Gamepad.sThumbLY,
+                        xi_state.Gamepad.sThumbRX, xi_state.Gamepad.sThumbRY };
+        stick_raw_note((int)dwPort, ax[2], ax[3]);
+        stick_shape_pad_axes(ax);
+        pState->Gamepad.sThumbLX = ax[0];
+        pState->Gamepad.sThumbLY = ax[1];
+        pState->Gamepad.sThumbRX = ax[2];
+        pState->Gamepad.sThumbRY = ax[3];
+    }
 
     return ERROR_SUCCESS;
 }
@@ -355,9 +476,11 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     memset(pState, 0, sizeof(XBOX_INPUT_STATE));
     memset(analog, 0, sizeof analog);
     memset(axes, 0, sizeof axes);
+    stick_raw_poll_begin((int)dwPort);
 
     int have_pad = host_pad_off() ? 0
                  : nv_gc_poll((unsigned)dwPort, &btn, analog, axes);
+    if (have_pad) { stick_raw_note((int)dwPort, axes[2], axes[3]); stick_shape_pad_axes(axes); }   /* D2 */
 
     /* The window's keyboard (kb_merge, above). */
     if (kb_merge(dwPort, &out, analog, axes)) have_pad = 1;
@@ -380,6 +503,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (btn & GC_DPAD_DOWN)  out |= XBOX_GAMEPAD_DPAD_DOWN;
     if (btn & GC_DPAD_LEFT)  out |= XBOX_GAMEPAD_DPAD_LEFT;
     if (btn & GC_DPAD_RIGHT) out |= XBOX_GAMEPAD_DPAD_RIGHT;
+    if (dwPort == 0)        /* the Encore phone's share of the pad's own D-pad */
+        out &= (WORD)~xbox_phone_pad_take((btn & GC_DPAD_UP ? 1u : 0) | (btn & GC_DPAD_DOWN ? 2u : 0) |
+                                          (btn & GC_DPAD_LEFT ? 4u : 0) | (btn & GC_DPAD_RIGHT ? 8u : 0), analog[7]);
     if (btn & GC_START)      out |= XBOX_GAMEPAD_START;
     if (btn & GC_BACK)       out |= XBOX_GAMEPAD_BACK;
     if (btn & GC_LTHUMB)     out |= XBOX_GAMEPAD_LEFT_THUMB;
@@ -439,6 +565,7 @@ DWORD xbox_InputGetCapabilities(DWORD dwPort, DWORD dwFlags,
 /* ======================================================================== */
 
 #include <SDL.h>
+#include <pthread.h>   /* the menu poll lock, below */
 #if defined(XBOXRECOMP_DK_MENU)
 #include "../nv2a_dk/nv2a_dk_menu.h"
 #endif
@@ -500,6 +627,31 @@ static void open_controllers(void)
     }
 }
 
+/* How far each button the map covers is down, by seat. SDL names the face
+ * buttons by Xbox position, which is a seat too: its A is the bottom one,
+ * printed B on a Switch pad. */
+static void read_buttons(SDL_GameController *c, unsigned char val[PAD_SRC_COUNT])
+{
+    static const struct { SDL_GameControllerButton b; int src; } k[] = {
+        { SDL_CONTROLLER_BUTTON_A, PAD_SRC_SOUTH },
+        { SDL_CONTROLLER_BUTTON_B, PAD_SRC_EAST },
+        { SDL_CONTROLLER_BUTTON_X, PAD_SRC_WEST },
+        { SDL_CONTROLLER_BUTTON_Y, PAD_SRC_NORTH },
+        { SDL_CONTROLLER_BUTTON_LEFTSHOULDER, PAD_SRC_L1 },
+        { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, PAD_SRC_R1 },
+        { SDL_CONTROLLER_BUTTON_LEFTSTICK, PAD_SRC_L3 },
+        { SDL_CONTROLLER_BUTTON_RIGHTSTICK, PAD_SRC_R3 },
+        { SDL_CONTROLLER_BUTTON_START, PAD_SRC_START },
+    };
+    size_t i;
+    memset(val, 0, PAD_SRC_COUNT);
+    for (i = 0; i < sizeof k / sizeof k[0]; i++)
+        val[k[i].src] = SDL_GameControllerGetButton(c, k[i].b) ? 255 : 0;
+    /* SDL trigger axes are 0..32767 -> Xbox analog button 0..255 */
+    val[PAD_SRC_L2] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
+    val[PAD_SRC_R2] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
+}
+
 void xbox_InputInit(void)
 {
     if (host_pad_off()) return;
@@ -543,6 +695,20 @@ extern void encore_menu_request_toggle(void);
 #define MENU_TOGGLE() xbox_MenuSetOpen(!xbox_MenuIsOpen())
 #endif
 
+/* One lock for the menu's pad watch (Review 2, on row 967 fix 3):
+ * menu_button_tick's statics and the BUTTONS capture state behind
+ * menu_pad_latch are plain statics written for one caller, and the
+ * menu-pause hold's host service is a second one, on the
+ * presenting thread -- a Minus release both callers saw fired
+ * MENU_TOGGLE twice (on the Switch: closed, then reopened at
+ * once), and a capture begin could land between the other
+ * caller's begin and step. Every entry into either function
+ * takes this lock: the guest's poll at the top of
+ * xbox_InputGetState, and menu_pause_host_poll_pad. */
+static pthread_mutex_t s_menu_poll_mu = PTHREAD_MUTEX_INITIALIZER;
+static void menu_poll_lock(void)   { pthread_mutex_lock(&s_menu_poll_mu); }
+static void menu_poll_unlock(void) { pthread_mutex_unlock(&s_menu_poll_mu); }
+
 /* The menu's button, watched on player one's polls: Minus, which SDL
  * calls Back. A tap toggles the menu, a half-second hold toggles it
  * while held, and L+R+Minus toggles it at once; the press is the
@@ -563,6 +729,11 @@ static void menu_button_tick(SDL_GameController *c)
     if (down && !was_down) {
         down_at = now;
         fired = 0;
+#if defined(XBOXRECOMP_DK_MENU)
+        /* While a BUTTONS row waits for a press, Minus calls that off: it
+         * is the one button that can't be an answer. */
+        if (nv2a_dk_menu_capture_cancel()) { fired = 1; was_down = down; return; }
+#endif
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
          && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
             MENU_TOGGLE();
@@ -588,26 +759,16 @@ static void menu_button_tick(SDL_GameController *c)
 extern int jsrf_debug_input(uint64_t *buttons, int32_t sticks[4]) __attribute__((weak));
 #endif
 
-DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
-{
-    WORD out = 0;
-    unsigned char analog[8];
-    short axes[4];
-    int have_pad = 0;
-
-    if (pState && input_script(dwPort, pState)) return ERROR_SUCCESS;
-    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
-        return ERROR_DEVICE_NOT_CONNECTED;
-
-    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
-    memset(analog, 0, sizeof analog);
-    memset(axes, 0, sizeof axes);
-
-#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
-    if (dwPort == 0) menu_button_tick(g_pads[0]);
-#endif
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_DK_MENU)
-    if (xbox_MenuIsOpen() > 0) {
+/* Read one pad into the menu's latch, host-side: the d-pad, the face
+ * buttons, the shoulders and triggers as the menu's keys, and the
+ * BUTTONS-row capture. This is the read xbox_InputGetState makes on
+ * a guest poll while the menu is open, lifted out so the menu-pause
+ * hold can make it too (menu_pause_host_poll_pad, below): while the
+ * guest is held its polls do not run, and without this the menu
+ * would see no pad until the hold released. */
+static void menu_pad_latch(DWORD dwPort)
+{
         SDL_GameController *c = g_pads[dwPort];
         uint32_t keys = 0;
         if (c && SDL_GameControllerGetAttached(c)) {
@@ -634,9 +795,72 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16384)
                 keys |= DK_MENU_SEC_NEXT;
         }
+        {
+            /* A BUTTONS row waiting for a press takes the whole pad. */
+            unsigned char val[PAD_SRC_COUNT] = { 0 };
+            uint16_t held = 0;
+            int s;
+            if (c && SDL_GameControllerGetAttached(c)) read_buttons(c, val);
+            for (s = 1; s < PAD_SRC_COUNT; s++)
+                if (val[s] > 127) held |= (uint16_t)(1u << s);
+            if (nv2a_dk_menu_capture((int)dwPort, held, SDL_GetTicks())) keys = 0;
+        }
         nv2a_dk_menu_input(keys);
+}
+
+#if defined(XBOXRECOMP_MENU)
+/* Row 967 fix (3): the menu-pause hold's pad service
+ * (src/kernel/kernel_bridge.c calls it once per hold slice, on
+ * whichever thread is presenting): watch player one's menu button
+ * and, while the menu is open, read the pad into the latch, so pads
+ * and Back move and close the menu during the hold exactly as they
+ * do on a guest poll. */
+void menu_pause_host_poll_pad(void)
+{
+    if (host_pad_off()) return;
+    menu_poll_lock();
+    menu_button_tick(g_pads[0]);
+    if (xbox_MenuIsOpen() > 0) menu_pad_latch(0);
+    menu_poll_unlock();
+}
+#endif
+#endif
+
+DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+{
+    WORD out = 0;
+    unsigned phone_d = 0;
+    unsigned char analog[8];
+    short axes[4];
+    int have_pad = 0;
+
+    if (pState && input_script(dwPort, pState)) return ERROR_SUCCESS;
+    if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+        return ERROR_DEVICE_NOT_CONNECTED;
+
+    memset(pState, 0, sizeof(XBOX_INPUT_STATE));
+    memset(analog, 0, sizeof analog);
+    memset(axes, 0, sizeof axes);
+    stick_raw_poll_begin((int)dwPort);
+
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
+    if (dwPort == 0) {
+        menu_poll_lock();
+        menu_button_tick(g_pads[0]);
+        menu_poll_unlock();
+    }
+#endif
+#if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_DK_MENU)
+    if (xbox_MenuIsOpen() > 0) {
+#if defined(XBOXRECOMP_MENU)
+        menu_poll_lock();
+#endif
+        menu_pad_latch(dwPort);
         g_controller_connected[dwPort] = TRUE;
         pState->dwPacketNumber = ++g_packet[dwPort];
+#if defined(XBOXRECOMP_MENU)
+        menu_poll_unlock();
+#endif
         return ERROR_SUCCESS;
     }
 #endif
@@ -658,50 +882,43 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
           if (dwPort == 0 && now >= next) { next = now + 1.0; open_controllers(); } }
         c = g_pads[dwPort];
         if (c && SDL_GameControllerGetAttached(c)) {
+            unsigned char val[PAD_SRC_COUNT];
             SDL_GameControllerUpdate();
             have_pad = 1;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP))    out |= XBOX_GAMEPAD_DPAD_UP;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN))  out |= XBOX_GAMEPAD_DPAD_DOWN;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT))  out |= XBOX_GAMEPAD_DPAD_LEFT;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) out |= XBOX_GAMEPAD_DPAD_RIGHT;
-            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START))      out |= XBOX_GAMEPAD_START;
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK))       out |= XBOX_GAMEPAD_BACK;
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
             out &= ~(WORD)XBOX_GAMEPAD_BACK;   /* Minus is the menu's button */
 #endif
-            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSTICK))  out |= XBOX_GAMEPAD_LEFT_THUMB;
-            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSTICK)) out |= XBOX_GAMEPAD_RIGHT_THUMB;
             /* analog[] in the order the Mac's backend uses:
              * A B X Y Black White LT RT; the shoulders are Black and White.
              * SDL names the face buttons by Xbox position (A is the bottom
              * one), which on a Switch pad is the button printed B; with the
              * Nintendo layout on, both pairs trade places so the printed
              * name is the one that reaches the game. */
-            if (nv_window_pref_nintendo_layout()) {
-                analog[0] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ? 255 : 0;
-                analog[1] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;
-                analog[2] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y) ? 255 : 0;
-                analog[3] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ? 255 : 0;
-            } else {
-                analog[0] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ? 255 : 0;
-                analog[1] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ? 255 : 0;
-                analog[2] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ? 255 : 0;
-                analog[3] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_Y) ? 255 : 0;
-            }
-            analog[4] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER) ? 255 : 0;
-            analog[5] = SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) ? 255 : 0;
-            /* SDL trigger axes are 0..32767 -> Xbox analog button 0..255 */
-            analog[6] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) >> 7);
-            analog[7] = (unsigned char)(SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >> 7);
+            read_buttons(c, val);
+            pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
             /* SDL Y axes point down; the Xbox's up -- invert, as (-1 - v) so
              * v = -32768 does not overflow. */
             axes[0] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
             axes[1] = (short)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY));
             axes[2] = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX);
             axes[3] = (short)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
+            stick_raw_note((int)dwPort, axes[2], axes[3]);   /* row 967 fix 4: the camera's raw right stick */
+            /* D2: the round dead zone, on the physical pad's axes --
+             * before kb_merge, whose keyboard and on-screen sticks
+             * replace them wholesale when used and keep their own
+             * feel. */
+            stick_shape_pad_axes(axes);
         }
     }
 
+    /* The pad's own D-pad, before the keyboard's and the on-screen stick's
+     * bits go in with it: the Encore phone takes only this one. */
+    phone_d = out & 15u;
     /* The window's keyboard (kb_merge, above). */
     if (kb_merge(dwPort, &out, analog, axes)) have_pad = 1;
 #if defined(__SWITCH__)
@@ -721,24 +938,18 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
             if (inj & (1ull << 13)) out |= XBOX_GAMEPAD_DPAD_UP;
             if (inj & (1ull << 14)) out |= XBOX_GAMEPAD_DPAD_RIGHT;
             if (inj & (1ull << 15)) out |= XBOX_GAMEPAD_DPAD_DOWN;
-            if (inj & (1ull << 10)) out |= XBOX_GAMEPAD_START;
+            phone_d |= (unsigned)(inj >> 12 & 1) << 2 | (unsigned)(inj >> 13 & 1) | (unsigned)(inj >> 14 & 1) << 3 | (unsigned)(inj >> 15 & 1) << 1;
             if (inj & (1ull << 11)) out |= XBOX_GAMEPAD_BACK;
-            if (inj & (1ull << 4))  out |= XBOX_GAMEPAD_LEFT_THUMB;
-            if (inj & (1ull << 5))  out |= XBOX_GAMEPAD_RIGHT_THUMB;
-            if (inj & (1ull << 6))  analog[4] = 255;   /* L (Black) */
-            if (inj & (1ull << 7))  analog[5] = 255;   /* R (White) */
-            if (inj & (1ull << 8))  analog[6] = 255;   /* ZL */
-            if (inj & (1ull << 9))  analog[7] = 255;   /* ZR */
-            if (nv_window_pref_nintendo_layout()) {
-                if (inj & (1ull << 0)) analog[0] = 255;   /* A */
-                if (inj & (1ull << 1)) analog[1] = 255;   /* B */
-                if (inj & (1ull << 2)) analog[2] = 255;   /* X */
-                if (inj & (1ull << 3)) analog[3] = 255;   /* Y */
-            } else {
-                if (inj & (1ull << 0)) analog[1] = 255;   /* A */
-                if (inj & (1ull << 1)) analog[0] = 255;   /* B */
-                if (inj & (1ull << 2)) analog[3] = 255;   /* X */
-                if (inj & (1ull << 3)) analog[2] = 255;   /* Y */
+            {
+                /* libnx's bits by seat, through the same map as the pad. */
+                static const unsigned char seat[11] = {
+                    PAD_SRC_EAST, PAD_SRC_SOUTH, PAD_SRC_NORTH, PAD_SRC_WEST,   /* A B X Y */
+                    PAD_SRC_L3, PAD_SRC_R3, PAD_SRC_L1, PAD_SRC_R1,
+                    PAD_SRC_L2, PAD_SRC_R2, PAD_SRC_START };
+                unsigned char val[PAD_SRC_COUNT] = { 0 };
+                int i;
+                for (i = 0; i < 11; i++) if (inj & (1ull << i)) val[seat[i]] = 255;
+                pad_route_apply(nv_window_pref_pad_route(), nv_window_pref_nintendo_layout(), val, &out, analog);
             }
             axes[0] = (short)ist[0]; axes[1] = (short)ist[1];
             axes[2] = (short)ist[2]; axes[3] = (short)ist[3];
@@ -750,6 +961,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
         g_controller_connected[dwPort] = FALSE;
         return ERROR_DEVICE_NOT_CONNECTED;
     }
+    if (dwPort == 0) out &= (WORD)~xbox_phone_pad_take(phone_d, analog[7]);
     if (!g_controller_connected[dwPort])
         fprintf(stderr, "[PAD] controller %u connected\n", (unsigned)dwPort);
     g_controller_connected[dwPort] = TRUE;

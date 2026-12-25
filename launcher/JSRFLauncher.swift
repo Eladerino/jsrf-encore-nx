@@ -347,7 +347,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         let a = NSAlert()
         a.alertStyle = .warning
-        a.messageText = "These files won't work with JSRF Unleashed"
+        a.messageText = "These files won't work with JSRF Encore"
         a.informativeText = why
         a.addButton(withTitle: "Choose Other Files…")
         a.addButton(withTitle: "Quit")

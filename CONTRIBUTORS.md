@@ -214,6 +214,17 @@ direction.
 
 ---
 
+### spriteice — [@spriteice](https://github.com/spriteice)
+JSRF-PC, a fork of the same upstream for the same game, laid the
+game's menus out for widescreen first. The widescreen menus here are
+ported from it at commit cb69b65 (GPL-2.0-or-later; see NOTICE),
+adapted to this project's own marks: which of a menu's parts go to
+which edge, the side fill for the menus that move nothing, the moving
+rectangles found from the menus' own animations, the title shown
+wide, and the marks' maths in src/nv2a_gl/nv2a_wide.{c,h}.
+
+---
+
 ## Issue reports and testing
 
 ### Tiptup300 — [@Tiptup300](https://github.com/Tiptup300)

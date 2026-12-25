@@ -74,6 +74,90 @@ static inline int xbox_guest_span(uint32_t va, uint32_t bytes)
     return va >= XBOX_GUEST_LOW && va <= ram && bytes <= ram - va;
 }
 
+/* ---- guest page readability (row 1039) --------------------------------
+ * The span check above is a range check: it cannot see a page the
+ * kernel has since taken away -- a MEM_DECOMMIT, or an
+ * MmSetAddressProtect to PAGE_NOACCESS -- which is how the
+ * achievements tick faulted on a torn-down player object (row 1014):
+ * the pointer was still in range, the pages were PROT_NONE. This
+ * bitmap is the page truth the memory paths themselves maintain: one
+ * bit per 4 KB guest page, SET while the page's access has been
+ * taken away (review 3 inverted the polarity: a clear bit is the
+ * boot state, so the zero-initialised array is already right -- the
+ * mapping starts readable and only an explicit take-away sets a
+ * bit -- and there is no all-set arm for two first callers to race).
+ * The paths that change a page's access feed it through
+ * xbox_guest_pages_mark, in the free order -- a clear lands before
+ * the access goes, a set only after a grant actually landed:
+ * NtFreeVirtualMemory's decommit clears, a commit or a readable
+ * protect sets, MmSetAddressProtect clears on PAGE_NOACCESS or
+ * PAGE_GUARD and sets otherwise, the guest heap's MEM_RELEASE sets
+ * (it makes the block PAGE_READWRITE again first), and xbox_HeapAlloc
+ * sets the block it hands out, repairing a bit a wrong clear left
+ * behind. A reader of a game object checks xbox_guest_readable
+ * beside the span check, so it cannot fault whatever order the
+ * frees, protects and re-points arrive in. The marks are atomic byte
+ * operations: the heap hands blocks out on threads that do not hold
+ * the guest lock (TIB allocation, the timer and USB threads), and a
+ * reader without the lock (the overlay, draw_behind's lifted code)
+ * is not fault-protected by the check -- it only gets a smaller
+ * window between the check and its read. */
+#define XBOX_GUEST_PAGE_SHIFT   12u
+#define XBOX_GUEST_MAX_PAGES    (XBOX_DEVKIT_RAM >> XBOX_GUEST_PAGE_SHIFT)
+extern uint8_t g_xbox_page_taken[XBOX_GUEST_MAX_PAGES / 8u];
+
+/* Mark every page [va, va + len) touches as readable or not. An
+ * address at or past the run's RAM is ignored: a mirror shares the
+ * base pages' storage but not their protection, and the readers only
+ * ever ask about RAM. A zero length marks nothing. Clearing errs
+ * wide, like the frees it mirrors: a page the range only touches
+ * loses its readable state, and a later commit sets it again. The
+ * array covers the devkit's 128 MB; a JSRF_RAM_MB above that (a
+ * dev-only misconfig) is clamped to it here, so no mark or read can
+ * index past the array -- pages above it have no bit and the span
+ * check alone governs them, as it did before the bitmap. */
+static inline void xbox_guest_pages_mark(uint32_t va, uint32_t len, int readable)
+{
+    uint32_t ram = xbox_guest_ram();
+    uint32_t first, last, p;
+    if (ram > (XBOX_GUEST_MAX_PAGES << XBOX_GUEST_PAGE_SHIFT))
+        ram = XBOX_GUEST_MAX_PAGES << XBOX_GUEST_PAGE_SHIFT;
+    if (!len || va >= ram) return;
+    if (len > ram - va) len = ram - va;
+    first = va >> XBOX_GUEST_PAGE_SHIFT;
+    last = (va + len - 1u) >> XBOX_GUEST_PAGE_SHIFT;
+    for (p = first; p <= last; p++) {
+        uint8_t mask = (uint8_t)(1u << (p & 7u));
+        if (readable)
+            __atomic_fetch_and(&g_xbox_page_taken[p >> 3],
+                               (uint8_t)~mask, __ATOMIC_RELAXED);
+        else
+            __atomic_fetch_or(&g_xbox_page_taken[p >> 3],
+                              mask, __ATOMIC_RELAXED);
+    }
+}
+
+/* Whether the bytes from va to va + len are all in the guest's RAM
+ * (the span check) AND no page they touch has been taken away. */
+static inline int xbox_guest_readable(uint32_t va, uint32_t len)
+{
+    uint32_t ram = xbox_guest_ram();
+    uint32_t first, last, p;
+    if (!xbox_guest_span(va, len)) return 0;
+    if (!len) return 1;
+    if (ram > (XBOX_GUEST_MAX_PAGES << XBOX_GUEST_PAGE_SHIFT))
+        ram = XBOX_GUEST_MAX_PAGES << XBOX_GUEST_PAGE_SHIFT;
+    if (va >= ram) return 1;   /* past the array: the span check governs */
+    if (len > ram - va) len = ram - va;
+    first = va >> XBOX_GUEST_PAGE_SHIFT;
+    last = (va + len - 1u) >> XBOX_GUEST_PAGE_SHIFT;
+    for (p = first; p <= last; p++)
+        if (__atomic_load_n(&g_xbox_page_taken[p >> 3], __ATOMIC_RELAXED)
+            & (1u << (p & 7u)))
+            return 0;
+    return 1;
+}
+
 /* How much guest address space to map, when that must exceed RAM.
  *
  * These are not the same quantity and conflating them is a bug. RAM is what
@@ -385,6 +469,13 @@ typedef union RecompXmm {
 } RecompXmm;
 #endif
 
+#if defined(RECOMP_REGS_BLOCK)
+/* The guest register file as one thread-local block (Android): the
+ * struct, its extern and the g_* field macros. The unions above are
+ * what the block is built from. See recomp_regs_block.h. */
+#include "recomp_regs_block.h"
+#endif
+
 #define XBOX_STACK_SIZE     (8 * 1024 * 1024)
 
 /** Base VA of the stack area (above last XBE section). */
@@ -411,7 +502,9 @@ typedef union RecompXmm {
  * thread gets its own from xbox_AllocThreadTib() and points g_fs_base at
  * it. */
 #define XBOX_TIB_MAIN       0x00001000
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint32_t g_fs_base;
+#endif
 #define XBOX_FS_BASE        g_fs_base
 
 /* Layout check for the fixed-offset TLS register block in

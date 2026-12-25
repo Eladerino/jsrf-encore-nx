@@ -26,6 +26,8 @@
  */
 
 #include "kernel.h"
+#include "../platform/encore_env.h" /* item 15: jsrf_dbg_on */
+#include "cs_starve.h"   /* row 1057: the starved-section yield policy */
 #include <string.h>
 #include "xbox_memory_layout.h"
 #include "recomp_icall_feedback.h"
@@ -34,6 +36,8 @@
  * include the header in rc042; the package layout assumes it
  * is seen here. */
 #include <stdio.h>
+#include <pthread.h>  /* D1: the menu-pause hold's condition variable */
+#include "../../port/menu_pause.h"  /* D1: pause while the menu is open */
 /* stdlib.h is load-bearing, not tidiness. Without it C89 implicit declaration
  * makes malloc return `int`, so bridge_spawn_thread truncated its heap pointer
  * to 32 bits and sign-extended it into a `struct bridge_thread_start *`. Every
@@ -74,7 +78,9 @@ extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
 #endif
 extern uint32_t g_xbox_code_lo, g_xbox_code_hi;
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint32_t g_seh_ebp;
+#endif
 /* FP/SIMD lifted state, saved/restored by kernel_raise_interrupt_here.
  * Types from xbox_memory_layout.c: g_fp_top is int, g_fp_stack is
  * double[8], g_fp_cmp is int, g_fp_cc is uint16_t, and g_xmm0..g_xmm7 /
@@ -84,12 +90,14 @@ extern RECOMP_TLS uint32_t g_seh_ebp;
 extern RECOMP_TLS int g_fp_top;
 #endif
 extern RECOMP_TLS double g_fp_stack[8];
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS int g_fp_cmp;
 extern RECOMP_TLS uint16_t g_fp_cc;
 extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 extern RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
 extern RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
 extern RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* Dispatch table lookup (for function pointer args) */
@@ -696,6 +704,7 @@ static void bridge_NtClose(void)
         HANDLE h = bridge_take_handle(raw_handle);
         if (h && h != INVALID_HANDLE_VALUE) {
             xbox_dir_context_release(h);
+            xbox_save_protect_note_close(h);   /* item 17: guest closes land here, not in xbox_NtClose */
             CloseHandle(h);
         }
     }
@@ -845,16 +854,30 @@ static void bridge_MmAllocateContiguousMemoryEx(void)
 /* ── MmFreeContiguousMemory (ordinal 171) ─────────────────
  * VOID MmFreeContiguousMemory(PVOID BaseAddress)
  */
+/* Achievements player-pointer guard (port/ach_runtime.c, row 1026
+ * check 2): the free paths below tell it the range they unmap, and
+ * it drops the cached player pointer when the range covers the
+ * player's page. Weak, and every call guarded: a flavour that links
+ * this file without the achievements runtime has no pointer to
+ * guard, and the frees must not learn to fail over a diagnostic. */
+extern void ach_player_free_hook(uint32_t base, uint32_t size) __attribute__((weak));
+
 static void bridge_MmFreeContiguousMemory(void)
 {
     uint32_t addr = STACK_ARG(0);
-    contig_trace("free", addr, xbox_ContiguousBlockSize(addr));
+    uint32_t size = xbox_ContiguousBlockSize(addr);
+    contig_trace("free", addr, size);
     /* Contiguous blocks go back to the contiguous allocator. This used to call
      * the general heap's free, which does not know these addresses and
      * silently kept every one of them: JSRF's D3D frees its textures here on
      * every stage change, and after the tutorial the window was full. */
-    if (!xbox_ContiguousFree(addr))
+    if (!xbox_ContiguousFree(addr)) {
+        uint32_t blk = xbox_HeapBlockSize(addr);
         xbox_HeapFree(addr);
+        if (ach_player_free_hook) ach_player_free_hook(addr, blk);
+    } else if (ach_player_free_hook) {
+        ach_player_free_hook(addr, size);
+    }
     g_eax = 0;
 }
 
@@ -944,7 +967,11 @@ static void bridge_NtAllocateVirtualMemory(void)
             uint32_t lo = base_hint & ~0xFFFu;
             uint32_t hi = (base_hint + size + 0xFFFu) & ~0xFFFu;
             DWORD old;
-            VirtualProtect((void *)XBOX_TO_NATIVE(lo), hi - lo, PAGE_READWRITE, &old);
+            /* The range is accessible again: feed the page-readable
+             * bitmap (row 1039) -- only when the protect actually
+             * landed (review 3). */
+            if (VirtualProtect((void *)XBOX_TO_NATIVE(lo), hi - lo, PAGE_READWRITE, &old))
+                xbox_guest_pages_mark(lo, hi - lo, 1);
             /* the caller expects the rounded base/size back */
             if (base_ptr) BRIDGE_MEM32(base_ptr) = lo;
             if (size_ptr) BRIDGE_MEM32(size_ptr) = hi - lo;
@@ -1125,8 +1152,14 @@ static void bridge_NtFreeVirtualMemory(void)
         uint32_t blk = xbox_HeapBlockSize(base);
         if (blk) {
             DWORD old;
-            VirtualProtect((void *)XBOX_TO_NATIVE(base), blk, PAGE_READWRITE, &old);
+            BOOL made_rw = VirtualProtect((void *)XBOX_TO_NATIVE(base), blk, PAGE_READWRITE, &old);
             xbox_HeapFree(base);
+            if (ach_player_free_hook) ach_player_free_hook(base, blk);
+            /* The block is PAGE_READWRITE again (just above): feed
+             * the page-readable bitmap the same range (row 1039) --
+             * only when the protect actually landed (review 3). */
+            if (made_rw)
+                xbox_guest_pages_mark(base, blk, 1);
             if (base_ptr) BRIDGE_MEM32(base_ptr) = 0;
             if (size_ptr) BRIDGE_MEM32(size_ptr) = blk;
             g_eax = 0;
@@ -1380,6 +1413,54 @@ static void bridge_ExAllocatePoolWithTag(void)
     g_eax = xbox_va;
 }
 
+/* ── [DSLOOP]: who is looping inside the DirectSound lock (row 1032) ──
+ *
+ * The 22-second Garage freeze has been narrowed to a shape, not a culprit:
+ * one thread holds the title's DirectSound critical section (guest
+ * 0x001BA050) for the whole stall while it cycles KfRaiseIrql/KfLowerIrql
+ * (~100k calls, row 1025's counts), and the audio thread waits on the
+ * section the whole time. Three guest routines fit that shape --
+ * CDirectSound::CommitDeferredSettings (0x0019F2A4),
+ * CMcpxAPU::ServiceDeferredCommandsLow (0x001A21ED), and the SgeHeap
+ * Alloc/MapBuffer path -- and the counts cannot tell them apart, because
+ * the answer is the call chain above the raise, which only the looping
+ * thread itself can read.
+ *
+ * So the raise bridge reads it. When THIS thread has owned that one
+ * section for over a second, at most twice a second it scans its own
+ * guest stack the way kthread_note_wait scans a wait site -- words in
+ * the title's code range, the recorded direct caller first -- and prints
+ * the chain. One line names the routine; that is the whole point of it.
+ *
+ * Pure logging. The gate is the section table's own record for this one
+ * address, reached through the per-thread cached lookup the take path
+ * already pays for: an owner compare and, only when this thread is the
+ * owner, a timestamp compare. A raise on any other thread, or a take
+ * younger than a second, costs those compares and nothing else -- no
+ * clock read until the owner matches, no scan, no print. Nothing here
+ * waits, changes state the guest can see, or throttles anything.
+ *
+ * The 3D voice count that was asked to ride along is not in the line:
+ * no live count exists on this side of the APU boundary (the voice
+ * state is the voice processor's own device struct, and the counters
+ * exported from it are cumulative event totals, not a live count).
+ * Adding one means new plumbing in apu_vp.c read from the looping
+ * thread -- a change with its own risk, not a diagnostic -- so it waits
+ * for its own row. Declared here, defined beside the section table it
+ * reads, below; its state lives down there with it, so the cut-out host
+ * test of that block (tests/cs_lean) keeps building. */
+/* The current IRQL and the callback depth, defined far below with the
+ * HAL and the DPC machinery. The witness and the yield beside it read
+ * both (Review 3, c966f70 #1: whether a raise stands at PASSIVE
+ * outside a callback decides whether the yield may hand the guest
+ * lock over), so the raise bridge reads them once and passes them
+ * down -- which also keeps the witness's own definition, inside the
+ * block tests/cs_lean cuts out, free of calls it cannot resolve. */
+extern unsigned char xbox_KeCurrentIrql(void);
+int xbox_guest_in_callback_here(void);
+static void dsloop_note_raise(unsigned irql, int in_callback);
+static void dsloop_yield_check(void);
+
 /* ── KfRaiseIrql / KfLowerIrql (ordinals 160, 161, fastcall: level in cl)
  * Not STACK_ARG(0), for the reason ObfDereferenceObject gives: the level never
  * reaches the stack. Read from there, a thread's IRQL became the low byte of
@@ -1387,6 +1468,12 @@ static void bridge_ExAllocatePoolWithTag(void)
  * so it nearly always sat at DISPATCH_LEVEL or above. */
 static void bridge_KfRaiseIrql(void)
 {
+    /* Row 1032: let the DSLOOP witness look, once, at whether this is
+     * the DirectSound-lock loop. It returns without a sound unless this
+     * thread has held that one section for over a second. */
+    dsloop_note_raise((unsigned)xbox_KeCurrentIrql(),
+                      xbox_guest_in_callback_here());
+    dsloop_yield_check();
     /* On an exempt thread a raise keeps nothing out: the timer thread's
      * DPCs are kept away only by the guest lock, which that thread does not
      * hold. Counted, so draw_behind can say how often it happens. */
@@ -1442,8 +1529,9 @@ static uint32_t gcs_caller(void);
 static struct {
     volatile uint32_t cs;          /* guest address of the section */
     volatile unsigned long owner;  /* thread id holding it, 0 if free */
-    volatile long long since;      /* when it was taken */
+    volatile long long since;      /* when the outermost take happened */
     volatile uint32_t site;        /* guest return address of the taker */
+    volatile unsigned depth;       /* the owner's live enter count */
 } g_gcs[GCS_SLOTS];
 static struct {
     volatile uint32_t cs;
@@ -1511,6 +1599,68 @@ static volatile long g_gcs_waiting;
 /* When the dispatcher took this call, for the wait record (defined beside
  * gcs_caller, for the same reason). */
 static long long gcs_entered_ms(void);
+
+/* The DSLOOP witness (declared with the raise bridge, far above). Reads
+ * only the section table's record for the one DirectSound section and,
+ * on the rare firing path, this thread's own guest stack. Its state
+ * lives here, inside the block tests/cs_lean cuts out, so that host
+ * build stays whole. */
+#define DSLOOP_CS 0x001BA050u
+static RECOMP_TLS unsigned long t_dsloop_raises;
+static volatile long long g_dsloop_last_ms;
+
+static void dsloop_note_raise(unsigned irql, int in_callback)
+{
+    int h;
+    unsigned long me;
+    long long now, held;
+
+    /* One call per raise on this thread, from the raise bridge: this is
+     * the thread's ordinal 160 count, current call included. */
+    t_dsloop_raises++;
+    h = gcs_find_lean(DSLOOP_CS);
+    if (h < 0) return;
+    me = (unsigned long)GetCurrentThreadId();
+    if (g_gcs[h].owner != me) return;
+    now = (long long)GetTickCount64();
+    held = now - g_gcs[h].since;
+    if (held <= 1000) return;
+    if (now - g_dsloop_last_ms < 500) return;
+    g_dsloop_last_ms = now;
+
+    /* The chain above this raise, scanned the way kthread_note_wait
+     * scans a wait site: the dispatcher's recorded caller first, then
+     * words in the title's code range from the guest stack, bounded by
+     * the stack top when known and by the scan length otherwise.
+     * Approximate by construction, like the wait chain -- a stale word
+     * can look like a frame -- so it is a chain to check against the
+     * three candidate routines, not a proven backtrace. */
+    {
+        uint32_t chain[9];
+        int n = 0, i;
+        uint32_t sp = g_esp;
+        uint32_t top = xbox_current_thread_stack_top();
+
+        chain[n++] = gcs_caller();
+        if (sp && g_xbox_code_hi) {
+            for (i = 1; i <= 64 && n < 9; i++) {
+                uint32_t addr = sp + (uint32_t)i * 4u;
+                uint32_t word;
+                if (top && addr >= top) break;
+                word = BRIDGE_MEM32(addr);
+                if (word >= g_xbox_code_lo && word < g_xbox_code_hi)
+                    chain[n++] = word;
+            }
+        }
+        fprintf(stderr, "  [DSLOOP] tid %lu held %lld ms, ordinal 160 "
+                        "calls %lu, irql %u, callback %d, chain:",
+                me, held, t_dsloop_raises, irql, in_callback);
+        for (i = 0; i < n; i++)
+            fprintf(stderr, " 0x%08X", chain[i]);
+        fprintf(stderr, "\n");
+        fflush(stderr);
+    }
+}
 
 void xbox_guest_cs_report(void)
 {
@@ -1584,9 +1734,21 @@ static void bridge_RtlEnterCriticalSection(void)
     }
     h = lean ? gcs_find_lean(cs_va) : gcs_find(cs_va);
     if (h >= 0) {
-        g_gcs[h].owner = me;
-        g_gcs[h].since = (long long)GetTickCount64();
-        g_gcs[h].site  = gcs_caller();
+        /* A recursive take is the same hold, not a new one (Review 3,
+         * c966f70 #4): the depth counts it and the take time stands,
+         * so a holder whose loop re-enters its own section keeps the
+         * hold's real age. Resetting the clock on every enter -- and
+         * clearing the owner on every leave, below -- made such a
+         * hold look forever young and then unowned, and the DSLOOP
+         * yield silently never armed for it. */
+        if (g_gcs[h].owner == me) {
+            g_gcs[h].depth++;
+        } else {
+            g_gcs[h].owner = me;
+            g_gcs[h].depth = 1;
+            g_gcs[h].since = (long long)GetTickCount64();
+            g_gcs[h].site  = gcs_caller();
+        }
     }
     g_eax = 0;
 }
@@ -1600,8 +1762,12 @@ static void bridge_RtlLeaveCriticalSection(void)
     uint32_t cs_va = STACK_ARG(0);
     int lean = cs_lean();
     int h = lean ? gcs_find_lean(cs_va) : gcs_find(cs_va);
-    if (h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId())
-        g_gcs[h].owner = 0;
+    if (h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId()) {
+        /* The mirror of the enter's depth (Review 3, c966f70 #4):
+         * only the outermost leave ends the hold. */
+        if (g_gcs[h].depth > 1) g_gcs[h].depth--;
+        else { g_gcs[h].owner = 0; g_gcs[h].depth = 0; }
+    }
     xbox_RtlLeaveCriticalSection(XBOX_TO_NATIVE(cs_va));
     if (t_cs_held > 0) t_cs_held--;
 
@@ -1673,6 +1839,196 @@ static void bridge_KeQueryPerformanceFrequency(void)
     li = xbox_KeQueryPerformanceFrequency();
     g_eax = (uint32_t)li.LowPart;
     g_edx = (uint32_t)li.HighPart;
+}
+
+/* ── [DSLOOP] the remedy: let the kernel thread in (row 1057) ──
+ *
+ * The witness above only watches. This acts, on the same gate and the
+ * same call: when THIS thread has owned the DirectSound section for
+ * over CS_STARVE_AFTER_MS with the guest lock queued, the raise bridge
+ * hands the guest lock over for up to CS_STARVE_SLEEP_US and takes it
+ * back, at most once per CS_STARVE_PERIOD_MS of the hold. The policy
+ * -- when, how often, never without a queue -- is
+ * src/kernel/cs_starve.h, where the reasoning and the bounds are
+ * written out; this is only the wiring.
+ *
+ * Why here: a raise is the one call the looping holder provably keeps
+ * making (1,377,976 ordinal-160 calls in the frozen run), and the
+ * guest lock is the one thing the kernel thread needs that the holder
+ * has. The section itself is never released: ownership in the table
+ * does not change, the waiter still waits for the holder's real
+ * leave, and a thread that does not hold the guest lock (an exempt
+ * thread) never drops it. Defined below the section tables it reads,
+ * outside the block tests/cs_lean cuts out, so that host build is
+ * untouched; tests/cs_starve_wiring cuts this block out instead.
+ *
+ * Review 3 (c966f70) reshaped the wiring in four ways, all below:
+ * the yield now refuses raised IRQL and interrupt/DPC/synchronize
+ * callbacks, exactly as the tree's other lock hand-overs do (#1);
+ * the hand-over is the slice code's bounded stand-back until a
+ * queued thread has actually taken the lock, not a blind sleep, and
+ * the kernel thread's wins are counted (#2); the queue that arms it
+ * is the guest lock's, not the section's -- the starved work queues
+ * there whether or not anything waits on this section (#3); and the
+ * logging is the first yield of a hold plus one summary a second,
+ * not a flushed line per yield (#5). */
+/* The guest lock and the kernel thread live far below in this file;
+ * the yield needs their counters, the paired drop/retake and the
+ * kernel thread's identity, declared here the way this file declares
+ * its other far-below pieces. */
+extern int32_t g_xbox_guest_cpu_preempt;
+unsigned long xbox_guest_lock_takes_total(void);
+unsigned long xbox_kernel_lock_takes(void);
+unsigned long xbox_kernel_tid(void);
+int xbox_guest_lock_drop(void);
+void xbox_guest_lock_retake(int held);
+
+static RECOMP_TLS CsStarve t_cs_starve;
+/* The wiring's own bookkeeping for one hold, keyed by the hold's take
+ * time so a new hold starts it clean: the kernel thread's wins, the
+ * log throttle, and the kernel-waiter stop below. */
+static RECOMP_TLS long long t_dsloop_hold_since;
+static RECOMP_TLS unsigned t_dsloop_wins;
+static RECOMP_TLS long long t_dsloop_last_log_ms;
+static RECOMP_TLS int t_dsloop_kernel_stop;
+
+static void dsloop_yield_check(void)
+{
+    int h, i;
+    unsigned long me;
+    long long now, held;
+    unsigned irql;
+    int in_callback;
+    int waiters = 0, other_waiters = 0;
+    unsigned long waiter_ids[GCS_SLOTS];
+
+    if (t_guest_exempt) return;
+    h = gcs_find_lean(DSLOOP_CS);
+    if (h < 0) return;
+    me = (unsigned long)GetCurrentThreadId();
+    if (g_gcs[h].owner != me) { cs_starve_reset(&t_cs_starve); return; }
+    now = (long long)GetTickCount64();
+    if (t_dsloop_hold_since != g_gcs[h].since) {
+        /* A new hold by this thread (the take time is the mirror's
+         * outermost enter, so a recursive hold does not restart it):
+         * the counters start clean. */
+        t_dsloop_hold_since = g_gcs[h].since;
+        cs_starve_reset(&t_cs_starve);
+        t_dsloop_wins = 0;
+        t_dsloop_last_log_ms = 0;
+        t_dsloop_kernel_stop = 0;
+    }
+    held = now - g_gcs[h].since;
+    if (held < CS_STARVE_AFTER_MS) return;
+
+    /* Review 3 #1: never hand the guest lock over at raised IRQL or
+     * inside an interrupt, DPC or synchronize routine. The console
+     * switches no threads there, and a yield inside an on-thread ISR
+     * would let the kernel thread run a second APU delivery beside
+     * the first -- before this guard, nothing dropped the lock inside
+     * an ISR at a non-blocking call. The check runs at the raise's
+     * entry, so the IRQL is the level the raise starts from: PASSIVE
+     * in a plain raise/lower cycle, which is where the frozen loop's
+     * raises are expected to stand. Both values ride the log lines
+     * below and the witness's, so a device log settles which side of
+     * the guard the loop is on. */
+    irql = (unsigned)xbox_KeCurrentIrql();
+    in_callback = xbox_guest_in_callback_here();
+    if (irql >= DISPATCH_LEVEL || in_callback) return;
+
+    /* Review 3 #3: the queue that arms the yield is the guest lock's.
+     * The work the holder waits for is made under that lock, and the
+     * kernel thread queues there whether or not any thread waits on
+     * this section; the first version's gate (a section waiter) left
+     * the same freeze unarmed whenever nobody happened to queue on
+     * the section itself. */
+    if (__atomic_load_n(&g_xbox_guest_cpu_preempt, __ATOMIC_RELAXED) <= 0)
+        return;
+
+    /* Who waits on the section is still worth knowing, for the log
+     * and for one stop: if the ONLY waiter is the kernel thread, it
+     * is parked behind this very section (its APU handler takes it),
+     * so dropping the guest lock cannot free it -- the timer thread
+     * then sits behind the holder while the holder yields to nobody.
+     * Stop for this hold, once, loudly. */
+    for (i = 0; i < GCS_SLOTS; i++) {
+        unsigned long w = g_gcs_wait[i].tid;
+        if (!w || w == me || g_gcs_wait[i].cs != DSLOOP_CS) continue;
+        waiter_ids[waiters++] = w;
+        if (w != xbox_kernel_tid()) other_waiters++;
+    }
+    if (waiters && !other_waiters) {
+        /* The stop is re-derived from the waiter set on every call:
+         * the flag only keeps the line to once per hold, so if
+         * another waiter joins later the yield resumes on its own. */
+        if (!t_dsloop_kernel_stop) {
+            t_dsloop_kernel_stop = 1;
+            fprintf(stderr, "  [DSLOOP] tid %lu has held the DirectSound "
+                            "section %lld ms, and the only thread waiting "
+                            "on it is the kernel thread (%lu): dropping "
+                            "the guest lock cannot free it, so the yield "
+                            "stops for this hold (irql %u, callback %d)\n",
+                    me, held, waiter_ids[0], irql, in_callback);
+        }
+        return;
+    }
+
+    if (!cs_starve_should_yield(&t_cs_starve, (uint32_t)now,
+                                 (uint32_t)held, 1))
+        return;
+
+    /* The yield itself: the bounded hand-over the slice code uses
+     * (Review 3 #2, #6) -- drop through the paired drop/retake, then
+     * stand back until a queued thread has actually taken the lock
+     * or CS_STARVE_SLEEP_US is spent. The guest lock is not FIFO, so
+     * a blind sleep hands it to whoever wakes first; watching the
+     * take count ends the wait as soon as a queued thread is in. The
+     * kernel thread's own takes are counted across the yield: a win
+     * is a yield the kernel thread actually used. */
+    {
+        unsigned long taken = xbox_guest_lock_takes_total();
+        unsigned long ktaken = xbox_kernel_lock_takes();
+        if (xbox_guest_lock_drop()) {
+            LARGE_INTEGER freq, t0, t;
+            long long limit;
+            QueryPerformanceFrequency(&freq);
+            QueryPerformanceCounter(&t0);
+            limit = (long long)freq.QuadPart * CS_STARVE_SLEEP_US / 1000000;
+            do {
+                SwitchToThread();
+                QueryPerformanceCounter(&t);
+            } while (xbox_guest_lock_takes_total() == taken
+                     && (long long)(t.QuadPart - t0.QuadPart) < limit);
+            xbox_guest_lock_retake(1);
+        }
+        if (xbox_kernel_lock_takes() > ktaken) t_dsloop_wins++;
+    }
+
+    /* Review 3 #5: the first yield of a hold in full, then one
+     * summary a second. The flushed line per yield was up to fifty
+     * lines a second of card or logcat I/O inside the stall this
+     * exists to ease. */
+    if (t_cs_starve.yields == 1) {
+        fprintf(stderr, "  [DSLOOP] tid %lu has held the DirectSound "
+                        "section %lld ms with the guest lock queued; "
+                        "handing the guest lock over so the kernel "
+                        "thread can run (yield %u of this hold, irql "
+                        "%u, callback %d; section waiters:",
+                me, held, t_cs_starve.yields, irql, in_callback);
+        if (!waiters) fprintf(stderr, " none");
+        for (i = 0; i < waiters; i++)
+            fprintf(stderr, " %lu", waiter_ids[i]);
+        fprintf(stderr, ")\n");
+        t_dsloop_last_log_ms = now;
+    } else if (now - t_dsloop_last_log_ms >= 1000) {
+        fprintf(stderr, "  [DSLOOP] tid %lu still holding the "
+                        "DirectSound section (%lld ms): %u yields this "
+                        "hold, the kernel thread took the lock after "
+                        "%u of them (irql %u, callback %d)\n",
+                me, held, t_cs_starve.yields, t_dsloop_wins,
+                irql, in_callback);
+        t_dsloop_last_log_ms = now;
+    }
 }
 
 /* ── KeQuerySystemTime (ordinal 128) ─────────────────────── */
@@ -3139,6 +3495,145 @@ void kernel_vblank_grid(unsigned long *count, uint64_t *next_ns, uint64_t *perio
  * by while the player hurries the screens before the title. Weak, so a
  * build without that hook ticks at its own rate. */
 __attribute__((weak)) int recomp_vblank_hurry(void) { return 1; }
+/* ── D1: pause while the menu is open (port/menu_pause.h) ──────────
+ * The hold's runtime. The menu core pushes the row's value through
+ * menu_pause_set_enabled (and it is sampled again at every open);
+ * before any push, RECOMP_MENU_PAUSE stands over the default, on.
+ * A guest present hook calls menu_pause_hold_after_present() after
+ * each present; while the menu is open and the row is on, that call
+ * waits a slice on s_mp_cv instead of letting the guest run on, and
+ * the caller presents again -- the menu over the last frame -- so
+ * the game thread sleeps inside its present hook while the host
+ * keeps drawing. The APU thread runs on through the hold; what it
+ * makes of it is its own business (row 991: reading
+ * menu_pause_is_held, it freezes its guest voices and ramps its
+ * output to 0, so the music pauses with the game). */
+extern int xbox_MenuIsOpen(void) __attribute__((weak));
+/* Row 967 fix (3): while the guest is held, its own pad polls do not
+ * run, so the menu's pad state and the window's events would go
+ * stale for the whole hold -- pads and Back could not move or close
+ * the menu, and a window event (Home on Android, a surface change)
+ * sat unpumped until release. Two weak services are called once per
+ * hold slice below: the window layer pumps its events
+ * (src/nv2a_gl/nv2a_gl.c) and the pad bridge reads player one's pad
+ * host-side into the menu (src/input/xinput_device.c). This hold is
+ * shared by every present loop, so the Switch's dk_flip hold gets
+ * the pad service too; the event pump is the SDL window's own and
+ * simply absent where there is no SDL window. A build linking
+ * neither service waits exactly as before. */
+extern void menu_pause_host_pump_events(void) __attribute__((weak));
+extern void menu_pause_host_poll_pad(void) __attribute__((weak));
+static void menu_pause_host_service(void)
+{
+    if (menu_pause_host_pump_events) menu_pause_host_pump_events();
+    if (menu_pause_host_poll_pad) menu_pause_host_poll_pad();
+}
+static pthread_mutex_t s_mp_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  s_mp_cv = PTHREAD_COND_INITIALIZER;
+static volatile int s_mp_enabled = -1;   /* the row, pushed; -1 = unpushed */
+static volatile int s_mp_held;
+static unsigned long s_mp_swallowed;
+
+void menu_pause_set_enabled(int on)
+{
+    __atomic_store_n(&s_mp_enabled, on ? 1 : 0, __ATOMIC_RELEASE);
+    menu_pause_notify();
+}
+int menu_pause_enabled(void)
+{
+    int v = __atomic_load_n(&s_mp_enabled, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_MENU_PAUSE");
+        v = e ? atoi(e) != 0 : 1;
+        __atomic_store_n(&s_mp_enabled, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+int menu_pause_is_held(void)
+{
+    return __atomic_load_n(&s_mp_held, __ATOMIC_ACQUIRE) != 0;
+}
+/* The app in the background (Android: the window lost focus, and the
+ * system stops its frames until it comes back). The freeze and stall
+ * reports below say nothing meanwhile: a picture that stops because the
+ * player switched apps is not a hang. Set from the window's events
+ * (src/nv2a_gl/nv2a_gl.c). */
+static volatile int s_host_background;
+void xbox_host_set_background(int on);
+void xbox_host_set_background(int on)
+{
+    if (__atomic_exchange_n(&s_host_background, on ? 1 : 0, __ATOMIC_ACQ_REL) != (on ? 1 : 0))
+        fprintf(stderr, on ? "[WIN] the app went into the background; freeze reports wait for it\n"
+                           : "[WIN] the app is back in the foreground\n");
+}
+static int host_in_background(void)
+{
+    return __atomic_load_n(&s_host_background, __ATOMIC_ACQUIRE) != 0;
+}
+unsigned long menu_pause_swallowed(void) { return s_mp_swallowed; }
+void menu_pause_notify(void)
+{
+    pthread_mutex_lock(&s_mp_mu);
+    pthread_cond_broadcast(&s_mp_cv);
+    pthread_mutex_unlock(&s_mp_mu);
+}
+static int menu_pause_should_hold_now(void)
+{
+    if (!xbox_MenuIsOpen) return 0;
+    return menu_pause_should_hold(xbox_MenuIsOpen(), menu_pause_enabled());
+}
+/* The release's clock work: re-anchor the vblank grid at now +
+ * period -- the tick's own rule for a period that arrives too late
+ * (below) -- so the guest clock's first step after the menu closes
+ * is one period, never a burst of the ticks the hold swallowed. */
+static void menu_pause_reanchor_grid(void)
+{
+    if (s_vblank_period_ns)
+        s_vblank_next_ns = vblank_now_ns() + s_vblank_period_ns;
+    if (s_vblank_period_ms > 0)
+        s_vblank_next_ms = (long long)GetTickCount64() + s_vblank_period_ms;
+}
+int menu_pause_hold_after_present(void)
+{
+    struct timespec ts;
+    if (!menu_pause_is_held()) {
+        if (!menu_pause_should_hold_now()) return 0;
+        __atomic_store_n(&s_mp_held, 1, __ATOMIC_RELEASE);
+        s_mp_swallowed = 0;
+        fprintf(stderr, "  [MENU-PAUSE] game held in the menu (PAUSE GAME IN MENU)\n");
+        fflush(stderr);
+    }
+    /* Row 967 fix (3): service the host side before sleeping -- the
+     * window's events and the pad the menu reads -- because the
+     * guest's own polls, which normally do both, are what is held. */
+    menu_pause_host_service();
+    /* The service itself may have closed the menu (its pad read is
+     * how a closing press lands): do not then sleep a slice on a
+     * hold that is already over (Review 2). */
+    if (menu_pause_should_hold_now()) {
+        /* Wait one slice on the condition variable: closing the
+         * menu (or turning the row off) broadcasts and wakes this
+         * at once; the timeout bounds the re-check if a wake is
+         * ever missed. The deadline is CLOCK_REALTIME because
+         * s_mp_cv is a default-clock condition variable: this code
+         * used to compute it from CLOCK_MONOTONIC, which made the
+         * deadline always in the past, so the wait never slept at
+         * all and the hold re-presented flat out (Review 2). */
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 25 * 1000 * 1000;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_nsec -= 1000000000L; ts.tv_sec++; }
+        pthread_mutex_lock(&s_mp_mu);
+        pthread_cond_timedwait(&s_mp_cv, &s_mp_mu, &ts);
+        pthread_mutex_unlock(&s_mp_mu);
+        if (menu_pause_should_hold_now()) return 1;
+    }
+    __atomic_store_n(&s_mp_held, 0, __ATOMIC_RELEASE);
+    menu_pause_reanchor_grid();
+    fprintf(stderr, "  [MENU-PAUSE] released; %lu vblank(s) swallowed, clock re-anchored\n",
+            s_mp_swallowed);
+    fflush(stderr);
+    return 0;
+}
 
 static void kernel_vblank_tick(void)
 {
@@ -3149,6 +3644,15 @@ static void kernel_vblank_tick(void)
         s_vblank_enabled = getenv("RECOMP_VBLANK") != NULL;
     if (!s_vblank_enabled)
         return;
+
+    /* D1: while the guest is held in the menu, swallow the vblank --
+     * do not queue it, do not deliver it late. The grid is left where
+     * it stands; the release re-anchors it (menu_pause_reanchor_grid),
+     * so the held time never arrives as a catch-up burst. */
+    if (menu_pause_is_held()) {
+        s_mp_swallowed++;
+        return;
+    }
 
     /* The period, in milliseconds, and why it is not simply 16.
      *
@@ -3484,6 +3988,28 @@ void xbox_nv2a_swm_queue_state(uint32_t *head, uint32_t *tail, int *pending)
  * watchdog can say whether the line was silent or merely ignored. */
 static unsigned g_apu_raised, g_apu_claimed;
 
+/* An on-thread delivery of the APU's interrupt is running its
+ * handler right now (xbox_apu_irq_deliver_here, below).
+ * kernel_apu_tick checks this and leaves the line alone while it
+ * is set: the line is level-triggered, so a skipped tick only
+ * defers the delivery, and two handlers at once -- one inside the
+ * other, on two threads -- is a shape the console never has. */
+static volatile int g_apu_deliver_active;
+
+/* The kernel (timer) thread's identity and its guest-lock takes, for
+ * the DSLOOP yield far above (Review 3, c966f70 #2 and #3): the
+ * yield counts the takes that are this thread's, and stops when this
+ * thread is the only one waiting on the starved section. The takes
+ * count only this tick's path -- the one delivery the frozen holder
+ * is waiting on. */
+static volatile unsigned long g_kernel_tid;
+static volatile unsigned long g_kernel_lock_takes;
+unsigned long xbox_kernel_tid(void) { return g_kernel_tid; }
+unsigned long xbox_kernel_lock_takes(void)
+{
+    return __atomic_load_n(&g_kernel_lock_takes, __ATOMIC_RELAXED);
+}
+
 static void kernel_apu_tick(void)
 {
 #define raised g_apu_raised
@@ -3543,10 +4069,23 @@ static void kernel_apu_tick(void)
           next = now + (1000 / hz > 0 ? 1000 / hz : 1);
       } else if (!mcpx_apu_irq_pending_global()) return; }
 
-    /* Looked at again once this thread holds the lock: the line is level-
-     * triggered, and the thread that held the lock may have taken it on
-     * itself in the meantime (xbox_GuestCpuPreempt, recomp_guest_spin_yield). */
+    /* A guest thread is taking this interrupt on itself right
+     * now (xbox_apu_irq_deliver_here): leave the line to that
+     * delivery. */
+    if (__atomic_load_n(&g_apu_deliver_active, __ATOMIC_ACQUIRE)) return;
+
     xbox_guest_lock_acquire();
+    __atomic_add_fetch(&g_kernel_lock_takes, 1, __ATOMIC_RELAXED);
+    /* Looked at again now this thread holds the lock (Review 3,
+     * c966f70 #1c): the check above cannot see a delivery that began
+     * while this thread queued for the lock -- a guest thread inside
+     * a yield, say -- and two handlers at once is the shape the check
+     * exists to prevent. The line is level-triggered, so leaving it
+     * to that delivery only defers this tick. */
+    if (__atomic_load_n(&g_apu_deliver_active, __ATOMIC_ACQUIRE)) {
+        xbox_guest_lock_release();
+        return;
+    }
     claimed = forced || mcpx_apu_irq_pending_global()
             ? kernel_raise_interrupt_locked(APU_VECTOR) : -2;
     xbox_guest_lock_release();
@@ -3866,6 +4405,10 @@ static void timer_loop_sleep(void)
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
     int slot = xbox_worker_stack_alloc();
+
+    /* This thread is "the kernel thread" the DSLOOP yield counts and
+     * names (Review 3, c966f70 #2 and #3). */
+    g_kernel_tid = (unsigned long)GetCurrentThreadId();
 
     (void)unused;
     if (slot < 0) {
@@ -4313,10 +4856,14 @@ static void bridge_build_oa(uint32_t obj_attrs_va,
                             XBOX_OBJECT_ATTRIBUTES* oa, XBOX_ANSI_STRING* name)
 {
     const char* path = bridge_get_xbox_path(obj_attrs_va);
+    uint32_t    root = obj_attrs_va ? BRIDGE_MEM32(obj_attrs_va) : 0;
     name->Buffer        = (PCHAR)path;
     name->Length        = path ? (USHORT)strlen(path) : 0;
     name->MaximumLength = (USHORT)(name->Length + 1);
-    oa->RootDirectory = NULL;
+    /* XAPI passes -3 (the DOS devices directory) with every drive-letter path
+     * and -4 with named objects. Those are namespaces, not open folders, and
+     * the path layer places their names without help. */
+    oa->RootDirectory = root < 0xFFFFFFFCu ? bridge_resolve_handle(root) : NULL;
     oa->ObjectName    = name;
     oa->Attributes    = 0;
 }
@@ -4604,7 +5151,7 @@ static void bridge_queue_apc(uint32_t apc_routine, uint32_t apc_context, uint32_
         fflush(stderr);
     }
     int i = (t_apc_head + t_apc_count) % BRIDGE_APC_RING;
-    if (getenv("JSRF_DBG")) fprintf(stderr, "  [APC] queued routine=0x%08X ctx=0x%08X (pending %d)\n", apc_routine, apc_context, t_apc_count + 1);
+    if (jsrf_dbg_on()) fprintf(stderr, "  [APC] queued routine=0x%08X ctx=0x%08X (pending %d)\n", apc_routine, apc_context, t_apc_count + 1);
     t_apc_ring[i].routine = apc_routine;
     t_apc_ring[i].context = apc_context;
     t_apc_ring[i].iostatus = iostatus;
@@ -4621,7 +5168,7 @@ int bridge_deliver_pending_apcs(void)
         uint32_t r = t_apc_ring[i].routine, c = t_apc_ring[i].context, io = t_apc_ring[i].iostatus;
         t_apc_head = (t_apc_head + 1) % BRIDGE_APC_RING;
         t_apc_count--;
-        if (getenv("JSRF_DBG")) fprintf(stderr, "  [APC] delivering routine=0x%08X ctx=0x%08X\n", r, c);
+        if (jsrf_dbg_on()) fprintf(stderr, "  [APC] delivering routine=0x%08X ctx=0x%08X\n", r, c);
         deliver_one_apc(r, c, io);
         n++;
     }
@@ -5454,7 +6001,7 @@ static void bridge_KeSetBasePriorityThread(void)
     LONG inc = (LONG)STACK_ARG(1);
     g_eax = (uint32_t)xbox_KeSetBasePriorityThread(
         (PVOID)bridge_thread_object(tok), inc);
-    if (getenv("JSRF_DBG")) fprintf(stderr, "  [PRIO] KeSetBasePriorityThread(tok=%08X, inc=%d) from %08X\n", tok, (int)inc, g_xbox_kernel_caller);
+    if (jsrf_dbg_on()) fprintf(stderr, "  [PRIO] KeSetBasePriorityThread(tok=%08X, inc=%d) from %08X\n", tok, (int)inc, g_xbox_kernel_caller);
     /* THREAD_PRIORITY_IDLE (-15 -> KeSetBasePriorityThread(-16)) on the
      * calling thread: it opts out of the guest scheduler lock. */
     if ((tok == 0xFFFFFFFEu) && inc <= -15) {
@@ -7255,6 +7802,12 @@ static unsigned long g_slice_held_raised;
 static unsigned long g_slice_tc_ends, g_slice_tc_handoffs;
 /* Every take of the lock, by any thread: a hand-over waits for it to move. */
 static unsigned long g_lock_acquires;
+/* The same count for a hand-over watching from far above in this
+ * file (the DSLOOP yield), which cannot see the static itself. */
+unsigned long xbox_guest_lock_takes_total(void)
+{
+    return __atomic_load_n(&g_lock_acquires, __ATOMIC_RELAXED);
+}
 
 /* Per-thread queueing statistics, kept in a small fixed table so that
  * reporting them needs no allocation and no lock of its own. */
@@ -7923,6 +8476,41 @@ static int kernel_raise_interrupt_here(uint32_t vector)
     g_spin_isrs++;
     return r;
 }
+
+/* Take the APU's interrupt on this thread -- the exported form of
+ * kernel_raise_interrupt_here for the one caller outside this file:
+ * the DirectSound stop-pending wait (port/recomp_manual.c,
+ * manual_sub_001A308E; Handoffs row 988, G1).
+ *
+ * The wait drops the guest lock between polls so kernel_apu_tick
+ * can deliver, but the timer thread is not the only contender for
+ * that lock, and in the 22 s Garage stall it never got in at all --
+ * while the waiting thread sat holding the very critical section
+ * the handler needs. That section is recursive per thread, so from
+ * the waiting thread the handler's own acquire succeeds at once,
+ * which is exactly what the console's preemption gives it. Same
+ * handler, same lock, same owner.
+ *
+ * Returns what the handler returned (>0 claimed it, 0 declined),
+ * or -1 when there was nothing to take: no interrupt pending, none
+ * connected, or a delivery already running (g_apu_deliver_active,
+ * which kernel_apu_tick also checks, so the two paths never run
+ * the handler at once). The caller must hold the guest lock, as
+ * every on-thread delivery does. */
+int xbox_apu_irq_deliver_here(void)
+{
+    extern int mcpx_apu_irq_pending_global(void) __attribute__((weak));
+    int r;
+    if (!mcpx_apu_irq_pending_global || !mcpx_apu_irq_pending_global())
+        return -1;
+    if (!xbox_GetConnectedInterrupt(APU_VECTOR)) return -1;
+    if (__atomic_exchange_n(&g_apu_deliver_active, 1, __ATOMIC_ACQ_REL))
+        return -1;
+    r = kernel_raise_interrupt_here(APU_VECTOR);
+    __atomic_store_n(&g_apu_deliver_active, 0, __ATOMIC_RELEASE);
+    return r;
+}
+
 /* The same offer at a loop back edge, in code lifted with --back-edge-yield
  * (a build from source; the release builds' generated code has no back-edge
  * calls), while some guest thread queues for the lock.
@@ -8586,6 +9174,13 @@ static void kernel_freeze_watch(void)
     long long now = (long long)GetTickCount64();
     unsigned long frames;
 
+    /* D1: a picture held still by the menu is a deliberate hold, not
+     * a freeze -- say nothing, and keep the stillness clock reset so
+     * the release is not reported either. */
+    if (menu_pause_is_held() || host_in_background()) {
+        last_frames = 0; since = now; said = 0;
+        return;
+    }
     if (!nv2a_gl_progress) return;
     frames = nv2a_gl_progress();
     if (!since || frames != last_frames) {
@@ -8640,6 +9235,12 @@ static void kthread_report(void)
     for (i = 0; i < n && i < KTHREAD_SLOTS; i++) {
         const KThreadState *k = &g_kthreads[i];
         long long age = now - (k->left_ms ? k->left_ms : k->entered_ms);
+        /* G5 (row 988): a thread whose last call was PsTerminateSystemThread
+         * (ordinal 258) has exited -- the call never returns, so left_ms is
+         * never set and its row reads "INSIDE" for ever, naming a finished
+         * thread as the stuck one (the rows 976/979 false alarm). It is
+         * done, not stalled: leave it out of the report. */
+        if (k->ordinal == 258) continue;
         /* Mark the caller's own row. In a crash report the table names six
          * threads and the one that matters is the one that faulted; without
          * this the reader has to guess which, and the last kernel call that
@@ -8759,6 +9360,7 @@ static int kthread_all_stuck_ms(void)
         if (k->left_ms) continue;                 /* not inside a call */
         if (!kernel_call_blocks(k->ordinal)) continue;
         if (k->ordinal == 277) continue;          /* lock churn is the spin */
+        if (k->ordinal == 258) continue;          /* exited, not stuck (G5) */
         age = now - k->entered_ms;
         if (age > best) { second = best; best = age; }
         else if (age > second) second = age;
@@ -8891,7 +9493,10 @@ static void kernel_thunk_dispatch(void)
             {
                 extern void w32_handoff_report(void) __attribute__((weak));
                 static int said;
-                int stuck = kthread_all_stuck_ms();
+                /* D1: the menu's hold blocks every guest thread on
+                 * purpose, and a backgrounded app stops them too; neither
+                 * is the loading-screen hang, so neither is reported. */
+                int stuck = (menu_pause_is_held() || host_in_background()) ? 0 : kthread_all_stuck_ms();
                 if (stuck >= 2000 && said < 3) {
                     said++;
                     fprintf(stderr, "  [STALL] every guest thread has been "

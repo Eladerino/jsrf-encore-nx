@@ -13,7 +13,10 @@ the lock are pthreads'); requires GCC on PATH.
 Adapted from spriteice's JSRF-PC test of the same name. The prelude declares
 only the globals this tree's allocator bodies read (g_memory_offset,
 g_xbox_mem_offset, g_esp); spriteice's also declared g_xbox_total_ram and
-g_reserve_next, which this tree's bodies do not touch.
+g_reserve_next, which this tree's bodies do not touch. Since review 3 the
+prelude also forward-declares xbox_HeapBlockSize (xbox_HeapAlloc calls it
+before its definition in the extraction) and stubs the page bitmap's mark,
+which the hand-out now feeds and this suite does not model.
 """
 import os
 import pathlib
@@ -68,6 +71,14 @@ static void InitializeCriticalSection(CRITICAL_SECTION *cs)
 static ptrdiff_t g_memory_offset;
 static ptrdiff_t g_xbox_mem_offset;
 static uint32_t g_esp;
+uint32_t xbox_HeapBlockSize(uint32_t xbox_va);
+/* The page bitmap's mark (xbox_memory_layout.h): xbox_HeapAlloc
+ * feeds it the block it hands out (review 3). The bitmap is not
+ * what this suite models, so the mark is a no-op here; the
+ * block-size lookup it is paired with is the real body, extracted
+ * below. */
+static void xbox_guest_pages_mark(uint32_t va, uint32_t len, int readable)
+{ (void)va; (void)len; (void)readable; }
 """ + state + "uint32_t g_heap_next_for_check(void);\n\n" + heap
         + (root / "tests/heap_lock/test_main.c").read_text(encoding="utf-8"))
 

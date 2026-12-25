@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 
 #include "win32_compat.h"
+#include "encore_env.h" /* item 15: jsrf_dbg_on */
 
 #include <pthread.h>
 #include <sys/time.h>
@@ -1851,7 +1852,7 @@ BOOL VirtualFree(LPVOID address, SIZE_T size, DWORD freeType)
         return munmap(address, size) == 0;
     }
     if (freeType & MEM_DECOMMIT) {
-        if (getenv("JSRF_DBG")) fprintf(stderr, "  [VM] DECOMMIT %p size 0x%zx\n", address, size);
+        if (jsrf_dbg_on()) fprintf(stderr, "  [VM] DECOMMIT %p size 0x%zx\n", address, size);
         return protect_within_host_pages(address, size, PROT_NONE) == 0;
     }
     return TRUE;
@@ -1860,7 +1861,7 @@ BOOL VirtualFree(LPVOID address, SIZE_T size, DWORD freeType)
 BOOL VirtualProtect(LPVOID address, SIZE_T size, DWORD newProtect, PDWORD oldProtect)
 {
     if (oldProtect) *oldProtect = PAGE_READWRITE;
-    if (getenv("JSRF_DBG")) fprintf(stderr, "  [VM] PROTECT %p size 0x%zx -> 0x%x\n", address, size, (unsigned)newProtect);
+    if (jsrf_dbg_on()) fprintf(stderr, "  [VM] PROTECT %p size 0x%zx -> 0x%x\n", address, size, (unsigned)newProtect);
     return protect_within_host_pages(address, size,
                                      prot_from_page(newProtect)) == 0;
 }

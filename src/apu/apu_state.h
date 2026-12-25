@@ -24,6 +24,7 @@
 #include "apu_shim.h"
 #include "apu_regs.h"
 #include "apu_debug.h"
+#include "apu_idle_reports.h"
 
 /* ============================================================
  * DSP CPU registers
@@ -444,6 +445,9 @@ typedef struct MCPXAPUVPState {
      * arguments: one queue entry per method. */
     struct { uint32_t method, argument; } pending[1024];
     unsigned pending_count;
+    /* Idle-voice reports waiting for the front end, one per trap
+     * (apu_idle_reports.h). */
+    ApuIdleReports idle_reports;
 
     struct {
         int current_entry;
@@ -540,6 +544,9 @@ struct MCPXAPUState {
 void mcpx_apu_vp_init(MCPXAPUState *d);
 void mcpx_apu_vp_finalize(MCPXAPUState *d);
 void mcpx_apu_vp_frame(MCPXAPUState *d, float mixbins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME]);
+/* Row 991 rework: the retire-only pass -- report voices that have
+ * been switched off, without stepping or mixing the playing ones. */
+void mcpx_apu_vp_retire_frame(MCPXAPUState *d);
 void mcpx_apu_vp_drain(MCPXAPUState *d); /* takes d->lock itself */
 void mcpx_apu_vp_reset(MCPXAPUState *d);
 

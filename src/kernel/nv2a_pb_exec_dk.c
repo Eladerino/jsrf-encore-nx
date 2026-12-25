@@ -312,6 +312,10 @@ static struct {
     float    composite[16];
     float    vp_offset[4];
     uint32_t ws_tag;                    /* widescreen producer tag (marker method) */
+    uint32_t ws_mark;                   /* widescreen menus mark (nv2a_wide.h) */
+    uint32_t ws_menu_fill;              /* the frame's FILL mark, latched apart */
+    uint32_t ws_menu_strip;             /* the frame's STRIP mark, latched apart */
+    uint32_t ws_hud;                    /* HUD edge marker seen this frame */
     uint32_t xform_mode;                /* SET_TRANSFORM_EXECUTION_MODE */
     int      composite_set;
 } s_gpu;
@@ -1342,6 +1346,10 @@ static void describe_state(Nv2aRawBatch *rb)
     memcpy(rb->composite, s_gpu.composite, sizeof rb->composite);
     memcpy(rb->vp_offset, s_gpu.vp_offset, sizeof rb->vp_offset);
     rb->ws_tag = s_gpu.ws_tag;
+    rb->ws_mark = s_gpu.ws_mark;
+    rb->ws_menu_fill = s_gpu.ws_menu_fill;
+    rb->ws_menu_strip = s_gpu.ws_menu_strip;
+    rb->ws_hud = s_gpu.ws_hud;
     rb->aa_sx = s_gpu.aa_sx;
     rb->aa_sy = s_gpu.aa_sy;
     /* SET_TEXTURE_OFFSET and SET_TEXTURE_PALETTE of each stage, resolved
@@ -2357,6 +2365,31 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         s_gpu.ws_tag = param & 0xFFu;
         return;
     }
+    /* The widescreen menus mark (port/widescreen_menus.h, nv2a_wide.h):
+     * its own tag beside the boost tag's, the whole value kept. FILL and
+     * STRIP are the frame's marks, not a part's, and either can be
+     * followed by another mark with no draw between (a plain menu sends
+     * its FILL, then its STRIP), so each keeps a field of its own: one
+     * field would lose the first of two marks that arrive together.
+     * The codes are nv2a_wide.c's WIDE_HUD_CODE_FILL (7) and
+     * WIDE_HUD_CODE_STRIP (10), the value's low nibble. */
+    if (subch == 0 && method == 0x0100 && (param & 0xFFFF0000u) == 0x574D0000u) {
+        if ((param & 0x0Fu) == 7u)
+            s_gpu.ws_menu_fill = param;
+        else if ((param & 0x0Fu) == 10u)
+            s_gpu.ws_menu_strip = param;
+        else
+            s_gpu.ws_mark = param;
+        return;
+    }
+    /* Its sibling: the port moved HUD pieces to the screen edges this
+     * frame. Unlike the tag it has no leave marker, because the moved
+     * sprite quads are drawn after their scope has left; the flip clears
+     * it. The renderer's 4:3 band never cuts a draw that carries it. */
+    if (subch == 0 && method == 0x0100 && (param & 0xFFFFFF00u) == 0x57534800u) {
+        s_gpu.ws_hud = param & 0xFFu;
+        return;
+    }
     /* NO_OPERATION with a non-zero parameter is a trap (trap_deliver). */
     if (subch == 0 && method == 0x0100 && param) {
         trap_deliver(subch, method, param);
@@ -2555,6 +2588,10 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
                          : s_gpu.flip_write + 1;
         s_gpu.flips++;
         s_gpu.ws_tag = 0;               /* a lost leave marker never tags the next frame */
+        s_gpu.ws_mark = 0;              /* nor a lost menu mark */
+        s_gpu.ws_menu_fill = 0;         /* nor a lost fill or strip */
+        s_gpu.ws_menu_strip = 0;
+        s_gpu.ws_hud = 0;
         /* Verbose runs: the ranked unhandled-method report every 600 flips,
          * so a run that is killed rather than exits still leaves one. */
         if (pb_verbose() && s_gpu.flips % 600 == 0)

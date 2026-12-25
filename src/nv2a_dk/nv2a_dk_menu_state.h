@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 /* Row kinds. */
-enum { DK_R_SECTION, DK_R_INFO, DK_R_CHECK, DK_R_CHOICE, DK_R_BUTTON, DK_R_SLIDER };
+enum { DK_R_SECTION, DK_R_INFO, DK_R_CHECK, DK_R_CHOICE, DK_R_BUTTON, DK_R_SLIDER, DK_R_BIND };
 
 typedef struct {
     const char *label;
@@ -45,7 +45,8 @@ typedef struct { const char *name; const DkRow *rows; int nrows; } DkPage;
 /* Modal actions. */
 enum { DK_ACT_NONE, DK_ACT_CHEAT_WARNING, DK_ACT_MAP_JUMP, DK_ACT_REDIRECT,
        DK_ACT_REBUILD_PACK, DK_ACT_WARNINGS_OFF, DK_ACT_RESET_ALL,
-       DK_ACT_RESTART_TITLE, DK_ACT_NOTICE };
+       DK_ACT_RESTART_TITLE, DK_ACT_NOTICE, DK_ACT_RESET_BUTTONS, DK_ACT_BIND,
+       DK_ACT_GRFI_REMOVE, DK_ACT_TRACK_REMOVE, DK_ACT_GRFI_CHANGE };
 
 /* Row flavour flags (dk_menu_row_flags). */
 enum {
@@ -56,10 +57,14 @@ enum {
     DK_ROW_F_MAP    = 1u << 1,  /* a district jump: picked from the list, never cycled into */
     DK_ROW_F_TPGATE = 1u << 2,  /* enabled() is the teleport-ready query, shared by its rows */
     DK_ROW_F_NEXTSTART = 1u << 6,  /* takes hold from the next start; on a SECTION it covers its rows */
+    DK_ROW_F_TRKRM  = 1u << 7,  /* the Music page's remove-track row: staged like CUSTOM, its own stage */
 };
 
 const DkPage *dk_menu_pages(int *count);
 int  dk_menu_page(void);
+int  dk_menu_ach_page(void);
+void dk_menu_ach_set_ready(int on);     /* the renderer: is there a card to open */
+int  dk_menu_ach_open_take(void);       /* 1 once after OPEN THE MIXTAPE */
 void dk_menu_set_page(int p);
 unsigned dk_menu_open_serial(void);
 int  dk_menu_focus_row(void);          /* the page's remembered focus row */
@@ -74,13 +79,28 @@ int  dk_menu_track_stage(void);
 void dk_menu_track_stage_step(const DkRow *r, int d);
 int  dk_menu_custom_stage(void);
 void dk_menu_custom_stage_step(const DkRow *r, int d);
+int  dk_menu_trkrm_stage(void);
+void dk_menu_trkrm_stage_step(const DkRow *r, int d);
 int  dk_menu_district_stage(const DkRow *r);
 void dk_menu_district_stage_step(const DkRow *r, int d);
 unsigned dk_menu_nowplaying_poll(char *artist, size_t an, char *title, size_t tn);
 /* 1 when the Deck HUD tape label shows the track playing (TAPE LABEL row) */
 int dk_menu_tape_track(void);
+/* 1 while the White button's HUD hide (item 39) is on: the front-end
+ * draws no host HUD. The engine owns the flag. */
+int dk_menu_hud_hidden(void);
 /* 1 when the Deck HUD shows where you are, bottom left (LOCATION row) */
 int dk_menu_hud_location(void);
+/* The BUTTONS rows (DK_R_BIND; arg is the job, slot 0 or 1). src is a
+ * PAD_SRC_* seat, already turned for the Nintendo layout, so it is the
+ * button to show. start opens the DK_ACT_BIND prompt; the front-end calls
+ * poll once a frame while it is up, and poll puts the answer in the map and
+ * shuts it, returning 1. left is the whole seconds until it gives up. */
+int  dk_menu_bind_src(intptr_t act, int slot);
+const char *dk_menu_bind_name(int src);
+void dk_menu_bind_start(const DkRow *r, int slot);
+int  dk_menu_bind_poll(void);
+int  dk_menu_bind_left(void);
 int  dk_menu_modal_action(void);
 const char *dk_menu_modal_title(void);
 const char *dk_menu_modal_body(void);

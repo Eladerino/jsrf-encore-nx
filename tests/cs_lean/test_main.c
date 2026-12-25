@@ -112,18 +112,33 @@ int main(void)
            getenv("RECOMP_CS_LEAN") ? getenv("RECOMP_CS_LEAN") : "(unset)",
            cs_lean() ? "on" : "off");
 
-    /* Owner record: the bridge names the taker, and the release clears it. */
+    /* Owner record: the bridge names the taker, and the release clears it.
+     * A nested take is the same hold (Review 3, c966f70 #4): the mirror
+     * counts the depth, so the nested release keeps the owner -- and the
+     * take time -- and only the outer release clears them. This check
+     * pinned the old behaviour (owner cleared by the inner release)
+     * until the depth was added on purpose. */
     enter(SEC_VA(0), 0);
     {
         int h = gcs_find(SEC_VA(0));
+        long long since;
         CHECK(h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId(),
               "a take records its thread as the owner");
+        since = g_gcs[h].since;
         enter(SEC_VA(0), 0);
+        CHECK(g_gcs[h].depth == 2 && g_gcs[h].since == since,
+              "a nested take counts the depth and keeps the take time");
         leave(SEC_VA(0), 0);
-        CHECK(h >= 0 && g_gcs[h].owner == 0,
-              "a release clears it, a nested one too, as before");
+        CHECK(h >= 0 && g_gcs[h].owner == (unsigned long)GetCurrentThreadId()
+              && g_gcs[h].depth == 1,
+              "a nested release keeps the owner: the hold is the outer take");
     }
     leave(SEC_VA(0), 0);
+    {
+        int h = gcs_find(SEC_VA(0));
+        CHECK(h >= 0 && g_gcs[h].owner == 0 && g_gcs[h].depth == 0,
+              "the outer release clears the owner");
+    }
 
     /* A release with nobody queued must not hand over; one with a waiter
      * queued for that section must. */

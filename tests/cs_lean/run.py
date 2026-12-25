@@ -61,6 +61,10 @@ void xbox_log(int level, const char *subsystem, const char *fmt, ...)
 /* The dispatcher's per-call record, as far as these bridges read it. */
 static RECOMP_TLS long long t_entered;
 static uint32_t gcs_caller(void) { return 0x00012340u; }
+
+/* The DSLOOP witness bounds its stack scan by the stack top when one is
+ * known; the harness knows none, so the scan runs to its length bound. */
+uint32_t xbox_current_thread_stack_top(void) { return 0; }
 """
 after = """
 static long long gcs_entered_ms(void) { return t_entered; }
@@ -79,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="cs_lean-") as directory:
                     str(root / "src/kernel/kernel_rtl.c"),
                     str(root / "src/kernel/kernel_thread.c"),
                     str(root / "src/platform/win32_compat.c"),
+                    str(root / "src/platform/encore_env.c"),
                     "-o", exe, "-lm"], check=True)
     rc = 0
     for lean in ("1", None):

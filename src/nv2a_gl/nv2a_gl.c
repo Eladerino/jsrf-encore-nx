@@ -28,6 +28,9 @@
  * be compared frame for frame.
  */
 #include "nv2a_gl.h"
+#include "../../port/safe_write.h"   /* D6 rework: safe settings writes */
+#include "../platform/encore_env.h" /* item 15: run-time writes go through the overlay, never setenv */
+#include "nv2a_wide.h"     /* widescreen menus' maths and marks */
 #include "nv2a_vsh.h"
 #include "nv2a_psh.h"
 #include "nv2a_backend.h"
@@ -120,6 +123,7 @@ extern int  xbox_guest_lock_drop(void)   __attribute__((weak));
 extern unsigned long g_vblank_count      __attribute__((weak));
 extern void xbox_guest_lock_retake(int)  __attribute__((weak));
 extern void xbox_nv2a_vblank_service(void) __attribute__((weak));
+extern int  menu_pause_hold_after_present(void);  /* D1, kernel_bridge.c */
 /* The stage the title has loaded (port/recomp_manual.c), for the frame rate
  * line: -1 before the first one, and absent in the capture harness. */
 extern int  xbox_current_stage(void)     __attribute__((weak));
@@ -536,7 +540,7 @@ static double prof_now(void)
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 #define PROF_ON() (g_prof_on < 0 \
-        ? (g_prof_on = getenv("RECOMP_GL_PROFILE") ? 1 : 0) : g_prof_on)
+        ? (g_prof_on = encore_env_get("RECOMP_GL_PROFILE") ? 1 : 0) : g_prof_on)
 #define PROF_T0() double _t0 = PROF_ON() ? prof_now() : 0.0
 #define PROF_ADD(field) do { if (PROF_ON()) g_prof.field += prof_now() - _t0; } while (0)
 
@@ -603,7 +607,7 @@ static void o_report(double now)
 }
 static void o_begin(void)
 {
-    if (o_on < 0) o_on = getenv("RECOMP_PB_OVERLAP") ? 1 : 0;
+    if (o_on < 0) o_on = encore_env_get("RECOMP_PB_OVERLAP") ? 1 : 0;
     if (o_on) o_seg_t0 = prof_now();
 }
 static void o_end(void)
@@ -1056,7 +1060,7 @@ static uint32_t gl_scale(void)
 {
     static uint32_t sc;
     if (!sc) {
-        const char *v = getenv("RECOMP_GL_SCALE");
+        const char *v = encore_env_get("RECOMP_GL_SCALE");
         long n = v ? strtol(v, NULL, 0) : 1;
         sc = (uint32_t)(n < 1 ? 1 : n > 8 ? 8 : n);
         if (sc > 1)
@@ -1290,6 +1294,7 @@ static struct {
     float    alpha_ref;
     float    vp_scale[4], vp_off[4];
     float    wide_shift;
+    float    wide_across, wide_off;   /* widescreen menus (nv2a_wide.h) */
     uint32_t fbo_w, fbo_h;      /* the surface size vpSurface and vpRect hold */
     uint32_t psh_c[NV2A_PSH_NCONSTS];   /* the combiner constants, as words */
     int      psh_ok;                    /* ... and whether the program has them */
@@ -1600,7 +1605,7 @@ static int gl_init(uint32_t w, uint32_t h)
         if (!getenv("RECOMP_WIDE_ASPECT"))
             nv2a_set_picture(sdl_pref_picture(), sdl_screen_aspect(), 0);
 #else
-        if (!getenv("RECOMP_WIDESCREEN") && !getenv("RECOMP_WIDE_ASPECT"))
+        if (!encore_env_get("RECOMP_WIDESCREEN") && !getenv("RECOMP_WIDE_ASPECT"))
             nv2a_set_picture(sdl_pref_picture(), sdl_screen_aspect(), 0);
 #endif
         if (nv2a_widescreen()) ww = (int)((float)wh * nv2a_wide_aspect() + 0.5f);
@@ -1616,7 +1621,7 @@ static int gl_init(uint32_t w, uint32_t h)
          * resolution, which says where the game was. Otherwise, on Windows,
          * the way the game was left: F11, Alt+Enter and Video > Full screen
          * keep fullscreen= in the settings (sdl_fullscreen_by_player). */
-        if ((e = getenv("RECOMP_FULLSCREEN")) && *e) {
+        if ((e = encore_env_get("RECOMP_FULLSCREEN")) && *e) {
             if (atoi(e)) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
         }
 #if defined(_WIN32)
@@ -1729,7 +1734,8 @@ static int sdl_cfg_get(const char *key, int def)
     FILE *f;
     int v = def;
     sdl_cfg_path(path, sizeof path);
-    if (!path[0] || !(f = fopen(path, "r"))) return def;
+    /* D6 rework: a missing settings file falls back to its .bak. */
+    if (!path[0] || !(f = safe_fopen_read_text(path))) return def;
     while (fgets(line, sizeof line, f))
         if (!strncmp(line, key, kl) && line[kl] == '=') v = atoi(line + kl + 1);
     fclose(f);
@@ -1738,10 +1744,12 @@ static int sdl_cfg_get(const char *key, int def)
 
 static void sdl_cfg_set(const char *key, int val)
 {
-    char path[1024], tmp[1100], line[1200];
+    char path[1024], line[1200];
     size_t kl = strlen(key);
-    FILE *in, *out;
+    FILE *in;
     int done = 0;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
     sdl_cfg_path(path, sizeof path);
     if (!path[0]) return;
     {   /* mkdir -p the directory */
@@ -1754,26 +1762,52 @@ static void sdl_cfg_set(const char *key, int val)
             mkdir(dir, 0755);
         }
     }
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (!(out = fopen(tmp, "w"))) return;
-    if ((in = fopen(path, "r")) != NULL) {
+    /* D6 rework: built in memory and landed with safe_write_bytes
+     * (temp + flush + .bak + rename) -- the old code's fallback
+     * removed the real file before renaming again on Windows, and
+     * neither path kept a .bak. */
+    if ((in = safe_fopen_read_text(path)) != NULL) {
         while (fgets(line, sizeof line, in)) {
+            const char *put = line;
+            char replaced[1200];
             if (!strncmp(line, key, kl) && line[kl] == '=') {
-                if (!done) fprintf(out, "%s=%d\n", key, val);
+                if (done) continue;
+                snprintf(replaced, sizeof replaced, "%s=%d\n", key, val);
+                put = replaced;
                 done = 1;
-            } else fputs(line, out);
+            }
+            {
+                size_t pl = strlen(put);
+                if (len + pl + 1 > cap) {
+                    size_t ncap = (len + pl + 1) * 2 + 256;
+                    char *nb = (char *)realloc(buf, ncap);
+                    if (!nb) { free(buf); fclose(in); return; }
+                    buf = nb; cap = ncap;
+                }
+                memcpy(buf + len, put, pl);
+                len += pl;
+            }
         }
+        if (ferror(in)) { fclose(in); free(buf); return; }   /* a read that failed partway must not be rebuilt over (Review 3) */
         fclose(in);
     }
-    if (!done) fprintf(out, "%s=%d\n", key, val);
-    fclose(out);
-    /* On Windows rename() will not replace a file that exists -- and the
-     * launcher has always written this one -- so a choice made here was
-     * never kept and settings.tmp stayed behind. */
-    if (rename(tmp, path) != 0) {
-        remove(path);
-        rename(tmp, path);
+    /* Review 3 (row 1114): as in the menu core's writer -- a store
+     * that is there but could not be read is left as it stands. */
+    if (!in && safe_store_unreadable(path)) {
+        fprintf(stderr, "[SAFE] %s is there but cannot be read; leaving it as it stands\n", path);
+        return;
     }
+    if (!done) {
+        char nl[1200];
+        snprintf(nl, sizeof nl, "%s=%d\n", key, val);
+        if (!safe_buf_append_line(&buf, &len, &cap, nl, strlen(nl))) {
+            free(buf);
+            return;
+        }
+    }
+    if (buf) buf[len] = 0;
+    safe_write_bytes(path, buf ? buf : "", len);
+    free(buf);
 }
 #endif /* XBOXRECOMP_ENCORE_MENU */
 
@@ -1871,7 +1905,7 @@ static volatile int g_nintendo_layout = -1;
 int nv_window_pref_nintendo_layout(void)
 {
     if (g_nintendo_layout < 0) {
-        const char *e = getenv("RECOMP_NINTENDO_LAYOUT");
+        const char *e = encore_env_get("RECOMP_NINTENDO_LAYOUT");
         g_nintendo_layout = e ? atoi(e) != 0
                               : sdl_cfg_get("nintendo_layout", 0) != 0;
     }
@@ -1926,7 +1960,7 @@ static volatile int g_vsync = -1;
 int nv_window_pref_vsync(void)
 {
     if (g_vsync < 0) {
-        const char *e = getenv("RECOMP_VSYNC");
+        const char *e = encore_env_get("RECOMP_VSYNC");
         g_vsync = e ? atoi(e) != 0 : sdl_cfg_get("vsync", 0) != 0;
     }
     return g_vsync;
@@ -2129,13 +2163,8 @@ static void sdl_restart_at(int pick, int fs)
     if (!recomp_restart_self) return;
     sdl_cfg_set("scale", pick);
     snprintf(val, sizeof val, "%d", pick);
-#if defined(_WIN32)
-    _putenv_s("RECOMP_GL_SCALE", val);
-    _putenv_s("RECOMP_FULLSCREEN", fs ? "1" : "0");
-#else
-    setenv("RECOMP_GL_SCALE", val, 1);
-    setenv("RECOMP_FULLSCREEN", fs ? "1" : "0", 1);
-#endif
+    encore_env_set("RECOMP_GL_SCALE", val);
+    encore_env_set("RECOMP_FULLSCREEN", fs ? "1" : "0");
     fprintf(stderr, "[WIN] resolution %dx chosen; restarting\n", pick);
     recomp_restart_self();      /* does not return when it works */
 }
@@ -2215,11 +2244,13 @@ static void sdl_pick_smaa(int on)
     fprintf(stderr, "[WIN] SMAA %s\n", on ? "on" : "off");
 }
 
+static int s_msaa_stored;   /* the menu's MSAA latch; -1 until read (set with its row) */
 static void sdl_pick_msaa(int n)
 {
     if (n < 1) n = 1;
     if (g_msaa_max && n > g_msaa_max) n = g_msaa_max;
     sdl_cfg_set("msaa", n > 1 ? n : 0);
+    s_msaa_stored = n > 1 ? n : 0;   /* the menu's latch, defined with its row */
     if (g_msaa_live) g_msaa_want = n;
     sdl_menu_update();
     fprintf(stderr, "[WIN] MSAA %dx%s\n", n, g_msaa_live ? "" : " from the next start");
@@ -2431,14 +2462,17 @@ static void menu_map_shibuya_pick(int i) { menu_map_pick(0, i, 4); }
 static void menu_map_kogane_pick(int i)  { menu_map_pick(4, i, 5); }
 static void menu_map_benten_pick(int i)  { menu_map_pick(9, i, 5); }
 
+/* The stored MSAA choice, latched (optimization pass 4, row 1172): the
+ * menu asks every frame its row shows. sdl_pick_msaa updates it. */
+static int s_msaa_stored = -1;
 static int menu_msaa_state(void)
 {
     int m = g_msaa_want;
     if (!g_msaa_live) {
         /* The choice is only stored on such a device; show what is
          * stored, not the count in use. */
-        int c = sdl_cfg_get("msaa", 0);
-        if (c) m = c;
+        if (s_msaa_stored < 0) s_msaa_stored = sdl_cfg_get("msaa", 0);
+        if (s_msaa_stored) m = s_msaa_stored;
     }
     return m >= 8 ? 3 : m >= 4 ? 2 : m >= 2 ? 1 : 0;
 }
@@ -2513,11 +2547,7 @@ static int g_dev_val[DEV_COUNT], g_dev_init[DEV_COUNT];
 
 static void dev_env_set(const char *var, const char *val)   /* val NULL: unset */
 {
-#if defined(_WIN32)
-    _putenv_s(var, val ? val : "");
-#else
-    if (val) setenv(var, val, 1); else unsetenv(var);
-#endif
+    encore_env_set(var, val);
 }
 
 #if defined(__SWITCH__)
@@ -2527,37 +2557,69 @@ static void dev_env_set(const char *var, const char *val)   /* val NULL: unset *
 static void switch_options_set(const char *key, int val, int drop)
 {
     const char *sf = getenv("JSRF_SETTINGS_FILE");
-    char path[1100], tmp[1100], line[1200];
+    char path[1100], line[1200];
     size_t kl = strlen(key);
-    FILE *in, *out;
+    FILE *in;
     int done = 0;
     char *slash;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
     if (!sf || !*sf) return;
     snprintf(path, sizeof path, "%s", sf);
     slash = strrchr(path, '/');
     if (!slash) return;
     snprintf(slash + 1, sizeof path - (size_t)(slash + 1 - path), "options.txt");
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (!(out = fopen(tmp, "w"))) return;
-    if ((in = fopen(path, "r")) != NULL) {
+    /* D6 rework: as sdl_cfg_set above -- safe_write_bytes with the
+     * previous options.txt kept as .bak, no remove-then-rename. */
+    if ((in = safe_fopen_read_text(path)) != NULL) {
         while (fgets(line, sizeof line, in)) {
+            const char *put = line;
+            char replaced[1200];
             if (!strncmp(line, key, kl) && line[kl] == '=') {
-                if (!done && !drop) fprintf(out, "%s=%d\n", key, val);
+                if (done || drop) continue;
+                snprintf(replaced, sizeof replaced, "%s=%d\n", key, val);
+                put = replaced;
                 done = 1;
-            } else fputs(line, out);
+            }
+            {
+                size_t pl = strlen(put);
+                if (len + pl + 1 > cap) {
+                    size_t ncap = (len + pl + 1) * 2 + 256;
+                    char *nb = (char *)realloc(buf, ncap);
+                    if (!nb) { free(buf); fclose(in); return; }
+                    buf = nb; cap = ncap;
+                }
+                memcpy(buf + len, put, pl);
+                len += pl;
+            }
         }
+        if (ferror(in)) { fclose(in); free(buf); return; }   /* a read that failed partway must not be rebuilt over (Review 3) */
         fclose(in);
     }
-    if (!done && !drop) fprintf(out, "%s=%d\n", key, val);
-    fclose(out);
-    if (rename(tmp, path) != 0) { remove(path); rename(tmp, path); }
+    /* Review 3 (row 1114): as in the menu core's writer -- a store
+     * that is there but could not be read is left as it stands. */
+    if (!in && safe_store_unreadable(path)) {
+        fprintf(stderr, "[SAFE] %s is there but cannot be read; leaving it as it stands\n", path);
+        return;
+    }
+    if (!done && !drop) {
+        char nl[1200];
+        snprintf(nl, sizeof nl, "%s=%d\n", key, val);
+        if (!safe_buf_append_line(&buf, &len, &cap, nl, strlen(nl))) {
+            free(buf);
+            return;
+        }
+    }
+    if (buf) buf[len] = 0;
+    safe_write_bytes(path, buf ? buf : "", len);
+    free(buf);
 }
 #endif /* __SWITCH__ */
 
 static int dev_get(int i)
 {
     if (!g_dev_init[i]) {
-        const char *e = getenv(k_dev[i].var);
+        const char *e = encore_env_get(k_dev[i].var);
         g_dev_val[i] = e ? (k_dev[i].pres ? 1 : atoi(e) != 0) : k_dev[i].def;
         g_dev_init[i] = 1;
     }
@@ -2573,6 +2635,12 @@ static void dev_flip(int i)
 #endif
     fprintf(stderr, "[MENU] %s = %d, from the next start (%s in options.txt)\n",
             k_dev[i].var, v, k_dev[i].opt);
+    /* D5: MUTE is a live gain of 0 now, not a restart switch -- the
+     * stored line still seeds the next start, as the printout says. */
+    if (i == DEV_MUTE) {
+        extern void encore_audio_set_muted(int) __attribute__((weak));
+        if (encore_audio_set_muted) encore_audio_set_muted(v);
+    }
 }
 #define DEV_FUNCS(id) \
     static int  dev_state_##id(void) { return dev_get(id); } \
@@ -3167,6 +3235,11 @@ static void sdl_present_on_device(const void *arg)
 {
     const uint32_t *a = (const uint32_t *)arg;
     sdl_present(nv2a_gfx_gl_fbo(nv2a_gfx_thread_real_target(a[0])), (int)a[1], (int)a[2]);
+    /* D1 (PAUSE GAME IN MENU): hold this thread in its present hook
+     * while the menu is open, re-presenting the last frame with the
+     * menu over it, until the hold releases. */
+    while (menu_pause_hold_after_present())
+        sdl_present(nv2a_gfx_gl_fbo(nv2a_gfx_thread_real_target(a[0])), (int)a[1], (int)a[2]);
 }
 static void sdl_ctx_release(void) { SDL_GL_MakeCurrent(g_window, NULL); }
 static int sdl_ctx_take(void)
@@ -3563,6 +3636,14 @@ static double pres_lock(double base, double *ref, double *refresh)
 }
 #endif /* !NV2A_GLES */
 
+/* Row 967 fix (3): the menu-pause hold's event service
+ * (src/kernel/kernel_bridge.c calls it once per hold slice): pump
+ * the window's events while the guest is held, so a Back press or a
+ * Home-while-paused surface change is seen during the hold instead
+ * of only after it. */
+static void sdl_pump(void);
+void menu_pause_host_pump_events(void) { sdl_pump(); }
+
 static void sdl_pump(void)
 {
     SDL_Event ev;
@@ -3618,6 +3699,24 @@ static void sdl_pump(void)
                 int i;
                 g_sdl_kb_buttons = 0;
                 for (i = 0; i < 8; i++) g_sdl_kb_analog[i] = 0;
+                /* D5: the app is in the background (MUTE IN BACKGROUND
+                 * decides whether the APU's gain stage silences it). */
+                { extern void encore_audio_set_background(int) __attribute__((weak));
+                  if (encore_audio_set_background) encore_audio_set_background(1); }
+#if defined(__ANDROID__)
+                /* The system stops the app's frames until it is back:
+                 * the freeze reports wait for it (kernel_bridge.c). */
+                { extern void xbox_host_set_background(int) __attribute__((weak));
+                  if (xbox_host_set_background) xbox_host_set_background(1); }
+#endif
+            }
+            if (ev.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
+                { extern void encore_audio_set_background(int) __attribute__((weak));
+                  if (encore_audio_set_background) encore_audio_set_background(0); }
+#if defined(__ANDROID__)
+                { extern void xbox_host_set_background(int) __attribute__((weak));
+                  if (xbox_host_set_background) xbox_host_set_background(0); }
+#endif
             }
 #if SDL_VERSION_ATLEAST(2, 0, 18)
             /* 21:9 follows the screen it is on: moved to another screen,
@@ -5808,7 +5907,7 @@ void nv2a_set_wide_aspect(float a);
 int nv2a_widescreen(void)
 {
     if (g_wide < 0) {
-        const char *v = getenv("RECOMP_WIDESCREEN");
+        const char *v = encore_env_get("RECOMP_WIDESCREEN");
         extern int nv_window_pref_widescreen(void) __attribute__((weak));
         if (v && *v) g_wide = atoi(v) != 0;
         else g_wide = (getenv("RECOMP_WINDOW") && nv_window_pref_widescreen)
@@ -5843,7 +5942,7 @@ int nv2a_wide_stretch(void);
 int nv2a_wide_stretch(void)
 {
     if (g_wide_stretch < 0) {
-        const char *v = getenv("JSRF_WIDE_STRETCH");
+        const char *v = encore_env_get("JSRF_WIDE_STRETCH");
         g_wide_stretch = v ? atoi(v) != 0 : sdl_cfg_get("wide_stretch", 0) != 0;
         if (g_wide_stretch) fprintf(stderr, "[WIDE] stretch: the 4:3 frame fills 16:9; "
                                 "no camera widening or 2D squeeze\n");
@@ -5933,6 +6032,109 @@ static uint32_t g_ws_tag;
 #define WS_TAG_FRAMED 2u     /* a picture in a frame: squeezed with the frame */
 void nv2a_gl_ws_tag(uint32_t tag) { g_ws_tag = tag; }
 
+/* ---- widescreen menus: the marks (nv2a_wide.h) ------------------------------
+ *
+ * The game side spreads a plain menu's parts over a wide screen by marking
+ * them (port/widescreen_menus.h): a mark in the pushbuffer, in stream
+ * order, says which part the draws up to the next mark belong to and on
+ * which side of the screen it goes. The state here is the mark in force,
+ * the frame's account of it, and this draw's answer, which do_draw works
+ * out below. Nothing here runs unless a mark arrives: RECOMP_WIDE_MENUS
+ * off, the game side sends none, and every draw is as it was.
+ */
+static int      g_menu_side = NV2A_WIDE_HUD_NONE;  /* the part being drawn */
+static unsigned g_menu_piece;                      /* its number, for the log */
+static unsigned g_menu_flags;
+static int      g_menu_fill;        /* this frame a plain menu draws in it */
+static int      g_menu_fill_last;   /* the frame before was filled */
+static unsigned g_menu_fill_piece;
+static int      g_menu_moved;       /* a part moved to an edge this frame */
+static int      g_menu_over;        /* an OVER part drawn this frame */
+static unsigned g_menu_strip;       /* STRIP's width + 1, or 0 */
+static float    g_menu_anchor;      /* a chain's anchor, NDC */
+static int      g_menu_anchor_ok;
+/* This draw's (do_draw): */
+static float    g_wide_across;      /* wideAcross: stretch less one */
+static float    g_wide_off;         /* wideOff, NDC */
+static int      g_menu_hud;         /* the side its clip moved with, or NONE */
+static int      g_menu_whole;       /* its text runs the whole width */
+static int      g_menu_map;         /* a menu's 3D map: from LINES_TOP down */
+static int      g_menu_half;        /* the half it is shown on, or NONE */
+static int      g_menu_slab;        /* draw its right-hand copy after it */
+static uint32_t g_menu_slab_clip[4];
+static int      g_menu_copy;        /* the side fill's copies after the draw */
+static uint32_t g_menu_copy_clip[4];
+
+void nv2a_gl_ws_mark(uint32_t value)
+{
+    unsigned piece, flags;
+    int side;
+    if (!nv2a_wide_hud_read(value, &piece, &side, &flags)) {
+        static int told;
+        if (!told++)
+            fprintf(stderr, "[WIDEMENU] 0x%08X is not a menu mark: left alone\n", value);
+        return;
+    }
+    /* A plain menu's FILL and STRIP are the frame's, not a part's. */
+    if (side == NV2A_WIDE_HUD_FILL) {
+        g_menu_fill = 1;
+        g_menu_fill_piece = piece;
+    } else if (side == NV2A_WIDE_HUD_STRIP) {
+        g_menu_strip = piece + 1u;
+    } else {
+        static unsigned char told[256];
+        g_menu_side = side; g_menu_piece = piece; g_menu_flags = flags;
+        /* A part over a filled frame's sides moves nothing to an edge:
+         * the frame is still filled, under it. Nor does a part whose bars
+         * go across, the pause map, or a piece in the middle. */
+        if (side != NV2A_WIDE_HUD_NONE && side != NV2A_WIDE_HUD_OVER
+            && side != NV2A_WIDE_HUD_BARS && side != NV2A_WIDE_HUD_LINES
+            && side != NV2A_WIDE_HUD_MIDDLE)
+            g_menu_moved = 1;
+        if (side != NV2A_WIDE_HUD_NONE && !told[piece & 0xFFu]) {
+            told[piece & 0xFFu] = 1;
+            fprintf(stderr, "[WIDEMENU] piece %u first seen (side %d, flags 0x%X)\n",
+                    piece, side, flags);
+        }
+    }
+}
+
+/* The flip ends a part whose closing mark never came, as it ends the
+ * boost tag (the FLIP_STALL handler calls this). */
+static void menu_flip_end(void)
+{
+    if (g_menu_side != NV2A_WIDE_HUD_NONE) {
+        static int told;
+        if (!told++)
+            fprintf(stderr, "[WIDEMENU] piece %u: its closing mark never came; "
+                    "the part ends at the flip\n", g_menu_piece);
+        g_menu_side = NV2A_WIDE_HUD_NONE;
+        g_menu_flags = 0;
+    }
+}
+
+/* The frame's end (present): the part ends anyway, and the frame's
+ * account starts over. */
+static void menu_frame_end(void)
+{
+    menu_flip_end();
+    g_menu_fill_last = g_menu_fill && !g_menu_moved;
+    g_menu_fill = g_menu_moved = g_menu_over = 0;
+    g_menu_anchor_ok = 0;
+    g_menu_strip = 0;
+}
+
+/* RECOMP_WIDE_FILL_COPY=0: no draw-by-draw copies; the flip fills, even
+ * under a part over the sides. On, which is the default, is JSRF-PC's
+ * shape. */
+static int menu_fill_copy_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("RECOMP_WIDE_FILL_COPY");
+                  on = v ? atoi(v) != 0 : 1; }
+    return on;
+}
+
 /* ---- the HUD at the screen's edges, in widescreen ---------------------------
  *
  * The squeeze above keeps every overlay its shape by drawing it into the
@@ -5964,7 +6166,7 @@ static int wide_hud_on(void)
          * same switch on Android as on the Switch; RECOMP_WIDE_HUD, the
          * GL renderer's own name, still says first. */
         const char *v = getenv("RECOMP_WIDE_HUD");
-        if (!v) v = getenv("RECOMP_WS_HUD");
+        if (!v) v = encore_env_get("RECOMP_WS_HUD");
         on = !(v && v[0] == '0');
     }
     return on;
@@ -6150,7 +6352,7 @@ static int vc_crc32_ok(void)
 {
     static int ok = -1;
     if (ok < 0) {
-        const char *v = getenv("RECOMP_GL_CRC32HASH");
+        const char *v = encore_env_get("RECOMP_GL_CRC32HASH");
         ok = !v || atoi(v) != 0;
 #if defined(__linux__) && defined(HWCAP_CRC32)
         if (ok) ok = (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
@@ -6847,7 +7049,7 @@ static void merge_probe_note(int slot, uint32_t vc_vb, int mode, int seq)
     static unsigned long n_draw, n_a, n_b, n_c, since;
     uint64_t fp;
     int same_state, st;
-    if (on < 0) on = getenv("RECOMP_GL_MERGEPROBE") ? 1 : 0;
+    if (on < 0) on = encore_env_get("RECOMP_GL_MERGEPROBE") ? 1 : 0;
     if (!on) return;
     fp = vc_hash(&S.u, sizeof S.u, 0x9E3779B97F4A7C15ull);
     fp = vc_hash(S.const_attr, sizeof S.const_attr, fp);
@@ -6875,6 +7077,59 @@ static void merge_probe_note(int slot, uint32_t vc_vb, int mode, int seq)
                 n_c, 100.0 * (double)n_c / (double)n_draw);
         fflush(stderr);
         n_draw = n_a = n_b = n_c = 0; since = 0;
+    }
+}
+
+/* A marked part's second copies, drawn after the draw itself with its
+ * vertices and program still bound (JSRF-PC's wide_slab_right and
+ * wide_fill_copies): a backdrop grid's right-hand copy, moved to the
+ * right half and clipped to it, and a filled frame's side copies, the
+ * draw magnified about its source column on each side. The draw's own
+ * state and offsets are put back after each. A marked draw's wideShift
+ * is its own (its anchor is 0), so the copies restore it by name. */
+static void menu_draw_copies(int mode, uint32_t out_n, int indexed, int idx32)
+{
+    if (g_menu_slab) {
+        Nv2aRenderState rs = g_draw_rs;
+        if (g_menu_slab_clip[0] < g_menu_slab_clip[2]
+            && g_menu_slab_clip[1] < g_menu_slab_clip[3]) {
+            rs.scissor_enable = 1;
+            memcpy(rs.scissor, g_menu_slab_clip, sizeof rs.scissor);
+            G->state(&rs);
+            uni1f(NV2A_U_WIDESHIFT,
+                  nv2a_wide_half_shift(NV2A_WIDE_HUD_RIGHT_HALF, g_wide_s, 0));
+            if (indexed) G->draw_indexed(mode, out_n, idx32);
+            else         G->draw(mode, out_n);
+            uni1f(NV2A_U_WIDESHIFT, g_wide_shift);
+            G->state(&g_draw_rs);
+        }
+    }
+    if (g_menu_copy) {
+        uint32_t pw = g_fbo_w * gl_scale();
+        int side, drew = 0;
+        for (side = NV2A_WIDE_HUD_LEFT; side <= NV2A_WIDE_HUD_RIGHT; side += 2) {
+            uint32_t x0, x1, src;
+            float k, off;
+            Nv2aRenderState rs;
+            if (!nv2a_wide_fill_copy(pw, g_wide_s, side, &x0, &x1, &src, &k, &off)) continue;
+            if (x0 >= x1 || src < g_menu_copy_clip[0] || src >= g_menu_copy_clip[2]
+                || g_menu_copy_clip[1] >= g_menu_copy_clip[3]) continue;
+            rs = g_draw_rs;
+            rs.scissor_enable = 1;
+            rs.scissor[0] = x0; rs.scissor[1] = g_menu_copy_clip[1];
+            rs.scissor[2] = x1; rs.scissor[3] = g_menu_copy_clip[3];
+            G->state(&rs);
+            uni1f(NV2A_U_WIDEACROSS, k * (1.0f + g_wide_across) - 1.0f);
+            uni1f(NV2A_U_WIDEOFF, off);
+            if (indexed) G->draw_indexed(mode, out_n, idx32);
+            else         G->draw(mode, out_n);
+            drew = 1;
+        }
+        if (drew) {
+            uni1f(NV2A_U_WIDEACROSS, g_wide_across);
+            uni1f(NV2A_U_WIDEOFF, g_wide_off);
+            G->state(&g_draw_rs);
+        }
     }
 }
 
@@ -7564,7 +7819,7 @@ static void do_draw_body(void)
         if (g_wide_squeeze) {
             static int fx_full = -1;
             int st;
-            if (fx_full < 0) { const char *v = getenv("RECOMP_WIDE_FX_FULL");
+            if (fx_full < 0) { const char *v = encore_env_get("RECOMP_WIDE_FX_FULL");
                                fx_full = v ? atoi(v) != 0 : 1; }
             /* ...except the character select's rider preview, which samples
              * the same rendered surface as the boost blur but sits in a
@@ -7577,11 +7832,39 @@ static void do_draw_body(void)
                     break;
                 }
         }
+        /* Widescreen menus (nv2a_wide.h): on a frame a plain menu draws
+         * in -- from its mark on, or the frame after a filled one -- its
+         * full-screen art is fitted into the 4:3 screen with the rest of
+         * the menu, keeping its shape; the fill carries its edges out to
+         * the screen's at the flip. A part whose bars go across is fitted
+         * the same way. An untextured layer (a fade, a flash) or a copy
+         * of the frame is left full width. */
+        if ((g_menu_fill || g_menu_fill_last || g_menu_side == NV2A_WIDE_HUD_BARS)
+            && !g_wide_squeeze) {
+            int st, textured = 0, copy = 0;
+            for (st = 0; st < 4; st++) {
+                if (!S.psh.tex_bound[st]) continue;
+                textured = 1;
+                if (surface_find(S.tex[st].offset, 0, 0, 1) >= 0) copy = 1;
+            }
+            if (nv2a_wide_fill_fits(g_wide_ext, textured, copy)) g_wide_squeeze = 1;
+        }
         /* RECOMP_WIDE_NOSQUEEZE=1 (test only): measure, never squeeze. */
         { static int nosq = -1;
           if (nosq < 0) nosq = getenv("RECOMP_WIDE_NOSQUEEZE") ? 1 : 0;
           if (nosq) g_wide_squeeze = 0; }
     }
+    /* Widescreen menus: a part drawn across is left unsqueezed -- its 2D
+     * stretches across with the frame, as its 3D is stretched in the mark's
+     * block below. Text that runs the whole width (a ticker) is squeezed
+     * whatever its span: a long line spans more than an overlay does, and
+     * would be stretched. */
+    if (g_menu_side == NV2A_WIDE_HUD_ACROSS || g_menu_side == NV2A_WIDE_HUD_OVER)
+        g_wide_squeeze = 0;
+    if (g_menu_side == NV2A_WIDE_HUD_WHOLE && nv2a_wide_scene()
+        && S.xf_mode != NV2A_XF_MODE_FIXED && g_pcache[slot].inputs == 0x1F9B
+        && S.clip_w == 640 && S.clip_h == 480)
+        g_wide_squeeze = 1;
     /* The HUD's pieces to the screen's edges (see wide_hud_sheet): a flat one
      * by where it is; a 3D one, drawn right after a flat one that moved (or
      * after a 3D one that did), with it. The pause screen draws its banners
@@ -7681,6 +7964,184 @@ static void do_draw_body(void)
         uint32_t y1 = (S.wclip_v[0] >> 16) & 0xFFFu;
         if (x1 > x0 && y1 > y0 && x1 - x0 + 1 < 600u)
             g_wide_shift = (1.0f - g_wide_s) * (0.5f * (float)(x0 + x1 + 1) - 320.0f);
+    }
+
+    /* Widescreen menus (nv2a_wide.h): this draw's answer to the mark in
+     * force, if any -- ported from JSRF-PC's draw_wide_hud. A marked draw
+     * is placed by its mark alone: the HUD sheet's edge rule above, which
+     * is for unmarked draws, is set aside, and the framed view's move
+     * (just worked out) stands only where a branch below leaves it --
+     * every branch wants the unframed frame. wideAcross/wideOff start at
+     * nothing for every draw. The side copies (a backdrop grid's right
+     * half, a filled frame's sides) are drawn after the draw itself, in
+     * menu_draw_copies. */
+    g_wide_across = 0.0f;
+    g_wide_off = 0.0f;
+    g_menu_hud = NV2A_WIDE_HUD_NONE;
+    g_menu_whole = 0;
+    g_menu_map = 0;
+    g_menu_half = NV2A_WIDE_HUD_NONE;
+    g_menu_slab = 0;
+    if (g_menu_side != NV2A_WIDE_HUD_NONE) {
+        int framed = g_wide_shift != 0.0f;
+        int screen = S.xf_mode != NV2A_XF_MODE_FIXED && g_pcache[slot].inputs == 0x1F9B;
+        int onscreen = nv2a_wide_scene() && S.clip_w == 640 && S.clip_h == 480 && !framed;
+        g_wide_anchor = 0.0f;
+        if ((g_menu_side == NV2A_WIDE_HUD_ACROSS || g_menu_side == NV2A_WIDE_HUD_OVER)
+            && onscreen) {
+            int over = g_menu_side == NV2A_WIDE_HUD_OVER;
+            if (!screen && !over && !(g_menu_flags & NV2A_WIDE_HUD_PLAIN)
+                && nv2a_wide_slab(out_n, g_wide_s)) {
+                /* The part's grid: not stretched, but drawn as a
+                 * backdrop's two copies are, the left one here and the
+                 * right one after it (menu_draw_copies), each on its
+                 * half of the screen. */
+                g_menu_slab = 1;
+                g_menu_half = NV2A_WIDE_HUD_LEFT_HALF;
+                g_wide_shift = nv2a_wide_half_shift(NV2A_WIDE_HUD_LEFT_HALF, g_wide_s, 0);
+            } else if (!screen) {
+                g_wide_across = nv2a_wide_across_stretch(g_wide_s) - 1.0f;
+            }
+            /* A chain of sliding parts over the sides, stretched about
+             * its still carrier's origin (the chain's anchor): the
+             * carrier keeps where its own origin lands, from its
+             * composite matrix as the shader transforms it -- a vertex
+             * program's is not read, and its chain is stretched about
+             * the screen's centre. */
+            if (over && !screen) {
+                if (g_menu_flags & NV2A_WIDE_HUD_ANCHOR) {
+                    g_menu_anchor_ok = 0;
+                    if (S.xf_mode == NV2A_XF_MODE_FIXED) {
+                        float x;
+                        if (nv2a_wide_origin_x(S.u.ff_mat[0][3], S.u.ff_mat[3][3],
+                                               S.vp_off_reg[0] - 0.53125f,
+                                               g_wide_shift, (float)g_fbo_w, &x)) {
+                            g_menu_anchor = x;
+                            g_menu_anchor_ok = 1;
+                        }
+                    }
+                }
+                if ((g_menu_flags & NV2A_WIDE_HUD_FROM_ANCHOR) && g_menu_anchor_ok)
+                    g_wide_off = nv2a_wide_anchor_off(g_menu_anchor, g_wide_across);
+            }
+            /* Over a filled frame's sides: the frame is filled draw by
+             * draw, under it, not at the flip. */
+            if (over && g_menu_fill && !g_menu_moved) g_menu_over = 1;
+        } else if (g_menu_side == NV2A_WIDE_HUD_LEFT_HALF
+                   || g_menu_side == NV2A_WIDE_HUD_RIGHT_HALF) {
+            /* A copy of a backdrop, which the game side draws twice:
+             * moved out by whole steps of its grid, and clipped to its
+             * half of the screen (the clip, below). */
+            if (onscreen) {
+                g_menu_half = g_menu_side;
+                if (!screen || g_wide_squeeze)
+                    g_wide_shift = nv2a_wide_half_shift(g_menu_side, g_wide_s, g_wide_squeeze);
+            }
+        } else if (g_menu_side == NV2A_WIDE_HUD_WHOLE) {
+            /* Text across the whole width, squeezed, not clipped to
+             * the 4:3 screen: the game side spread it out from the
+             * centre, so it shows across the whole screen. In a
+             * viewport of its own (NV2A_WIDE_HUD_OWN_VIEW, the graffiti
+             * editor's ticker), the window stays where it is. */
+            if (g_wide_squeeze
+                && (nv2a_wide_hud_whole_view(S.u.vp_scale[0])
+                    || (g_menu_flags & NV2A_WIDE_HUD_OWN_VIEW)))
+                g_menu_whole = 1;
+        } else if (g_menu_side == NV2A_WIDE_HUD_LINES) {
+            /* A menu's 3D map: drawn as it is, widened with the scene,
+             * but shown only from the grey bar's top down, in the light
+             * grid (the clip, below); its yellow lines made longer, as
+             * thin, to run past the screen's edges. */
+            if (onscreen) g_menu_map = 1;
+            if (g_menu_map && !vc_vb && attr_at[0] >= 0 && out_n) {
+                float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f }, span = 0.0f;
+                uint32_t k3;
+                int c3;
+                for (k3 = 0; k3 < out_n; k3++) {
+                    const float *p3 = &vbuf[(size_t)k3 * stride_floats + (uint32_t)attr_at[0]];
+                    for (c3 = 0; c3 < 3; c3++) {
+                        if (p3[c3] < lo[c3]) lo[c3] = p3[c3];
+                        if (p3[c3] > hi[c3]) hi[c3] = p3[c3];
+                    }
+                }
+                for (c3 = 0; c3 < 3; c3++) if (hi[c3] - lo[c3] > span) span = hi[c3] - lo[c3];
+                if (nv2a_wide_lines(span)) {
+                    for (k3 = 0; k3 < out_n; k3++) {
+                        float *p3 = &vbuf[(size_t)k3 * stride_floats + (uint32_t)attr_at[0]];
+                        for (c3 = 0; c3 < 3; c3++) p3[c3] = nv2a_wide_lines_coord(p3[c3], span);
+                    }
+                }
+            }
+        } else if (g_menu_side == NV2A_WIDE_HUD_BARS) {
+            /* The title screen's own draws, laid out for 4:3 in every
+             * state but the press-start's: drawn as they are, not
+             * clipped to the 4:3 screen -- but a bar in its 3D (a plain
+             * rectangle, much taller than wide, from the positions as
+             * they come in) is stretched about the screen's centre as a
+             * part drawn across is: one the game parks just past a 4:3
+             * edge is parked past the screen's edge, and sweeps in from
+             * there. */
+            if (onscreen) {
+                int is_bar = 0;
+                if (!screen && attr_at[0] >= 0 && out_n && out_n <= NV2A_WIDE_BAR_VERTS) {
+                    float lo = 1e30f, hi = -1e30f, ylo = 1e30f, yhi = -1e30f;
+                    uint32_t k3;
+                    for (k3 = 0; k3 < out_n; k3++) {
+                        const float *p3 = &vbuf[(size_t)k3 * stride_floats + (uint32_t)attr_at[0]];
+                        if (p3[0] < lo) lo = p3[0];
+                        if (p3[0] > hi) hi = p3[0];
+                        if (p3[1] < ylo) ylo = p3[1];
+                        if (p3[1] > yhi) yhi = p3[1];
+                    }
+                    is_bar = nv2a_wide_bar(out_n, hi - lo, yhi - ylo);
+                }
+                if (is_bar) g_wide_across = nv2a_wide_across_stretch(g_wide_s) - 1.0f;
+            }
+        } else if (g_menu_side != NV2A_WIDE_HUD_MIDDLE && onscreen) {
+            /* A part at a side: its draws -- squeezed 2D and 3D alike --
+             * move to the edge of its side, by what the squeeze left
+             * between the 4:3 edge and the screen's, and their clip
+             * moves with them (the clip, below). Only where the part
+             * has the whole view: a screen-space draw that isn't
+             * squeezed (a backdrop) stays. A part in a viewport of its
+             * own (NV2A_WIDE_HUD_OWN_VIEW, a strip its digits roll
+             * through) fills that viewport, so its 2D is squeezed
+             * whatever its span, and moves from that viewport's centre.
+             * A part on a backdrop drawn in two copies
+             * (NV2A_WIDE_HUD_ON_GRID) moves with its side's copy, by
+             * whole steps of the grid, so it keeps its cell. */
+            int own = screen && (g_menu_flags & NV2A_WIDE_HUD_OWN_VIEW)
+                   && fabsf(S.u.vp_scale[0]) > 1e-6f;
+            if (own) g_wide_squeeze = 1;
+            if (!screen || (g_wide_squeeze && (own || nv2a_wide_hud_whole_view(S.u.vp_scale[0])))) {
+                float centre = own ? S.u.vp_off[0] - 0.53125f : 320.0f;
+                g_menu_hud = g_menu_side;
+                g_wide_shift = (g_menu_flags & NV2A_WIDE_HUD_ON_GRID)
+                    ? nv2a_wide_hud_grid_shift(g_menu_side, g_wide_s, g_wide_squeeze, centre)
+                    : nv2a_wide_hud_shift(g_menu_side, g_wide_s, g_wide_squeeze, centre);
+            }
+        }
+    }
+    /* The side fill drawn draw by draw (nv2a_wide_fill_copy): on a
+     * filled frame, from the menu's mark on, each unmarked draw on the
+     * frame's surface is drawn in the middle, between the source
+     * columns, and again on each side, magnified about its source
+     * (menu_draw_copies), so that a part drawn over the sides is kept
+     * there and the sides show what is under it. A copy of the frame
+     * carries the sides as they are. Until the frame has such a part,
+     * the flip still copies the columns over all of it (present). The
+     * frame's surface is the 640x480 one the menus draw into; JSRF-PC
+     * tests its surfaces' shapes for the same thing. */
+    g_menu_copy = 0;
+    if (menu_fill_copy_on() && g_menu_fill && !g_menu_moved
+        && g_menu_side == NV2A_WIDE_HUD_NONE && nv2a_wide_scene()
+        && S.clip_w == 640 && S.clip_h == 480
+        && g_cur_surf >= 0 && g_surf[g_cur_surf].w == 640 && g_surf[g_cur_surf].h == 480
+        && g_fbo_w && g_fbo_h) {
+        int st, copy = 0;
+        for (st = 0; st < 4; st++)
+            if (S.psh.tex_bound[st] && surface_find(S.tex[st].offset, 0, 0, 1) >= 0) copy = 1;
+        g_menu_copy = !copy;
     }
 
     /* The vertices, where each attribute sits in them, and the value of
@@ -8150,6 +8611,7 @@ static void do_draw_body(void)
     if (memcmp(g_last.vp_scale, vp_scale_eff, sizeof vp_scale_eff)
      || memcmp(g_last.vp_off, S.u.vp_off, sizeof S.u.vp_off)
      || g_last.wide_shift != wshift
+     || g_last.wide_across != g_wide_across || g_last.wide_off != g_wide_off
      || g_last.fbo_w != g_fbo_w || g_last.fbo_h != g_fbo_h) {
         /* The viewport, whenever it or the surface it is on changes: vpSurface
          * and vpRect hold the surface's size, and a title can draw to a
@@ -8191,9 +8653,12 @@ static void do_draw_body(void)
             uni4fa(NV2A_U_VPRECT, r);
         }
         uni1f(NV2A_U_WIDESHIFT, wshift);
+        uni1f(NV2A_U_WIDEACROSS, g_wide_across);
+        uni1f(NV2A_U_WIDEOFF, g_wide_off);
         memcpy(g_last.vp_scale, vp_scale_eff, sizeof vp_scale_eff);
         memcpy(g_last.vp_off, S.u.vp_off, sizeof S.u.vp_off);
         g_last.wide_shift = wshift;
+        g_last.wide_across = g_wide_across; g_last.wide_off = g_wide_off;
         g_last.fbo_w = g_fbo_w; g_last.fbo_h = g_fbo_h;
     }
 
@@ -8504,7 +8969,16 @@ static void do_draw_body(void)
            * with it, and an overlay stays inside the 4:3 screen it was
            * drawn for -- the title parks some just past its edges, out of
            * sight on the console and in plain view once squeezed. */
-          if (g_wide_squeeze || g_wide_shift != 0.0f) {
+          if (g_menu_hud != NV2A_WIDE_HUD_NONE) {
+              /* A marked part moved to its edge: its clip from the window
+               * clip as drawn, squeezed and moved with it (nv2a_wide.h). */
+              nv2a_wide_hud_clip_x(g_fbo_w, g_wide_s, g_menu_hud, &cx0, &cx1);
+              clip = 1;
+          } else if (g_menu_whole) {
+              /* Text across the whole width: no 4:3 band over it; the
+               * window clip as drawn stands. */
+          } else if ((g_wide_squeeze || g_wide_shift != 0.0f)
+                     && g_menu_half == NV2A_WIDE_HUD_NONE) {
               float c = 0.5f * (float)g_fbo_w;
               float a = c + g_wide_s * ((float)cx0 - c), b = c + g_wide_s * ((float)cx1 - c);
               /* A HUD piece moved to an edge takes its 4:3 screen with it:
@@ -8515,12 +8989,53 @@ static void do_draw_body(void)
               cx1 = b > 0.0f ? (uint32_t)ceilf(b) : 0u;
               clip = 1;
           }
+          /* A menu's 3D map: from the grey bar's top down. */
+          if (g_menu_map) {
+              if (cy0 < NV2A_WIDE_LINES_TOP) cy0 = NV2A_WIDE_LINES_TOP;
+              if (cy1 < cy0) cy1 = cy0;
+              clip = 1;
+          }
+          /* A backdrop's copy: its half of the screen. A grid's right
+           * copy keeps its own clip, saved for menu_draw_copies. */
+          if (g_menu_half != NV2A_WIDE_HUD_NONE) {
+              if (g_menu_slab) {
+                  uint32_t rx0 = cx0, rx1 = cx1, sc = gl_scale();
+                  nv2a_wide_half_clip_x(g_fbo_w, g_wide_s, NV2A_WIDE_HUD_RIGHT_HALF, &rx0, &rx1);
+                  g_menu_slab_clip[0] = rx0 * sc; g_menu_slab_clip[1] = cy0 * sc;
+                  g_menu_slab_clip[2] = rx1 * sc; g_menu_slab_clip[3] = cy1 * sc;
+              }
+              nv2a_wide_half_clip_x(g_fbo_w, g_wide_s, g_menu_half, &cx0, &cx1);
+              clip = 1;
+          }
           if (clip) {
               /* The device takes raster pixels. */
               uint32_t sc = gl_scale();
               rs.scissor_enable = 1;
               rs.scissor[0] = cx0 * sc; rs.scissor[1] = cy0 * sc;
               rs.scissor[2] = cx1 * sc; rs.scissor[3] = cy1 * sc;
+          }
+          /* The side fill drawn draw by draw: the draw itself in the
+           * middle, from source column to source column, inside its own
+           * clip, which its copies on the sides keep (menu_draw_copies). */
+          if (g_menu_copy) {
+              uint32_t mx0, mx1, src;
+              float k, off;
+              uint32_t pw = g_fbo_w * gl_scale();
+              if (clip) memcpy(g_menu_copy_clip, rs.scissor, sizeof g_menu_copy_clip);
+              else {
+                  g_menu_copy_clip[0] = 0; g_menu_copy_clip[1] = 0;
+                  g_menu_copy_clip[2] = pw; g_menu_copy_clip[3] = g_fbo_h * gl_scale();
+              }
+              if (nv2a_wide_fill_copy(pw, g_wide_s, NV2A_WIDE_HUD_NONE, &mx0, &mx1, &src, &k, &off)) {
+                  if (mx0 < g_menu_copy_clip[0]) mx0 = g_menu_copy_clip[0];
+                  if (mx1 > g_menu_copy_clip[2]) mx1 = g_menu_copy_clip[2];
+                  if (mx1 < mx0) mx1 = mx0;
+                  rs.scissor_enable = 1;
+                  rs.scissor[0] = mx0; rs.scissor[1] = g_menu_copy_clip[1];
+                  rs.scissor[2] = mx1; rs.scissor[3] = g_menu_copy_clip[3];
+              } else {
+                  g_menu_copy = 0;
+              }
           } }
         g_draw_rs = rs;
         G->state(&rs);
@@ -9694,6 +10209,10 @@ static void do_draw_body(void)
         if (vc_vb && !vc_seq) G->draw_indexed(mode, out_n, vc_i32);
         else                  G->draw(mode, out_n);
         PROF_ADD(draw);
+        /* Widescreen menus: the draw's second copies, if its mark or the
+         * frame's fill asks for them. */
+        if (g_menu_slab || g_menu_copy)
+            menu_draw_copies(mode, out_n, vc_vb && !vc_seq, vc_i32);
     } else if (g_surf_lost) {
         g_drop[DROP_LOST]++;
     }
@@ -12070,6 +12589,22 @@ static void present(int is_frame)
 {
     uint32_t va, bpp, x, y;
     uint8_t *dst;
+    /* Widescreen menus (nv2a_wide.h): the frame's account, taken before
+     * the frame ends. A plain menu drew in it and no part was moved to
+     * an edge: its sides are filled at the flip, below -- unless a part
+     * was drawn over them, which the draw-by-draw copies already filled
+     * under (RECOMP_WIDE_FILL_COPY=0 fills here anyway). Its strip at
+     * the top is hidden either way it was filled. */
+    int menu_fill = is_frame && g_menu_fill && !g_menu_moved
+                 && (!g_menu_over || !menu_fill_copy_on());
+    unsigned menu_strip = is_frame && g_menu_fill && !g_menu_moved ? g_menu_strip : 0u;
+    if (is_frame) {
+        static int told_moved;
+        if (g_menu_fill && g_menu_moved && !told_moved++)
+            fprintf(stderr, "[WIDEMENU] piece %u: the side fill left out, on a frame "
+                    "with parts at the screen's edges\n", g_menu_fill_piece);
+        menu_frame_end();
+    }
 
     if (!g_ready || !g_fbo_w || !g_fbo_h || !S.color_offset) return;
 #ifdef NV2A_GL_HAVE_GL
@@ -12161,6 +12696,20 @@ static void present(int is_frame)
             pw = g_surf[g_present_slot].w * gl_scale();
             ph = g_surf[g_present_slot].h * gl_scale();
         }
+        /* Widescreen menus: the side fill, on the frame as drawn,
+         * before the post filters and the hand-over (which run in
+         * G->present and the presenters below). The bands are painted
+         * from the columns just inside the 4:3 picture's edges. */
+        if (nv2a_wide_scene()) {
+            uint32_t l, r, sl, sr, x1, r0, r1;
+            if (menu_fill && G->fill_sides
+                && nv2a_wide_fill_cols(pw, g_wide_s, &l, &r, &sl, &sr))
+                G->fill_sides(prt, sl, sr);
+            /* menu_strip is STRIP's width + 1. */
+            if (menu_strip && G->fill_strip
+                && nv2a_wide_fill_strip(pw, ph, g_wide_s, menu_strip - 1u, &x1, &r0, &r1))
+                G->fill_strip(prt, x1, r1);
+        }
         /* With SMAA, what is shown is the copy of it with its edges smoothed. */
         if (g_smaa_now && G->target_smaa) prt = G->target_smaa(prt);
         g_shown_rt = prt;
@@ -12195,7 +12744,13 @@ static void present(int is_frame)
             if (g_presenter == 1) sdl_hand_over(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
             else
 #endif
-            sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+            {
+                sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+                /* D1: as on the device thread -- hold in the present
+                 * hook, the menu redrawn over the last frame. */
+                while (menu_pause_hold_after_present())
+                    sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+            }
             sdl_pump();
         }
 #endif
@@ -13724,6 +14279,7 @@ void nv2a_gl_method(uint32_t method, uint32_t param)
          */
         S.seen_flip_stall = 1;
         g_ws_tag = 0;               /* a lost closing marker ends with its frame */
+        menu_flip_end();            /* and a lost menu closing mark (nv2a_wide.h) */
         int flip_drawn_slot = -1;   /* same-size surface drawn into since the last flip */
         /* Which surface the window shows for this frame.
          *
@@ -14077,7 +14633,7 @@ static void seed_import(const char *dir, const char *tag, int msl)
  * never loaded, only left behind. RECOMP_SHADER_CACHE=0 turns it off. */
 static void shader_cache_start(void)
 {
-    const char *save = getenv("JSRF_SAVE_DIR"), *off = getenv("RECOMP_SHADER_CACHE");
+    const char *save = getenv("JSRF_SAVE_DIR"), *off = encore_env_get("RECOMP_SHADER_CACHE");
     char dir[1024], tag[96];
     char *v, *f;
     uint64_t fp = 0;

@@ -61,6 +61,22 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   option to hold its view, and the Xbox's graffiti camera cuts are on by
   default. An experimental option *(since v0.6.0)* keeps the stick's turns
   out of walls.
+- **Button remapping** *(since v0.6.0)*. The Controller page's BUTTONS
+  section sets each of the game's seven jobs (jump, boost dash, trick, turn
+  round, camera, spray and pause) to one or two buttons: pick a row, press
+  the button. A button that is already busy trades places, so nothing can be
+  left without one, and RESET BUTTONS puts them all back. The game's own
+  prompts are pictures of an Xbox pad and do not change. On a phone these
+  rows are for a connected controller.
+- **Cutscene skip** *(since v0.6.0)*. Hold + during a cutscene to skip it,
+  even one you have not seen yet; a small prompt at the bottom right shows
+  the hold filling. A tap still does only what it did on the Xbox.
+- **Change skater anywhere** *(since v0.6.0)*. CHANGE SKATER on the
+  Controller page opens the game's own Change Player page where you stand.
+  It lists the skaters you have unlocked, and the area starts again with
+  your pick where you were standing. Not in races, Test Runs or scenes.
+- **Achievements** *(since v0.6.0)*. Forty tracks on a mixtape, kept in a
+  file beside your saves. Off until you turn them on.
 - **Quick Start** *(since v0.6.0)*. An option on the Controller page, off by
   default: Start or A hurries the graffiti warning before the title instead
   of waiting it out (from the next start).
@@ -219,8 +235,9 @@ wake, and docked play.
 
 ## Since v0.6.0
 
-This work is on the main branch and in no release yet. Treat it as untested
-on a Switch unless a line says otherwise.
+This work is in the source and in no release yet. Treat it as untested on a
+Switch unless a line says otherwise. What was tried on a phone, and what was
+not, is under [Android test builds](#android-test-builds).
 
 - **Deck HUD.** The tape's label shows the song playing (TAPE LABEL and SHOW
   TRACK NAMES), and reads SIDE B until a song is named. Deck names the area
@@ -229,6 +246,18 @@ on a Switch unless a line says otherwise.
   the timer, place and lap.
 - **Mods folder**, for graffiti and song packs. Both kinds have worked on a
   Switch in development builds. See [docs/mods.md](docs/mods.md).
+- **WIDE MENUS**, off by default: in true widescreen the pause, loading,
+  result and title screens are laid out for the wide screen. They have been
+  looked over on a phone, and not yet on a Switch.
+- **Save backups on Android.** Each start can copy the saves and imported
+  tags into a `save-backups` folder, keeping the newest five.
+- **While the menu is open** the game can pause, and the music can play at
+  full, at half or not at all.
+- **More to set.** Brightness, volume, field of view, stick feel, camera
+  speed and 3D sound for headphones.
+- **Your own songs and tags on Android.** Pick `.adx` files or a zip, name
+  each song, and take songs back out again. Read the known issue with
+  REMOVE CUSTOM TRACK [below](#android-test-builds) first.
 - **Song names.** A text file beside a custom or replaced track gives its
   title and artist; without one the file or pack name is shown.
 - **More cheats, all for one session.** NO DAMAGE, FULL HEALTH, FULL SPRAY
@@ -250,6 +279,41 @@ on a Switch unless a line says otherwise.
   into graffiti. You build it from your own disc
   ([launcher/android](launcher/android/README.md)). There is no Encore APK
   to download.
+
+### Android test builds
+
+The work since v0.6.0 has been tried out in a run of Android test builds,
+0.2.28 to 0.2.33 (22 and 23 December 2026). Their numbers are their own
+count, separate from the release numbers. The [changelog](CHANGELOG.md)
+says what each one changed and what was checked. Each was installed on one
+phone and played by hand. They are not releases and are not offered for
+download.
+
+NOT TESTED in these builds:
+
+- **The Switch.** The same source was only compile checked for it. None of
+  these builds has run on a console, so sleep and wake and docked play are
+  untested too.
+- **Split screen and versus**, on any platform.
+- **The Mac.** Encore's source has been packaged for a first Mac build, made
+  on your own Mac from your own disc, but it has not been run on one yet.
+  The Encore menu and the Deck HUD are not on the Mac: it shows the game's
+  own HUD and keeps its settings in the menu bar.
+- **Each achievement.** They unlock in play, but nobody has gone through all
+  forty against what each one asks for.
+- **A full playthrough**, and speed. There is no frame rate claim for these
+  builds.
+
+Known issues in 0.2.33:
+
+- REMOVE CUSTOM TRACK copies the whole `custom_tracks` folder into
+  `save-backups` every time and does not check for free space first. With a
+  large folder that can fill the phone's storage, so delete the file by hand
+  until this is fixed.
+- REMOVE IMPORTED TAG, which is off by default, refuses the tags the game
+  really saves. It deletes nothing when it refuses.
+- With WIDE MENUS off, two of its rules for the Switch's true widescreen
+  picture still apply.
 
 ## Install
 
@@ -638,7 +702,7 @@ Playable, early, and not yet played from start to finish.
 | New Game through the tutorial, the DJ K scene and Dogenzaka Hill | works — the part played and tested most |
 | Skating, grinding, tricks, graffiti, the pause map | works |
 | Music, sound effects, voices | works |
-| Widescreen 16:9 and 21:9 (and the whole screen, on iPhone) | works in game; the title screen stays 4:3 |
+| Widescreen 16:9 and 21:9 (and the whole screen, on iPhone) | works in game; the title screen stays 4:3 unless WIDE MENUS is on |
 | Linux build | boots, menus, starting a new game; far less played than the Mac build |
 | Windows build | tested under Wine |
 | iPhone / iPad build | plays on iPhone; less tested on iPads |
@@ -805,7 +869,8 @@ people behind the recompilation toolkit.
 - **spriteice**, [JSRF-PC](https://github.com/spriteice/JSRF-PC): the
   in-game menu's design and first code, the graffiti camera option, the
   follow camera's wall test, the double-release fix for loading, two sound
-  fixes and the recompiler changes that lift the game from a clean disc.
+  fixes, the widescreen menus, the order the graphics queue reports back in
+  and the recompiler changes that lift the game from a clean disc.
   Several of the speed fixes that came through JSRF Unleashed are theirs too.
 - **Miggas**, [JSRF-Recomp](https://github.com/Miggas/JSRF-Recomp): the code
   that moves the HUD to the edges in true widescreen, the Pentium III's
@@ -836,12 +901,15 @@ No code from these projects is in Encore.
   this project's own code, with its own lettering and no ReJet code, art,
   fonts or sprites, but the inspiration is direct and the credit is
   Rossybergg's. ReJet's research notes are also where several of the HUD's
-  numbers, the wall-tested camera turn and the measurements behind Precise
-  Depth come from.
+  numbers, the wall-tested camera turn, the way the cutscene skip works and
+  the measurements behind Precise Depth come from.
 - **[Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp)** by 2Jet2Set and
   **[jsrf-decomp](https://github.com/andrewnakas/jsrf-decomp)** by
   andrewnakas, two decompilations of the game, for how some of its data is
-  laid out.
+  laid out, including what changing skater anywhere needs.
+- **[FrightWorks](https://github.com/FrightWorks/FrightWorks-no100f)** by
+  Loneranger419 and its contributors, for the way pressing a button sets it
+  on the Controller page.
 - **[Shadow-nx](https://github.com/FurryLilManChild/Shadow-nx)** by
   FurryLilManChild, for the ideas behind the clock floor, the build stamp
   and some of the log's diagnostics.
@@ -874,6 +942,9 @@ No code from these projects is in Encore.
 
 ### Art and lettering
 
+- The button pictures on the Controller page are from
+  Input Prompts by [**Kenney**](https://kenney.nl)
+  (CC0).
 - The JSRF Encore banner and `.nro` icon are our own drawings, lettered in
   [Sedgwick Ave Display](https://github.com/googlefonts/sedgwickave) by the
   Sedgwick Ave Project Authors and Inter (both OFL), with sources in

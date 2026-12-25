@@ -48,6 +48,7 @@
 // threads run at the lowest thread priority (0x3B): a scripted run must
 // never take time from the game it is measuring.
 #include "debug_server.h"
+#include "../platform/encore_env.h" /* item 15: env get/set through the overlay */
 
 #include <algorithm>
 #include <atomic>
@@ -94,7 +95,7 @@ void LogLine(const char *line) {
 
 debugsrv::Reply CmdInfo(const debugsrv::Args &) {
     const int stage = xbox_current_stage();
-    const char *log = std::getenv("JSRF_LOG");
+    const char *log = encore_env_get("JSRF_LOG");
     char text[512];
     std::snprintf(text, sizeof text,
                   "game jsrf-unleashed\nversion %s\nstage %d %s\nframes %u\n"
@@ -126,7 +127,7 @@ bool EnvNameOk(const std::string &name) {
 debugsrv::Reply CmdEnv(const debugsrv::Args &a) {
     if (a.size() >= 2 && a[0] == "get") {
         if (!EnvNameOk(a[1])) return debugsrv::err("not an engine variable (RECOMP_... or JSRF_...)");
-        const char *v = std::getenv(a[1].c_str());
+        const char *v = encore_env_get(a[1].c_str());
         return debugsrv::ok(a[1] + "=" + (v ? v : "<unset>") + "\n");
     }
     if (a.size() == 3 && a[0] == "set") {
@@ -135,7 +136,7 @@ debugsrv::Reply CmdEnv(const debugsrv::Args &a) {
         // at boot, so a live set could only lie about what a restart does.
         if (a[1] == "JSRF_DKSERVER")
             return debugsrv::err("JSRF_DKSERVER is boot-time only: set dkserver in options.txt (or the Developer page) and restart");
-        setenv(a[1].c_str(), a[2].c_str(), 1);
+        encore_env_set(a[1].c_str(), a[2].c_str());
         std::fprintf(stderr, "[server] env set %s=%s (debug server)\n", a[1].c_str(), a[2].c_str());
         return debugsrv::ok(a[1] + "=" + a[2] + "\n(set for this process only; most variables are read at start, "
                                                "and options.txt is unchanged)\n");
@@ -253,7 +254,7 @@ void ThreadStart() {
 
 extern "C" void jsrf_debug_server_boot(const char *base) {
     using namespace JsrfDebugServer;
-    const char *e = std::getenv("JSRF_DKSERVER");
+    const char *e = encore_env_get("JSRF_DKSERVER");
     if (!e || !std::atoi(e) || g_booted.exchange(true)) return;
 #ifdef __SWITCH__
     g_root = base;

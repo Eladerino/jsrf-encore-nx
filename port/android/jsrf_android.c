@@ -32,6 +32,9 @@
 #include "xiso.h"
 #include "../xbe_check.h"
 #include "../menu_dpad.h"
+#include "../save_backup.h"
+#include "../safe_write.h"   /* D6 rework: boot-time .bak restore (row 900 (b)) */
+#include "../../src/platform/encore_env.h" /* item 15: freeze before the engine thread */
 
 #ifndef JSRF_VERSION
 #define JSRF_VERSION "dev"
@@ -92,8 +95,11 @@ static void custom_tracks_folder(const char *data)
 "A pick plays through the game's own music changer, riding on the\n"
 "SET 01A stream, and lasts until the game changes the music itself.\n"
 "\n"
-"The name on the Deck HUD's tape is the title Encore Studio gave the\n"
-"track, or else the file name exactly as it is.\n",
+"The name on the Deck HUD's tape is the one you gave the track (MUSIC,\n"
+"then NAME CUSTOM TRACKS). It is kept beside the track in a text file of\n"
+"the same name, song.txt for song.adx: the title on the first line, the\n"
+"artist on the second. Without one it is the title Encore Studio gave\n"
+"the track, or else the file name exactly as it is.\n",
         f);
     fclose(f);
 }
@@ -248,6 +254,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "show_fps",        "RECOMP_SHOW_FPS",        0 },
     { "show_fps_ms",     "RECOMP_DK_FPS_MS",       0 },
     { "show_fps_drw",    "RECOMP_DK_FPS_DRW",      0 },
+    { "save_backups",    "JSRF_SAVE_BACKUPS",      0 },
 };
 
 static void read_options(const char *data)
@@ -323,6 +330,18 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
     open_log(data);
     snprintf(save, sizeof save, "%s/save", data);
     snprintf(cfg, sizeof cfg, "%s/settings", data);
+    /* D6 rework, row 900 (b), moved on Review 3 (row 1114): one
+     * startup step restores a missing settings file, options.txt or
+     * graffiti ledger from its .bak, and it runs before this
+     * launcher's first settings read (the scale read below), so
+     * every reader benefits. A no-op when the files are there. */
+    { char opt[1024], led[1024];
+      const char *le = getenv("JSRF_GRAFFITI_LEDGER");
+      snprintf(opt, sizeof opt, "%s/options.txt", data);
+      if (le && *le) snprintf(led, sizeof led, "%s", le);
+      else snprintf(led, sizeof led, "%s/graffiti_ledger.txt", data);
+      safe_restore_missing(cfg); safe_restore_missing(opt);
+      safe_restore_missing(led); }
     mkdir_p(save);
     custom_tracks_folder(data);
     mods_folder(data);
@@ -338,10 +357,31 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
     fprintf(stderr, "[ANDROID] JSRF Encore %s\n[ANDROID] game: %s\n[ANDROID] data: %s\n",
             JSRF_VERSION, game, data);
     read_options(data);
+    /* Launch-time save backups (port/save_backup.h): the Switch boot
+     * snapshot's Android port. After the log is open and options.txt
+     * is read, before the engine thread exists, so the files are the
+     * ones the last run left -- the setup screen has finished with
+     * them and the game has not touched them yet. Every launch comes
+     * through here, the setup screen's already-set-up fast path
+     * included, so every launch is covered. save_backups=0 in
+     * options.txt turns it off (read_options maps it to
+     * JSRF_SAVE_BACKUPS, as the Switch launcher's table does). One
+     * log line; the result never steers the boot. */
+    { const char *e = getenv("JSRF_SAVE_BACKUPS");
+      if (!e || strcmp(e, "0")) {
+          char stamp[24], report[320];
+          time_t now = time(NULL);
+          struct tm tmv;
+          gmtime_r(&now, &tmv);
+          strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+          save_backup_run(data, stamp, 5, report, sizeof report);
+          fprintf(stderr, "[SAVEBAK] %s\n", report);
+      } }
     jlog_start();
 
     call.host = host;
     call.rc = 1;
+    encore_env_freeze();   /* item 15: all startup exports are in, before the engine thread */
     pthread_attr_init(&a);
     pthread_attr_setstacksize(&a, 16u << 20);
     if (pthread_create(&t, &a, host_thread, &call) != 0) {
@@ -595,6 +635,46 @@ Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeMenuTouch(JNIEnv *env, jc
     if (encore_menu_touch) encore_menu_touch(fx, fy, down ? 1 : 0);
 }
 
+/* The Encore phone by touch (dk_phone_imgui.cpp, TouchPadView): where it is
+ * (0 not to be had now, 1 shut, 2 up, with its box as fractions of the
+ * screen), a finger on it, its button, and where the controls it stands
+ * beside end. */
+int  dk_phone_where(float box[4]) __attribute__((weak));
+void dk_phone_finger(float fx, float fy, int what) __attribute__((weak));
+void dk_phone_button(void) __attribute__((weak));
+void dk_phone_set_controls(float fx) __attribute__((weak));
+
+JNIEXPORT jint JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativePhoneWhere(JNIEnv *env, jclass cls, jfloatArray out)
+{
+    float box[4] = { 0, 0, 0, 0 };
+    int s = dk_phone_where ? dk_phone_where(box) : 0;
+    (void)cls;
+    if (out && (*env)->GetArrayLength(env, out) >= 4) (*env)->SetFloatArrayRegion(env, out, 0, 4, box);
+    return s;
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativePhoneTouch(JNIEnv *env, jclass cls, jfloat fx, jfloat fy, jint what)
+{
+    (void)env; (void)cls;
+    if (dk_phone_finger) dk_phone_finger(fx, fy, what);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativePhoneButton(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    if (dk_phone_button) dk_phone_button();
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativePhoneControls(JNIEnv *env, jclass cls, jfloat fx)
+{
+    (void)env; (void)cls;
+    if (dk_phone_set_controls) dk_phone_set_controls(fx);
+}
+
 /* The menu's TOUCH page (nv2a_dk_menu.c): whether MOVE AND RESIZE
  * CONTROLS was tapped (taken once); the app reads the page's settings
  * from the settings file each time the menu closes. */
@@ -631,6 +711,50 @@ Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTracksDir(JNIEnv *e
     for (const unsigned char *p = (const unsigned char *)d; *p; p++)
         if (*p >= 0xF0) { d = ""; break; }
     return (*env)->NewStringUTF(env, d);
+}
+
+/* The MUSIC page's NAME CUSTOM TRACKS (taken once), and what its screen
+ * asks of the engine: the custom track playing now, that one has a new
+ * name, and the game's sound held at nothing while a song is heard. */
+int encore_tracks_name_take(void) __attribute__((weak));
+int recomp_custom_track_playing(char *leaf, size_t n) __attribute__((weak));
+void recomp_custom_track_renamed(const char *leaf) __attribute__((weak));
+void encore_audio_hold(int on) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeTracksNameTake(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return encore_tracks_name_take && encore_tracks_name_take() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTrackPlaying(JNIEnv *env, jclass cls)
+{
+    char leaf[128] = "";
+    (void)cls;
+    if (recomp_custom_track_playing) recomp_custom_track_playing(leaf, sizeof leaf);
+    /* No four-byte characters in NewStringUTF: "" is only not knowing. */
+    for (const unsigned char *p = (const unsigned char *)leaf; *p; p++)
+        if (*p >= 0xF0) { leaf[0] = 0; break; }
+    return (*env)->NewStringUTF(env, leaf);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeCustomTrackRenamed(JNIEnv *env, jclass cls, jstring leaf)
+{
+    const char *s = leaf ? (*env)->GetStringUTFChars(env, leaf, NULL) : NULL;
+    (void)cls;
+    if (!s) return;
+    if (recomp_custom_track_renamed) recomp_custom_track_renamed(s);
+    (*env)->ReleaseStringUTFChars(env, leaf, s);
+}
+
+JNIEXPORT void JNICALL
+Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeHoldSound(JNIEnv *env, jclass cls, jboolean on)
+{
+    (void)env; (void)cls;
+    if (encore_audio_hold) encore_audio_hold(on == JNI_TRUE);
 }
 
 /* The menu's GRAFFITI page: whether ADD GRAFFITI was tapped (taken

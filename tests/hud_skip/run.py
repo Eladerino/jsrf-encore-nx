@@ -44,6 +44,7 @@ cases = {
     "cfirst": ["cfirst: count call 1 skips, trio call 1 through"],
     "cnovis": ["cnovis: visibility is not an input"],
     "slotid": ["slotid: id resolves onto the node, fail closed"],
+    "hide": ["hide: white hides the trio and the count, identity-gated"],
     "ready": ["ready: the piece skip needs the host HUD ready"],
 }
 

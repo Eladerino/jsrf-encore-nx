@@ -1,0 +1,436 @@
+/* The Encore phone's behaviour (src/nv2a_dk/dk_phone.c), with a stand-in game. */
+#include "dk_phone.h"
+#include "dk_phone_geom.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../phone_map/stage.h"
+
+static int fails, checks;
+#define CHECK(x) do { checks++; if (!(x)) { fails++; printf("%s:%d: %s\n", __func__, __LINE__, #x); } } while (0)
+
+static int now_track, own_played, nexts, randoms, skaters, fulls, ready, vol, sw_hits[PH_SW_COUNT], area_set_to[14];
+static int tracks(void) { return 47; }
+static const char *track(int i) { static char b[16]; snprintf(b, sizeof b, "Song %d", i); return b; }
+static int track_now(void) { return now_track; }
+static void track_play(int i) { now_track = i; }
+static void track_next(void) { nexts++; }
+static void track_random(void) { randoms++; }
+static int own_n;
+static int own(void) { return own_n; }
+static const char *own_name(int i) { static char b[16]; snprintf(b, sizeof b, "Mine %d", i); return b; }
+static void own_play(int i) { own_played = i; }
+static int areas(void) { return 14; }
+static const char *area(int i) { (void)i; return "Dogenzaka Hill"; }
+static int choices(void) { return 49; }
+static const char *choice(int j) { return j ? "Fly Like a Butterfly" : "Game music"; }
+static int area_get(int i) { return area_set_to[i]; }
+static void area_set(int i, int j) { area_set_to[i] = j; }
+static int skater_ready(void) { return ready; }
+static int me, met, picked, home, map_is;
+static int skater_n(void) { return met; }
+static const char *skater(int i) { static char b[16]; snprintf(b, sizeof b, "Skater %d", i); return b; }
+static int skater_now(void) { return me; }
+static void skater_pick(int i) { picked = i; skaters++; }
+static PhMap *the_map;
+static int map_asked, marks_ok;
+static int map_state(void) { return map_is; }
+static const PhMap *map_get(void) { map_asked++; return map_is == PH_MAPS_READY ? the_map : NULL; }
+static int map_marks(PhMarks *k) { if (!marks_ok) return 0; memset(k, 0, sizeof *k); k->here = 1; k->spots = 2; k->souls = 1; k->spot[1][0] = 300; k->soul[0][2] = -400; return 1; }
+static const char *sw_text(int s) { static char b[8]; if (s == PH_SW_VOLUME) { snprintf(b, sizeof b, "%d", vol); return b; } if (s == PH_SW_HOME) return home ? "MAP" : "TAPE"; return "ON"; }
+static void sw_next(int s) { sw_hits[s]++; if (s == PH_SW_VOLUME) vol = (vol + 5) % 105; if (s == PH_SW_HOME) home = !home; }
+static void full(void) { fulls++; }
+
+static int can, read_ok, on_it[5], res, opened, fresh, set_size, set_to, designs;
+static int grfi_can(void) { return can; }
+static void grfi_open(void) { opened++; }
+static int grfi_ready(void) { return read_ok; }
+static int grfi_count(int s) { return s == 4 ? 0 : designs; }
+static const char *grfi_name(int s, int i, int *mine) { static char b[16]; (void)s; *mine = i > 3; snprintf(b, sizeof b, "No. %d", i + 1); return b; }
+static int grfi_now(int s) { return on_it[s]; }
+static void grfi_set(int s, int i) { set_size = s; set_to = i; res = PH_GRFI_WAIT; }
+static int grfi_result(void) { return res; }
+static void grfi_fresh(void) { fresh++; on_it[set_size] = set_to; }
+static PhTag *tags[5];
+static int tag_state, tag_size, tag_i, tag_asked;
+static const PhTag *grfi_tag(int s, int i, int *state)
+{
+    if (s < 0 || s > 4 || i < 0) { fails++; printf("asked for design %d of size %d\n", i, s); }
+    if (i >= grfi_count(s)) { *state = PH_TAG_NONE; return NULL; }     /* the lists can grow shorter under it */
+    if (!tag_asked++) { tag_size = s; tag_i = i; }
+    *state = tag_state;
+    return tag_state == PH_TAG_READY ? tags[s] : NULL;
+}
+
+static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
+    areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
+    grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks };
+static const PhHost bare = { 0 };
+static const PhHost *H = &host;
+
+static Phone p;
+static PhInfo in;
+static const PhFrame *f;
+
+static void reset(void)
+{
+    ph_init(&p, -1);
+    memset(&in, 0, sizeof in);
+    in.on = in.in_play = 1;
+    in.area = "Shibuya Terminal"; in.track = "Fly Like a Butterfly"; in.track_serial = 5;
+    in.hour = 9; in.minute = 5; in.wday = 4; in.mday = 24;
+    can = 0; read_ok = 1; designs = 12; res = 0; opened = fresh = 0; set_size = set_to = -1;
+    on_it[0] = 1; on_it[1] = 2; on_it[2] = 6; on_it[3] = -1; on_it[4] = -1; tag_state = PH_TAG_READY; tag_asked = 0;
+    me = 2; met = 12; picked = -1; skaters = home = 0; map_is = PH_MAPS_NONE; map_asked = 0; marks_ok = 1;
+    H = &host; ready = 1; own_n = 3; vol = 80; now_track = -1;
+    f = ph_step(&p, H, &in, 1 / 60.f);
+}
+static void run(int n) { while (n-- > 0) f = ph_step(&p, H, &in, 1 / 60.f); }
+static void tap(int k)
+{
+    unsigned char b = (unsigned char)k;
+    in.press = &b; in.presses = 1; in.held = (unsigned)k;
+    f = ph_step(&p, H, &in, 1 / 60.f);
+    in.press = NULL; in.presses = 0;
+    run(2); in.held = 0; run(14);
+}
+static void open_it(void) { tap(PH_UP); run(10); }
+
+static void t_open(void)
+{
+    static const int want[] = { PH_D_FLIP0, PH_D_FLIP1, PH_D_FLIP2, PH_D_FLIP3, PH_D_FLIP4, PH_D_FLIP5, PH_D_FLIP6, PH_D_REST };
+    unsigned char up = PH_UP;
+    int i, at = 0, n = 0;
+    reset();
+    CHECK(f->drawing == -1 && !ph_is_up(&p));               /* the song already on says nothing */
+    in.press = &up; in.presses = 1;
+    for (i = 0; i < 40; i++) {
+        f = ph_step(&p, H, &in, 1 / 60.f);
+        in.presses = 0;
+        if (at < 7 && f->drawing == want[at + 1]) { CHECK(n == (at == 6 ? 3 : 2)); at++; n = 0; }
+        CHECK(f->drawing == want[at]);
+        n++;
+    }
+    CHECK(at == 7 && ph_is_up(&p) && f->screen && !f->outer);
+    tap(PH_LEFT); run(20);
+    CHECK(f->drawing == -1 && !ph_is_up(&p));
+}
+
+static void t_only_up_opens(void)
+{
+    reset(); tap(PH_LEFT); tap(PH_RIGHT); tap(PH_DOWN); CHECK(f->drawing == -1);
+    in.in_play = 0; tap(PH_UP); CHECK(f->drawing == -1);
+    in.in_play = 1; in.on = 0; tap(PH_UP); CHECK(f->drawing == -1);
+}
+
+static void t_lets_go(void)
+{
+    int why;
+    for (why = 0; why < 3; why++) {
+        reset(); open_it(); CHECK(ph_is_up(&p));
+        if (why == 0) in.hit = 1; else if (why == 1) in.in_play = 0; else in.on = 0;
+        run(1); CHECK(!ph_is_up(&p));                       /* the D-pad is back the same step */
+        in.hit = 0;
+        run(4); CHECK(f->drawing == -1);
+    }
+    /* just starting: it is still off the picture, so nothing to shut */
+    reset(); { static unsigned char up = PH_UP; in.press = &up; in.presses = 1; } run(1); in.presses = 0;
+    in.hit = 1; run(1); CHECK(f->drawing == -1);
+}
+
+static void t_nav(void)
+{
+    reset(); open_it();
+    CHECK(p.depth == 0);
+    tap(PH_RIGHT); CHECK(p.depth == 1 && ph_last_app(&p) == PH_MUSIC);
+    tap(PH_RIGHT); CHECK(p.depth == 2);
+    tap(PH_RIGHT); CHECK(nexts == 1);
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(randoms == 1);
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_SHUFFLE] == 1 && p.depth == 2);
+    tap(PH_DOWN); now_track = 20; tap(PH_RIGHT); CHECK(p.depth == 3);
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(now_track == 21);
+    tap(PH_LEFT); CHECK(p.depth == 2);
+    tap(PH_DOWN); tap(PH_RIGHT); tap(PH_UP); tap(PH_RIGHT); CHECK(own_played == 2);    /* round the end */
+    tap(PH_LEFT); tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 3);
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 4);
+    tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT); CHECK(area_set_to[1] == 2 && p.depth == 3);
+    tap(PH_LEFT); tap(PH_LEFT); tap(PH_LEFT); CHECK(p.depth == 0 && ph_is_up(&p));
+    tap(PH_LEFT); run(12); CHECK(f->drawing == -1);
+    open_it(); tap(PH_RIGHT); CHECK(p.depth == 1 && ph_last_app(&p) == PH_MUSIC);       /* opens on standby, last app picked */
+}
+
+static void t_greyed(void)
+{
+    reset(); open_it(); tap(PH_RIGHT);
+    tap(PH_DOWN); CHECK(ph_last_app(&p) == PH_GRAFFITI); tap(PH_RIGHT); CHECK(p.depth == 1);
+    tap(PH_UP); tap(PH_UP); CHECK(ph_last_app(&p) == PH_MAP); tap(PH_RIGHT); CHECK(p.depth == 1);
+    while (ph_last_app(&p) != PH_SKATER) tap(PH_DOWN);
+    ready = 0; tap(PH_RIGHT); CHECK(!skaters && ph_is_up(&p));
+    met = 0; ready = 1;                                     /* a list that emptied since */
+    tap(PH_RIGHT); CHECK(p.depth == 2); tap(PH_RIGHT); CHECK(!skaters && p.depth == 2);
+}
+
+static void t_skater(void)
+{
+    static PhLcd was;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SKATER) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 2 && p.sel[p.screen[2]] == 2 && ph_is_up(&p));      /* on whoever is skating */
+    tap(PH_RIGHT); CHECK(!skaters && ph_is_up(&p));                                     /* who can't be picked again */
+    was = p.lcd; tap(PH_UP); tap(PH_UP); tap(PH_UP); CHECK(p.sel[p.screen[2]] == 11 && memcmp(&was, &p.lcd, sizeof was));
+    ready = 0; tap(PH_RIGHT); CHECK(!skaters && ph_is_up(&p));                          /* in the air */
+    ready = 1; tap(PH_RIGHT); run(6); CHECK(skaters == 1 && picked == 11 && f->drawing == -1);
+}
+
+static int same(const PhLcd *a) { return !memcmp(a, &p.lcd, sizeof *a); }
+static void t_map(void)
+{
+    static PhLcd tape, map, wait, whole;
+    reset(); open_it(); run(8); tape = p.lcd; CHECK(!map_asked);                        /* the tape asks for no map */
+    reset(); home = 1; open_it(); run(8); CHECK(!map_asked);                            /* nowhere with one: the tape */
+    p.reel = 0; map_is = PH_MAPS_READING; run(8); CHECK(map_asked && !same(&tape)); wait = p.lcd;
+    map_is = PH_MAPS_READY; run(8); CHECK(!same(&wait)); map = p.lcd;
+    marks_ok = 0; run(8); CHECK(!same(&map)); marks_ok = 1; run(8); CHECK(same(&map));
+    tap(PH_LEFT); run(12); map_asked = 0; { unsigned char up = PH_UP; in.press = &up; in.presses = 1; f = ph_step(&p, H, &in, 1 / 60.f); in.presses = 0; }
+    CHECK(map_asked == 1 && f->drawing == PH_D_FLIP0);                                  /* asked for while the lid is on its way */
+    run(40);
+    tap(PH_RIGHT); while (ph_last_app(&p) != PH_MAP) tap(PH_UP);
+    tap(PH_RIGHT); CHECK(p.depth == 2 && !p.map_close); run(8); whole = p.lcd;
+    tap(PH_DOWN); run(8); CHECK(!p.map_close && same(&whole));
+    tap(PH_RIGHT); run(8); CHECK(p.map_close && !same(&whole));
+    tap(PH_UP); CHECK(p.map_close); tap(PH_DOWN); run(8); CHECK(!p.map_close && same(&whole));
+    tap(PH_UP); CHECK(p.map_close); tap(PH_RIGHT); run(8); CHECK(!p.map_close && same(&whole));
+    tap(PH_UP); map_is = PH_MAPS_READING; tap(PH_RIGHT); tap(PH_DOWN); CHECK(p.map_close && p.depth == 2);
+    tap(PH_LEFT); CHECK(p.depth == 1);
+    map_is = PH_MAPS_NONE; tap(PH_RIGHT); CHECK(p.depth == 1);
+    map_is = PH_MAPS_READY; tap(PH_RIGHT); CHECK(p.depth == 2 && !p.map_close);          /* the whole of it again */
+    tap(PH_LEFT); while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); { int i; for (i = 0; i < 4; i++) tap(PH_DOWN); } tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HOME] == 1 && !home);
+}
+
+static void finger(float x0, float y0, float x1, float y1);
+static void grfi_page(void)
+{
+    can = 1; open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_GRAFFITI) tap(PH_DOWN);
+    tap(PH_RIGHT);
+}
+static void t_grfi(void)
+{
+    const float x = 0, list = -198 + 99;
+    int i, up;
+    /* sizes, its designs from the one on it, SET, and back at the sizes at once */
+    reset(); grfi_page(); CHECK(p.depth == 2 && opened == 1);
+    tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 3 && p.size == 2 && p.sel[p.screen[3]] == 6);
+    tap(PH_RIGHT); CHECK(p.depth == 3 && set_to < 0);       /* that one is on it already */
+    tap(PH_DOWN); tag_asked = 0; run(8); CHECK(tag_asked && tag_size == 2 && tag_i == 7);       /* its picture is what shows */
+    tap(PH_LEFT); CHECK(p.depth == 2 && set_to < 0);        /* back out changes nothing */
+    tap(PH_RIGHT); CHECK(p.sel[p.screen[3]] == 6); tap(PH_DOWN); tap(PH_RIGHT);
+    CHECK(p.depth == 2 && set_size == 2 && set_to == 7 && p.grfi == PH_GRFI_WAIT && p.sel[p.screen[2]] == 2);
+    /* another waits for that one to be done */
+    set_to = -9; tap(PH_RIGHT); CHECK(p.depth == 3); tap(PH_DOWN); tap(PH_RIGHT); CHECK(set_to == -9 && p.depth == 3); set_to = 7;
+    res = PH_GRFI_DONE; run(20); CHECK(fresh == 1 && on_it[2] == 7 && p.grfi == PH_GRFI_DONE);
+    run(300); CHECK(p.grfi == PH_GRFI_NONE); tap(PH_DOWN); tap(PH_RIGHT); CHECK(set_to == 8 || set_to == 9);
+    /* no moment came, or it was gone: it says so for a while, and it can be tried again */
+    for (i = PH_GRFI_LATE; i <= PH_GRFI_GONE; i++) {
+        reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_RIGHT);
+        res = i; run(20); CHECK(p.depth == 2 && !fresh && ph_is_up(&p) && p.grfi == i);
+        tap(PH_RIGHT); tap(PH_DOWN); set_to = -1; tap(PH_RIGHT); CHECK(set_to >= 0 && p.grfi == PH_GRFI_WAIT && p.depth == 2);
+    }
+    /* shut, or gone back from, or opened again while it waits: it still goes on, and nothing jumps */
+    for (up = 0; up < 3; up++) {
+        reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_RIGHT);
+        if (up == 1) tap(PH_LEFT); else { in.hit = 1; run(6); in.hit = 0; run(60); }
+        if (up == 2) open_it();
+        res = PH_GRFI_DONE; run(20); CHECK(fresh == 1 && ph_is_up(&p) == !!up && (!up || p.depth == 2 - up));
+    }
+    /* still being read, a size with none, and a design we have no name for */
+    reset(); read_ok = 0; grfi_page(); CHECK(p.depth == 2); tap(PH_RIGHT); CHECK(p.depth == 2); read_ok = 1; tap(PH_RIGHT); CHECK(p.depth == 3);
+    reset(); grfi_page(); tap(PH_UP); tap(PH_RIGHT); CHECK(p.depth == 3 && p.size == 4); tap(PH_RIGHT); CHECK(p.depth == 3);
+    reset(); grfi_page(); for (i = 0; i < 3; i++) tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 0); tap(PH_RIGHT); CHECK(p.depth == 2 && set_to == 0);
+    /* a race began meanwhile: nothing is asked for */
+    reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); can = 0; tap(PH_RIGHT); CHECK(set_to < 0);
+    /* pictures being read, there, and none to be had */
+    for (up = PH_TAG_NONE; up <= PH_TAG_READY; up++) { reset(); tag_state = up; grfi_page(); tap(PH_RIGHT); run(30); for (i = 0; i < 12; i++) tap(PH_DOWN); }
+    /* by touch: a tap picks a row, another goes in, and there the row or its picture sets it */
+    reset(); grfi_page(); finger(x, -198 + 33 + 25 + 9, x, -198 + 33 + 25 + 9); CHECK(p.depth == 2 && p.sel[p.screen[2]] == 1);
+    finger(x, -198 + 33 + 25 + 9, x, -198 + 33 + 25 + 9); CHECK(p.depth == 3 && p.size == 1);
+    p.sel[p.screen[3]] = 2; p.top[p.screen[3]] = 1; p.dirty = 1; run(8);        /* rows 1 to 5, and yours from the fourth of them: design 4 */
+    finger(x, list + 5, x, list + 5); CHECK(p.sel[p.screen[3]] == 1);
+    finger(x, list + 27, x, list + 27); CHECK(p.sel[p.screen[3]] == 3);
+    finger(x, list + 38, x, list + 38); CHECK(p.sel[p.screen[3]] == 3 && p.depth == 3);        /* YOURS is no row */
+    finger(x, list + 48, x, list + 48); CHECK(p.sel[p.screen[3]] == 4);
+    finger(x, list + 59, x, list + 59); CHECK(p.sel[p.screen[3]] == 5 && set_to < 0);
+    finger(x, list + 59, x, list + 59); CHECK(p.depth == 2 && set_size == 1 && set_to == 5);
+    reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); finger(x, -198 + 60, x, -198 + 60); CHECK(p.depth == 2 && set_to == 2);
+}
+
+static void t_switches(void)
+{
+    int i;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 2);
+    tap(PH_RIGHT); CHECK(vol == 85);
+    for (i = 0; i < 7; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); run(6); CHECK(fulls == 1 && f->drawing == -1);
+    open_it(); tap(PH_RIGHT); tap(PH_UP); tap(PH_RIGHT); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HUD] == 1);
+}
+
+static void t_hold(void)
+{
+    unsigned char d = PH_DOWN;
+    int was;
+    reset(); open_it(); tap(PH_RIGHT); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT);
+    was = p.sel[3];
+    in.press = &d; in.presses = 1; in.held = PH_DOWN; run(1); in.presses = 0; run(12);
+    CHECK(p.sel[3] == was + 1);
+    run(60); CHECK(p.sel[3] >= was + 8 && p.sel[3] <= was + 11);
+    in.held = 0; was = p.sel[3]; run(30); CHECK(p.sel[3] == was);
+}
+
+/* One sound for what happened, on the frame it did, and none for nothing. */
+static unsigned heard;
+static unsigned hear(int k)
+{
+    unsigned char b = (unsigned char)k;
+    int i;
+    heard = 0;
+    in.press = &b; in.presses = k != 0; in.held = (unsigned)k;
+    f = ph_step(&p, H, &in, 1 / 60.f); heard |= f->tones; in.presses = 0;
+    for (i = 0; i < 20; i++) { if (i == 2) in.held = 0; f = ph_step(&p, H, &in, 1 / 60.f); heard |= f->tones; }
+    return heard;
+}
+static void t_tones(void)
+{
+    reset(); CHECK(!f->tones && !hear(0) && !hear(PH_DOWN));
+    CHECK(hear(PH_UP) == 1u << PH_TONE_OPEN);
+    CHECK(!hear(0) && !hear(PH_DOWN));                      /* standby has no rows */
+    CHECK(hear(PH_RIGHT) == 1u << PH_TONE_IN && hear(PH_DOWN) == 1u << PH_TONE_MOVE);
+    CHECK(hear(PH_RIGHT) == 1u << PH_TONE_NO);              /* GRAFFITI, greyed */
+    CHECK(hear(PH_LEFT) == 1u << PH_TONE_BACK && hear(PH_LEFT) == 1u << PH_TONE_SHUT);
+    in.track_serial++; in.track = "Funky Dealer"; CHECK(hear(0) == 1u << PH_TONE_SONG);
+    hear(PH_UP); in.hit = 1; CHECK(hear(0) == 1u << PH_TONE_SNAP); in.hit = 0; CHECK(!hear(0));
+}
+
+/* A long goal goes through whole, for the screen to scroll. */
+static void t_goal(void)
+{
+    static const char g[] = "Tag every spot in the Terminal before the police turn up, then find Combo by the bus station and beat him.";
+    reset(); in.goal = g; run(1); CHECK(!strcmp(p.goal, g));
+    in.goal = ""; run(1); CHECK(!*p.goal);
+}
+
+static void t_peek(void)
+{
+    int seen = 0, i;
+    reset();
+    in.track_serial++; in.track = "Funky Dealer";
+    for (i = 0; i < 125; i++) { run(1); if (f->drawing == PH_D_PEEK) { seen++; CHECK(f->outer && !f->screen); } CHECK(!ph_is_up(&p)); }
+    CHECK(seen == 98 && f->drawing == -1);
+    in.track_serial++; run(20); CHECK(f->drawing == PH_D_PEEK); tap(PH_UP); run(10); CHECK(ph_is_up(&p) && f->drawing == PH_D_REST);
+    in.track_serial++; run(3); CHECK(ph_is_up(&p) && p.wind_t > 0);
+    reset(); in.on = 0; in.track_serial++; run(5); CHECK(f->drawing == -1);
+    reset(); in.in_play = 0; in.track_serial++; run(5); in.in_play = 1; run(5); CHECK(f->drawing == -1);    /* loading: not saved up */
+    reset(); in.track_serial++; in.track = ""; run(5); CHECK(f->drawing == -1);
+}
+
+static void finger(float x0, float y0, float x1, float y1)
+{
+    int i;
+    ph_touch(&p, H, x0, y0, PH_TOUCH_DOWN); run(1);
+    for (i = 1; i <= 10; i++) { ph_touch(&p, H, x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10, PH_TOUCH_MOVE); run(1); }
+    ph_touch(&p, H, x1, y1, PH_TOUCH_UP); run(20);
+}
+
+static void t_touch(void)
+{
+    reset(); finger(0, -100, 0, -100); CHECK(f->drawing == -1);             /* shut: nothing to touch */
+    open_it(); finger(0, -100, 0, -100); CHECK(p.depth == 1);               /* a tap on standby goes in */
+    finger(0, -198 + 20, 0, -198 + 20); CHECK(ph_last_app(&p) == PH_MAP && p.depth == 1);
+    finger(0, -198 + 14 + 41 + 10, 0, -198 + 14 + 41 + 10); CHECK(ph_last_app(&p) == PH_MUSIC && p.depth == 1);
+    finger(0, -198 + 14 + 21 + 20, 0, -198 + 14 + 21 + 20); CHECK(p.depth == 2);
+    finger(0, -198 + 79 + 14 * 2 + 5, 2, -198 + 79 + 14 * 2 + 7); CHECK(p.sel[2] == 2 && p.depth == 2);
+    finger(0, -150, 0, -105); CHECK(p.sel[2] == 4);                         /* two rows down */
+    finger(0, -105, 5, -130); CHECK(p.sel[2] == 3);
+    finger(40, -100, -30, -96); CHECK(p.depth == 1);                        /* across: back, once */
+    finger(-30, -100, 40, -100); CHECK(p.depth == 2);
+    finger(-40, -30, -40, -30); CHECK(p.depth == 1);                        /* the BACK caption */
+    finger(0, 52, 0, 52); CHECK(ph_last_app(&p) == PH_GRAFFITI);            /* the ring's foot */
+    finger(-52, 20, -52, 20); CHECK(p.depth == 0);
+    finger(-52, 20, -52, 20); run(12); CHECK(f->drawing == -1);
+}
+
+/* The same half second is the same however it is cut up. */
+static void t_rates(void)
+{
+    static const int fps[] = { 30, 60, 120, 144, 40 };
+    int i, k;
+    for (i = 0; i < 5; i++) {
+        unsigned char up = PH_UP;
+        reset(); in.press = &up; in.presses = 1;
+        for (k = 0; k < fps[i] / 10 * 2; k++) { f = ph_step(&p, H, &in, 1.f / fps[i]); in.presses = 0; }
+        CHECK(f->drawing == PH_D_FLIP5 || f->drawing == PH_D_FLIP6);
+        for (k = 0; k < fps[i] / 5; k++) f = ph_step(&p, H, &in, 1.f / fps[i]);
+        CHECK(f->drawing == PH_D_REST);
+    }
+    reset(); open_it(); f = ph_step(&p, H, &in, 40.f); CHECK(f->drawing == PH_D_REST);
+    f = ph_step(&p, H, &in, -3.f); CHECK(f->drawing == PH_D_REST);
+}
+
+/* Buttons, switches and songs at random, with nothing behind some rows. */
+static void t_mash(void)
+{
+    static const unsigned char keys[4] = { PH_UP, PH_DOWN, PH_LEFT, PH_RIGHT };
+    unsigned char b[40];
+    int i, k;
+    srand(7);
+    for (k = 0; k < 2; k++) {
+        reset();
+        if (k) H = &bare;
+        for (i = 0; i < 60000; i++) {
+            int r = rand() % 1000;
+            in.presses = r < 120 ? 1 : r < 122 ? 40 : 0;
+            for (r = 0; r < in.presses; r++) b[r] = keys[rand() % 4];
+            in.press = b;
+            in.held = in.presses ? b[0] : rand() % 9 ? in.held : (unsigned)rand() % 16;
+            if (rand() % 400 == 0) in.track_serial++;
+            in.hit = rand() % 900 == 0;
+            if (rand() % 700 == 0) in.in_play ^= 1;
+            if (!in.in_play && rand() % 20 == 0) in.in_play = 1;
+            if (rand() % 500 == 0) own_n = rand() % 200;
+            if (rand() % 500 == 0) ready ^= 1;
+            if (rand() % 60 == 0) can = rand() % 5 != 0;
+            if (rand() % 200 == 0) read_ok ^= 1;
+            if (rand() % 100 == 0) designs = rand() % 40;
+            if (rand() % 50 == 0) res = rand() % 5;
+            if (rand() % 6 == 0) ph_touch(&p, H, (float)(rand() % 240 - 120), (float)(rand() % 400 - 260), rand() % 4);
+            f = ph_step(&p, H, &in, (float)(rand() % 40) / 1000);
+            checks++;
+            if (f->drawing < -1 || f->drawing >= PH_D_COUNT || f->cord < -27 || f->cord > 35
+                || p.depth < 0 || p.depth >= PH_DEPTH || p.sel[p.screen[p.depth]] < 0) { fails++; printf("mash %d: broken\n", i); return; }
+        }
+    }
+}
+
+int main(void)
+{
+    {
+        static const PhMapCam cam = { { 0, 0, -18.4f }, { -1.22f, -.8f, 12.461f }, { -68.714f, 0, 0 } };
+        Buf dat, bin;
+        stage(&dat, &bin);
+        the_map = ph_map_make(dat.p, dat.n, bin.p, bin.n, 2, &cam, NULL);
+        free(dat.p); free(bin.p);
+        CHECK(the_map != NULL);
+        if (!the_map) return 1;
+    }
+    {
+        static uint8_t dxt[1024 * 256];
+        int i;
+        memset(dxt, 0x7B, sizeof dxt);
+        for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
+    }
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_rates(); t_mash();
+    printf("phone_state: %d checks, %d failed\n", checks, fails);
+    return fails != 0;
+}
