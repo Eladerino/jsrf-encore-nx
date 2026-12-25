@@ -12117,6 +12117,115 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
     }
 }
 
+/* ---- AIR CONTROL ------------------------------------------------------------
+ *
+ * The game's own air step (sub_0009A170, once a frame while a skater is in
+ * the air) with, for STEERING, a wider turn in the skater's table for the
+ * length of the call, and for the dash a look at the jump button after it
+ * (port/air_control.h has the rules). The table is shared and is put back
+ * at once. For the same skater as BOOST: HOLD, so versus, computer skaters
+ * and recorded runs are untouched; half pipes and wall rides have steps of
+ * their own. A boost flying at its target is left alone too.
+ *
+ * Nothing in the game reads a new press of jump in the air: the button's
+ * other uses are on the ground, a rail, a wall or a half pipe, each in its
+ * own state, and this is only called in the air one. No faster than a
+ * boost, so what stops one stops this, and gates and drops are found by the
+ * line from the last place to this one, which a fast skater does not skip. */
+#include "air_control.h"
+__attribute__((weak)) int nv_window_pref_air_control(void);
+__attribute__((weak)) int nv_window_pref_air_control(void) { return 0; }
+#define CHR_AIR_FRAMES    0xAACu
+#define CHR_AIR_PHASE     0xAA0u    /* 2 once falling */
+#define CHR_YAW           0xCC0u
+#define CHR_SPEED         0xCD4u
+#define CHR_RISE          0xCDCu    /* up or down a frame */
+#define CHR_STATE         0xE50u    /* 2 in the air */
+#define CHR_BOOST_TARGET  0xE64u
+#define CHR_INVINCIBLE    0x1168u
+#define CHR_RAM           0x1170u
+#define CHR_TIRED         0x1174u
+#define CHR_AIR_SPAN      0x1178u
+#define STATS_MOVE(inv)   (0xA8u + ((inv) ? 0x98u : 0u))
+#define MOVE_BOOST_SPEED  0x04u
+#define MOVE_SKATE_SPEED  0x08u
+#define MOVE_AIR_BAND     0x7Cu
+#define MOVE_AIR_TURN     0x80u
+#define DRV_STICK_ANGLE   0x8BCu
+#define DRV_STICK_PUSH    0x8C0u
+#define BUTTON_JUMP_NEW   0x10000u
+static AirDash s_air_dash;
+static uint32_t s_air_who, s_air_frames;
+
+extern void sub_0009A170_gen(void);
+void sub_0009A170(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    const int mode = nv_window_pref_air_control();
+    uint32_t drv, stats, mv, frames;
+    int32_t *turn, was;
+    if (!mode || !xbox_guest_span(who, CHR_AIR_SPAN) || !boost_hold_skater(m, who)
+        || (*(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
+            && *(const int32_t *)(m + who + CHR_BOOST_TARGET) != -1)
+        || *(const int32_t *)(m + who + CHR_RAM) > 0 || *(const int32_t *)(m + who + CHR_TIRED) > 0) {
+        s_air_dash.left = 0;
+        sub_0009A170_gen();
+        return;
+    }
+    stats = *(const uint32_t *)(m + who + CHR_STATS);
+    if (!xbox_guest_span(stats, 0x1D8u)) { sub_0009A170_gen(); return; }
+    mv = stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0);
+    turn = (int32_t *)(m + mv + MOVE_AIR_TURN);
+    was = *turn;
+    *turn = air_steer_step(was, *(const int32_t *)(m + mv + MOVE_AIR_BAND));
+    sub_0009A170_gen();
+    *turn = was;
+    if (mode < 2) return;
+
+    /* a jump off something sets the frame count back, so that counts as
+     * touching it even when no frame was seen on it (air_dash_frame) */
+    frames = *(const uint32_t *)(m + who + CHR_AIR_FRAMES);
+    if (who != s_air_who || frames < s_air_frames) air_dash_ready(&s_air_dash);
+    s_air_who = who;
+    s_air_frames = frames;
+    if (*(const uint32_t *)(m + who + CHR_STATE) != 2u) return;     /* the step itself ended the jump */
+    drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+    {
+        float *speed = (float *)(m + who + CHR_SPEED);
+        if (!s_air_dash.spent && frames > 1 && (*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_JUMP_NEW)) {
+            uint32_t *yaw = (uint32_t *)(m + who + CHR_YAW);
+            float *rise = (float *)(m + who + CHR_RISE);
+            uint32_t to = *yaw, going = *speed < 0 ? *yaw + 0x8000u : *yaw;
+            if (*(const float *)(m + drv + DRV_STICK_PUSH) > 0.5f) to = *(const uint32_t *)(m + drv + DRV_STICK_ANGLE);
+            else to = going;
+            air_dash_begin(&s_air_dash, *speed, (int16_t)(uint16_t)(to - going),
+                           *(const float *)(m + mv + MOVE_SKATE_SPEED), *(const float *)(m + mv + MOVE_BOOST_SPEED));
+            *yaw = to & 0xFFFFu;
+            *speed = s_air_dash.set;
+            /* a fall starts over from here; a rise goes on as it was */
+            if (*(const uint32_t *)(m + who + CHR_AIR_PHASE) == 2u && *rise < 0) *rise = 0;
+            {
+                static int said;
+                if (said < 12) {
+                    said++;
+                    fprintf(stderr, "[AIRDASH] frame %u: way %u -> %u, speed %.2f then %.2f\n",
+                            frames, going & 0xFFFFu, to & 0xFFFFu, s_air_dash.set, s_air_dash.base);
+                }
+            }
+        } else if (s_air_dash.left > 0)
+            *speed = air_dash_step(&s_air_dash, *speed);
+    }
+}
+
+/* Once a frame from the camera, whatever the skater is doing: on anything
+ * but air the dash comes back. */
+static void air_dash_frame(uint32_t who)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    if (who == s_air_who && *(const uint32_t *)(m + who + CHR_STATE) != 2u) air_dash_ready(&s_air_dash);
+}
+
 /* The menu's GRAFFITI CAMERA row and RECOMP_CAM_GRAFFITI: absent or 1
  * is the game's own behaviour. Read every call: the menu sets it live
  * (setenv), so a toggle applies from the next camera update. */
@@ -12172,6 +12281,8 @@ void sub_000A5070(void)
     }
     if (xbox_guest_span(cam, 0x240u))
         boost_hold_frame(cam, ((const uint32_t *)(m + cam))[0x24 / 4]);
+    if (xbox_guest_span(cam, 0x240u) && xbox_guest_span(((const uint32_t *)(m + cam))[0x24 / 4], 0x1000u))
+        air_dash_frame(((const uint32_t *)(m + cam))[0x24 / 4]);
     save_menu_open_step();
     mission_at_step();
     find_proj_step();
