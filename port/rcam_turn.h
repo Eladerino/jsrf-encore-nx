@@ -14,12 +14,11 @@
  * NOTICE); the code and the heading hold are this port's own.
  *
  * Nothing here calls back into the guest-register code (recomp_manual.c).
- * The shipped builds keep the guest's registers in thread-local variables,
- * where a callback would be safe, but a build with JSRF_GUEST_REGS (the
- * FIX2 spike, templates/runtime/recomp_guest_regs.h) pins them in w19-w25,
- * which a file compiled without them (this one) may use for its own, so a
- * callback from here would find them changed there. recomp_manual.c makes
- * the wall test itself and hands the result in. */
+ * The Switch build pins the guest's registers in w19-w25
+ * (templates/runtime/recomp_guest_regs.h), which a file compiled without
+ * them (this one) uses for its own, so a callback from here would find them
+ * changed. recomp_manual.c makes the wall test itself and hands the result
+ * in. */
 #ifndef JSRF_RCAM_TURN_H
 #define JSRF_RCAM_TURN_H
 

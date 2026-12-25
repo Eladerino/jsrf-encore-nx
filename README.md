@@ -61,6 +61,10 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   option to hold its view, and the Xbox's graffiti camera cuts are on by
   default. An experimental option *(new in v0.6.9)* keeps the stick's turns
   out of walls.
+  **View Kept Out of Walls** *(new in v0.6.9; experimental, off by default,
+  not yet played)* shifts or brings in the camera when a wall would cut into
+  the edge of the picture, for the game's own camera and right-stick turns
+  alike. Half pipe, scene and graffiti cameras are left as they are.
 - **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
   section sets each of the game's seven jobs (jump, boost dash, trick, turn
   round, camera, spray and pause) to one or two buttons: pick a row, press

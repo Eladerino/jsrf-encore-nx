@@ -11518,6 +11518,9 @@ static int rcam_wall_held(uint32_t cam, int32_t *heading);
 int xbox_rcam_walltest(void) { return rcam_walltest_on(); }
 void xbox_rcam_walltest_set(int on) { __atomic_store_n(&s_rcam_walltest, on ? 1 : 0, __ATOMIC_RELAXED); }
 
+/* The camera walls' eye taken off again (camera_walls_guest.h, below). */
+static void camwall_take_off(uint8_t *m, uint32_t cam);
+
 /* Before the camera's update and its publication: what it published, back --
  * unless something else moved the eye meanwhile. */
 static void rcam_restore(uint8_t *m, uint32_t cam)
@@ -11537,6 +11540,13 @@ static void rcam_restore(uint8_t *m, uint32_t cam)
     }
     memcpy(e, s_rcam.game_eye, sizeof s_rcam.game_eye);
     if (*hd == s_rcam.our_hd) *hd = s_rcam.game_hd;
+}
+
+/* Whether the right stick has turned camera cam's published eye. */
+static int rcam_turned(uint32_t cam)
+{
+    return s_rcam.applied && s_rcam.cam == cam
+        && memcmp(s_rcam.game_eye, s_rcam.our_eye, sizeof s_rcam.our_eye) != 0;
 }
 
 /* Right after the publication: the turn worked out from the stick, and made. */
@@ -11845,6 +11855,7 @@ void sub_000A5070(void)
     uint32_t cam = g_ecx;
     if (on < 0) on = getenv("JSRF_CAM_LOG") != NULL;
     s_rcam_frames++;
+    camwall_take_off((uint8_t *)(uintptr_t)m, cam);
     rcam_restore((uint8_t *)(uintptr_t)m, cam);     /* the game's own eye, for its update */
     /* The graffiti spot camera only, masked for this call when the
      * option is off: +0xE3C read as 0. Mode 9 (target lock) is left
@@ -11922,209 +11933,130 @@ void sub_000A5070(void)
     }
 }
 
-/* ---- the follow camera's walls (port/camera_walls.c) ----------------------
- * Ported from spriteice's JSRF-PC (41f7a74, on 1be5158 / cba4717 / 4d82f70):
- * the game's own follow camera kept out of walls. The free camera those
- * commits also carry is not ported; only the game's-own-eye half is.
+/* ---- the camera's view kept out of walls (port/camera_walls.c) ------------
+ * From spriteice's JSRF-PC (41f7a74, on 1be5158 / cba4717 / 4d82f70), which
+ * works on the game's own camera; making the test once, on the published
+ * eye, so that it covers the right stick's turn as well, is Miggas's way
+ * (JSRF-Recomp, v312z).
  *
- * sub_000A6100 is the follow camera's post-update: the one the table at
- * 0x2155AC gives modes 3, 4, 5, 9 and 13, which jumps to sub_000A5B60. When
- * it returns, the working eye (+0x20C) is final for the frame; sub_000A28B0
- * then copies it to the camera's eye (+0x44) and takes the heading the
- * controls follow from it (+0x228). sub_000A5B60 works the working eye out
- * again each frame from its smoothed eye (+0x1E4), and nothing in the
- * follow modes reads it back: only that heading is kept, when a mode is
- * switched to (+0x234, sub_000A58E0 and the like) or the camera is put back
- * behind the player. This tree had no sub_000A6100 override before: the
- * seam is made the same way as the sub_000A5070 / sub_000A28B0 wrappers
- * (manual_scan turns the generated body into sub_000A6100_gen on a regen).
+ * The game keeps its eye out of walls with one line, from what the camera
+ * looks at to the eye, and only starts to when its smoothed eye's own move
+ * crosses a surface (sub_000A5B60, 0xA5F88). Three things get past that:
+ *  - the picture starts at the near plane, ahead of the eye and as wide as
+ *    the projection, so a wall beside the eye cuts into it while the line
+ *    stays clear, and more so the wider the screen;
+ *  - a surface that comes between as the player moves leaves the eye
+ *    behind it;
+ *  - the right stick's turn (rcam_apply) moves the eye after the test.
+ * So once the eye is final, turn and all, camwall_eye tests the rectangle
+ * the picture starts at with the game's own line test, and moves the eye
+ * across, or else in, until nothing cuts it. Only the drawn eye moves: the
+ * game's comes back before the camera next runs (camwall_take_off), so its
+ * smoothing, its following and the heading the skater steers by stay its
+ * own.
  *
- * The wall test is sub_000A5B60's: a line against the world (sub_00018260)
- * and, when it is blocked, the nearest hit (sub_000194B0), which returns 1
- * when that hit is from the record's second list. The scratch is laid out
- * as that function's locals, with the result's pointer at +0, and the
- * line's ends past them; each call returns to where that function's own
- * does. The generated sub_000A5B60 in this tree makes the same calls with
- * the same return addresses (0xA602A / 0xA604C) and the same arguments
- * (cam+0xBC first, the world in ecx, mask 0x33B7, last 0xFFFFFFFF), so the
- * layout below is this game's, not the PC port's guess.
+ * Only in modes 3, 4, 5 and 9. The line test sees the triangles the camera
+ * asked for that frame, a box of 38 units round its target, and the update
+ * asks only in those and 13 (sub_000A59B0, from the table at 0x215570). 13
+ * is the graffiti camera: it looks at a spot on a wall, so a view kept off
+ * that wall would come in to first person. Each camera keeps its own state,
+ * for split screen.
  *
- * The game tests one line, from the target to the eye, and puts its eye on
- * the nearest hit: once its smoothed eye's move since the last frame
- * crosses a surface, and then each frame until the line is clear (+0xE0,
- * 0xA5F88). But the view starts at the near plane, ahead of the eye, as
- * wide as the projection's angle: both are the camera device's, which the
- * title sets once, at start (DEV_NEAR, DEV_TAN_HALF; the angle spans 640
- * of the frame's 480 lines, and widescreen widens it as wide_proj does).
- * The camera's own angle (+0x74) is not that one: it reads 0 in play, and
- * only a scene's camera sets it. So a surface that runs along the view --
- * a half pipe's curve, a bump in the ground -- can cut into it while the
- * line stays clear, and when a surface comes between as the player moves,
- * the eye stays behind it and the whole view is from behind the surface.
- * camwall_clear (port/camera_walls.c) tests lines across the view where
- * it starts, and when a surface cuts across it, moves the eye across,
- * away from it, or else brings it in to where lines from the target to
- * the view's corners are clear. It keeps the eye from coming nearer the
- * player than where the view starts in front of them. For the game's own
- * eye, the eye's line counts only when what it meets hides the whole of
- * where the view starts: a pole or a rail the game lets pass between the
- * player and the eye still passes. It changes only the working eye, so
- * the game's smoothing and following go on as before.
- * Each camera keeps its own state (camwall_for): split screen's players',
- * and a scene's shown through another skater's camera. This supplies the
- * line test, the game's own.
- *
- * Off unless RECOMP_CAM_WALLS=1 (options.txt): the game's exact behaviour
- * is the default, the key turns the fix on. */
+ * Off unless RECOMP_CAM_WALLS=1 (options.txt, or the menu's row, live).
+ * RECOMP_CAM_WALLS_LOG=1 logs once a second what it did, how many lines it
+ * asked and how long they took. */
 #include "camera_walls.h"
+#include "camera_walls_guest.h"
 
 #define CAM_FOLLOWS        0x024u      /* the character it follows (sub_00011BD0) */
-#define CAM_WALL_ARG       0x0BCu      /* what the wall test takes first */
 #define CAM_MODE           0x208u      /* the mode it is in */
 #define CAM_EYE            0x20Cu      /* the working eye: the smoothed one, lifted */
 #define CAM_TARGET         0x218u      /* the working target */
 #define CHR_CAM_BEHIND     0xE5Cu      /* the camera back behind it, asked for */
-#define CAM_WORLD          0x0022FCE8u /* the collision world, the wall test's this */
-#define CAM_WALL_MASK      0x33B7u     /* what the wall test stops at */
-#define CAM_WALL_ANY       0xFFFFFFFFu /* its last argument, as sub_000A5B60 passes it */
-#define CAM_WALL_LINE_RET  0x000A602Au /* where sub_000A5B60's line test returns to */
-#define CAM_WALL_NEAR_RET  0x000A604Cu /* where its nearest-hit call returns to */
-#define CAM_WALL_LOCALS    0x50u       /* sub_000A5B60's locals: the test's scratch */
-#define CAM_WALL_HITS      0x40u       /* the hit record in them */
-#define CAM_WALL_POINT_1   0x2Cu       /* the point in a hit from the record's first list */
-#define CAM_WALL_POINT_2   0x50u       /* and from its second */
-#define CAM_WALL_ENDS      0x18u       /* a line's two ends, kept past those locals */
 #define DEV_CLASS          0x001E0F00u /* the graphics device the camera is set on (s_cam_dev) */
 #define DEV_NEAR           0x40u       /* its near plane: where the view starts, ahead of the eye */
 #define DEV_TAN_HALF       0x54u       /* tan of half its view's width (SetCamera, sub_00153FE0) */
 #define VIEW_TALL          0.75        /* the frame's height over the width that angle spans */
 
+static int s_cam_walls = -1;            /* -1: not read from the environment yet */
+static uint32_t s_cam_walls_turn;       /* counts the menu's changes, so on again starts afresh */
 static int cam_walls_on(void)
 {
-    static int on = -1;
+    int on = __atomic_load_n(&s_cam_walls, __ATOMIC_RELAXED);
     if (on < 0) {
         const char *e = getenv("RECOMP_CAM_WALLS");
-        on = (e && e[0] == '1');
+        int want = e && e[0] == '1', unread = -1;
+        /* Only over "not read": a menu change made meanwhile stands. */
+        __atomic_compare_exchange_n(&s_cam_walls, &unread, want, 0,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        on = __atomic_load_n(&s_cam_walls, __ATOMIC_RELAXED);
     }
     return on;
 }
+int xbox_cam_walls(void) { return cam_walls_on(); }
+void xbox_cam_walls_set(int on)
+{
+    __atomic_store_n(&s_cam_walls, on ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_cam_walls_turn, 1u, __ATOMIC_RELAXED);
+}
 
-extern void sub_00018260(void);
-extern void sub_000194B0(void);
-/* How much of the line from a to b is open, 0 to 1: up to the nearest hit. */
-static double camwall_game_line(uint32_t cam, uint32_t scr, const double a[3], const double b[3])
+static int cam_walls_mode(uint32_t mode)
 {
-    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    float *ends = (float *)(m + scr + CAM_WALL_LOCALS);
-    uint32_t args[6], r, res;
-    double len2 = 0, along = 0;
-    int k;
-    for (k = 0; k < 3; k++) { ends[k] = (float)a[k]; ends[3 + k] = (float)b[k]; }
-    args[0] = cam + CAM_WALL_ARG; args[1] = scr + CAM_WALL_LOCALS;
-    args[2] = scr + CAM_WALL_LOCALS + 3 * sizeof(float);
-    args[3] = scr + CAM_WALL_HITS; args[4] = CAM_WALL_MASK; args[5] = CAM_WALL_ANY;
-    g_ecx = CAM_WORLD;
-    if (!guest_call_cdecl(sub_00018260, CAM_WALL_LINE_RET, 6, args)) return 1.0;
-    *(uint32_t *)(m + scr) = 0;
-    args[0] = scr + CAM_WALL_HITS; args[1] = scr;
-    g_ecx = CAM_WORLD;
-    r = guest_call_cdecl(sub_000194B0, CAM_WALL_NEAR_RET, 2, args);
-    res = *(uint32_t *)(m + scr);
-    if (!xbox_guest_span(res, CAM_WALL_POINT_2 + 3 * sizeof(float))) {
-        static int once;
-        if (res && !once++) fprintf(stderr, "[CAMWALL] wall test gave %08X; no wall test\n", res);
-        return 1.0;
-    }
-    {
-        const float *hit = (const float *)(m + res + (r ? CAM_WALL_POINT_2 : CAM_WALL_POINT_1));
-        for (k = 0; k < 3; k++) {
-            len2 += (b[k] - a[k]) * (b[k] - a[k]);
-            along += (hit[k] - a[k]) * (b[k] - a[k]);
-        }
-    }
-    if (!(len2 > 0)) return 1.0;
-    along /= len2;
-    return along < 0 ? 0 : along > 1 ? 1 : along;
+    return mode == 3u || mode == 4u || mode == 5u || mode == 9u;
 }
-/* camwall_clear's line test: the scratch on the guest stack, for this camera. */
-struct camwall_line_at { uint32_t cam, scr; };
-static double camwall_line(void *ctx, const double a[3], const double b[3])
-{
-    const struct camwall_line_at *at = (const struct camwall_line_at *)ctx;
-    return camwall_game_line(at->cam, at->scr, a, b);
-}
-/* The eye of camera cam after walls, w its state: the game's own eye,
- * where the game's wall test put it. */
-static void camera_walls(uint32_t cam, struct camwall *w)
+
+static void cam_walls_log(uint32_t cam, uint32_t mode, int turned, const struct camwall_did *did,
+                          unsigned lines, double took)
 {
     static const char *const by_text[] = {           /* camera_walls.h's CAMWALL_ */
-        "with nothing in the way", "by the eye's line", "by a corner of the view",
-        "by the eye's line (the corners have no room)", "for a corner of the view",
-        "as near as it goes (the eye's line meets a wall by the player)" };
-    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    float *cf = (float *)(m + cam);
-    const float *tgt = cf + CAM_TARGET / 4;
-    float *eye = cf + CAM_EYE / 4;
-    uint32_t sv_ecx = g_ecx;
-    struct camwall_line_at at;
-    double u[3], need[3], push[3], d, half, ahead, hw, hh, open, eased;
-    int k, by;
-    /* The camera device, as the widescreen re-set checks it: not set yet,
-     * the view's size is not known, and only the eye's line is tested. */
-    if (!xbox_guest_readable(s_cam_dev, DEV_TAN_HALF + sizeof(float))
-     || *(const uint32_t *)(m + s_cam_dev) != DEV_CLASS)
-        half = ahead = 0;
-    else {
+        "clear, or easing back", "in, for the eye's line", "in, for a corner of the view",
+        "no room for the corners", "across, for a corner of the view", "as near as it goes" };
+    static double next, most_took;
+    static unsigned most_lines;
+    if (took > most_took) most_took = took;
+    if (lines > most_lines) most_lines = lines;
+    if (pad_now() < next) return;
+    next = pad_now() + 1.0;
+    fprintf(stderr, "[CAMWALL] t=%.2f camera %08X mode %u%s: eye at %.0f%%, %.2f across, %s | "
+                    "most in a frame since the last line: %u lines, %.0f us\n",
+            pad_now(), cam, mode, turned ? " turned" : "", did->share * 100, did->across,
+            by_text[did->by], most_lines, most_took * 1e6);
+    most_took = 0;
+    most_lines = 0;
+}
+
+/* The camera just published: its eye kept out of walls. turned: the right
+ * stick has turned it since the game's own test, so its line counts whatever
+ * it meets. behind: the game put the camera back behind the player. */
+static void cam_walls_apply(uint8_t *m, uint32_t cam, int turned, int behind)
+{
+    static int log = -1;
+    struct camwall *w;
+    struct camwall_did did;
+    uint32_t mode;
+    double half = 0, ahead = 0, squeeze, t0;
+    unsigned lines;
+    if (!cam_walls_on() || !xbox_guest_span(cam, 0x240u)) return;
+    mode = *(const uint32_t *)(m + cam + CAM_MODE);
+    /* One key for all four modes, whose eye runs on from one to the next, so
+     * getting on a rail beside a wall does not jump the view; any other mode
+     * starts it afresh. */
+    w = camwall_for(cam, cam_walls_mode(mode) ? 2u * s_cam_walls_turn + 1u : 0u);
+    if (!cam_walls_mode(mode)) return;
+    if (behind) camwall_reset(w);
+    /* The device, as the widescreen re-set checks it. Not set yet, the
+     * view's size is not known, and only the eye's line is tested. */
+    if (xbox_guest_span(s_cam_dev, DEV_TAN_HALF + sizeof(float))
+     && *(const uint32_t *)(m + s_cam_dev) == DEV_CLASS) {
         half = *(const float *)(m + s_cam_dev + DEV_TAN_HALF);
         ahead = *(const float *)(m + s_cam_dev + DEV_NEAR);
     }
-    for (k = 0; k < 3; k++) u[k] = eye[k] - tgt[k];
-    d = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-    if (!(d > 0)) return;
-    hw = ahead * half / (wide_proj() ? nv2a_wide_squeeze() : 1.0f);
-    hh = ahead * half * VIEW_TALL;
-    { static double said_w = -1, said_h = -1;
-      if (hw != said_w || hh != said_h) {
-          said_w = hw; said_h = hh;
-          fprintf(stderr, "[CAMWALL] t=%.2f view: %.0f degrees across (4:3), starting %.2f ahead of the eye, %.2f by %.2f either side\n",
-                  pad_now(), 2 * atan(half) * 180 / 3.14159265358979323846, ahead, hw, hh);
-      } }
-    if (!(hw >= 0 && hw < HUGE_VAL && hh >= 0 && hh < HUGE_VAL)) hw = hh = 0;
-    g_esp -= CAM_WALL_LOCALS + CAM_WALL_ENDS;
-    at.cam = cam;
-    at.scr = g_esp;
-    /* How far out it can be, and how far across there; then where it goes
-     * this frame -- in at once, back out by degrees after a moment
-     * (port/camera_walls.c) -- and, when that is short of it, its view there
-     * tested too, with how far across it moves there; then how far across
-     * this frame, the same way. The game's own eye: its line counts only
-     * where what it meets hides the whole view (eye_line 0). */
-    open = camwall_clear(tgt, eye, 1.0, 0, ahead, hw, hh, camwall_line, &at, need, &by);
-    eased = camwall_share(w, open);
-    if (eased < open) {
-        double there = camwall_clear(tgt, eye, eased, 0, ahead, hw, hh, camwall_line, &at,
-                                     need, &by);
-        if (there < eased) eased = camwall_share(w, there);
-    }
-    camwall_across(w, tgt, eye, eased, need, ahead, hw, hh, camwall_line, &at, push);
-    g_ecx = sv_ecx;
-    g_esp += CAM_WALL_LOCALS + CAM_WALL_ENDS;
-    if (!(eased < 1) && push[0] == 0 && push[1] == 0 && push[2] == 0) return;
-    for (k = 0; k < 3; k++) eye[k] = (float)(tgt[k] + u[k] * eased + push[k]);
-    {
-        static double next;
-        if (pad_now() >= next) {
-            next = pad_now() + 1.0;
-            fprintf(stderr, "[CAMWALL] t=%.2f camera %08X mode %u: ",
-                    pad_now(), cam, ((const uint32_t *)cf)[CAM_MODE / 4]);
-            fprintf(stderr, "eye pulled in to %.0f%% of %.1f and %.1f across, %s, at (%.1f %.1f %.1f)\n",
-                    eased * 100, d,
-                    sqrt(push[0] * push[0] + push[1] * push[1] + push[2] * push[2]),
-                    (eased < open || push[0] != need[0] || push[1] != need[1] || push[2] != need[2])
-                        && by == CAMWALL_CLEAR ? "waiting or easing back out" : by_text[by],
-                    eye[0], eye[1], eye[2]);
-        }
-    }
+    squeeze = wide_proj() ? nv2a_wide_squeeze() : 1.0;
+    if (log < 0) { const char *e = getenv("RECOMP_CAM_WALLS_LOG"); log = e && e[0] == '1'; }
+    t0 = log ? jsrf_now() : 0;
+    lines = camwall_put_on(m, cam, w, turned, ahead, ahead * half / squeeze,
+                           ahead * half * VIEW_TALL, &did);
+    if (log) cam_walls_log(cam, mode, turned, &did, lines, jsrf_now() - t0);
 }
 /* ---- the right-stick camera made on the game's own camera -----------------
  * RECOMP_RCAM_WALLTEST=1 (rcam_walltest_on, above; port/rcam_turn.h).
@@ -12431,25 +12363,10 @@ extern void sub_000A6100_gen(void);
 void sub_000A6100(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    uint32_t cam = g_ecx, who = 0, asked = 0, mode;
-    int behind;
-    struct camwall *w;
-    if (xbox_guest_span(cam, 0x240u)) {
-        who = *(uint32_t *)(m + cam + CAM_FOLLOWS);
-        if (xbox_guest_span(who, 0x1000u)) asked = *(uint32_t *)(m + who + CHR_CAM_BEHIND);
-    }
+    uint32_t cam = g_ecx;
     rcam_wall_pre(m, cam);
     sub_000A6100_gen();
     rcam_wall_post(m, cam);
-    if (!cam_walls_on()) return;
-    if (!xbox_guest_span(cam, 0x240u)) return;
-    mode = ((const uint32_t *)(m + cam))[CAM_MODE / 4];
-    behind = asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND);
-    /* The game's own eye: its state goes with its mode, and starts again
-     * when the game puts the camera back behind the player. */
-    w = camwall_for(cam, mode);
-    if (behind) camwall_reset(w);
-    camera_walls(cam, w);
 }
 
 /* ---- camera call counters (JSRF_CAM_LOG=1): which camera methods and mode
@@ -12462,13 +12379,19 @@ extern void sub_000A28B0_gen(void);
 void sub_000A28B0(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    uint32_t cam = g_ecx;
+    uint32_t cam = g_ecx, who = 0, asked = 0;
     jsrf_camcnt[0]++;
+    camwall_take_off(m, cam);       /* last put on, first taken off */
     fov_take_off(m);
     rcam_restore(m, cam);
+    if (xbox_guest_span(cam, 0x240u)) {
+        who = *(uint32_t *)(m + cam + CAM_FOLLOWS);
+        if (xbox_guest_span(who, 0x1000u)) asked = *(uint32_t *)(m + who + CHR_CAM_BEHIND);
+    }
     sub_000A28B0_gen();
     fov_put_on(m);                  /* D8: the projection at the chosen field of view */
     rcam_apply(m, cam);
+    cam_walls_apply(m, cam, rcam_turned(cam), asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND));
 }
 extern void sub_000A2960_gen(void);
 void sub_000A2960(void) { jsrf_camcnt[1]++; sub_000A2960_gen(); }

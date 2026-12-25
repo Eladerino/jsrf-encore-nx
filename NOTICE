@@ -202,6 +202,20 @@ Dear ImGui — in-game menu library
   Grimmer (both MIT). Their notices are in those files.
 
 
+Camera kept out of walls -- JSRF-PC and JSRF-Recomp
+----------------------------------------------------
+
+  port/camera_walls.c, port/camera_walls.h and tests/camera_walls are
+  adapted from JSRF-PC by spriteice, commit 41f7a74
+  (https://github.com/spriteice/JSRF-PC), under the terms described for
+  JSRF-PC above. Testing the eye once, after the right stick's turn,
+  follows JSRF-Recomp by Miggas
+  (https://github.com/Miggas/JSRF-Recomp); none of its code was taken for
+  this. The layout of the game's hit tables was read from two CC0
+  decompilations of the same program, andrewnakas/jsrf-decomp and
+  2Jet2Set/Jet2Decomp.
+
+
 MIT — from JSRF-PC, by spriteice
 ---------------------------------
 
