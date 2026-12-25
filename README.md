@@ -275,6 +275,8 @@ not, is under [Android test builds](#android-test-builds).
   game's change screen, and picks the graffiti design for each size from
   pictures of them. Four covers and four charms. On Android it stands
   beside the on-screen stick and works by touch.
+  *New in v0.7.0, not yet run in the game:* it shows the Garage's map as
+  well, and says to ask Roboy there for a change of skater.
 - **Change graffiti** from the phone, the game's designs you have unlocked
   and your own saved ones. A pick shows once the game next loads its
   graffiti (save and reload, or the next chapter).

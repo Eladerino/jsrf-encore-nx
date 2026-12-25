@@ -67,10 +67,12 @@ static const PhTag *grfi_tag(int s, int i, int *state)
     return tag_state == PH_TAG_READY ? tags[s] : NULL;
 }
 
+static int in_garage;
+static int garage(void) { return in_garage; }
 static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
     areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
     grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks,
-    track_restart, track_back, zoom_now, zoom_set };
+    track_restart, track_back, zoom_now, zoom_set, garage };
 static const PhHost bare = { 0 };
 static const PhHost *H = &host;
 
@@ -190,6 +192,22 @@ static void t_skater(void)
 }
 
 static int same(const PhLcd *a) { return !memcmp(a, &p.lcd, sizeof *a); }
+/* No change of skater from the phone: Roboy's to do in the Garage, and it says so. */
+static void t_roboy(void)
+{
+    static PhLcd can, no, roboy;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SKATER) tap(PH_DOWN);
+    #define AS_IT_WAS() (p.clock_t = 0, p.reel = 0, run(8))
+    AS_IT_WAS(); can = p.lcd;
+    ready = 0; AS_IT_WAS(); no = p.lcd; CHECK(!same(&can));
+    in_garage = 1; AS_IT_WAS(); roboy = p.lcd; CHECK(!same(&no) && !same(&can));
+    tap(PH_RIGHT); CHECK(p.depth == 1 && ph_is_up(&p) && !skaters);
+    in_garage = 0; AS_IT_WAS(); CHECK(same(&no));
+    in_garage = 1; AS_IT_WAS(); CHECK(same(&roboy));
+    ready = 1; AS_IT_WAS(); CHECK(same(&can)); in_garage = 0;                                /* where it can, it can */
+#undef AS_IT_WAS
+}
 static void t_map(void)
 {
     static PhLcd tape, map, wait, whole;
@@ -474,7 +492,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

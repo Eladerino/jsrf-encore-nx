@@ -235,7 +235,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         a.sub[PH_MAP] = a.dim >> PH_MAP & 1 ? "None of this place" : "Where you are";
         a.sub[PH_GRAFFITI] = a.dim >> PH_GRAFFITI & 1 ? "Not right now" : "Your designs";
         a.sub[PH_MUSIC] = p->track_low;
-        a.sub[PH_SKATER] = a.dim >> PH_SKATER & 1 ? "Not right now" : "Change player";
+        a.sub[PH_SKATER] = !(a.dim >> PH_SKATER & 1) ? "Change player" : h->garage && h->garage() ? "Ask Roboy" : "Not right now";
         a.sub[PH_HUD] = !hud ? "Counters" : !strcmp(hud, "ON") ? "Shown" : "Hidden";
         a.sub[PH_SETUP] = "Sound, cover, charm";
         ph_lcd_menu(out, &a);

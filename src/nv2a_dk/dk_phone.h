@@ -77,6 +77,7 @@ typedef struct {
     void (*track_back)(void);                   /* the one before it, or the same again when there is none */
     int  (*zoom)(void);                         /* the map's there, kept: -1 all of it, 0, 1 close in */
     void (*zoom_set)(int z);
+    int  (*garage)(void);                       /* the Garage: there Roboy's menu is what changes skaters */
 } PhHost;
 
 enum { PH_MAPS_NONE, PH_MAPS_READING, PH_MAPS_READY };

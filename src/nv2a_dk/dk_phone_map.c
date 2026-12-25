@@ -274,6 +274,15 @@ static int tex_of(const Tex *t, int n, Span list, uint32_t i)
     return -1;
 }
 
+/* The model's own: the Garage's file holds its menus' pictures as well, more
+ * than are kept here and some of them large. */
+static int tex_wanted(Span t, Span list)
+{
+    uint32_t i, n = list.p && has(list, 0, 4) ? u32(list.p) : 0;
+    for (i = 0; i < n && has(list, 4 + 4 * i, 4); i++) if (u32(list.p + 4 + 4 * i) == u32(t.p)) return 1;
+    return 0;
+}
+
 static int model_read(Span box, Span list, const Tex *tex, int texs, PhMap *m, Tris *a, const char **why)
 {
     uint32_t n = u32(box.p + 4), i, j;
@@ -414,7 +423,8 @@ PhMap *ph_map_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t 
     for (i = 0; i < (int)span_count(texs) && n < TEX_MAX; i++) {
         Span t = entry(texs, (uint32_t)i);
         if (i == 0 && has(t, 0, 0x20)) { m->tex_w0 = u32(t.p + 0x14); m->tex_flags0 = u32(t.p + 0x18); }
-        if (t.p && tex_read(t, &tex[n])) n++;
+        if (!has(t, 0, 0x20) || !tex_wanted(t, list)) continue;
+        if (tex_read(t, &tex[n])) n++;
         else if (tex[n].mip[0]) { free(tex[n].mip[0]); tex[n].mip[0] = NULL; }
     }
     camera(m, cam);
@@ -422,7 +432,14 @@ PhMap *ph_map_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t 
     m->tris = a.n;
     m->textures = n;
     for (i = 0; i < a.n; i++) {
-        if (a.t[i].tex >= 0 && tex[a.t[i].tex].clear) { m->names++; continue; }
+        if (a.t[i].tex >= 0 && tex[a.t[i].tex].clear) m->names++;
+    }
+    if (m->names == a.n) {                  /* all of it is: then that's the map, and no part of it a name */
+        for (i = 0; i < n; i++) tex[i].clear = 0;
+        m->names = 0;
+    }
+    for (i = 0; i < a.n; i++) {
+        if (a.t[i].tex >= 0 && tex[a.t[i].tex].clear) continue;
         for (k = 0; k < 3; k++) {
             float x = a.t[i].v[k][0] / a.t[i].v[k][2], y = -a.t[i].v[k][1] / a.t[i].v[k][2];
             if (x < x0) x0 = x;

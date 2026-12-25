@@ -61,6 +61,7 @@ extern int  recomp_skater_now(void);
 extern void recomp_skater_pick(int i);
 extern int  recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
 extern int  phone_map_state(void);              /* port/phone_map.h */
+extern int  phone_map_garage(void);
 extern const PhMap *phone_map_get(void);
 extern int  phone_map_marks_get(PhMarks *k);
 extern void recomp_cheat_infinite_cans_toggle(void);
@@ -4272,7 +4273,7 @@ const PhHost *dk_menu_phone_host(void)
         recomp_grfi_change_can, phone_grfi_open, recomp_grfi_change_ready, recomp_grfi_change_design_count,
         phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
         recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get,
-        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set };
+        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage };
     if (!h.version) h.version = recomp_version();
     return &h;
 }
