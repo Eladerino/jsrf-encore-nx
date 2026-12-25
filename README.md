@@ -244,6 +244,19 @@ not, is under [Android test builds](#android-test-builds).
   you are in, bottom left (SHOW LOCATION). It also draws its own score,
   combo, trick count, graffiti soul popup and area tag count and, in races,
   the timer, place and lap.
+- **Flip phone**, off by default (Graphics page). A 2002 flip phone in the
+  bottom left corner: Up on the D-pad opens it and the game carries on.
+  It plays songs, sets and your own tracks with shuffle, shows the area's
+  map with you, the souls and the spots left, changes skater without the
+  game's change screen, and picks the graffiti design for each size from
+  pictures of them. Four covers and four charms. On Android it stands
+  beside the on-screen stick and works by touch.
+- **Change graffiti** from the phone, the game's designs you have unlocked
+  and your own saved ones. A pick shows once the game next loads its
+  graffiti (save and reload, or the next chapter).
+- **Graffiti counter logo.** The counter's tile shows the marker's own
+  shape, read from its picture, and keeps its ring when no picture gives a
+  usable shape.
 - **Mods folder**, for graffiti and song packs. Both kinds have worked on a
   Switch in development builds. See [docs/mods.md](docs/mods.md).
 - **WIDE MENUS**, off by default: in true widescreen the pause, loading,
@@ -273,7 +286,8 @@ not, is under [Android test builds](#android-test-builds).
 - **QUICK START**, off by default: hurry past the graffiti warning.
 - **Sound.** One-shot sounds play to their last sample, and a sound command
   no longer overwrites one that is still being handled. Both fixes come from
-  JSRF-PC.
+  JSRF-PC. Every finished voice is now reported to the game in turn, which
+  ends a freeze where the game waited forever for one of them.
 - **Android source.** The Android tree is on the main branch: Encore's menu
   and Deck HUD, touch controls with a layout editor, and pictures turned
   into graffiti. You build it from your own disc
@@ -283,11 +297,19 @@ not, is under [Android test builds](#android-test-builds).
 ### Android test builds
 
 The work since v0.6.0 has been tried out in a run of Android test builds,
-0.2.28 to 0.2.33 (22 and 23 December 2026). Their numbers are their own
+0.2.28 to 0.2.36 (22 to 25 December 2026). Their numbers are their own
 count, separate from the release numbers. The [changelog](CHANGELOG.md)
 says what each one changed and what was checked. Each was installed on one
 phone and played by hand. They are not releases and are not offered for
 download.
+
+Run on a phone: the flip phone with its songs, covers, charms, map and
+skater change (0.2.34 and 0.2.35), WIDE MENUS, the custom songs and tags,
+the save backups and the button rows.
+
+Not yet run on any device, new in 0.2.36: the sound freeze fix, the counter
+logo from its picture, the phone's map from edge to edge, the street names
+in CLOSER, the GRAFFITI pictures and your saved designs in its lists.
 
 NOT TESTED in these builds:
 
@@ -304,16 +326,11 @@ NOT TESTED in these builds:
 - **A full playthrough**, and speed. There is no frame rate claim for these
   builds.
 
-Known issues in 0.2.33:
-
-- REMOVE CUSTOM TRACK copies the whole `custom_tracks` folder into
-  `save-backups` every time and does not check for free space first. With a
-  large folder that can fill the phone's storage, so delete the file by hand
-  until this is fixed.
-- REMOVE IMPORTED TAG, which is off by default, refuses the tags the game
-  really saves. It deletes nothing when it refuses.
-- With WIDE MENUS off, two of its rules for the Switch's true widescreen
-  picture still apply.
+The three known issues of 0.2.33 are fixed in the source since 0.2.34:
+REMOVE CUSTOM TRACK backs up only the track's own files and checks the free
+space first, REMOVE IMPORTED TAG reads the tags the game really saves, and
+the true widescreen rules follow WIDE MENUS. Until a 0.2.36 run says
+otherwise, treat the phone's map names and design pictures as untested.
 
 ## Install
 
