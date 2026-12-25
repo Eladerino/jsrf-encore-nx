@@ -24,6 +24,7 @@
  * atomic or volatile state owned by the engine pieces themselves,
  * exactly as the GL menu's rows are.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2109,20 +2110,6 @@ static void music_stage_step(const DkRow *row, int d)
     else if (v >= nc) v = 0;
     __atomic_store_n(&s_music_choice, v, __ATOMIC_RELEASE);
 }
-static const char *music_status(intptr_t a, char *buf, size_t n)
-{
-    int live = music_get(a), st = music_stage();
-    if (st < 0) st = 0;
-    if (st > 18) st = 18;
-    if (st == live)
-        snprintf(buf, n, "NEXT STREAM: %s\nNOTHING STAGED.", k_music_names[live]);
-    else
-        snprintf(buf, n, "NEXT STREAM: %s\nSTAGED: %s - OPEN THE LIST AND SELECT IT TO APPLY IT.",
-                 k_music_names[live], k_music_names[st]);
-    return buf;
-}
-static const char *music_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "THE MIX APPLIES TO THE NEXT MUSIC STREAM THE GAME STARTS; THE TRACK ALREADY PLAYING IS NOT INTERRUPTED."); return buf; }
 
 /* ── Tracks: on-demand play, by BGM table id ────────────────────────
  * The game's master BGM table (guest 0x1D3878) is one id namespace:
@@ -2233,37 +2220,6 @@ static void track_stage_step(const DkRow *row, int d)
     else if (v >= nc) v = 0;
     __atomic_store_n(&s_track_choice, v, __ATOMIC_RELEASE);
 }
-static const char *track_status(intptr_t a, char *buf, size_t n)
-{
-    uint32_t now = recomp_music_now_id();
-    const char *nn = now == 0xFFFFFFFFu ? NULL : track_name_for_id(now);
-    int pend = recomp_music_track_pending(), st = track_stage();
-    size_t off = 0;
-    (void)a;
-    if (st < 0) st = 0;
-    if (st >= N_TRACKS) st = N_TRACKS - 1;
-    if (now == 0xFFFFFFFFu)
-        off += (size_t)snprintf(buf + off, n - off, "NOW: NOTHING SEEN YET THIS SESSION.");
-    else if (nn)
-        off += (size_t)snprintf(buf + off, n - off, "NOW: %s.", nn);
-    else
-        off += (size_t)snprintf(buf + off, n - off, "NOW: TABLE ID %u (NOT IN THE TRACK LIST).", now);
-    if (pend >= 0) {
-        const char *pn = track_name_for_id((uint32_t)pend);
-        if (pn)
-            snprintf(buf + off, n - off, "\nLATCHED: %s - PLAYS AT THE NEXT IN-PLAY MOMENT.", pn);
-        else
-            snprintf(buf + off, n - off, "\nLATCHED: TABLE ID %d - PLAYS AT THE NEXT IN-PLAY MOMENT.", pend);
-    }
-    else if (k_track_ids[st] != now)
-        snprintf(buf + off, n - off, "\nSTAGED: %s - OPEN THE LIST AND SELECT IT TO PLAY IT.",
-                 k_track_names[st]);
-    else
-        snprintf(buf + off, n - off, "\nNOTHING STAGED.");
-    return buf;
-}
-static const char *track_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "A TRACK PLAYS THROUGH THE GAME'S OWN MUSIC CHANGER, SO IT STARTS AS SOON AS THE GAME IS IN PLAY AND THE GAME'S OWN BOOKKEEPING AGREES WITH WHAT YOU HEAR. IT LASTS UNTIL THE GAME NEXT CHANGES THE MUSIC ITSELF (AN AREA CHANGE, A MISSION), LIKE ANY TRACK THE GAME STARTS."); return buf; }
 static double menu_now(void);   /* defined with the Developer rows, below */
 /* The shuffle pick's pool (item 39, cross-pool): which side of the
  * music RANDOM TRACK draws from -- the game's tracks, the player's
@@ -2533,35 +2489,6 @@ static void custom_stage_step(const DkRow *row, int d)
     else if (v >= nc) v = 0;
     __atomic_store_n(&s_custom_choice, v, __ATOMIC_RELEASE);
 }
-static const char *custom_status(intptr_t a, char *buf, size_t n)
-{
-    int st = recomp_custom_track_state();
-    const char *leaf = recomp_custom_track_name();
-    char label[256];
-    const char *nm = leaf ? label : NULL;
-    size_t off = 0;
-    recomp_custom_track_label(leaf, label, sizeof label);
-    (void)a;
-    if (s_custom_count > 0)
-        off += (size_t)snprintf(buf + off, n - off, "FOLDER: %d CUSTOM TRACK(S) READY.", s_custom_count);
-    else
-#if defined(XBOXRECOMP_ENCORE_MENU)
-        off += (size_t)snprintf(buf + off, n - off, "FOLDER: NO CUSTOM TRACKS YET. ADD CUSTOM TRACKS COPIES .ADX FILES IN FROM THE PHONE.");
-#else
-        off += (size_t)snprintf(buf + off, n - off, "FOLDER: NO CUSTOM TRACKS. PUT .ADX FILES IN CUSTOM_TRACKS IN THE APP FOLDER.");
-#endif
-    if (s_custom_invalid > 0)
-        off += (size_t)snprintf(buf + off, n - off, "\n%d FILE(S) SKIPPED: NOT VALID ADX.", s_custom_invalid);
-    if (s_custom_capped)
-        off += (size_t)snprintf(buf + off, n - off, "\nONLY THE FIRST %d FILES ARE LISTED.", CUSTOM_MAX);
-    if (st == 1 && nm)
-        snprintf(buf + off, n - off, "\nLATCHED: %s - PLAYS AT THE NEXT IN-PLAY MOMENT.", nm);
-    else if (st == 2 && nm)
-        snprintf(buf + off, n - off, "\nPLAYING: %s (THE GAME CALLS IT SET 01A).", nm);
-    else
-        snprintf(buf + off, n - off, "\nNOTHING LATCHED.");
-    return buf;
-}
 
 /* ── Custom tracks: taking one back out ─────────────────────────────
  * REMOVE CUSTOM TRACK shares the scan's list with PLAY A CUSTOM
@@ -2612,21 +2539,7 @@ static void trkrm_stage_step(const DkRow *row, int d)
     else if (v >= nc) v = 0;
     __atomic_store_n(&s_trkrm_choice, v, __ATOMIC_RELEASE);
 }
-#define CUSTOM_RULES "ONLY REAL CRI ADX FILES ARE LISTED: THE GAME DECODES ADX ITSELF, AND A FILE THAT IS NOT ADX CAN RAISE ITS DISC ERROR, SO ANYTHING ELSE IS KEPT OUT. LOOPS COME FROM THE FILE'S OWN HEADER, SO CONVERT WITH LOOP POINTS SET (VGAUDIO ENCODES ADX AND WRITES THEM). A FILE WITHOUT LOOP POINTS PLAYS THROUGH ONCE, AND WHEN IT ENDS THE AREA'S OWN MUSIC COMES BACK. A PICK RIDES ON THE GAME'S SET 01A STREAM, WHICH IS WHY THE GAME'S OWN MUSIC DISPLAY CALLS IT SET 01A WHILE YOUR FILE PLAYS."
 #if defined(XBOXRECOMP_ENCORE_MENU)
-/* Android: the folder as a computer over USB shows it, from Android/
- * on, in capitals like every other value (the Switch's reads
- * SDMC:/SWITCH/...). */
-static const char *custom_about(intptr_t a, char *buf, size_t n)
-{
-    const char *d = CUSTOM_DIR, *shown = strstr(d, "/Android/");
-    (void)a;
-    snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (%s) EACH TIME THE MENU OPENS. ADD CUSTOM TRACKS COPIES FILES IN WITH THE PHONE'S FILE PICKER; A COMPUTER CONNECTED BY USB CAN PUT THEM THERE TOO. REMOVE CUSTOM TRACK TAKES A FILE BACK OUT: THE FOLDER IS COPIED INTO SAVE-BACKUPS AND CHECKED FIRST. " CUSTOM_RULES,
-             shown ? shown + 1 : d);
-    for (char *p = buf; *p; p++)
-        if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
-    return buf;
-}
 /* ADD CUSTOM TRACKS closes the menu and asks the app for the phone's
  * file picker, the way MOVE AND RESIZE CONTROLS asks for the layout
  * editor (encore_tracks_import_take, read as the menu closes). The app
@@ -2703,9 +2616,6 @@ static const char *graffiti_about(intptr_t a, char *buf, size_t n)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
     return buf;
 }
-#else
-static const char *custom_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS) EACH TIME THE MENU OPENS. REMOVE CUSTOM TRACK TAKES A FILE BACK OUT: THE FOLDER IS COPIED INTO SAVE-BACKUPS AND CHECKED FIRST. " CUSTOM_RULES); return buf; }
 #endif
 
 /* ── District soundtracks: an assignment per free-skate area ─────────
@@ -2876,11 +2786,9 @@ static const char *district_status(intptr_t a, char *buf, size_t n)
         }
     }
     if (!any)
-        snprintf(buf, n, "NO AREA ASSIGNMENTS. EVERY AREA PLAYS THE GAME'S OWN MUSIC.");
+        snprintf(buf, n, "NO AREAS SET");
     return buf;
 }
-static const char *district_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "AN ASSIGNMENT IS THE FIRST MUSIC AN AREA PLAYS: WHEN YOU ENTER THE AREA IT TAKES OVER FROM THE AREA'S OWN MUSIC AT THE FIRST IN-PLAY MOMENT -- ONE OF THE GAME'S TRACKS OR SETS, OR ONE OF YOUR CUSTOM FILES ON THE SET 01A CARRIER -- AND PLAYS UNTIL THE GAME NEXT CHANGES THE MUSIC ITSELF; A CUSTOM FILE WITHOUT LOOP POINTS PLAYS THROUGH ONCE, AND THEN THE AREA'S OWN MUSIC COMES BACK. A TRACK OR CUSTOM FILE YOU PICK BY HAND OUTRANKS AN ASSIGNMENT. IF AN ASSIGNMENT'S STREAM WOULD BE REWRITTEN BY THE DJ MIX, THE MIX IS SET BACK TO USE AREA MIX AS THE ASSIGNMENT FIRES, LIKE A MANUAL PICK. ASSIGNMENTS ARE KEPT IN THE SETTINGS FILE. THEY APPLY TO THE FREE-SKATE AREAS LISTED HERE; STORY MISSIONS IN THE SAME STREETS KEEP THE GAME'S MUSIC."); return buf; }
 
 /* ── Now playing ───────────────────────────────────────────────────
  * The toggle for the track-name banner. The banner itself lives in
@@ -2892,10 +2800,8 @@ static const char *district_about(intptr_t a, char *buf, size_t n)
 static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_get("now_playing", 1) != 0; return s_np_cache; }
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
-static const char *np_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A PICK FROM PLAY A TRACK, NEXT TRACK OR RANDOM TRACK, A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS THE NAME YOU GAVE IT, OR THE TITLE ENCORE STUDIO GAVE IT, OR ITS FILE NAME EXACTLY AS IT IS. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
 /* ── Audio (D5) ────────────────────────────────────────────────────
- * The AUDIO section at the foot of the Music page. The pre-check the
+ * The SOUND section of the Music page. The pre-check the
  * plan asked for -- does the game's own Options screen already have
  * music and effects levels? -- is inconclusive from this tree: no
  * code, doc or comment here names guest-side levels, so all three
@@ -2942,7 +2848,7 @@ static void audio_seed(void)
     if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
 }
 /* ── Yoyo and NT 3000 voices (D3) ──────────────────────────────────
- * One row in the AUDIO section at the foot of the Music page. On
+ * One row in the SOUND section of the Music page. On
  * (the default): NT 3000 speaks with his own bank, pv_yoyob.dat --
  * the boot write and the path-builder wrap live in
  * port/recomp_manual.c, and the value pushed here is the one the
@@ -2965,7 +2871,7 @@ static void voice_fix_seed(void)
     if (encore_voice_fix_set_enabled) encore_voice_fix_set_enabled(vfix_get(0));
 }
 /* ── Headphones 3D sound (D9) ────────────────────────────────────
- * One row in the AUDIO section at the foot of the Music page. Off
+ * One row in the SOUND section of the Music page. Off
  * by default. The settings file's hrtf_3d key is the store; the
  * value is pushed live into the APU's HRTF gate (apu_vp.c) by its
  * setter, and RECOMP_APU_HRTF is written too -- that variable is
@@ -2986,67 +2892,139 @@ static void hrtf_seed(void)
 {
     if (encore_hrtf_set_enabled) encore_hrtf_set_enabled(hrtf_get(0));
 }
-static const DkRow k_music_rows[] = {
-    SECTION("MUSIC"),
-    CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
-    INFO("MIX STATUS", "What the next music stream will play, and what you have staged.", music_status),
-    INFO("ABOUT THE MIX", "How the mix takes effect.", music_about),
-    SECTION("TRACKS"),
-    CHOICE("PLAY A TRACK", "Play one track now: the game's licensed songs, its standalones and every DJ set, from the game's own music table. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment and runs until the game changes the music itself. Picking a track also resets the DJ mix above to USE AREA MIX; picking a set keeps that set as the mix. This session only.", track_get, track_set, k_track_names),
+/* ── The Music page's own words ────────────────────────────────────
+ * One status row for the song, the pick that waits and the DJ mix; one
+ * for the custom folder; and one help row at the foot of the page. The
+ * page is long, and a phone shows about three rows of it at a time, so
+ * what a row does goes in its tip and the rules stand together here. */
+static size_t say(char *buf, size_t n, size_t at, const char *fmt, ...)
+{
+    va_list ap;
+    int k;
+    if (at + 1 >= n) return at;
+    va_start(ap, fmt);
+    k = vsnprintf(buf + at, n - at, fmt, ap);
+    va_end(ap);
+    if (k < 0) return at;
+    return (size_t)k >= n - at ? n - 1 : at + (size_t)k;
+}
+static const char *music_now(intptr_t a, char *buf, size_t n)
+{
+    uint32_t now = recomp_music_now_id();
+    int pend = recomp_music_track_pending(), custom = recomp_custom_track_state();
+    int live = music_get(0), mix = music_stage(), st = track_stage();
+    const char *leaf = recomp_custom_track_name();
+    const char *name = now == 0xFFFFFFFFu ? NULL : track_name_for_id(now);
+    char label[256] = "";
+    size_t at = 0;
+    (void)a;
+    if (custom && leaf) recomp_custom_track_label(leaf, label, sizeof label);
+    if (custom == 2 && label[0]) name = label;   /* the game calls it SET 01A */
+    at = say(buf, n, at, "NOW: %s", name ? name : now == 0xFFFFFFFFu ? "NOTHING YET" : "THE GAME'S OWN MUSIC");
+    if (custom == 1 && label[0]) {
+        at = say(buf, n, at, "\nNEXT: %s", label);
+    } else if (pend >= 0) {
+        name = track_name_for_id((uint32_t)pend);
+        at = say(buf, n, at, "\nNEXT: %s", name ? name : "THE GAME'S OWN MUSIC");
+    }
+    at = say(buf, n, at, "\nDJ MIX: %s", k_music_names[live]);
+    /* A pick that left and right moved and no list confirmed. */
+    if (mix > 0 && mix < (int)(sizeof k_music_names / sizeof *k_music_names) && mix != live)
+        say(buf, n, at, "\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_music_names[mix]);
+    else if (pend < 0 && custom == 0 && st >= 0 && st < N_TRACKS
+             && track_index_for_id(now) >= 0 && k_track_ids[st] != now)
+        say(buf, n, at, "\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_track_names[st]);
+    return buf;
+}
+static const char *custom_folder(intptr_t a, char *buf, size_t n)
+{
+    size_t at = 0;
+    (void)a;
+    if (s_custom_count > 0)
+        at = say(buf, n, at, "%d SONG%s READY", s_custom_count, s_custom_count == 1 ? "" : "S");
+    else
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    BUTTON("NEXT TRACK", "Play the track after the one playing now, in the order of the Play a Track list, through the same latch: it starts at the next in-play moment, its name shows if Show Track Names is on, and it resets the DJ mix the same way a pick does. Press it again before it plays to step on. This session only. In play, Black (the left shoulder on a modern pad) presses this row for you.", track_next_run, NULL),
+        at = say(buf, n, at, "NO SONGS YET. ADD CUSTOM TRACKS BRINGS THEM IN.");
+#else
+        at = say(buf, n, at, "NO SONGS YET. COPY .ADX FILES INTO CUSTOM_TRACKS.");
 #endif
-    BUTTON("RANDOM TRACK", "Play a track picked at random, through the same latch: it starts at the next in-play moment, and resets the DJ mix the same way a pick does. SHUFFLE POOL, below, says what it picks from. This session only.", track_random_run, NULL),
-    CHOICE("SHUFFLE POOL", "Which tracks RANDOM TRACK picks from: the game's own tracks only, your custom tracks only, or both together, the draw weighted by how many each side holds. CUSTOM ONLY with an empty custom folder plays the game's tracks. The game's own shuffle inside an area still picks from the game's tracks alone: the game makes those picks itself, from its own tables, and a custom file has no place in them. Kept in the settings file.", shufflepool_get, shufflepool_set, k_shuffle_pool_choices),
-    BUTTON("CANCEL PENDING TRACK", "Take back a latched track pick before it plays. There is nothing to cancel once it has started; by then the game is simply playing it.", track_cancel_run, track_pending),
-    INFO("TRACK STATUS", "What is playing now, and what you have staged or latched.", track_status),
-    INFO("ABOUT TRACKS", "How a track pick takes effect.", track_about),
+    if (s_custom_invalid > 0)
+        at = say(buf, n, at, "\n%d LEFT OUT: NOT .ADX", s_custom_invalid);
+    if (s_custom_capped)
+        say(buf, n, at, "\nONLY THE FIRST %d ARE LISTED", CUSTOM_MAX);
+    return buf;
+}
+/* The folder as a computer over USB shows it on Android (from Android/
+ * on), in capitals like every other value. */
+static const char *music_help(intptr_t a, char *buf, size_t n)
+{
+    const char *d = CUSTOM_DIR, *shown = strstr(d, "/Android/");
+    size_t at;
+    (void)a;
+    at = say(buf, n, 0,
+        "YOUR PICKS: A TRACK STARTS ONCE YOU'RE BACK IN PLAY, AND LASTS UNTIL THE GAME CHANGES THE MUSIC, LIKE IN A NEW AREA OR MISSION. PICKS AND THE DJ MIX LAST UNTIL YOU QUIT.\n\n"
+        "DJ MIX: A TRACK YOU PICK, OR AN AREA'S OWN TRACK, CAN SET IT BACK TO USE AREA MIX.\n\n"
+        "AREAS: THEIR TRACKS ARE SAVED. THEY PLAY IN FREE SKATE, NOT IN STORY MISSIONS, AND A TRACK YOU PICK YOURSELF COMES FIRST.\n\n"
+        "YOUR SONGS: ONLY .ADX FILES WORK. WITH LOOP POINTS A SONG REPEATS. WITHOUT THEM IT PLAYS ONCE, THEN THE AREA'S MUSIC COMES BACK. THE GAME CALLS THEM ALL SET 01A.\n\n"
+        "FOLDER: ");
+    say(buf, n, at, "%s", shown ? shown + 1 : d);
+    for (char *p = buf + at; *p; p++)
+        if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
+    return buf;
+}
+static const DkRow k_music_rows[] = {
+    SECTION("PLAY"),
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    BUTTON("NEXT TRACK", "Play the next song in the PLAY A TRACK list. Press again before it starts to skip further. While you play, Black (the left shoulder) does the same.", track_next_run, NULL),
+#endif
+    BUTTON("RANDOM TRACK", "Play a track picked at random from the SHUFFLE POOL.", track_random_run, NULL),
+    CHOICE("PLAY A TRACK", "The game's songs and DJ sets. Open the list and select one to play it. Left and right only browse.", track_get, track_set, k_track_names),
+    CHOICEA("PLAY A CUSTOM TRACK", "Your own songs. Open the list and select one to play it. Left and right only browse.", custom_get, custom_set, s_custom_names, 0, custom_avail),
+    CHOICE("SHUFFLE POOL", "What RANDOM TRACK picks from: the game's tracks, your custom tracks, or both. The game's own shuffle in an area only uses its own tracks.", shufflepool_get, shufflepool_set, k_shuffle_pool_choices),
+    CHOICE("DJ MIX (NEXT STREAM)", "Play one DJ mix in place of each area's own, from the next music the game starts. USE AREA MIX gives the choice back to the game.", music_get, music_set, k_music_names),
+    BUTTON("CANCEL PENDING TRACK", "Take back a pick that hasn't started yet.", track_cancel_run, track_pending),
+    INFO("MUSIC STATUS", "What is playing, what is waiting to start, and the DJ mix.", music_now),
+    CHECK("SHOW TRACK NAMES", "Show the names of tracks you chose on the Deck HUD's tape. Off, the tape reads SIDE B.", np_get, np_set),
     SECTION("CUSTOM TRACKS"),
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker: pick one or more .adx files, or a zip of them. The app then asks what each song is called, and copies them into the custom_tracks folder. Open this menu again to play them. A file that is not ADX is left out, and the app says so.", tracks_import_run, NULL),
-    BUTTON("NAME CUSTOM TRACKS", "Closes this menu and lists your custom tracks, the one playing first: tap one to change its title and artist, or to hear it. The name shows here and on the Deck HUD's tape.", tracks_name_run, custom_avail),
+    BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker. Pick .adx files or a zip of them, name each song, then open this menu again to play them.", tracks_import_run, NULL),
+    BUTTON("NAME CUSTOM TRACKS", "Closes this menu and lists your songs. Tap one to change its title and artist, or to hear it.", tracks_name_run, custom_avail),
 #endif
-    CHOICEA("REMOVE CUSTOM TRACK", "Take one of your own .adx files back out of the custom_tracks folder. The list is the folder's tracks, the same list PLAY A CUSTOM TRACK shows. Picking one asks first, naming it; the whole folder is copied into the save-backups folder and the copy is checked before anything is deleted, then the track's file and the name file you gave it are deleted by name. The track that is latched or playing cannot be removed: pick another track, or cancel the pending pick, first. An area you assigned the track to keeps its assignment and plays the game's own music while the file is gone, and uses it again if you put the file back.", trkrm_get, trkrm_set, s_custom_names, 0, custom_avail),
-    CHOICEA("PLAY A CUSTOM TRACK", "Play one of your own .adx files from the custom_tracks folder in the app folder. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment. A file with loop points runs until the game changes the music itself; a file without them plays through once, and then the area's own music comes back. Picking a custom track also resets the DJ mix to USE AREA MIX. This session only.", custom_get, custom_set, s_custom_names, 0, custom_avail),
-    INFO("CUSTOM STATUS", "What the custom folder holds, and what you have latched.", custom_status),
-    INFO("ABOUT CUSTOM TRACKS", "What a custom track is, and the rules its file has to follow.", custom_about),
-    SECTION("NOW PLAYING"),
-    CHECK("SHOW TRACK NAMES", "Publish the name of each track you chose as it starts, for the DECK HUD's tape label. Off: no names are published, and the tape reads SIDE B.", np_get, np_set),
-    INFO("ABOUT NOW PLAYING", "Where the tape label's names come from.", np_about),
-    /* The two summary rows lead the section they summarise: under
-     * the last district head they read as Benten-cho's own, and the
-     * head above SHIBUYA-CHO was otherwise empty (a JUMP stop with
-     * nothing on it). */
+    CHOICEA("REMOVE CUSTOM TRACK", "Delete one of your songs. It asks first, and backs up the folder before it deletes. A song that is playing or waiting can't be removed.", trkrm_get, trkrm_set, s_custom_names, 0, custom_avail),
+    INFO("CUSTOM STATUS", "How many of your songs are ready, and any files that were left out.", custom_folder),
+    SECTION("SOUND"),
+    CHOICE("VOLUME", "How loud the game is, music and effects together.", vol_get, vol_set, k_vol_choices),
+    CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open.", duck_get, duck_set, k_duck_choices),
+    CHECK("MUTE", "Silence all music and effects.", mute_get, mute_set),
+    CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front. It changes nothing on the Switch.", mbg_get, mbg_set),
+    CHECK("HEADPHONES 3D SOUND", "For headphones: places the game's 3D voices around you, behind you too. Off, they play in plain stereo. It uses some extra processor time.", hrtf_get, hrtf_set),
+    CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 borrows Yoyo's voice, and Yoyo goes silent after chapter 7. On, both keep their voices. From the next start.", vfix_get, vfix_set),
+    /* The status row leads the section it sums up: under the last
+     * district head it read as Benten-cho's own, and the head above
+     * SHIBUYA-CHO was otherwise empty (a JUMP stop with nothing on it).
+     * Area names in capitals, as every other label is: the GRAFFITI help
+     * title cannot letter lower case. */
     SECTION("DISTRICT SOUNDTRACKS"),
-    INFO("DISTRICT STATUS", "Which areas have an assignment, and what will play.", district_status),
-    INFO("ABOUT DISTRICT SOUNDTRACKS", "How area assignments take effect, and how they rank against your other picks.", district_about),
-    /* Area names in capitals, as every other label is: in mixed
-     * case they were the menu's only lower-case labels, and the
-     * GRAFFITI help title could not letter them. */
+    INFO("DISTRICT STATUS", "The areas you gave a first track.", district_status),
     SECTION("SHIBUYA-CHO"),
-    CHOICEA("SHIBUYA TERMINAL", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 0, NULL),
-    CHOICEA("CHUO STREET", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 1, NULL),
-    CHOICEA("DOGENZAKA HILL", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 2, NULL),
-    CHOICEA("HIKAGE STREET", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 3, NULL),
+    CHOICEA("SHIBUYA TERMINAL", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 0, NULL),
+    CHOICEA("CHUO STREET", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 1, NULL),
+    CHOICEA("DOGENZAKA HILL", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 2, NULL),
+    CHOICEA("HIKAGE STREET", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 3, NULL),
     SECTION("KOGANE-CHO"),
-    CHOICEA("ROKKAKU-DAI HEIGHTS", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 4, NULL),
-    CHOICEA("TOKYO UNDERGROUND SEWAGE FACILITY", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 5, NULL),
-    CHOICEA("KIBOGAOKA HILL", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 6, NULL),
-    CHOICEA("BOTTOM POINT OF THE SEWAGE FACILITY", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 7, NULL),
-    CHOICEA("FORTIFIED RESIDENTIAL ZONE", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 8, NULL),
+    CHOICEA("ROKKAKU-DAI HEIGHTS", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 4, NULL),
+    CHOICEA("TOKYO UNDERGROUND SEWAGE FACILITY", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 5, NULL),
+    CHOICEA("KIBOGAOKA HILL", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 6, NULL),
+    CHOICEA("BOTTOM POINT OF THE SEWAGE FACILITY", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 7, NULL),
+    CHOICEA("FORTIFIED RESIDENTIAL ZONE", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 8, NULL),
     SECTION("BENTEN-CHO"),
-    CHOICEA("99TH STREET", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 9, NULL),
-    CHOICEA("SKY DINOSAURIAN SQUARE", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 10, NULL),
-    CHOICEA("ROKKAKU EXPO STADIUM", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 11, NULL),
-    CHOICEA("HIGHWAY ZERO", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 12, NULL),
-    CHOICEA("SKYSCRAPER DISTRICT", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 13, NULL),
-    SECTION("AUDIO"),
-    CHOICE("VOLUME", "How loud the game is, music and sound effects together: one gain at the output, from silence at 0 to full at 100. Applies at once -- the gain glides over a fraction of a second, so it never clicks. Kept in the settings file.", vol_get, vol_set, k_vol_choices),
-    CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open. FULL keeps it as it is; HALF turns it down under the menu; OFF silences it until the menu closes. Applies at once. Kept in the settings file.", duck_get, duck_set, k_duck_choices),
-    CHECK("MUTE", "Silence ALL of the game's audio, music and sound effects alike. Applies at once: the gain glides to silence, and back when you turn it off. Kept in the settings file and in options.txt, where it seeds the next start.", mute_get, mute_set),
-    CHECK("MUTE IN BACKGROUND", "On phones and computers: when the app is in the background -- another app in front, the game minimised -- the sound stops, and comes back when you return. On the Switch the game is never in the background, so the row changes nothing there. Applies at once; kept in the settings file.", mbg_get, mbg_set),
-    CHECK("HEADPHONES 3D SOUND", "For headphones: the game's 3D voices are placed around you with the Xbox's own head-related filters, so a sound circling you sounds left, then behind, then right. Off: 3D voices play as plain stereo, as they always have. The filters cost the audio thread some of its time; how much on the Switch is not measured yet. Applies at once; kept in the settings file.", hrtf_get, hrtf_set),
-    CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 is Yoyo's twin, and the game gives him Yoyo's voice bank to speak with -- then takes the bank away when he leaves after the chapter 7 garage, and Yoyo is silent for the rest of the game. On: NT 3000 speaks with his own bank, pv_yoyob.dat, which every disc carries unused, and Yoyo keeps his voice to the end. If your disc has no pv_yoyob.dat, nothing changes and the game says so in its log. Applies from the next start; kept in the settings file.", vfix_get, vfix_set),
+    CHOICEA("99TH STREET", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 9, NULL),
+    CHOICEA("SKY DINOSAURIAN SQUARE", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 10, NULL),
+    CHOICEA("ROKKAKU EXPO STADIUM", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 11, NULL),
+    CHOICEA("HIGHWAY ZERO", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 12, NULL),
+    CHOICEA("SKYSCRAPER DISTRICT", "The first music this area plays when you enter it. DEFAULT is the game's own. Open the list and select one to set it.", district_get, district_set, s_district_choices, 13, NULL),
+    SECTION("HELP"),
+    INFO("HOW MUSIC WORKS", "How picks, the DJ mix, areas and your own songs fit together.", music_help),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)

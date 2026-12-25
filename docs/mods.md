@@ -52,6 +52,8 @@ Studio builds:
   way, and wins over Encore Studio's `titles.txt`; with neither, its file name
   is shown. On Android the MUSIC page's ADD CUSTOM TRACKS and NAME CUSTOM
   TRACKS write these files.
+  A song loops only when its ADX header carries loop points, so convert with
+  them set (VGAudio encodes ADX and writes them); without them it plays once.
 
 A pack can only replace a file the game already opens. A new file under a
 new name is not found, because the game asks for its files by name and

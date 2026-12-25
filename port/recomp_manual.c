@@ -1978,7 +1978,7 @@ uint32_t recomp_music_now_seq(void)
  * one-shot host redirect armed at the file in this latch. The stream
  * open inside that call is served the user's file; the game's
  * bookkeeping lands on the carrier, which is the honest price of the
- * ride and exactly what CUSTOM STATUS in the menu discloses.
+ * ride and exactly what HOW MUSIC WORKS in the menu discloses.
  *
  * State: 0 nothing, 1 latched (a newer pick simply replaces the leaf,
  * as with the track latch), 2 fired and sounding. State 2 clears when
