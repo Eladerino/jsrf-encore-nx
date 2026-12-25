@@ -10,7 +10,7 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
-## Unreleased
+## 0.6.9 - in development, not released
 
 - **FLIP PHONE.** A 2002 flip phone in the bottom left corner while
   you skate, off by default for now (Graphics page). Up on the D-pad
@@ -130,7 +130,7 @@ tree was compile checked only.
 An Android test build, put together before the wide menus fixes had been
 reviewed. Phone tested by hand.
 
-- **Wide Menus.** The Graphics setting from the Unreleased notes above is
+- **Wide Menus.** The Graphics setting from the 0.6.9 notes above is
   in this build, off by default. First verdict on the phone: the initial
   menus pass at first glance; deeper screens and runs are still owed.
 - **A diagnostic for the Garage stalls.** A witness in the sound lock

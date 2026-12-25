@@ -7,7 +7,7 @@
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#jsrf-encore-v060">v0.6.0</a> ·
-  <a href="#since-v060">Since v0.6.0</a> ·
+  <a href="#v069-in-development">v0.6.9 (in development)</a> ·
   <a href="docs/switch-port.md">Port notes</a> ·
   <a href="#credits">Credits</a>
 </p>
@@ -28,7 +28,7 @@ itself over on the first launch, see [Coming from JSRF Unleashed NX](#coming-fro
 
 Encore v0.6.0 is an EXPERIMENTAL pre-release, and it is the newest download.
 Work since then is in the source only; it is listed under
-[Since v0.6.0](#since-v060), and anything in Features marked *(since v0.6.0)*
+[v0.6.9 (in development)](#v069-in-development), and anything in Features marked *(new in v0.6.9)*
 is not in that download.
 
 It boots and plays on real hardware: logos, title, saving and loading,
@@ -56,35 +56,35 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
   sharpening filters, all off by default. Precise Depth and Smooth
-  Cut-out Edges *(since v0.6.0)* are two more options, both off by default.
+  Cut-out Edges *(new in v0.6.9)* are two more options, both off by default.
 - **Camera.** The right-stick camera eases back when you let go, with an
   option to hold its view, and the Xbox's graffiti camera cuts are on by
-  default. An experimental option *(since v0.6.0)* keeps the stick's turns
+  default. An experimental option *(new in v0.6.9)* keeps the stick's turns
   out of walls.
-- **Button remapping** *(since v0.6.0)*. The Controller page's BUTTONS
+- **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
   section sets each of the game's seven jobs (jump, boost dash, trick, turn
   round, camera, spray and pause) to one or two buttons: pick a row, press
   the button. A button that is already busy trades places, so nothing can be
   left without one, and RESET BUTTONS puts them all back. The game's own
   prompts are pictures of an Xbox pad and do not change. On a phone these
   rows are for a connected controller.
-- **Cutscene skip** *(since v0.6.0)*. Hold + during a cutscene to skip it,
+- **Cutscene skip** *(new in v0.6.9)*. Hold + during a cutscene to skip it,
   even one you have not seen yet; a small prompt at the bottom right shows
   the hold filling. A tap still does only what it did on the Xbox.
-- **Change skater anywhere** *(since v0.6.0)*. CHANGE SKATER on the
+- **Change skater anywhere** *(new in v0.6.9)*. CHANGE SKATER on the
   Controller page opens the game's own Change Player page where you stand.
   It lists the skaters you have unlocked, and the area starts again with
   your pick where you were standing. Not in races, Test Runs or scenes.
-- **Achievements** *(since v0.6.0)*. Forty tracks on a mixtape, kept in a
+- **Achievements** *(new in v0.6.9)*. Forty tracks on a mixtape, kept in a
   file beside your saves. Off until you turn them on.
-- **Quick Start** *(since v0.6.0)*. An option on the Controller page, off by
+- **Quick Start** *(new in v0.6.9)*. An option on the Controller page, off by
   default: Start or A hurries the graffiti warning before the title instead
   of waiting it out (from the next start).
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. Each new song is named on screen: by a banner in v0.6.0, on the
   Deck HUD's tape since.
-- **Mods folder** *(since v0.6.0)*. Packs in `mods/` beside the game folder
+- **Mods folder** *(new in v0.6.9)*. Packs in `mods/` beside the game folder
   stand in for the game's own files, read-only, so graffiti and song packs
   need no change to your game folder. Song and graffiti packs have both
   worked on a Switch in development builds. See [docs/mods.md](docs/mods.md).
@@ -233,9 +233,9 @@ health and healing, true widescreen dialogue, letterbox cutscenes, the
 trick name picture, split screen and versus, general feel, sleep and
 wake, and docked play.
 
-## Since v0.6.0
+## v0.6.9 (in development)
 
-This work is in the source and in no release yet. Treat it as untested on a
+This work is in the source and comes together as v0.6.9, which is in development and not released. Build it from your own disc; there is no download. Treat it as untested on a
 Switch unless a line says otherwise. What was tried on a phone, and what was
 not, is under [Android test builds](#android-test-builds).
 
@@ -296,7 +296,7 @@ not, is under [Android test builds](#android-test-builds).
 
 ### Android test builds
 
-The work since v0.6.0 has been tried out in a run of Android test builds,
+The work for v0.6.9 has been tried out in a run of Android test builds,
 0.2.28 to 0.2.36 (22 to 25 December 2026). Their numbers are their own
 count, separate from the release numbers. The [changelog](CHANGELOG.md)
 says what each one changed and what was checked. Each was installed on one
