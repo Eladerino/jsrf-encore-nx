@@ -801,14 +801,19 @@ static int  sw_get(intptr_t a);
 static void sw_set(intptr_t a, int on);
 
 static const DkRow k_file_rows[] = {
-    { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
+    SECTION("THIS BUILD"),
     INFO("BUILD", "The build you are running. The letters after the version are the source revision it was made from.", file_build_value),
     INFO("RENDERER", "This build draws with the Switch's own GPU interface (Deko3D), the renderer every release ships. An OpenGL renderer can still be built from source (DEKO3D=OFF), with the desktop window menu in place of this one.", file_renderer_value),
     INFO("ABOUT", "Where this port comes from.", file_about_value),
+    SECTION("SETTINGS"),
+    { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
     BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched.", reset_run, NULL),
 #if defined(__ANDROID__)
-    BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
     CHECKA_NS("SAVE BACKUPS (RESTART)", "At every start, copy the game's saves and the imported graffiti tags into a save-backups folder in the app folder, keeping the newest five, so a lost or damaged save can be put back by copying one over. A start that changed nothing makes no new copy. From the next start; kept in options.txt.", sw_get, sw_set, SW_SAVE_BACKUPS),
+#endif
+    SECTION("SESSION"),
+#if defined(__ANDROID__)
+    BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
 #endif
     BUTTON("CLOSE MENU", "Close the menu and go back to the game. The - button does the same.", close_run, NULL),
 };
@@ -1277,12 +1282,13 @@ static void brightness_seed(void)
     if (encore_brightness_set) encore_brightness_set(bright_centi() / 100.0f);
 }
 static const DkRow k_graphics_rows[] = {
-    SECTION("PICTURE"),
+    SECTION("SCREEN SHAPE"),
     CHOICE("WIDESCREEN", "4:3 shows the game's picture at its own shape, with black bars at the sides. STRETCH fills the whole screen with the 4:3 picture stretched to fit. TRUE WIDE shows more of the scene at the sides with nothing stretched. Split screen and some setup screens are not fully tested yet. 4:3 and STRETCH apply at once; a change to or from TRUE WIDE applies from the next start. Kept in the settings file and options.txt.", wide_get, wide_set, k_wide_choices),
     CHECK_NS("HUD AT SCREEN EDGES (RESTART)", "In TRUE WIDE, move the health bar, gauge and spray count out to the screen's edges instead of leaving them where the 4:3 picture had them. Off leaves the whole cluster in the middle. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshud_get, wshud_set),
     CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. While WIDE MENUS is on, this does not hold its screens: the wide menus lay those screens out instead. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
     CHECK_NS("WIDE CULLING (RESTART)", "In TRUE WIDE, keep scenery at the sides of the screen drawn instead of letting the game cull it for the 4:3 picture, so less pops in at the edges. Off by default: the extra scenery can slow heavy areas noticeably. The setting is read at start, so it applies from the next start. Kept in options.txt.", wscull_get, wscull_set),
     CHECK_NS("WIDE MENUS (RESTART)", "In TRUE WIDE, lay the menus out for the wide screen instead of squeezing them into the middle of it: the pause menus spread to the edges, the loading and list menus fill the sides, the result screens' choices sit under the banner's end, and the title is shown wide. While this is on, HOLD 4:3 SCREENS does not hold its screens. Off by default for now. The setting is read at start, so it applies from the next start. Kept in options.txt.", wsmenus_get, wsmenus_set),
+    SECTION("PICTURE"),
     CHECK_NS("SMOOTH CUT-OUT EDGES (RESTART)", "Removes the dark outline that leaves, fences and other cut-out textures pick up when the picture is drawn above 1x. Those textures are re-encoded once as they load, which takes a little more memory. Off is the original look. Applies from the next start; kept in options.txt.", dxtfix_get, dxtfix_set),
 #if defined(XBOXRECOMP_ENCORE_MENU)
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level; 16X is the default. The renderer reads it once at start, so it applies from the next start. Kept in the settings file.", ganiso_get, ganiso_set, k_aniso_choices),
@@ -1376,7 +1382,7 @@ static void cskip_set(intptr_t a, int on)
   options_set_int("RECOMP_CUTSCENE_SKIP", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
 /* ── Stick feel (D2) ───────────────────────────────────────────────
- * The STICKS section at the foot of the Controller page (below the
+ * The STICKS section of the Controller page (below the
  * PAD section; PR #59's BUTTONS section is not in this tree's
  * lineage, so the stick rows close the page). STICK DEAD ZONE is
  * one round host dead zone with rescale (port/stick_feel.h), its
@@ -1635,6 +1641,7 @@ static const DkRow k_controller_rows[] = {
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECK("RUMBLE", "The controller vibrates when the game asks it to, as the Xbox pad did: when your skater is hit, and when the game's own Vibration option is turned on. Off keeps the controller still. Applies at once; kept in the settings file and options.txt.", rumble_get, rumble_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+    CHECK("CUTSCENE SKIP", "Hold + for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
     SECTION("BUTTONS"),
     BIND("JUMP / OK (XBOX A)", PAD_ACT_JUMP),
     BIND("BOOST DASH / BACK (XBOX B)", PAD_ACT_DASH),
@@ -1649,7 +1656,6 @@ static const DkRow k_controller_rows[] = {
     CHOICE("CAMERA STICK SPEED", "How fast Encore's right-stick camera turns (RIGHT-STICK CAMERA, above): 100% is the speed it has always had, 50% half as fast, 200% twice. The camera's own dead zone and curve do not change. Applies at once; kept in the settings file.", cspd_get, cspd_set, k_cspd_choices),
     CHECK("INVERT CAMERA X", "The right-stick camera turns the other way left and right: push right to look left. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", cix_get, cix_set),
     CHECK("INVERT CAMERA Y", "The right-stick camera tilts the other way up and down: push up to look down. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", ciy_get, ciy_set),
-    CHECK("CUTSCENE SKIP", "Hold + for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
     SECTION("SKATER"),
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
 };
@@ -2041,7 +2047,12 @@ static const DkRow k_cheat_rows[] = {
     CHECK("CHEAT WARNINGS", "Show the warning when the Cheats page is opened: back up your save, or use a separate save for cheat runs. Turn it off and the warning stays away; the confirmations on map jumps remain either way.", warn_get, warn_set),
     SECTION("SESSION CHEATS"),
     CHECK("INFINITE SPRAY CANS", "Spray cans are topped up as you play. This session only; nothing is written to the save.", cans_get, cans_set),
-    BUTTON("REFILL SPRAY CANS", "Top spray cans up to 10, once. This session only.", refill_run, tp_ready),
+    BUTTON("TOP UP TO 10 CANS", "Bring your spray cans up to 10, once. This session only.", refill_run, tp_ready),
+    BUTTON("FULL SPRAY CANS", "Refill spray cans to their cap. (TOP UP TO 10 CANS stops at 10.)", full_cans_run, tp_ready),
+    BUTTON("FULL HEALTH", "Refill health to its cap, through the game's own stat setter.", full_health_run, tp_ready),
+    CHECK("NO DAMAGE", "Hits still land -- reactions, hit marks and timers run as stock -- but take no health. This session only.", nodmg_get, nodmg_set),
+    CHECK("UNLOCK ALL STAGES", "This session only: the stage select offers every stage. WARNING: progress in a stage entered this way is real, so saving is blocked from the first use until you load a save -- it can never reach your card.", unlock_get, unlock_set),
+    BUTTON("RESTART TO TITLE", "Back to the title screen on the game's own title path. Asks first.", restart_run, NULL),
     SECTION("TELEPORT"),
     { "TELEPORT X", R_SLIDER, "The east-west coordinate the Teleport button moves you to. Seeded from where you are standing; left and right adjust, hold to go faster, and hold A while you adjust for steps of 1.", 0, tp_ready, NULL, NULL, NULL, 0, NULL, tp_getf, tp_setf, NULL, 0 },
     { "TELEPORT Y", R_SLIDER, "The height the Teleport button moves you to. Seeded from where you are standing; left and right adjust, hold to go faster, and hold A while you adjust for steps of 1.", 1, tp_ready, NULL, NULL, NULL, 0, NULL, tp_getf, tp_setf, NULL, 0 },
@@ -2053,13 +2064,6 @@ static const DkRow k_cheat_rows[] = {
     CHOICEA("SHIBUYA-CHO", "Jump to a free-skate area in Shibuya-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[0], 0, map_avail),
     CHOICEA("KOGANE-CHO", "Jump to a free-skate area in Kogane-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[1], 1, map_avail),
     CHOICEA("BENTEN-CHO", "Jump to a free-skate area in Benten-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[2], 2, map_avail),
-    SECTION("SESSION CHEATS"),
-    BUTTON("FULL HEALTH", "Refill health to its cap, through the game's own stat setter.", full_health_run, tp_ready),
-    BUTTON("FULL SPRAY CANS", "Refill spray cans to their cap. (REFILL SPRAY CANS above tops up to 10.)", full_cans_run, tp_ready),
-    CHECK("NO DAMAGE", "Hits still land -- reactions, hit marks and timers run as stock -- but take no health. This session only.", nodmg_get, nodmg_set),
-    BUTTON("RESTART TO TITLE", "Back to the title screen on the game's own title path. Asks first.", restart_run, NULL),
-    SECTION("STAGE SELECT"),
-    CHECK("UNLOCK ALL STAGES", "This session only: the stage select offers every stage. WARNING: progress in a stage entered this way is real, so saving is blocked from the first use until you load a save -- it can never reach your card.", unlock_get, unlock_set),
     SECTION("POSITION SLOTS"),
     { "SLOT 1", R_INFO, "The spot slot 1 holds.", 0, NULL, NULL, NULL, NULL, 0, slot_value, NULL, NULL, NULL, 0 },
     { "SAVE TO SLOT 1", R_BUTTON, "Save where you are standing into slot 1.", 0, tp_ready, NULL, NULL, NULL, 0, NULL, NULL, NULL, slot_save_run, 0 },
@@ -3213,12 +3217,15 @@ static int grfi_chg_avail(intptr_t a)
  * obvious next one); the import plumbing is shared with ADD CUSTOM
  * TRACKS, nothing else is. */
 static const DkRow k_graffiti_rows[] = {
-    SECTION("GRAFFITI"),
+    SECTION("DESIGN"),
+    CHOICEA("CHANGE GRAFFITI", "Change the graffiti design you spray, for one size at a time, without going back to the Garage. Pick a size, then a design you have: the game's own list, your saved tags and your imported tags. The pick is set at the next safe moment in play and kept when the game saves, but your sprays show it only once the game rebuilds its graffiti pictures: when the next chapter starts, or when you next load your save from the title. Dimmed in races, Test Runs and scenes, and while the game's own graffiti screen is open.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
+    SECTION("IMPORT"),
     BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time the game starts. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
+    CHECK("GRAFFITI IMPORT", "The importer itself. On: pictures picked with ADD GRAFFITI, and .egt files dropped in the import folder, become tags when the game starts. Off is the kill switch: nothing is imported, and the game's own graffiti menu is left completely alone. Tags already imported stay in the game's list either way. Applies at once; kept in options.txt.", grfirow_get, grfirow_set),
+    SECTION("REMOVE"),
     CHECKA("ALLOW TAG REMOVAL", "The master switch for REMOVE IMPORTED TAG, below. Off, as this build ships: the list below stays hidden and no removal can run. On: REMOVE IMPORTED TAG shows your imported tags, and picking one -- after it asks, naming the tag -- copies its save into the save-backups folder, checks the copy, and only then deletes the save by name. Tags made in the game's own editor are never listed and never touched. Applies at once; kept in options.txt.", sw_get, sw_set, SW_GRFI_REMOVE),
     CHOICEA("REMOVE IMPORTED TAG", "Take one of your imported tags back out of the game's graffiti list. The list is your imported tags only: tags made in the game's own editor never appear in it. Picking one asks first, naming it; its save is copied into the save-backups folder and verified before anything is deleted, any character slot using it falls back to its stock tag, and the picture stays in the import folder's done/ folder so it can be imported again. While the game's own graffiti list is open the removal will not run -- close it first.", grfi_tag_get, grfi_tag_set, s_grfi_tag_choices, 0, grfi_tag_avail),
-    CHOICEA("CHANGE GRAFFITI", "Change the graffiti design you spray, for one size at a time, without going back to the Garage. Pick a size, then a design you have: the game's own list, your saved tags and your imported tags. The pick is set at the next safe moment in play and kept when the game saves, but your sprays show it only once the game rebuilds its graffiti pictures: when the next chapter starts, or when you next load your save from the title. Dimmed in races, Test Runs and scenes, and while the game's own graffiti screen is open.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
-    CHECK("GRAFFITI IMPORT", "The importer itself. On: pictures picked with ADD GRAFFITI, and .egt files dropped in the import folder, become tags when the game starts. Off is the kill switch: nothing is imported, and the game's own graffiti menu is left completely alone. Tags already imported stay in the game's list either way. Applies at once; kept in options.txt.", grfirow_get, grfirow_set),
+    SECTION("HELP"),
     INFO("ABOUT ADD GRAFFITI", "What a tag is made from, the sizes, and where computer-made tags go.", graffiti_about),
 };
 #endif
@@ -3486,7 +3493,7 @@ static const DkRow k_dev_rows[] = {
     SECTION("LIVE SESSION"),
     CHECKA_NS("DEBUG SERVER (RESTART)", "A TCP server on port 6543, for the development machine: the run's log as it is written, files under the app folder, controller presses injected into the game, and the port's own server commands (help lists them once connected). There is no password: anyone on the local network who can reach the port can use it, so leave it off unless you are testing. From the next start; kept in options.txt.", sw_get, sw_set, SW_DKSERVER),
     CHECK("START IN 99TH STREET", "At the title, load the hidden 99th Street test stage instead of Shibuya Terminal. Read when a stage loads; a confirmation is asked each time it is changed.", redirect_get, redirect_set),
-    SECTION("LIVE COMPARE"),
+    SECTION("MEASUREMENT"),
     CHECK("DRAW NOTHING", "Count every draw and draw none of them: clears and presents keep running, so the screen shows the cleared frame while everything but the GPU drawing work keeps costing what it costs. Applies at once; kept in options.txt.", nodraw_get, nodraw_set),
     CHECK("RENDERER TRACE", "The renderer's trace in the log: surfaces and texture work as they happen, and a summary every 600 frames. Applies at once; kept in options.txt.", trace_get, trace_set),
     CHECK("ALPHA-TEST PROOF", "Skip the alpha test, and the extra shader pass behind it, on draws whose test is proved unable to fail: most of the cut-out textures. On is the normal way. Applies at once; kept in options.txt.", atprove_get, atprove_set),
@@ -3504,6 +3511,7 @@ static const DkRow k_dev_rows[] = {
     CHECKA("FENCE WAIT LOG", "Log each time the game waits on a GPU fence: the value it waited for, how far the renderer had got, and how long the wait ran. From the next start; kept in options.txt.", sw_get, sw_set, SW_FENCELOG),
     SECTION_NS("ENGINE (RESTART)"),
     CHECKA("FAST GPU", "Acknowledge the GPU's work without waiting for the full flush. From the next start; kept in options.txt.", sw_get, sw_set, SW_FASTGPU),
+    SECTION_NS("RENDERER (RESTART)"),
     CHECKA("RENDERER ON ITS OWN THREAD", "The renderer records GPU calls on its own core while the game thread walks the pushbuffer. From the next start; kept in options.txt.", dksw_get, dksw_set, DK_THREAD),
     CHECKA("DATA RING CPU-CACHED", "The ring that carries vertices and textures to the GPU sits in CPU-cached memory. From the next start; kept in options.txt.", dksw_get, dksw_set, DK_CACHED),
     CHECKA("COMPRESS RENDER TARGETS", "Render targets and depth buffers use the GPU's compression. From the next start; kept in options.txt.", dksw_get, dksw_set, DK_COMPRESS),
@@ -3533,17 +3541,18 @@ static const DkRow k_dev_rows[] = {
 };
 
 /* Page order (build I): Display first -- it is
- * the page a player opening the menu usually wants -- and the
- * info page last. The info page was "FILE" until build I: its
+ * the page a player opening the menu usually wants -- the settings
+ * and the extras next, then Cheats and Developer, and the info page
+ * last. The info page was "FILE" until build I: its
  * rows are the build / renderer / about read-outs plus reset and
  * close, which is an info page, not file management. The enum
  * order IS the tab order and the opening page (s_page starts at
  * 0); everything else names pages through the enum. */
 #if defined(XBOXRECOMP_ENCORE_MENU)
 /* Android: TOUCH, the on-screen controls, follows the controller's page. */
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_GRAFFITI, PG_ACHIEVE, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_MUSIC, PG_GRAFFITI, PG_ACHIEVE, PG_CHEATS, PG_DEV, PG_INFO, PG_COUNT };
 #else
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_ACHIEVE, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_MUSIC, PG_ACHIEVE, PG_CHEATS, PG_DEV, PG_INFO, PG_COUNT };
 #endif
 #if defined(XBOXRECOMP_ENCORE_MENU)
 #define DK_PAGES_CONST            /* filtered once for Android, below */
@@ -3621,7 +3630,7 @@ static const char *const k_android_skip_rows[] = {
 };
 static const char *const k_android_skip_sections[] = {
     /* Measurements inside the Switch renderer. */
-    "LIVE COMPARE",
+    "MEASUREMENT",
 };
 static int android_in(const char *const *list, int n, const char *label)
 {

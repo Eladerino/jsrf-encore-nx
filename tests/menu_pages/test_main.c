@@ -1,0 +1,108 @@
+/* The menu's pages, from the row tables themselves (tests/menu_pages/run.py).
+ * The core is built in here, so its tables and values can be read. */
+#include "nv2a_dk_menu.c"
+
+static uint32_t g_now = 0xFFFFFFFFu;            /* the track playing, by table id */
+static int g_pending = -1, g_custom;            /* a pick that waits; the custom latch */
+static const char *g_leaf;
+static char g_dir[600] = "sdmc:/switch/jsrf-encore/custom_tracks";
+uint32_t recomp_music_now_id(void) { return g_now; }
+int recomp_music_track_pending(void) { return g_pending; }
+int recomp_custom_track_state(void) { return g_custom; }
+const char *recomp_custom_track_name(void) { return g_leaf; }
+const char *recomp_custom_tracks_dir(void) { return g_dir; }
+int xbox_music_mix_override(void) { return 0; }
+void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf(out, n, "%s", leaf ? leaf : ""); }
+
+static int fails, checks;
+#define CHECK(x) do { checks++; if (!(x)) { fails++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
+
+static int page_find(const char *title)
+{
+    for (int p = 0; p < PG_COUNT; p++) if (!strcmp(k_pages[p].name, title)) return p;
+    return -1;
+}
+static int row_find(int p, const char *label)
+{
+    for (int i = 0; p >= 0 && i < k_pages[p].nrows; i++)
+        if (k_pages[p].rows[i].label && !strcmp(k_pages[p].rows[i].label, label)) return i;
+    return -1;
+}
+static int text_is(const char *(*value)(intptr_t, char *, size_t), const char *want)
+{
+    char b[1024];
+    value(0, b, sizeof b);
+    if (!strcmp(b, want)) return 1;
+    printf("  got: %s\n  want: %s\n", b, want);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    char b[1024], small[24];
+    int music = page_find("MUSIC");
+
+    /* MUSIC STATUS */
+    CHECK(text_is(music_now, "NOW: NOTHING YET\nDJ MIX: USE AREA MIX"));
+    g_now = k_track_ids[3];
+    snprintf(b, sizeof b, "NOW: %s\nDJ MIX: USE AREA MIX\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_track_names[3], k_track_names[5]);
+    __atomic_store_n(&s_track_choice, 3, __ATOMIC_RELEASE);
+    CHECK(!strstr(music_now(0, small, sizeof small), "PICKED"));
+    __atomic_store_n(&s_track_choice, 5, __ATOMIC_RELEASE);
+    CHECK(text_is(music_now, b));
+    g_pending = (int)k_track_ids[5];            /* confirmed: it waits, and nothing is only picked */
+    snprintf(b, sizeof b, "NOW: %s\nNEXT: %s\nDJ MIX: USE AREA MIX", k_track_names[3], k_track_names[5]);
+    CHECK(text_is(music_now, b));
+    g_pending = 0x7FFF;                         /* not in the list: no table id on the screen */
+    CHECK(strstr(music_now(0, b, sizeof b), "\nNEXT: THE GAME'S OWN MUSIC\n") != NULL);
+    g_pending = -1; g_now = 0x7FFF;
+    CHECK(text_is(music_now, "NOW: THE GAME'S OWN MUSIC\nDJ MIX: USE AREA MIX"));
+    g_custom = 1; g_leaf = "MY SONG";
+    CHECK(text_is(music_now, "NOW: THE GAME'S OWN MUSIC\nNEXT: MY SONG\nDJ MIX: USE AREA MIX"));
+    g_custom = 2;
+    CHECK(text_is(music_now, "NOW: MY SONG\nDJ MIX: USE AREA MIX"));
+    memset(small, 'x', sizeof small);           /* a short buffer is cut, never passed */
+    music_now(0, small, 8); CHECK(!strcmp(small, "NOW: MY") && small[8] == 'x');
+
+    /* CUSTOM STATUS */
+    s_custom_count = 1; CHECK(text_is(custom_folder, "1 SONG READY"));
+    s_custom_count = 12; s_custom_invalid = 2; CHECK(text_is(custom_folder, "12 SONGS READY\n2 LEFT OUT: NOT .ADX"));
+    s_custom_count = s_custom_invalid = 0; CHECK(!strncmp(custom_folder(0, b, sizeof b), "NO SONGS YET.", 13));
+
+    /* HOW MUSIC WORKS, whole, with the folder last. */
+    CHECK(strstr(music_help(0, b, sizeof b), "FOLDER: SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS") != NULL);
+    snprintf(g_dir, sizeof g_dir, "/storage/emulated/0/Android/data/io.github.eladerino.jsrfencore/files/custom_tracks");
+    CHECK(strstr(music_help(0, b, sizeof b), "FOLDER: ANDROID/DATA/IO.GITHUB.ELADERINO.JSRFENCORE/FILES/CUSTOM_TRACKS") != NULL);
+    memset(g_dir, 'd', sizeof g_dir - 1);
+    CHECK(strlen(music_help(0, b, sizeof b)) == sizeof b - 1);
+
+    /* The page: songs first, one block of help, at the end. */
+    CHECK(music >= 0 && !strcmp(k_pages[music].rows[0].label, "PLAY"));
+    CHECK(!strcmp(k_pages[music].rows[k_pages[music].nrows - 1].label, "HOW MUSIC WORKS"));
+    for (int p = 0; p < PG_COUNT; p++)
+        for (int i = 0; i < k_pages[p].nrows; i++) {
+            const DkRow *r = &k_pages[p].rows[i];
+            CHECK(r->label && r->label[0]);
+            if (r->kind == R_SECTION)           /* no empty section */
+                CHECK(i + 1 < k_pages[p].nrows && (k_pages[p].rows[i + 1].kind != R_SECTION || row_find(p, "DISTRICT SOUNDTRACKS") >= 0));
+            for (int j = 0; j < i; j++)         /* one row, one section, by a name */
+                if (strcmp(k_pages[p].rows[j].label, r->label) == 0) {
+                    fails++; printf("%s: %s is there twice\n", k_pages[p].name, r->label);
+                }
+        }
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    /* What Android leaves out is matched by name: every name is still a row's. */
+    for (int k = 0; k < (int)(sizeof k_android_skip_rows / sizeof *k_android_skip_rows); k++) {
+        int hit = 0;
+        for (int p = 0; p < PG_COUNT; p++) hit |= row_find(p, k_android_skip_rows[k]) >= 0;
+        if (!hit) { fails++; printf("no row is called %s\n", k_android_skip_rows[k]); }
+    }
+    for (int k = 0; k < (int)(sizeof k_android_skip_sections / sizeof *k_android_skip_sections); k++) {
+        int hit = 0;
+        for (int p = 0; p < PG_COUNT; p++) hit |= row_find(p, k_android_skip_sections[k]) >= 0;
+        if (!hit) { fails++; printf("no section is called %s\n", k_android_skip_sections[k]); }
+    }
+#endif
+    printf("menu_pages %s: %d checks, %d failed\n", argc > 1 ? argv[1] : "", checks, fails);
+    return fails != 0;
+}
