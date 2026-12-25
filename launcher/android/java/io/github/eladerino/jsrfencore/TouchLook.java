@@ -6,14 +6,12 @@ package io.github.eladerino.jsrfencore;
  * a held push as a stick does. Plain arithmetic in window pixels, no Android
  * (TouchLookTest).
  *
- * A drag across the whole width turns the view half round at the middle
- * speed; one down the whole height tilts it a quarter turn (the engine keeps
+ * A drag across the whole width turns the view half round at 100%; one down the whole height tilts it a quarter turn (the engine keeps
  * its own tilt limit). A second tap close to the first, soon after it, asks
  * for the view straight behind, as the L trigger does.
  */
 final class TouchLook {
-    static final float[] SPEED = { 0.5f, 0.75f, 1f, 1.5f, 2f };   /* steps 1 to 5 */
-    static final int DEFAULT_SPEED = 3;
+    static final int DEFAULT_SPEED = 100;       /* CAMERA SPEED, percent: 50 to 200 */
     static final long DOUBLE_TAP_MS = 300;
 
     private float speed = 1f, w = 1f, h = 1f, slop = 1f;
@@ -25,10 +23,10 @@ final class TouchLook {
     private long tapAt = -1;
     private float tapX, tapY;
 
-    /** Speed step 1..5, the invert switches, the window, and how far a
+    /** CAMERA SPEED (percent), the invert switches, the window, and how far a
      *  finger may wander and still be a tap (pixels). */
-    void setup(int step, boolean invertX, boolean invertY, float width, float height, float tapSlop) {
-        speed = SPEED[Math.max(1, Math.min(SPEED.length, step)) - 1];
+    void setup(int percent, boolean invertX, boolean invertY, float width, float height, float tapSlop) {
+        speed = Math.max(50, Math.min(200, percent)) / 100f;
         invX = invertX;
         invY = invertY;
         w = Math.max(1f, width);

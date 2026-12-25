@@ -57,14 +57,16 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
   sharpening filters, all off by default. Precise Depth and Smooth
   Cut-out Edges *(new in v0.6.9)* are two more options, both off by default.
-- **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, and the Xbox's graffiti camera cuts are on by
-  default. An experimental option *(new in v0.6.9)* keeps the stick's turns
-  out of walls.
-  **View Kept Out of Walls** *(new in v0.6.9; experimental, off by default,
-  not yet played)* shifts or brings in the camera when a wall would cut into
-  the edge of the picture, for the game's own camera and right-stick turns
-  alike. Half pipe, scene and graffiti cameras are left as they are.
+- **Camera.** The right stick turns the game's own camera, on foot, on
+  walls and on rails *(reworked in v0.7.0, not yet played)*. Let go, and
+  the view trails in behind you as you skate, or stays put, as you choose.
+  Speed and both inverts are one set of values for the stick and, on
+  Android, the swipe. **Camera Feel** can bring the camera nearer and
+  lower. The Xbox's graffiti camera cuts are on by default.
+  **Keep Out of Walls** *(experimental, off by default)* shifts or brings
+  in the camera when a wall would cut into the edge of the picture, your
+  own turns included. Half pipe, scene and graffiti cameras are left as
+  they are.
 - **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
   section sets each of the game's seven jobs (jump, boost dash, trick, turn
   round, camera, spray and pause) to one or two buttons: pick a row, press

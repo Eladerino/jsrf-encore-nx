@@ -18,6 +18,9 @@ void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf
 static int fails, checks;
 #define CHECK(x) do { checks++; if (!(x)) { fails++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 
+static const char *g_walltest;
+const char *encore_env_get(const char *k) { return !strcmp(k, "RECOMP_RCAM_WALLTEST") ? g_walltest : getenv(k); }
+
 static int page_find(const char *title)
 {
     for (int p = 0; p < PG_COUNT; p++) if (!strcmp(k_pages[p].name, title)) return p;
@@ -91,7 +94,35 @@ int main(int argc, char **argv)
                     fails++; printf("%s: %s is there twice\n", k_pages[p].name, r->label);
                 }
         }
+    /* The camera: a file from before the shared rows reads as what it meant,
+     * and keeps its lines. */
+    { static const struct { const char *file, *walls; int stays; } old[] = {
+          { "", NULL, 0 }, { "rstick_easeback=1\n", NULL, 0 }, { "rstick_easeback=0\n", NULL, 1 },
+          { "rstick_holdview=1\n", NULL, 1 }, { "rstick_easeback=0\n", "1", 0 },
+          { "rstick_holdview=1\ncam_letgo=0\n", NULL, 0 }, { "cam_letgo=1\n", "1", 1 } };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int c = page_find("CONTROLLER"), let = row_find(c, "WHEN YOU LET GO"), turn = row_find(c, "TURN THE CAMERA");
+      CHECK(let >= 0 && turn >= 0);
+      for (int i = 0; i < (int)(sizeof old / sizeof *old); i++) {
+          FILE *f = fopen(path, "w"); fputs(old[i].file, f); fclose(f);
+          g_walltest = old[i].walls; s_rcam_stays = -1;
+          CHECK(k_pages[c].rows[let].get(0) == old[i].stays);
+      }
+      /* OFF and on again is LOOK ONLY still. */
+      g_walltest = NULL;
+      k_pages[c].rows[turn].set(0, 1); CHECK(nv_window_pref_rstick_camera() == 2 && k_pages[c].rows[turn].get(0) == 1);
+      k_pages[c].rows[turn].set(0, 2); CHECK(nv_window_pref_rstick_camera() == 0 && !rcam_on(0));
+      CHECK(nv2a_dk_menu_rstick_on_mode() == 2);
+      k_pages[c].rows[turn].set(0, 0); CHECK(nv_window_pref_rstick_camera() == 1 && nv2a_dk_menu_rstick_on_mode() == 1);
+      remove(path); }
 #if defined(XBOXRECOMP_ENCORE_MENU)
+    /* TOUCH shows the same five, the same value behind each. */
+    { static const char *const both[] = { "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN" };
+      for (int i = 0; i < 5; i++) {
+          const int a = row_find(PG_CONTROLLER, both[i]), t = row_find(PG_TOUCH, both[i]);
+          CHECK(a >= 0 && t >= 0 && k_pages[PG_CONTROLLER].rows[a].set == k_pages[PG_TOUCH].rows[t].set
+                && k_pages[PG_CONTROLLER].rows[a].get == k_pages[PG_TOUCH].rows[t].get);
+      } }
     /* HOW GRAFFITI WORKS: whole, at the end of its page, the folder last. */
     { const char *h = graffiti_about(0, b, sizeof b), *f = strstr(h, "FOLDER: ");
       CHECK(strlen(h) < sizeof b - 1 && f && !strcmp(f, "FOLDER: ANDROID/DATA/IO.GITHUB.ELADERINO.JSRFENCORE/FILES/GRAFFITI_IMPORT"));

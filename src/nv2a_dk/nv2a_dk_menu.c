@@ -282,7 +282,6 @@ static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once r
 static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
 static int s_vfix_cache;   /* D3: defined with the voice row, below */
 static int s_dz_cache, s_orig_cache, s_cspd_cache, s_cix_cache, s_ciy_cache;   /* D2: defined with the stick rows, below */
-static int s_fov_cache;   /* D8: defined with the FOV row, below */
 
 static void cfg_set(const char *key, int val)
 {
@@ -313,7 +312,6 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "cam_speed")) s_cspd_cache = -1;
     if (!strcmp(key, "cam_invert_x")) s_cix_cache = -1;
     if (!strcmp(key, "cam_invert_y")) s_ciy_cache = -1;
-    if (!strcmp(key, "fov")) s_fov_cache = -1;
 }
 
 /* The engine's first-use resolution of the D rows' saved values
@@ -492,9 +490,9 @@ static const DkSwitch k_dk_sw[DK_SW_COUNT] = {
  * RECOMP_RSTICK_CAMERA, when set, still stands over the camera
  * choice -- that check is in recomp_manual.c itself. */
 
-static volatile int s_rcam_mode = -1;   /* 0 off, 1 camera, 2 tracking */
-static volatile int s_rcam_ease = -1;
-static volatile int s_rcam_hold = -1;
+static volatile int s_rcam_mode = -1;   /* 0 off, 1 on, 2 look only */
+static volatile int s_rcam_stays = -1;  /* WHEN YOU LET GO: 1 STAYS PUT */
+static volatile int s_cam_close = -1;   /* CAMERA FEEL: 1 CLOSE */
 static volatile int s_layout = -1;
 
 int nv_window_pref_rstick_camera(void)
@@ -505,20 +503,32 @@ int nv_window_pref_rstick_camera(void)
     return s_rcam_mode;
 }
 
-int nv_window_pref_rstick_ease(void)
+/* WHEN YOU LET GO, kept as cam_letgo= (0 BACK AS YOU SKATE, 1 STAYS PUT).
+ * A file from before 0.7.0 has the three rows this one replaced: the ease
+ * back turned off, or CAMERA HOLDS ITS VIEW on, kept the view where it was
+ * put; TURNS KEPT OUT OF WALLS had it trail as you skate. Read that way
+ * until the row is set, and never written over, so an older build still
+ * finds its own. */
+int nv_window_pref_rstick_stays(void);
+int nv_window_pref_rstick_stays(void)
 {
-    if (s_rcam_ease < 0) s_rcam_ease = cfg_get("rstick_easeback", 1) != 0;
-    return s_rcam_ease;
+    if (s_rcam_stays < 0) {
+        int v = cfg_get("cam_letgo", -1);
+        if (v < 0) {
+            const char *w = encore_env_get("RECOMP_RCAM_WALLTEST");
+            v = !(w && w[0] == '1') && (cfg_get("rstick_holdview", 0) != 0 || cfg_get("rstick_easeback", 1) == 0);
+        }
+        s_rcam_stays = v != 0;
+    }
+    return s_rcam_stays;
 }
-
-/* Stage 1 of the camera plan: while this is on, the ease back only
- * runs when the movement stick is also untouched (see recomp_manual.c).
- * Default off since Nov 11 2026 (the ease back defaults on instead);
- * the GL build has no definition, so its weak default agrees there. */
-int nv_window_pref_rstick_holdview(void)
+/* The older question, for the window layers that still ask it. */
+int nv_window_pref_rstick_ease(void) { return !nv_window_pref_rstick_stays(); }
+int nv_window_pref_camera_close(void);
+int nv_window_pref_camera_close(void)
 {
-    if (s_rcam_hold < 0) s_rcam_hold = cfg_get("rstick_holdview", 0) != 0;
-    return s_rcam_hold;
+    if (s_cam_close < 0) s_cam_close = cfg_get("cam_close", 0) != 0;
+    return s_cam_close;
 }
 
 int nv_window_pref_nintendo_layout(void)
@@ -534,20 +544,16 @@ static void rcam_set_mode(int mode)
 {
     s_rcam_mode = mode < 0 ? 0 : mode > 2 ? 2 : mode;
     cfg_set("rstick_camera", s_rcam_mode != 0);
-    cfg_set("rstick_tracking", s_rcam_mode == 2);
-    cfg_set("rstick_locked", 0);
+    if (s_rcam_mode) {      /* off keeps which of the two it was, to come back to */
+        cfg_set("rstick_tracking", s_rcam_mode == 2);
+        cfg_set("rstick_locked", 0);
+    }
 }
 
-static void rcam_set_ease(int on)
+static void rcam_set_stays(int on)
 {
-    s_rcam_ease = on ? 1 : 0;
-    cfg_set("rstick_easeback", s_rcam_ease);
-}
-
-static void rcam_set_hold(int on)
-{
-    s_rcam_hold = on ? 1 : 0;
-    cfg_set("rstick_holdview", s_rcam_hold);
+    s_rcam_stays = on ? 1 : 0;
+    cfg_set("cam_letgo", s_rcam_stays);
 }
 
 /* The button map (src/input/pad_remap.h): the settings file's pad_map line.
@@ -643,7 +649,11 @@ void nv2a_dk_menu_set_rstick_camera(int mode);
 void nv2a_dk_menu_set_rstick_ease(int on);
 void nv2a_dk_menu_set_nintendo_layout(int on);
 void nv2a_dk_menu_set_rstick_camera(int mode) { rcam_set_mode(mode); }
-void nv2a_dk_menu_set_rstick_ease(int on) { rcam_set_ease(on); }
+void nv2a_dk_menu_set_rstick_ease(int on) { rcam_set_stays(!on); }
+/* What ON means when only on or off was asked: LOOK ONLY if it was that. */
+int nv2a_dk_menu_rstick_on_mode(void);
+int nv2a_dk_menu_rstick_on_mode(void)
+{ return cfg_get("rstick_tracking", 0) || cfg_get("rstick_locked", 0) ? 2 : 1; }
 void nv2a_dk_menu_set_nintendo_layout(int on) { layout_set(on); }
 
 /* ── Modals ──────────────────────────────────────────────────────────
@@ -1310,32 +1320,20 @@ static const DkRow k_graphics_rows[] = {
 };
 
 /* Controller */
-static const char *k_rcam_choices[] = { "OFF", "CAMERA", "CAMERA (TRACKING)" };
-static int  rcam_get(intptr_t a) { (void)a; return nv_window_pref_rstick_camera(); }
-static void rcam_set(intptr_t a, int i) { (void)a; rcam_set_mode(i); }
-static int  ease_get(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
-static void ease_set(intptr_t a, int on) { (void)a; rcam_set_ease(on); }
-static int  hold_get(intptr_t a) { (void)a; return nv_window_pref_rstick_holdview(); }
-static void hold_set(intptr_t a, int on) { (void)a; rcam_set_hold(on); }
+static const char *k_feel_choices[] = { "ORIGINAL", "CLOSE" };
+static int  feel_get(intptr_t a) { (void)a; return nv_window_pref_camera_close(); }
+static void feel_set(intptr_t a, int i) { (void)a; s_cam_close = i == 1; cfg_set("cam_close", s_cam_close); }
+/* Shown on first; the settings count 0 off, 1 on, 2 look only. */
+static const char *k_rcam_choices[] = { "ON", "LOOK ONLY", "OFF" };
+static int  rcam_get(intptr_t a) { (void)a; return (nv_window_pref_rstick_camera() + 2) % 3; }
+static void rcam_set(intptr_t a, int i) { (void)a; rcam_set_mode((i + 1) % 3); }
+static const char *k_letgo_choices[] = { "BACK AS YOU SKATE", "STAYS PUT" };
+static int  letgo_get(intptr_t a) { (void)a; return nv_window_pref_rstick_stays(); }
+static void letgo_set(intptr_t a, int i) { (void)a; rcam_set_stays(i == 1); }
 /* Quick start (port/recomp_manual.c): read once, at the first pad
  * poll of a run, so a change here is for the next start. */
 static int  quick_get(intptr_t a) { (void)a; if (s_quick_cache < 0) s_quick_cache = cfg_get("quick_start", 0) != 0; return s_quick_cache; }
 static void quick_set(intptr_t a, int on) { (void)a; cfg_set("quick_start", !!on); }
-/* The right-stick camera's turn made on the game's own camera, so its wall
- * test applies (port/recomp_manual.c, port/rcam_turn.h). The port keeps the
- * switch, read from RECOMP_RCAM_WALLTEST at its first use, and the row sets
- * it live; options.txt carries it to the next start. Off unless the key is
- * 1: an opt-in, while it is tried on the console. Weak, so a build without
- * the port's half links and reads the environment. */
-__attribute__((weak)) int  xbox_rcam_walltest(void);
-__attribute__((weak)) int  xbox_rcam_walltest(void)
-{ const char *e = encore_env_get("RECOMP_RCAM_WALLTEST"); return e && e[0] == '1'; }
-__attribute__((weak)) void xbox_rcam_walltest_set(int on);
-__attribute__((weak)) void xbox_rcam_walltest_set(int on) { (void)on; }
-static int  walltest_get(intptr_t a) { (void)a; return xbox_rcam_walltest(); }
-static void walltest_set(intptr_t a, int on)
-{ (void)a; xbox_rcam_walltest_set(on); encore_env_set("RECOMP_RCAM_WALLTEST", on ? "1" : "0");
-  options_set_int("RECOMP_RCAM_WALLTEST", on); }
 static int rcam_on(intptr_t a) { (void)a; return nv_window_pref_rstick_camera() != 0; }
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
@@ -1365,7 +1363,15 @@ __attribute__((weak)) void xbox_cam_walls_set(int on) { (void)on; }
 static int  camwalls_get(intptr_t a) { (void)a; return xbox_cam_walls(); }
 static void camwalls_set(intptr_t a, int on)
 { (void)a; xbox_cam_walls_set(on); encore_env_set("RECOMP_CAM_WALLS", on ? "1" : "0");
-  options_set_int("RECOMP_CAM_WALLS", on); }
+  options_set_int("RECOMP_CAM_WALLS", on);
+  /* TURNS KEPT OUT OF WALLS, the row this one took in, counts as on too
+   * (port/recomp_manual.c): the first change here has the say from then on. */
+  { const char *w = encore_env_get("RECOMP_RCAM_WALLTEST");
+    if (w && w[0] == '1') {
+        (void)nv_window_pref_rstick_stays();    /* read by it before it goes */
+        cfg_set("cam_letgo", s_rcam_stays);
+        encore_env_set("RECOMP_RCAM_WALLTEST", "0"); options_set_int("RECOMP_RCAM_WALLTEST", 0);
+    } } }
 /* Hold + to skip a cutscene (port/recomp_manual.c). The port keeps the
  * switch, read from RECOMP_CUTSCENE_SKIP at its first cutscene, and the
  * row sets it live; options.txt carries it to the next start. Absent or
@@ -1380,15 +1386,15 @@ static int  cskip_get(intptr_t a) { (void)a; return xbox_cutscene_skip(); }
 static void cskip_set(intptr_t a, int on)
 { (void)a; xbox_cutscene_skip_set(on); encore_env_set("RECOMP_CUTSCENE_SKIP", on ? "1" : "0");
   options_set_int("RECOMP_CUTSCENE_SKIP", on); }
-static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
 /* ── Stick feel (D2) ───────────────────────────────────────────────
  * The STICKS section of the Controller page (below the
  * PAD section; PR #59's BUTTONS section is not in this tree's
  * lineage, so the stick rows close the page). STICK DEAD ZONE is
  * one round host dead zone with rescale (port/stick_feel.h), its
  * first choice ORIGINAL restoring the game's own 2500 property and
- * turning the host shaping off. CAMERA STICK SPEED and the INVERT
- * CAMERA rows act on Encore's own right-stick camera. All five live
+ * turning the host shaping off. CAMERA SPEED and the INVERT rows act
+ * on Encore's own camera, by stick or by swipe, and are shown on the
+ * CONTROLLER and TOUCH pages both. All five live
  * in the settings file and are pushed live into the pad bridge by
  * their setters. Defaults: dead zone 12% (10% for Android pads),
  * speed 100%, inverts off. */
@@ -1435,27 +1441,6 @@ static void stick_seed(void)
     if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(cspd_value());
     cinv_push();
 }
-/* ── Field of view (D8) ──────────────────────────────────────────
- * FIELD OF VIEW on the Controller page's CAMERA section: 60 to 100
- * degrees in steps of 1, default 75 (the game's own). The value is
- * pushed live into port/recomp_manual.c, where the camera hook
- * scales the projection by the tan-half-angle ratio
- * (port/fov_scale.h); the game's preset constants are never
- * written. Kept in the settings file. */
-__attribute__((weak)) void encore_fov_set(int deg);
-static const char *k_fov_choices[] = { "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100" };
-static int s_fov_cache = -1;
-static int  fov_value(void) { if (s_fov_cache < 0) s_fov_cache = cfg_get("fov", 75); return s_fov_cache < 60 ? 60 : s_fov_cache > 100 ? 100 : s_fov_cache; }
-static int  fov_get(intptr_t a) { (void)a; return fov_value() - 60; }
-static void fov_set(intptr_t a, int i)
-{ (void)a; if (i < 0) i = 0; if (i > 40) i = 40; s_fov_cache = 60 + i; cfg_set("fov", s_fov_cache);
-  if (encore_fov_set) encore_fov_set(s_fov_cache); }
-/* Push the stored value at menu open, like the stick rows. */
-static void fov_seed(void)
-{
-    if (encore_fov_set) encore_fov_set(fov_value());
-}
-
 /* The BUTTONS rows. A row is a job the game has, not a button on the pad,
  * and carries the Xbox button the game's prompts draw for it, so a player
  * who moved JUMP can still read an A prompt. What each one does is SEGA's
@@ -1627,15 +1612,30 @@ static int bind_on(intptr_t a) { (void)a; return !dk_ui_pad_connected || dk_ui_p
 #define BIND(lbl, act) { lbl, R_BIND, s_bind_tip[act], act, bind_on, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 static int  skater_ready(intptr_t a) { (void)a; return recomp_skater_change_ready(); }
 static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xbox_MenuSetOpen(0); }
+/* The camera rows both pages show: one value each, changed on either. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+#define CAM_TIP(sw, both) both
+#else
+#define CAM_TIP(sw, both) sw
+#endif
+#define CAMERA_SHARED_ROWS \
+    CHOICE("TURN THE CAMERA", CAM_TIP("What the right stick does. ON: the view and your steering turn. LOOK ONLY: just the view turns. OFF: the game's own first-person look.", \
+        "What a swipe or the right stick does. ON: the view and your steering turn. LOOK ONLY: just the view turns. OFF: the game's own first-person look."), rcam_get, rcam_set, k_rcam_choices), \
+    CHOICEA("WHEN YOU LET GO", CAM_TIP("BACK AS YOU SKATE: the view trails in behind you as you move. STAYS PUT: it holds until you turn it. L puts it behind you.", \
+        "BACK AS YOU SKATE: the view trails in behind you as you move. STAYS PUT: it holds until you turn it. L or a double tap puts it behind you."), letgo_get, letgo_set, k_letgo_choices, 0, rcam_on), \
+    CHOICEA("CAMERA SPEED", CAM_TIP("How fast the right stick turns the camera.", \
+        "How fast a swipe or the camera stick turns the camera. The CONTROLLER and TOUCH pages share this."), cspd_get, cspd_set, k_cspd_choices, 0, rcam_on), \
+    { "INVERT LEFT AND RIGHT", R_CHECK, CAM_TIP("Push right to look left.", \
+        "Push or swipe right to look left. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, cix_get, cix_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }, \
+    { "INVERT UP AND DOWN", R_CHECK, CAM_TIP("Push up to look down.", \
+        "Push or swipe up to look down. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, ciy_get, ciy_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }
+
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
-    CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
-    CHECK("CAMERA EASES BACK WHEN RELEASED", "After you let go of the right stick, the view drifts back behind the skater. On by default; turn it off to keep the view where you put it, and the L trigger already resets the turn. Kept in the settings file.", ease_get, ease_set),
-    { "CAMERA HOLDS ITS VIEW", R_CHECK, "With the ease back on, it only drifts home while the movement stick is also untouched: pan, let go of the right stick and keep skating, and the view stays where you put it. Off by default; turn it on to hold the view while you skate. Dimmed while the ease back is off, since there is nothing to hold back. Kept in the settings file.", 0, ease_on, hold_get, hold_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
-    { "TURNS KEPT OUT OF WALLS (EXPERIMENTAL)", R_CHECK, "Experimental, off by default. On: the right stick turns the game's own camera round your skater instead of turning the picture, so the game's own wall test keeps each turn out of walls, and a tilt stops in front of a wall. The camera then stays where you put it: it swings in behind you as you skate, as the game's camera does, and the L trigger puts it straight behind, so the ease back only brings the tilt back. In Tracking, a direction you hold on the left stick keeps its course while you turn; let go and the next push goes where the camera looks. Off: the right-stick camera as before. Dimmed while the right-stick camera is off. Applies at once; kept in options.txt.", 0, rcam_on, walltest_get, walltest_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
-    CHECK("GRAFFITI CAMERA", "On, as on the Xbox: spraying graffiti cuts the camera to frame the spot, then snaps it back behind you. Off: spraying graffiti no longer cuts the camera to the spot; enemy target locking still works, and talking is unchanged. Applies at once; kept in options.txt.", grafcam_get, grafcam_set),
-    CHECK("VIEW KEPT OUT OF WALLS (EXPERIMENTAL)", "Experimental, off by default. On: when a wall, a slope or the ground would cut into the edge of the picture, the camera shifts a little to the side, or comes in toward your skater if that is not enough, then eases back once it is clear. It covers the game's own camera and your right-stick turns, and matters most in widescreen. Close in, the game fades your skater, as it always has. Half pipe and scene cameras, and the graffiti camera, are left as they are. Off: the game's own camera exactly. Applies at once; kept in options.txt.", camwalls_get, camwalls_set),
-    CHOICE("FIELD OF VIEW", "How wide the camera's view is, in degrees: 75 is the game's own view, higher shows more of the scene at the sides and top, lower zooms in. The projection is scaled at the camera; the game's own camera settings are never changed. Applies at once; kept in the settings file.", fov_get, fov_set, k_fov_choices),
+    CHOICE("CAMERA FEEL", "ORIGINAL is the game's own camera. CLOSE sits nearer and lower, and rises less when you jump.", feel_get, feel_set, k_feel_choices),
+    CAMERA_SHARED_ROWS,
+    CHECK("KEEP OUT OF WALLS (EXPERIMENTAL)", "Moves the camera when a wall would cut into the picture, your own turns included. Matters most in widescreen.", camwalls_get, camwalls_set),
+    CHECK("GRAFFITI CAMERA", "Cut to the spot while you spray, as on the Xbox. Off, the view stays with you.", grafcam_get, grafcam_set),
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
@@ -1653,9 +1653,6 @@ static const DkRow k_controller_rows[] = {
     BUTTON("RESET BUTTONS", "Put every button above back on the job it starts with. A confirmation is asked first. NINTENDO LAYOUT stays as it is: it swaps A with B and X with Y whatever they are set to.", buttons_reset_run, NULL),
     SECTION("STICKS"),
     CHOICE("STICK DEAD ZONE", "How far a stick moves before the skater answers. On the Xbox the game itself deadened a square quarter of every stick, each axis on its own, so slow diagonals snapped to the axes. Here the zone is round and the travel beyond it is stretched over what is left, so the skater starts moving the moment the zone ends and full push is still full push. ORIGINAL is the game's own feel exactly, square zone and all. Applies at once; kept in the settings file.", dz_get, dz_set, k_dz_choices),
-    CHOICE("CAMERA STICK SPEED", "How fast Encore's right-stick camera turns (RIGHT-STICK CAMERA, above): 100% is the speed it has always had, 50% half as fast, 200% twice. The camera's own dead zone and curve do not change. Applies at once; kept in the settings file.", cspd_get, cspd_set, k_cspd_choices),
-    CHECK("INVERT CAMERA X", "The right-stick camera turns the other way left and right: push right to look left. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", cix_get, cix_set),
-    CHECK("INVERT CAMERA Y", "The right-stick camera tilts the other way up and down: push up to look down. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", ciy_get, ciy_set),
     SECTION("SKATER"),
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
 };
@@ -1669,8 +1666,8 @@ static const DkRow k_controller_rows[] = {
  * asks the app for its layout editor (encore_touch_edit_take). */
 typedef struct { const char *key; int def; int base; } TouchKey;
 enum { TK_SHOW, TK_OPACITY, TK_SIZE, TK_SWAP, TK_VIBRATE, TK_FLOAT, TK_SSIZE, TK_PUSH,
-       TK_DEAD, TK_RUN, TK_FOLLOW, TK_HIDE, TK_CAM, TK_LOOK, TK_INVX, TK_INVY, TK_COUNT };
-/* base: what the first choice is stored as (look speed is kept 1..5). */
+       TK_DEAD, TK_RUN, TK_FOLLOW, TK_HIDE, TK_CAM, TK_COUNT };
+/* base: what the first choice is stored as. */
 static const TouchKey k_touch_keys[TK_COUNT] = {
     [TK_SHOW]    = { "touch", 1, 0 },
     [TK_OPACITY] = { "touch_opacity", 3, 0 },
@@ -1685,9 +1682,6 @@ static const TouchKey k_touch_keys[TK_COUNT] = {
     [TK_FOLLOW]  = { "stick_follow", 1, 0 },
     [TK_HIDE]    = { "stick_hide", 0, 0 },
     [TK_CAM]     = { "touchcam", 0, 0 },
-    [TK_LOOK]    = { "lookspeed", 3, 1 },
-    [TK_INVX]    = { "lookinvx", 0, 0 },
-    [TK_INVY]    = { "lookinvy", 0, 0 },
 };
 /* Read once per key, then from here: the rows are drawn every frame. */
 static int s_touch_val[TK_COUNT];
@@ -1709,7 +1703,6 @@ static void touch_set(intptr_t a, int v)
 }
 static int touch_shown(intptr_t a) { (void)a; touch_load(); return s_touch_val[TK_SHOW] != 0; }
 static int touch_floating(intptr_t a) { (void)a; touch_load(); return s_touch_val[TK_SHOW] && s_touch_val[TK_FLOAT] == 1; }
-static int touch_cam_on(intptr_t a) { (void)a; touch_load(); return s_touch_val[TK_CAM] != 2; }
 static void touch_edit_run(intptr_t a)
 {
     (void)a;
@@ -1729,7 +1722,6 @@ static const char *k_touch_push[] = { "SHORT", "NORMAL", "LONG" };
 static const char *k_touch_dead[] = { "NONE", "SMALL", "LARGE" };
 static const char *k_touch_run[] = { "LATER", "NORMAL", "SOONER", "ALWAYS" };
 static const char *k_touch_cam[] = { "SWIPE", "STICK", "OFF" };
-static const char *k_touch_look[] = { "1", "2", "3", "4", "5" };
 #define TCHECK(lbl, tip, k, en) { lbl, R_CHECK, tip, k, en, touch_get, touch_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 #define TCHOICE(lbl, tip, k, ch, en) CHOICEA(lbl, tip, touch_get, touch_set, ch, k, en)
 static const DkRow k_touch_rows[] = {
@@ -1749,10 +1741,8 @@ static const DkRow k_touch_rows[] = {
     TCHECK("FOLLOW THE THUMB", "The floating stick moves along when your thumb goes past its edge, so turning round is always the same short push. Off: it stays where it started.", TK_FOLLOW, touch_floating),
     TCHECK("HIDE UNTIL TOUCHED", "The floating stick is drawn only while your thumb is on it.", TK_HIDE, touch_floating),
     SECTION("TOUCH CAMERA"),
-    TCHOICE("RIGHT HALF OF THE SCREEN", "What the right half does with RIGHT-STICK CAMERA on (Controller page). Swipe: drag to turn the camera, double tap to put it behind you. Stick: a right stick where your thumb lands. Off: the right half is left to the buttons.", TK_CAM, k_touch_cam, NULL),
-    TCHOICE("LOOK SPEED", "How far a swipe turns the camera. 3 is the default.", TK_LOOK, k_touch_look, touch_cam_on),
-    TCHECK("INVERT LOOK LEFT AND RIGHT", "A swipe left turns the camera right.", TK_INVX, touch_cam_on),
-    TCHECK("INVERT LOOK UP AND DOWN", "A swipe up tilts the camera down.", TK_INVY, touch_cam_on),
+    TCHOICE("RIGHT HALF OF THE SCREEN", "SWIPE: drag to turn the camera, double tap to put it behind you. STICK: a camera stick where your thumb lands. OFF: left to the buttons.", TK_CAM, k_touch_cam, rcam_on),
+    CAMERA_SHARED_ROWS,
 };
 #endif
 
@@ -3762,7 +3752,6 @@ void xbox_MenuSetOpen(int on)
         brightness_seed();                      /* D4: the post passes act on the stored value */
         hrtf_seed();                            /* D9: the HRTF gate acts on the stored value */
         stick_seed();                           /* D2: the pad bridge acts on the stored values */
-        fov_seed();                             /* D8: the camera hook acts on the stored value */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
         if (s_page == PG_CHEATS) cheat_gate();
@@ -3842,15 +3831,12 @@ static void reset_apply(void)
     cfg_set("phone_home", 0);    /* HOME: the tape */
     cfg_set("phone_zoom", 1);    /* its map round you */
     /* Controller */
-    rcam_set_mode(1);       /* CAMERA */
-    /* The fresh-install values since 1d20c66 (ease back on, hold view
-     * off); reset still had the pre-Nov 11 pair, so it flipped both
-     * away from what a new card starts with. */
-    rcam_set_ease(1);
-    rcam_set_hold(0);
-    walltest_set(0, 0);     /* the shipped RECOMP_RCAM_WALLTEST=0: the turn on the picture */
+    feel_set(0, 0);         /* CAMERA FEEL: ORIGINAL */
+    rcam_set_mode(1);       /* TURN THE CAMERA: ON */
+    rcam_set_stays(0);      /* WHEN YOU LET GO: BACK AS YOU SKATE */
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
     camwalls_set(0, 0);     /* the shipped RECOMP_CAM_WALLS=0 */
+    rcam_set_stays(0);      /* again: that row keeps what an old switch had meant */
     layout_set(0);          /* nintendo_layout=0 */
     quick_set(0, 0);        /* quick start off */
     padmap_reset();         /* no pad_map line: every button on its own job */
@@ -3876,10 +3862,9 @@ static void reset_apply(void)
     hrtf_set(0, 0);         /* D9: HEADPHONES 3D SOUND off */
     /* Stick feel (D2): the rows' own defaults, through their setters. */
     dz_set(0, STICK_DZ_DEFAULT + 1);   /* STICK DEAD ZONE: the platform default, not ORIGINAL */
-    cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */
-    cix_set(0, 0);          /* INVERT CAMERA X off */
-    ciy_set(0, 0);          /* INVERT CAMERA Y off */
-    fov_set(0, 15);         /* D8: FIELD OF VIEW 75 */
+    cspd_set(0, 10);        /* CAMERA SPEED 100% */
+    cix_set(0, 0);          /* INVERT LEFT AND RIGHT off */
+    ciy_set(0, 0);          /* INVERT UP AND DOWN off */
     /* Developer: engine (the shipped options.txt values) */
     switch_reset(&k_sw[SW_LOG], 0);
     switch_reset(&k_sw[SW_LOGDIR], 0);

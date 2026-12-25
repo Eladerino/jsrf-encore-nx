@@ -84,6 +84,26 @@ public class SettingsTest {
             System.out.println("settings_atomic: unreadable-file case skipped (reads not blocked)");
         }
 
+        // The swipe's own speed and inverts into the shared ones, once.
+        String[][] moves = {    // before, then the speed and the two inverts after
+            { "scale=2\n", "100 0 0" },
+            { "lookspeed=5\nlookinvx=1\n", "200 1 0" },                        // only the swipe's changed
+            { "cam_speed=130\ncam_invert_y=1\n", "130 0 1" },                 // only the stick's
+            { "lookspeed=1\ncam_speed=130\n", "50 0 0" },                     // both, on-screen controls on
+            { "touch=0\nlookspeed=1\ncam_speed=130\nlookinvx=1\n", "130 1 0" }, // both, and off
+            { "lookspeed=5\ncam_shared=1\n", "100 0 0" },                     // moved already
+        };
+        for (String[] m : moves) {
+            File g = new File(dir, "camera");
+            write(g, m[0]);
+            Settings.shareCamera(g);
+            String got = Settings.get(g, "cam_speed", 100) + " " + Settings.get(g, "cam_invert_x", 0) + " " + Settings.get(g, "cam_invert_y", 0);
+            check(got.equals(m[1]) && Settings.get(g, "cam_shared", 0) == 1, "camera values of " + m[0].replace("\n", " ") + "are " + got);
+        }
+        File none = new File(dir, "none");
+        Settings.shareCamera(none);
+        check(!none.exists(), "no file is made for them");
+
         if (failures > 0) { System.out.println("settings_atomic: FAIL"); System.exit(1); }
         System.out.println("settings_atomic: all checks pass");
     }

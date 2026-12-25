@@ -30,8 +30,8 @@
  *    Android pads); ORIGINAL STICK restores the 2500 property and
  *    turns host shaping off entirely, which is the stock game
  *    exactly.
- *  - CAMERA STICK SPEED 50 to 200% (default 100) and INVERT CAMERA
- *    X / Y act on Encore's own right-stick camera
+ *  - CAMERA SPEED 50 to 200% (default 100) and the INVERT rows
+ *    act on Encore's own right-stick camera
  *    (port/recomp_manual.c, rcam_note_pad), whose 0.20 dead zone
  *    and 1.5 curve stay as the 100% baseline shape.
  */
@@ -124,26 +124,24 @@ static inline short stick_stock_axis(short v)
     return a < t ? 0 : v;
 }
 
-/* Encore's right-stick camera: the speed scales the stick after
- * its own dead zone (the result is clamped to the rim, direction
- * kept), and the inverts flip their axis. At 100% with neither
- * invert on, the input passes through unchanged. */
-static inline void stick_cam_shape(float x, float y, int speed_pct,
+/* Encore's right-stick camera: the inverts flip their axis, and
+ * the speed is a share of the turn itself, worked out after the
+ * camera's own curve -- so 200% is twice as fast at a full push
+ * too, and a swipe on the phone's screen, which has no push to
+ * scale, takes the same number. At 100% with neither invert on,
+ * the stick passes through unchanged. */
+static inline float stick_cam_rate(int speed_pct)
+{
+    if (speed_pct < 50) speed_pct = 50;
+    if (speed_pct > 200) speed_pct = 200;
+    return (float)speed_pct / 100.0f;
+}
+static inline void stick_cam_shape(float x, float y,
                                    int invert_x, int invert_y,
                                    float *out_x, float *out_y)
 {
-    float s, mag;
-    if (speed_pct < 50) speed_pct = 50;
-    if (speed_pct > 200) speed_pct = 200;
-    s = (float)speed_pct / 100.0f;
-    x *= s;
-    y *= s;
-    mag = sqrtf(x * x + y * y);
-    if (mag > 1.0f) { x /= mag; y /= mag; }
-    if (invert_x) x = -x;
-    if (invert_y) y = -y;
-    *out_x = x;
-    *out_y = y;
+    *out_x = invert_x ? -x : x;
+    *out_y = invert_y ? -y : y;
 }
 
 /* ---- the raw right stick's note (the camera's feed) ----------

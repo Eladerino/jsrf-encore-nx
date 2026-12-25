@@ -11396,39 +11396,44 @@ void sub_00042EE0(void)
  * trigger puts it back behind, and the right stick only does one thing: with
  * the skater standing still it switches to a first-person look (camera mode
  * 14). With this, the right stick turns the camera around the skater and
- * tilts it up and down, moving or not; let go, and after a moment it drifts
- * back behind; the L trigger still puts it back at once. While it does, the
- * game is not shown the right stick, so the first-person look is not there.
+ * tilts it up and down, moving or not. While it does, the game is not shown
+ * the right stick, so the first-person look is not there.
  *
- * The camera (object 0x4C, below) works out where it wants to be in its own
- * fields -- the eye at +0x20C, the point it looks at at +0x218, eased from
- * one frame to the next by its update, sub_000A5070 -- and sub_000A28B0
- * publishes them: the eye to +0x44 and the point to +0x5C, which the view is
- * drawn from, the heading from one to the other (+0x228, 0x10000 to a turn:
- * atan2 of x over z) and the distance (+0x230). So the turn is made to what
- * is published, right after it is: the eye, about the point looked at, and
- * the heading with it -- the skater's controls go by the heading, so "up" on
- * the left stick goes where the camera now looks (with the heading left
- * alone, a quarter turn of the view sent the skater off to the side of the
- * screen). The camera's own fields are never touched, and what was published
- * is put back before the camera's next update and publication, so that the
- * game's camera moves exactly as it always did and only the view is turned.
- * If something else moved the eye in between (an event placing the camera),
- * that is left as it is and the turn dropped.
+ * Let go, one of two things happens (WHEN YOU LET GO on the menu's pages,
+ * nv_window_pref_rstick_stays). BACK AS YOU SKATE: nothing swings the view
+ * by itself, but the game's camera trails behind the skater, so the turn
+ * goes as they move and stays while they stand. STAYS PUT: the view keeps
+ * its direction in the world until it is turned again. Either way the L
+ * trigger, or a double tap on the phone's screen, puts it behind at once.
  *
- * Tracking, the second way to have it (issue #44, players' feedback): the
- * view turns as above but the heading is left alone, so the skater keeps the
- * way he was going -- "up" on the left stick is still straight ahead of him,
- * as the game's own camera behind him has it -- and the right stick only
- * looks around. With the turn on the heading, panning the camera to look at
- * something steered the skater towards it.
+ * The camera (object 0x4C, below) keeps an eye from one frame to the next
+ * (+0x1E4) in the skating, wall ride and grind modes (3, 4 and 5), and works
+ * where it wants to be out from it. There the turn is made to that eye
+ * (rcam_kept_pre, below, and port/rcam_turn.h). The other modes place their
+ * eye afresh each frame, so there the picture is turned: sub_000A28B0
+ * publishes the frame's eye to +0x44 and the point it looks at to +0x5C,
+ * which the view is drawn from, the heading from one to the other (+0x228,
+ * 0x10000 to a turn: atan2 of x over z) and the distance (+0x230), and the
+ * turn goes on what is published, right after: the eye, about the point
+ * looked at, and the heading with it -- the skater's controls go by the
+ * heading, so "up" on the left stick goes where the camera now looks. What
+ * was published is put back before the camera's next update and publication,
+ * so that the game's camera moves exactly as it always did. If something
+ * else moved the eye in between (an event placing the camera), that is left
+ * as it is and the turn dropped.
+ *
+ * LOOK ONLY, the second way to have it (issue #44, players' feedback): the
+ * view turns as above but the skater keeps the way they were going -- "up"
+ * on the left stick is still straight ahead of them -- and the right stick
+ * only looks around. With the turn on the heading, panning the camera to
+ * look at something steered the skater towards it.
  *
  * Not in a conversation (mode 12) or the first-person look (14).
- * nv_window_pref_rstick_camera says which: 0 off (the game's camera), 1 the
- * camera (the default), 2 tracking -- the Mac's Controls menu, the iPhone's
+ * nv_window_pref_rstick_camera says which: 0 off (the game's camera), 1 on
+ * (the default), 2 look only -- the Mac's Controls menu, the iPhone's
  * and the Android app's settings, and on Windows and Linux F7 (and Controls
  * in the Windows window's menu bar); on the Switch it is the Controller
- * page's Right-stick camera choice in the in-game menu.
+ * page's TURN THE CAMERA choice in the in-game menu.
  * RECOMP_RSTICK_CAMERA=0, 1 or 2 overrides.
  * The turn goes by the game's frames, a sixtieth of a second each, as its own
  * camera and its first-person look do: by the clock, it came out in uneven
@@ -11436,17 +11441,25 @@ void sub_00042EE0(void)
  * spaced -- a slow pan judders, a player's report: "like a really bad V-Sync".
  * JSRF_RCAM_CLOCK=1 goes by the clock, as 0.5.8 did.
  * Tests: JSRF_RCAM_LOG=1 logs it ten times a second (=2: at every frame);
- * JSRF_RCAM_FIXED=<degrees> holds a fixed turn; JSRF_RCAM_DUMPCAM=<s> prints
- * the camera object once.
+ * JSRF_RCAM_FIXED=<degrees> holds a fixed turn of the picture;
+ * JSRF_RCAM_PICTURE=1 turns the picture in every mode, to compare;
+ * JSRF_RCAM_DUMPCAM=<s> prints the camera object once.
  */
 __attribute__((weak)) int nv_window_pref_rstick_camera(void);
 __attribute__((weak)) int nv_window_pref_rstick_camera(void) { return 0; }   /* no switch: off */
 __attribute__((weak)) int nv_window_pref_rstick_ease(void);
-__attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: upstream's ease back */
-__attribute__((weak)) int nv_window_pref_rstick_holdview(void);
-__attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /* no switch: the ease back runs as it always has */
-/* D2: CAMERA STICK SPEED and the INVERT CAMERA rows read the pad
- * bridge's runtime (declared by stick_feel.h, above). */
+__attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: back as you skate */
+/* WHEN YOU LET GO: 1 STAYS PUT, 0 BACK AS YOU SKATE. The window layers that
+ * have the older switch only (the camera comes back when released) answer by
+ * it. */
+__attribute__((weak)) int nv_window_pref_rstick_stays(void);
+__attribute__((weak)) int nv_window_pref_rstick_stays(void) { return !nv_window_pref_rstick_ease(); }
+/* CAMERA FEEL: 1 CLOSE, 0 the game's own distance and height. */
+__attribute__((weak)) int nv_window_pref_camera_close(void);
+__attribute__((weak)) int nv_window_pref_camera_close(void) { return 0; }
+/* D2: CAMERA SPEED and the INVERT rows read the pad bridge's runtime
+ * (declared by stick_feel.h, above). */
+#include "rcam_turn.h"
 
 #define RCAM_DEAD   0.20f      /* of full deflection: a resting stick drifts */
 /* The speed: what is past the dead zone, to the power 1.5 -- fine near the
@@ -11460,20 +11473,21 @@ __attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /
  * within: from a little below it, looking up, to well above. */
 #define RCAM_EL_MIN -0.30f
 #define RCAM_EL_MAX 1.2f
-#define RCAM_HOLD   0.6f       /* seconds after the stick is let go before it drifts back */
-#define RCAM_TAU    0.3f       /* and how quickly: e-fold time, seconds */
-/* The drift back itself is a choice (nv_window_pref_rstick_ease, the
- * Controller page's "Camera eases back when released"): off on the Switch
- * by default, where the held view reads as the camera snapping away from
- * what you were looking at -- worst in tracking, where looking without
- * steering is the point -- and the L trigger already resets the turn. */
+#define RCAM_AIM_TAU 0.3f      /* seconds for a turn to go where the game points the camera itself */
 
 static struct {
     float    rx, ry;           /* the right stick, -1..1, dead zone taken out */
     int      moving;           /* the movement stick is off its dead zone */
     int      lt;               /* the L trigger held */
     float    yaw, pitch;       /* the turn, radians: to the right, and up */
-    float    idle;             /* seconds since the stick was let go */
+    float    rate;             /* CAMERA SPEED: a share of the turn's own rate */
+    float    drag_yaw, drag_pitch;  /* the screen's drags not made yet, radians */
+    int      behind;           /* the view straight behind, asked for by a double tap */
+    RcamStay stay;             /* STAYS PUT: the direction held */
+    uint32_t who;              /* the skater, and how far they moved since the last frame */
+    float    at[3], moved;
+    uint32_t mode;             /* the camera's mode at its last publication */
+    float    close, lift;      /* CLOSE: how much of it is on, and the air lift it goes by */
     double   last;             /* when the turn was last worked out */
     uint32_t last_frame;       /* and at which of the game's frames (s_rcam_frames) */
     double   active_until;     /* the stick is the camera's (not the game's) until then */
@@ -11522,19 +11536,19 @@ static void rcam_note_pad(XBOX_INPUT_STATE *s)
         float k = ((mag > 1.0f ? 1.0f : mag) - RCAM_DEAD) / (1.0f - RCAM_DEAD) / mag;
         x *= k; y *= k;
     }
-    /* D2: the speed scales, and the inverts flip, what the dead
-     * zone above leaves -- at 100% with neither invert this is
-     * exactly the shape the camera has always had. */
+    /* D2: the inverts flip what the dead zone above leaves, and the
+     * speed scales the turn made of it -- at 100% with neither invert
+     * this is exactly the feel the camera has always had. */
+    s_rcam.rate = stick_cam_rate(encore_stick_cam_speed ? encore_stick_cam_speed() : 100);
     stick_cam_shape(x, y,
-                    encore_stick_cam_speed ? encore_stick_cam_speed() : 100,
                     encore_stick_cam_invert_x ? encore_stick_cam_invert_x() : 0,
                     encore_stick_cam_invert_y ? encore_stick_cam_invert_y() : 0,
                     &x, &y);
     s_rcam.rx = x;
     s_rcam.ry = y;
-    {   /* Whether the skater is being steered, for the hold-the-view
-         * gate on the ease back: the same dead zone, no curve -- only
-         * whether the movement stick is touched at all. */
+    {   /* Whether the skater is being steered, for LOOK ONLY's hold: the
+         * same dead zone, no curve -- only whether the movement stick is
+         * touched at all. */
         float lx = (float)s->Gamepad.sThumbLX / 32767.0f;
         float ly = (float)s->Gamepad.sThumbLY / 32767.0f;
         s_rcam.moving = (lx * lx + ly * ly) > RCAM_DEAD * RCAM_DEAD;
@@ -11549,8 +11563,8 @@ static void rcam_note_pad(XBOX_INPUT_STATE *s)
     }
 }
 
-/* 0 off, 1 the camera, 2 tracking (see above). A 3 from an older
- * setting or the env override reads as tracking. */
+/* 0 off, 1 the camera, 2 look only (see above). A 3 from an older
+ * setting or the env override reads as look only. */
 static int rcam_mode(void)
 {
     static int env = -2;
@@ -11571,30 +11585,58 @@ static int rcam_log_on(void)
     return on;
 }
 
-/* The turn made on the game's own camera instead of the picture, so the
- * game's wall test applies to it (rcam_wall_pre and rcam_wall_post, with
- * the follow camera's walls below; port/rcam_turn.h says how). An opt-in:
- * RECOMP_RCAM_WALLTEST=1 in options.txt, or the Controller page's TURNS
- * KEPT OUT OF WALLS row, which sets it live. Off, the right-stick camera is
- * exactly as before. */
-static int s_rcam_walltest = -1;    /* -1: not read from the environment yet */
-static int rcam_walltest_on(void)
+/* LOOK ONLY's held heading for camera cam, if one is held (below). */
+static int rcam_kept_held(uint32_t cam, int32_t *heading);
+
+/* JSRF_RCAM_FIXED: a fixed turn, radians (below -1e7: none). */
+static double rcam_fixed(void)
 {
-    int on = __atomic_load_n(&s_rcam_walltest, __ATOMIC_RELAXED);
-    if (on < 0) {
-        const char *e = encore_env_get("RECOMP_RCAM_WALLTEST");
-        int want = e && e[0] == '1', unread = -1;
-        /* Only over "not read": a menu change made meanwhile stands. */
-        __atomic_compare_exchange_n(&s_rcam_walltest, &unread, want, 0,
-                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
-        on = __atomic_load_n(&s_rcam_walltest, __ATOMIC_RELAXED);
+    static double fixed = -1.0e9;
+    if (fixed == -1.0e9) {
+        const char *f = getenv("JSRF_RCAM_FIXED");
+        fixed = f ? atof(f) * 3.14159265358979 / 180.0 : -1.0e8;
     }
+    return fixed;
+}
+/* Whether every mode turns the picture (tests: see above). */
+static int rcam_picture_only(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("JSRF_RCAM_PICTURE"); on = (v && *v == '1') || rcam_fixed() > -1.0e7; }
     return on;
 }
-/* Tracking's held heading for camera cam, if one is held (below). */
-static int rcam_wall_held(uint32_t cam, int32_t *heading);
-int xbox_rcam_walltest(void) { return rcam_walltest_on(); }
-void xbox_rcam_walltest_set(int on) { __atomic_store_n(&s_rcam_walltest, on ? 1 : 0, __ATOMIC_RELAXED); }
+
+/* The screen's drags since the last look, added to what is not made yet. A
+ * double tap drops them. */
+static void rcam_take_drag(void)
+{
+    float yaw = 0.0f, pitch = 0.0f;
+    const int got = nv_window_touch_look(&yaw, &pitch);
+    if (got & 2) {
+        s_rcam.behind = 1;
+        s_rcam.drag_yaw = s_rcam.drag_pitch = 0.0f;
+    } else if (got & 1) {
+        s_rcam.drag_yaw += yaw;
+        s_rcam.drag_pitch += pitch;
+    }
+}
+/* Everything the player had turned, let go. */
+static void rcam_let_go(void)
+{
+    s_rcam.yaw = s_rcam.pitch = 0.0f;
+    s_rcam.drag_yaw = s_rcam.drag_pitch = 0.0f;
+    s_rcam.behind = 0;
+    s_rcam.stay.set = 0;
+}
+/* This frame's turn and tilt from the stick, dt seconds of it. */
+static float rcam_stick_yaw(float dt)   { return RCAM_CURVE(s_rcam.rx) * RCAM_YAW * s_rcam.rate * dt; }
+static float rcam_stick_pitch(float dt) { return RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * s_rcam.rate * dt; }
+static void rcam_limit_pitch(void)
+{
+    if (s_rcam.pitch >  RCAM_PMAX) s_rcam.pitch =  RCAM_PMAX;
+    if (s_rcam.pitch < -RCAM_PMAX) s_rcam.pitch = -RCAM_PMAX;
+    if (fabsf(s_rcam.pitch) < 1e-4f) s_rcam.pitch = 0.0f;
+}
 
 /* The camera walls' eye taken off again (camera_walls_guest.h, below). */
 static void camwall_take_off(uint8_t *m, uint32_t cam);
@@ -11613,33 +11655,89 @@ static void rcam_restore(uint8_t *m, uint32_t cam)
     if (memcmp(e, s_rcam.our_eye, sizeof s_rcam.our_eye) != 0) {
         if (rcam_log_on())
             fprintf(stderr, "[RCAM] t=%.2f the eye was moved by something else: turn dropped\n", jsrf_now());
-        s_rcam.yaw = s_rcam.pitch = 0.0f;
+        rcam_let_go();
         return;
     }
     memcpy(e, s_rcam.game_eye, sizeof s_rcam.game_eye);
     if (*hd == s_rcam.our_hd) *hd = s_rcam.game_hd;
 }
 
-/* Whether the right stick has turned camera cam's published eye. */
+/* Whether this port has moved camera cam's published eye (a turn, a tilt or
+ * CAMERA FEEL). */
 static int rcam_turned(uint32_t cam)
 {
     return s_rcam.applied && s_rcam.cam == cam
         && memcmp(s_rcam.game_eye, s_rcam.our_eye, sizeof s_rcam.our_eye) != 0;
 }
 
-/* Right after the publication: the turn worked out from the stick, and made. */
+/* The modes that work their eye out from the one kept (+0x1E4): skating,
+ * wall ride and grind. */
+static int rcam_keeps(uint32_t mode) { return mode == 3u || mode == 4u || mode == 5u; }
+/* The modes the game points at something itself: an enemy, a graffiti spot.
+ * What is turned there goes back when the stick is let go, and nothing is
+ * carried in or out. */
+static int rcam_aimed(uint32_t mode) { return mode == 9u || mode == 13u; }
+/* Whether the turn is made on the kept eye of camera cam, whose skater goes
+ * in *who; and whether cam is another player's (below). */
+static int rcam_kept(const uint8_t *m, uint32_t cam, uint32_t *who);
+static int rcam_other_pad(const uint8_t *m, uint32_t cam);
+/* The skater's fields CAMERA FEEL and the trailing go by. */
+#define RCAM_CHR_POS      0xCA4u
+#define RCAM_CHR_GROUND   0xDFCu      /* the ground's height under the skater */
+#define RCAM_AIR_FREE     20.0f       /* how high the game lets them go before the eye rises too */
+
+/* Before the publication: how far camera cam's skater has moved since the
+ * last one. */
+static void rcam_frame(const uint8_t *m, uint32_t cam)
+{
+    const float *at;
+    uint32_t who;
+    if (!xbox_guest_span(cam, 0x240u) || rcam_other_pad(m, cam)) return;
+    who = *(const uint32_t *)(m + cam + 0x24u);
+    s_rcam.moved = 0.0f;
+    if (!xbox_guest_span(who, 0x1000u)) { s_rcam.who = 0; return; }
+    at = (const float *)(m + who + RCAM_CHR_POS);
+    if (who == s_rcam.who) {
+        const float dx = at[0] - s_rcam.at[0], dz = at[2] - s_rcam.at[2];
+        s_rcam.moved = sqrtf(dx * dx + dz * dz);
+    }
+    s_rcam.who = who;
+    memcpy(s_rcam.at, at, sizeof s_rcam.at);
+}
+
+/* CAMERA FEEL: how much of CLOSE is on in this mode, eased from one mode to
+ * the next, at once where the game cuts; and the air lift it goes by. */
+static void rcam_close_step(const uint8_t *m, uint32_t mode)
+{
+    const int on = nv_window_pref_camera_close() && s_rcam.who;
+    float lift = 0.0f;
+    if (on && mode == 3u) {
+        lift = s_rcam.at[1] - (*(const float *)(m + s_rcam.who + RCAM_CHR_GROUND) + RCAM_AIR_FREE);
+        if (!(lift > 0.0f)) lift = 0.0f;
+    }
+    s_rcam.lift += (lift - s_rcam.lift) * 0.2f;     /* as the game's own eye goes */
+    if (rcam_keeps(mode) || mode == 6u || mode == 7u || mode == 9u) {
+        s_rcam.close += ((on && rcam_keeps(mode) ? 1.0f : 0.0f) - s_rcam.close) * 0.1f;
+        if (s_rcam.close < 1e-3f) s_rcam.close = 0.0f;
+    } else {
+        s_rcam.close = 0.0f;
+    }
+}
+
+/* Right after the publication: the turn worked out from the stick and the
+ * screen's drags, and made, where rcam_kept_pre did not make it. */
 static void rcam_apply(uint8_t *m, uint32_t cam)
 {
     double now = jsrf_now();
     float dt;
     const uint32_t *c;
-    float *e, *t, v[3], h, len, el, el2, ca, sa, lo, hi;
-    int32_t *hd;
-    static double fixed = -1.0e9;
+    float *e, *t;
+    int32_t *hd, held;
     static double next_log, dump_at = -2.0;
     static int by_clock = -1;
-    uint32_t mode, frames;
-    int ok, i, how;
+    uint32_t mode, frames, who;
+    int ok, i, how, kept;
+    if (rcam_other_pad(m, cam)) return;     /* the right stick is the first pad's */
     if (by_clock < 0) by_clock = getenv("JSRF_RCAM_CLOCK") ? 1 : 0;
     /* The game's frames since the last turn (one, as a rule), a sixtieth of a
      * second each; up to six, after a pause. */
@@ -11668,124 +11766,70 @@ static void rcam_apply(uint8_t *m, uint32_t cam)
         }
         fprintf(stderr, "\n");
     }
-    if (fixed == -1.0e9) {
-        const char *f = getenv("JSRF_RCAM_FIXED");
-        fixed = f ? atof(f) * 3.14159265358979 / 180.0 : -1.0e8;
-    }
     mode = c[0x208 / 4];
     how = rcam_mode();
     ok = how > 0 && mode != 12 && mode != 14;
     s_rcam.active_until = ok ? now + 0.25 : 0.0;
-    {
-        /* Taken every frame, so a drag made while the camera is not ours
-         * is dropped rather than applied later. */
-        float tyaw = 0.0f, tpitch = 0.0f;
-        int touch = nv_window_touch_look(&tyaw, &tpitch);
-        if (ok && !rcam_walltest_on() && (touch & 2)) {
-            s_rcam.yaw = s_rcam.pitch = 0.0f;
-            s_rcam.idle = 0.0f;
-        } else if (ok && !rcam_walltest_on() && (touch & 1)) {
-            s_rcam.yaw += tyaw;
-            s_rcam.pitch += tpitch;
-            s_rcam.idle = 0.0f;
-        }
-    }
-    if (rcam_walltest_on()) {
-        /* Made on the camera itself, round its post step: the picture is
-         * left as the game published it, and the stick still kept from
-         * the game's first-person look above. Tracking's hold goes on the
-         * published heading the way the picture turn's does, so
-         * rcam_restore gives the game its own back before its next
-         * update. */
-        int32_t held;
-        s_rcam.yaw = 0.0f;
-        if (!ok) s_rcam.pitch = s_rcam.idle = 0.0f;
-        if (ok && how == 2 && rcam_wall_held(cam, &held)) {
-            e = (float *)(m + cam + 0x44);
-            hd = (int32_t *)(m + cam + 0x228);
-            memcpy(s_rcam.game_eye, e, sizeof s_rcam.game_eye);
-            memcpy(s_rcam.our_eye, e, sizeof s_rcam.our_eye);
-            s_rcam.game_hd = *hd;
-            *hd = held;
-            s_rcam.our_hd = held;
-            s_rcam.cam = cam;
-            s_rcam.applied = 1;
-        }
-        return;
-    }
-    if (!ok) {
-        s_rcam.yaw = s_rcam.pitch = 0.0f;
-        s_rcam.idle = 0.0f;
-    } else if (fixed > -1.0e7) {
-        s_rcam.yaw = (float)fixed;
-        s_rcam.pitch = 0.0f;
-    } else if (s_rcam.lt) {
-        s_rcam.yaw = s_rcam.pitch = 0.0f;   /* the game puts its camera back behind as well */
-        s_rcam.idle = 0.0f;
-    } else if (s_rcam.rx != 0.0f || s_rcam.ry != 0.0f) {
-        s_rcam.yaw   += RCAM_CURVE(s_rcam.rx) * RCAM_YAW * dt;
-        s_rcam.pitch += RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * dt;
-        s_rcam.idle = 0.0f;
-    } else if (nv_window_pref_rstick_ease()) {
-        /* Hold the view (a platform choice; the Deko3D build's menu
-         * provides it, on): while the movement stick is touched, the
-         * drift home waits -- pan, let go of the right stick and keep
-         * skating, and the view stays where it was put. It only runs
-         * once the player stops moving too. */
-        if (nv_window_pref_rstick_holdview() && s_rcam.moving) {
-            s_rcam.idle = 0.0f;
-        } else {
-            s_rcam.idle += dt;
-            if (s_rcam.idle > RCAM_HOLD) {
-                float k = expf(-dt / RCAM_TAU);
-                s_rcam.yaw *= k;
-                s_rcam.pitch *= k;
-            }
-        }
-    }
-    /* Ease off: the turn simply stays where the player left it. */
-    while (s_rcam.yaw >  3.14159265f) s_rcam.yaw -= 6.28318531f;
-    while (s_rcam.yaw < -3.14159265f) s_rcam.yaw += 6.28318531f;
-    if (s_rcam.pitch >  RCAM_PMAX) s_rcam.pitch =  RCAM_PMAX;
-    if (s_rcam.pitch < -RCAM_PMAX) s_rcam.pitch = -RCAM_PMAX;
-    if (fabsf(s_rcam.yaw) < 1e-4f && fabsf(s_rcam.pitch) < 1e-4f) s_rcam.yaw = s_rcam.pitch = 0.0f;
-
     e = (float *)(m + cam + 0x44);
     t = (float *)(m + cam + 0x5C);
     hd = (int32_t *)(m + cam + 0x228);
-    if (ok && (s_rcam.yaw != 0.0f || s_rcam.pitch != 0.0f)) {
-        /* The eye about the point looked at: turned about the vertical so
-         * that the view turns right for a positive yaw (in this left-handed
-         * world the right of (x, z) is (z, -x)), then raised or lowered --
-         * looking up lowers it -- within limits that never take it past
-         * where the game itself put it. */
+    /* Taken every frame, so a drag made while the camera is not ours is
+     * dropped rather than applied later. */
+    rcam_take_drag();
+    kept = ok && rcam_kept(m, cam, &who);
+    if (!ok) {
+        rcam_let_go();
+    } else if (kept) {
+        s_rcam.yaw = 0.0f;      /* made already; a drag since then waits for the next */
+    } else if (rcam_fixed() > -1.0e7) {
+        rcam_let_go();
+        s_rcam.yaw = (float)rcam_fixed();
+    } else if (s_rcam.lt || s_rcam.behind) {
+        rcam_let_go();          /* the game puts its camera back behind as well */
+    } else {
+        const float turn = rcam_stick_yaw(dt) + s_rcam.drag_yaw, tilt = rcam_stick_pitch(dt) + s_rcam.drag_pitch;
+        const float dx = e[0] - t[0], dz = e[2] - t[2], across = sqrtf(dx * dx + dz * dz);
+        const int aimed = rcam_aimed(mode), stays = nv_window_pref_rstick_stays() && !aimed;
+        const float gone = aimed ? across * dt / RCAM_AIM_TAU : s_rcam.moved;
+        if (aimed != rcam_aimed(s_rcam.mode)) rcam_let_go();
+        s_rcam.drag_yaw = s_rcam.drag_pitch = 0.0f;
+        s_rcam.pitch += tilt;
+        if (stays) {
+            s_rcam.yaw = rcam_stay_step(&s_rcam.stay, turn, (float)*hd * (6.28318531f / 65536.0f));
+        } else {
+            s_rcam.stay.set = 0;
+            s_rcam.yaw = rcam_wrap(s_rcam.yaw + turn);
+            if (turn == 0.0f) s_rcam.yaw = rcam_trail(s_rcam.yaw, gone, across);
+        }
+        if (tilt == 0.0f && !stays) s_rcam.pitch = rcam_trail(s_rcam.pitch, gone, across);
+        rcam_limit_pitch();
+        if (fabsf(s_rcam.yaw) < 1e-4f) s_rcam.yaw = 0.0f;
+    }
+    s_rcam.mode = mode;
+    rcam_close_step(m, mode);
+
+    if (s_rcam.yaw != 0.0f || (!kept && s_rcam.pitch != 0.0f) || s_rcam.close > 0.0f
+     || (kept && how == 2 && rcam_kept_held(cam, &held))) {
         memcpy(s_rcam.game_eye, e, sizeof s_rcam.game_eye);
-        v[0] = e[0] - t[0]; v[1] = e[1] - t[1]; v[2] = e[2] - t[2];
-        ca = cosf(s_rcam.yaw); sa = sinf(s_rcam.yaw);
-        {
-            float x = v[0] * ca + v[2] * sa, z = v[2] * ca - v[0] * sa;
-            v[0] = x; v[2] = z;
-        }
-        h = sqrtf(v[0] * v[0] + v[2] * v[2]);
-        len = sqrtf(h * h + v[1] * v[1]);
-        if (s_rcam.pitch != 0.0f && h > 1e-3f && len > 1e-3f) {
-            el = atan2f(v[1], h);
-            lo = el < RCAM_EL_MIN ? el : RCAM_EL_MIN;
-            hi = el > RCAM_EL_MAX ? el : RCAM_EL_MAX;
-            el2 = el - s_rcam.pitch;
-            if (el2 < lo) el2 = lo;
-            if (el2 > hi) el2 = hi;
-            v[1] = len * sinf(el2);
-            v[0] *= len * cosf(el2) / h;
-            v[2] *= len * cosf(el2) / h;
-        }
-        e[0] = t[0] + v[0]; e[1] = t[1] + v[1]; e[2] = t[2] + v[2];
+        s_rcam.game_hd = *hd;
+        /* Nearer and lower first, then the eye about the point looked at:
+         * turned about the vertical so that the view turns right for a
+         * positive yaw, then raised or lowered -- looking up lowers it --
+         * within limits that never take it past where the game put it. */
+        if (s_rcam.close > 0.0f)
+            rcam_close(t, e, s_rcam.at[1], s_rcam.lift, s_rcam.close, RCAM_EL_MIN);
+        if (s_rcam.yaw != 0.0f) rcam_turn_about(e, t, s_rcam.yaw);
+        if (!kept) rcam_tilt_about(t, e, s_rcam.pitch, RCAM_EL_MIN, RCAM_EL_MAX);
         memcpy(s_rcam.our_eye, e, sizeof s_rcam.our_eye);
         /* The heading turned with it, in the game's range (-0x8000..0x8000,
-         * as sub_0004A7A0 gives it) -- or, tracking, left as it is. */
-        s_rcam.game_hd = *hd;
-        if (how != 2)
+         * as sub_0004A7A0 gives it) -- or, looking only, left as it is, or
+         * held where it was. rcam_restore gives the game its own back
+         * before its next update. */
+        if (kept) {
+            if (how == 2 && rcam_kept_held(cam, &held)) *hd = held;
+        } else if (how != 2) {
             *hd = (int32_t)(int16_t)(uint16_t)(s_rcam.game_hd + (int32_t)lrintf(s_rcam.yaw * (65536.0f / 6.28318531f)));
+        }
         s_rcam.our_hd = *hd;
         s_rcam.cam = cam;
         s_rcam.applied = 1;
@@ -12062,8 +12106,10 @@ static int cam_walls_on(void)
 {
     int on = __atomic_load_n(&s_cam_walls, __ATOMIC_RELAXED);
     if (on < 0) {
-        const char *e = getenv("RECOMP_CAM_WALLS");
-        int want = e && e[0] == '1', unread = -1;
+        /* TURNS KEPT OUT OF WALLS (RECOMP_RCAM_WALLTEST) was a row of its
+         * own until 0.7.0; a file that still has it on means this. */
+        const char *e = getenv("RECOMP_CAM_WALLS"), *old = getenv("RECOMP_RCAM_WALLTEST");
+        int want = (e && e[0] == '1') || (old && old[0] == '1'), unread = -1;
         /* Only over "not read": a menu change made meanwhile stands. */
         __atomic_compare_exchange_n(&s_cam_walls, &unread, want, 0,
                                     __ATOMIC_RELAXED, __ATOMIC_RELAXED);
@@ -12137,44 +12183,42 @@ static void cam_walls_apply(uint8_t *m, uint32_t cam, int turned, int behind)
     if (log) cam_walls_log(cam, mode, turned, &did, lines, jsrf_now() - t0);
 }
 /* ---- the right-stick camera made on the game's own camera -----------------
- * RECOMP_RCAM_WALLTEST=1 (rcam_walltest_on, above; port/rcam_turn.h).
- * The default right-stick camera turns the picture after sub_000A28B0
- * publishes it, which is after the game's wall test has run, so a turn can
- * put the eye inside a wall. This makes the turn earlier, on the camera's
- * own state, so the game's wall test is the one that keeps it out:
+ * In the modes that work their eye out from one they keep (rcam_keeps;
+ * port/rcam_turn.h):
  *  - before the post step (sub_000A6100, which jumps to sub_000A5B60) the
- *    right stick turns the smoothed eye the camera keeps between frames
- *    (+0x1E4) round the skater (+0xCA4). sub_000A5B60 works this frame's
- *    eye (+0x20C) out from it with its own line test (the follow camera's
- *    walls, above), so the turned eye is wall-tested like any other. Only
- *    in the skating camera, mode 3. Nothing eases the turn back: the
- *    game's camera follows from wherever it was left, and the L trigger
- *    puts it straight behind, as it always does;
+ *    right stick and the screen's drags turn the smoothed eye the camera
+ *    keeps between frames (+0x1E4) round the skater (+0xCA4). sub_000A5B60
+ *    works this frame's eye (+0x20C) out from it with its own line test (the
+ *    follow camera's walls, above), so the turned eye is wall-tested like
+ *    any other. Nothing here eases the turn back: skating, the game keeps
+ *    the eye 33 to 38 units off on the line it was on, so it trails in
+ *    behind as they move and stays while they stand; on a wall or a rail it
+ *    also turns it slowly behind them. With STAYS PUT the eye is put back
+ *    in the direction held, every frame;
  *  - after the post step the tilt goes on this frame's eye only (nothing
  *    in the follow modes reads +0x20C back), tested with the same line
  *    test from the target and brought in to what it meets, or left off for
  *    the frame where that leaves no room;
  *  - the heading the skater steers by (+0x228) is published by the game
- *    from the turned camera, so Camera steers where it looks with nothing
- *    more. Tracking holds the published heading through rcam_restore and
- *    rcam_apply, as the picture turn already edits it, while a turn is made
- *    with the movement stick held (rcam_hold_step).
+ *    from the turned camera, so turning steers where it looks with nothing
+ *    more. LOOK ONLY holds the published heading through rcam_restore and
+ *    rcam_apply while a turn is made with the movement stick held
+ *    (rcam_hold_step), until the view has come back to it.
+ * A turn made of the picture in another mode is carried over to the kept
+ * eye when one of these begins, so landing on a rail does not jump the view.
  * Only the camera of a skater the pad moves (cam_pad_steered, as for the
  * graffiti camera), and not one moved by another player's pad: the right
- * stick is the first pad's. What is not yet seen on a console, and the log
- * is for: that +0x1E4 keeps a turn from one frame to the next in mode 3
- * (the first turn logs the kept eye's distance and height from the skater;
- * the per-frame log shows whether it stays turned), and that the line test
- * run again from here is as safe as it is for the camera walls. Turning
- * the kept eye before mode 3's post step is ReJet's idea (see NOTICE); the
- * code, the tilt test and the Tracking hold are this port's own.
- * JSRF_RCAM_LOG=1 logs it ten times a second ([RCAMWALL]). */
-#include "rcam_turn.h"
-
+ * stick is the first pad's. What is not yet seen on a device, and the log is
+ * for: that +0x1E4 keeps a turn from one frame to the next (the first turn
+ * logs the kept eye's distance and height from the skater; the per-frame log
+ * shows whether it stays turned), and that the line test run again from here
+ * is as safe as it is for the camera walls. Turning the kept eye before mode
+ * 3's post step is ReJet's idea (see NOTICE); the code, the other modes, the
+ * tilt test and the hold are this port's own.
+ * JSRF_RCAM_LOG=1 logs it ten times a second ([RCAMKEPT]). */
 #define CAM_KEPT_EYE      0x1E4u      /* the smoothed eye sub_000A5B60 works the frame's eye out from */
 #define CAM_HEADING       0x228u      /* the heading the skater steers by */
 #define CHR_POS           0xCA4u      /* the skater's position */
-#define RCAM_SKATE_MODE   3u          /* the skating camera's mode */
 #define RCAM_TILT_MARGIN  0.5         /* world units the tilted eye stops short of what it meets */
 #define RCAM_TILT_LEAST   2.0         /* and never nearer the target than this */
 
@@ -12182,26 +12226,35 @@ static RcamHold s_rw_hold;
 static uint32_t s_rw_hold_cam;     /* the camera the hold is for */
 static double s_rw_next_log;
 
-/* Whether the right stick turns camera cam this way: the skating camera
- * (mode 3; any mode with any_mode) of a skater a pad moves, and not
- * another player's pad (1 to 3; the right stick is the first pad's). Its
- * skater in *who. */
-static int rcam_wall_ours(const uint8_t *m, uint32_t cam, uint32_t *who, int any_mode)
+/* A turn's end, in the game's units: the view this close to the heading held
+ * has come back to it. */
+#define RCAM_HELD_BACK    0x400
+
+/* Which pad moves the skater camera cam follows: 1 to 3 is another
+ * player's. */
+static int rcam_other_pad(const uint8_t *m, uint32_t cam)
 {
     uint32_t w, pad;
     if (!xbox_guest_span(cam, 0x240u)) return 0;
-    if (!any_mode && ((const uint32_t *)(m + cam))[CAM_MODE / 4] != RCAM_SKATE_MODE) return 0;
     w = *(const uint32_t *)(m + cam + CAM_FOLLOWS);
     if (!xbox_guest_span(w, 0x1000u) || !cam_pad_steered(m, w)) return 0;
     pad = *(const uint32_t *)(m + *(const uint32_t *)(m + w + CHR_DRIVER) + DRV_PAD);
-    if (pad >= 1u && pad <= 3u) return 0;
+    return pad >= 1u && pad <= 3u;
+}
+static int rcam_kept(const uint8_t *m, uint32_t cam, uint32_t *who)
+{
+    uint32_t w;
+    if (rcam_picture_only() || !xbox_guest_span(cam, 0x240u)) return 0;
+    if (!rcam_keeps(*(const uint32_t *)(m + cam + CAM_MODE))) return 0;
+    w = *(const uint32_t *)(m + cam + CAM_FOLLOWS);
+    if (!xbox_guest_span(w, 0x1000u) || !cam_pad_steered(m, w) || rcam_other_pad(m, cam)) return 0;
     *who = w;
     return 1;
 }
 
 /* The game's line test from a to b, as camera_walls makes it, with the
  * registers the caller's code may still read put back after. */
-static double rcam_wall_line(uint32_t cam, const float a[3], const float b[3])
+static double rcam_line_open(uint32_t cam, const float a[3], const float b[3])
 {
     const uint32_t sv_eax = g_eax, sv_ecx = g_ecx, sv_edx = g_edx;
     double da[3], db[3], open;
@@ -12214,36 +12267,55 @@ static double rcam_wall_line(uint32_t cam, const float a[3], const float b[3])
     return open;
 }
 
-static int rcam_wall_held(uint32_t cam, int32_t *heading)
+static int rcam_kept_held(uint32_t cam, int32_t *heading)
 {
     if (!s_rw_hold.holding || cam != s_rw_hold_cam) return 0;
     *heading = s_rw_hold.heading;
     return 1;
 }
 
-/* Before the post step: the turn, on the eye the camera keeps. */
-static void rcam_wall_pre(uint8_t *m, uint32_t cam)
+/* Before the post step: the turn, on the eye the camera keeps. 1 when it
+ * asked the game to put the camera straight behind. */
+static int rcam_kept_pre(uint8_t *m, uint32_t cam)
 {
     const float dt = 1.0f / 60.0f;      /* one post step a game frame, per camera */
     static uint32_t said_cam;
     uint32_t who;
     int how;
-    float yaw, *kept;
+    float turn, by, *kept;
     const float *at;
-    if (!rcam_walltest_on() || (how = rcam_mode()) <= 0 || !rcam_wall_ours(m, cam, &who, 0)) {
-        /* Off, or out of the skating camera: a hold made there ends, so
-         * a target lock or a scene steers by its own heading. */
+    if ((how = rcam_mode()) <= 0 || !rcam_kept(m, cam, &who)) {
+        /* Off, or out of these modes: a hold made there ends, so a target
+         * lock or a scene steers by its own heading. */
         if (cam == s_rw_hold_cam) s_rw_hold.holding = 0;
-        return;
+        return 0;
     }
-    if (s_rcam.lt) {                    /* the game's own recentre is running */
+    rcam_take_drag();
+    if (rcam_aimed(s_rcam.mode)) {      /* what was turned there stays there */
+        s_rcam.yaw = s_rcam.pitch = 0.0f;
+        s_rcam.stay.set = 0;
+    }
+    if (s_rcam.lt || s_rcam.behind) {
+        /* The L trigger asks the game by itself; the double tap asks as it
+         * does, and the post step answers. */
+        const int ask = s_rcam.behind && !s_rcam.lt;
+        if (ask) *(uint32_t *)(m + who + CHR_CAM_BEHIND) = 1u;
+        rcam_let_go();
         s_rw_hold.holding = 0;
-        return;
+        return ask;
     }
-    yaw = s_rcam.rx != 0.0f ? RCAM_CURVE(s_rcam.rx) * RCAM_YAW * dt : 0.0f;
+    turn = rcam_stick_yaw(dt) + s_rcam.drag_yaw;
+    s_rcam.drag_yaw = 0.0f;
     kept = (float *)(m + cam + CAM_KEPT_EYE);
     at = (const float *)(m + who + CHR_POS);
-    if (yaw != 0.0f) {
+    if (nv_window_pref_rstick_stays()) {
+        by = rcam_stay_step(&s_rcam.stay, turn, rcam_heading(kept, at));
+    } else {
+        s_rcam.stay.set = 0;
+        by = turn + s_rcam.yaw;         /* and what another mode's picture was turned by */
+    }
+    s_rcam.yaw = 0.0f;
+    if (by != 0.0f) {
         /* A kept eye that is not off to the side of the skater at a
          * follow camera's sort of distance is not one to turn: it stays
          * as the game left it, and the log says where it was. */
@@ -12252,95 +12324,89 @@ static void rcam_wall_pre(uint8_t *m, uint32_t cam)
         if (!(across > 1.0f && d < 500.0f)) {
             static int said;
             if (!said++)
-                fprintf(stderr, "[RCAMWALL] t=%.2f camera %08X: the kept eye at +0x1E4 (%.1f %.1f %.1f) is %.1f from the skater: not turned\n",
+                fprintf(stderr, "[RCAMKEPT] t=%.2f camera %08X: the kept eye at +0x1E4 (%.1f %.1f %.1f) is %.1f from the skater: not turned\n",
                         jsrf_now(), cam, kept[0], kept[1], kept[2], d);
-            return;
+            s_rcam.stay.set = 0;
+            return 0;
         }
         if (cam != said_cam) {
             said_cam = cam;
-            fprintf(stderr, "[RCAMWALL] t=%.2f turning camera %08X (skater %08X) on the game's own camera: "
+            fprintf(stderr, "[RCAMKEPT] t=%.2f turning camera %08X (skater %08X) on the game's own camera: "
                     "its kept eye at +0x1E4 is %.1f from the skater, %.1f above\n",
                     jsrf_now(), cam, who, d, dy);
         }
     }
     if (how == 2) {
-        const int was = s_rw_hold.holding;
+        const int32_t hd = *(const int32_t *)(m + cam + CAM_HEADING);
+        const int was = s_rw_hold.holding, off = (int16_t)(uint16_t)(hd - s_rw_hold.heading);
+        if (was && turn == 0.0f && !s_rcam.stay.set && off > -RCAM_HELD_BACK && off < RCAM_HELD_BACK)
+            s_rw_hold.holding = 0;      /* the view is back behind the way they go */
         s_rw_hold_cam = cam;
-        if (rcam_hold_step(&s_rw_hold, yaw != 0.0f, s_rcam.moving, 0,
-                           *(const int32_t *)(m + cam + CAM_HEADING)) && !was) {
+        if (rcam_hold_step(&s_rw_hold, turn != 0.0f, s_rcam.moving, 0, hd) && !was) {
             static int said;
             if (!said++)
-                fprintf(stderr, "[RCAMWALL] t=%.2f Tracking: heading held at %d while the left stick stays held\n",
+                fprintf(stderr, "[RCAMKEPT] t=%.2f LOOK ONLY: heading held at %d while the left stick stays held\n",
                         jsrf_now(), s_rw_hold.heading);
         }
     } else {
         s_rw_hold.holding = 0;
     }
-    if (yaw != 0.0f)
-        rcam_turn_about(kept, at, yaw);
+    if (by != 0.0f)
+        rcam_turn_about(kept, at, by);
+    return 0;
 }
 
 /* After it: the tilt on the frame's eye, kept out of walls. */
-static void rcam_wall_post(uint8_t *m, uint32_t cam)
+static void rcam_kept_post(uint8_t *m, uint32_t cam)
 {
     const float dt = 1.0f / 60.0f;
     uint32_t who;
-    float *eye, tilted[3], pitch;
+    float *eye, tilted[3], pitch, tilt;
     const float *tgt;
     double open = 1.0;
     int fits = 1;
-    if (!rcam_walltest_on() || rcam_mode() <= 0) return;
-    if (!rcam_wall_ours(m, cam, &who, 0)) {
-        /* The skater's camera in another mode (a target lock, a graffiti
-         * spot): no tilt there, and none carried back into mode 3. */
-        if (rcam_wall_ours(m, cam, &who, 1)) s_rcam.pitch = s_rcam.idle = 0.0f;
-        return;
-    }
-    if (s_rcam.lt) {
-        s_rcam.pitch = s_rcam.idle = 0.0f;
-    } else if (s_rcam.ry != 0.0f) {
-        s_rcam.pitch += RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * dt;
-        s_rcam.idle = 0.0f;
-    } else if (nv_window_pref_rstick_ease()) {
-        /* The ease back, for the tilt alone: the tilt never moves the
-         * heading, so it can ease back under a held left stick; the hold
-         * view choice still holds it while skating. */
-        if (nv_window_pref_rstick_holdview() && s_rcam.moving) {
-            s_rcam.idle = 0.0f;
-        } else {
-            s_rcam.idle += dt;
-            if (s_rcam.idle > RCAM_HOLD) s_rcam.pitch *= expf(-dt / RCAM_TAU);
-        }
-    }
-    if (s_rcam.pitch >  RCAM_PMAX) s_rcam.pitch =  RCAM_PMAX;
-    if (s_rcam.pitch < -RCAM_PMAX) s_rcam.pitch = -RCAM_PMAX;
-    if (fabsf(s_rcam.pitch) < 1e-4f) s_rcam.pitch = 0.0f;
-    pitch = s_rcam.pitch;
+    if (rcam_mode() <= 0 || !rcam_kept(m, cam, &who)) return;
     eye = (float *)(m + cam + CAM_EYE);
     tgt = (const float *)(m + cam + CAM_TARGET);
+    tilt = rcam_stick_pitch(dt) + s_rcam.drag_pitch;
+    s_rcam.drag_pitch = 0.0f;
+    if (s_rcam.lt) {
+        s_rcam.pitch = 0.0f;
+    } else if (tilt != 0.0f) {
+        s_rcam.pitch += tilt;
+    } else if (!nv_window_pref_rstick_stays()) {
+        /* The game's camera knows nothing of the tilt, so it trails off
+         * here, at the pace the turn does. */
+        const float dx = eye[0] - tgt[0], dz = eye[2] - tgt[2];
+        s_rcam.pitch = rcam_trail(s_rcam.pitch, s_rcam.moved, sqrtf(dx * dx + dz * dz));
+    }
+    rcam_limit_pitch();
+    pitch = s_rcam.pitch;
     if (pitch != 0.0f) {
         memcpy(tilted, eye, sizeof tilted);
         rcam_tilt_about(tgt, tilted, pitch, RCAM_EL_MIN, RCAM_EL_MAX);
-        open = rcam_wall_line(cam, tgt, tilted);
+        open = rcam_line_open(cam, tgt, tilted);
         fits = rcam_pull_in(tgt, tilted, open, RCAM_TILT_MARGIN, RCAM_TILT_LEAST);
         if (fits) memcpy(eye, tilted, sizeof tilted);
     }
     if (rcam_log_on() && jsrf_now() >= s_rw_next_log) {
         const float *kept = (const float *)(m + cam + CAM_KEPT_EYE), *at = (const float *)(m + who + CHR_POS);
         s_rw_next_log = jsrf_now() + 0.1;
-        fprintf(stderr, "[RCAMWALL] t=%.2f camera %08X | stick %.2f %.2f lt %d moving %d | pitch %.1f open %.2f%s | "
+        fprintf(stderr, "[RCAMKEPT] t=%.2f camera %08X mode %u | stick %.2f %.2f lt %d moving %d | pitch %.1f open %.2f%s | stays %d at %.1f | "
                 "kept eye (%.2f %.2f %.2f) skater (%.2f %.2f %.2f) eye (%.2f %.2f %.2f) | heading %d held %d at %d\n",
-                jsrf_now(), cam, s_rcam.rx, s_rcam.ry, s_rcam.lt, s_rcam.moving, pitch * 57.29578f, open,
-                fits ? "" : " (no room: untilted)", kept[0], kept[1], kept[2], at[0], at[1], at[2],
+                jsrf_now(), cam, *(const uint32_t *)(m + cam + CAM_MODE), s_rcam.rx, s_rcam.ry, s_rcam.lt, s_rcam.moving,
+                pitch * 57.29578f, open, fits ? "" : " (no room: untilted)", s_rcam.stay.set, s_rcam.stay.at * 57.29578f,
+                kept[0], kept[1], kept[2], at[0], at[1], at[2],
                 eye[0], eye[1], eye[2], (int)*(const int32_t *)(m + cam + CAM_HEADING),
                 s_rw_hold.holding, s_rw_hold.heading);
     }
 }
 
 /* ---- D8: FIELD OF VIEW --------------------------------------------------
- * The row's value lives here (port/fov_scale.h has the maths); the
- * menu pushes it through encore_fov_set, and an unpushed value's
- * first use resolves RECOMP_FOV, then the saved fov. The
+ * No row since 0.7.0: by our reading it does not do what it says as
+ * built, so it waits for a rebuild, and a saved fov= is left in the
+ * file and not read. RECOMP_FOV still sets it, for that work
+ * (port/fov_scale.h has the maths). The
  * scaling itself is done on the camera device the camera was last
  * set on (s_cam_dev), at this hook, which already sees the published
  * eye: after the game publishes, the device's angle (+0x48) and its
@@ -12368,7 +12434,7 @@ int encore_fov_value(void)
 {
     int d = __atomic_load_n(&s_fov_deg, __ATOMIC_ACQUIRE);
     if (d < 0) {
-        d = jsrf_fov_clamp(lazy_cfg_int("RECOMP_FOV", "fov", FOV_STOCK));
+        d = jsrf_fov_clamp(getenv("RECOMP_FOV") ? atoi(getenv("RECOMP_FOV")) : FOV_STOCK);
         __atomic_store_n(&s_fov_deg, d, __ATOMIC_RELEASE);
     }
     return d;
@@ -12435,16 +12501,17 @@ static void fov_put_on(uint8_t *m)
     s_fov_put.on = 1;
 }
 
-/* A pass-through: generated code made while this was wrapped names the body
- * sub_000A6100_gen, so the wrapper stays. */
+/* The follow camera's post step, with the right stick's turn before it and
+ * its tilt after. */
+static int s_rcam_put_behind;   /* a double tap has the camera straight behind this frame */
 extern void sub_000A6100_gen(void);
 void sub_000A6100(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     uint32_t cam = g_ecx;
-    rcam_wall_pre(m, cam);
+    if (rcam_kept_pre(m, cam)) s_rcam_put_behind = 1;
     sub_000A6100_gen();
-    rcam_wall_post(m, cam);
+    rcam_kept_post(m, cam);
 }
 
 /* ---- camera call counters (JSRF_CAM_LOG=1): which camera methods and mode
@@ -12462,6 +12529,8 @@ void sub_000A28B0(void)
     camwall_take_off(m, cam);       /* last put on, first taken off */
     fov_take_off(m);
     rcam_restore(m, cam);
+    rcam_frame(m, cam);
+    s_rcam_put_behind = 0;
     if (xbox_guest_span(cam, 0x240u)) {
         who = *(uint32_t *)(m + cam + CAM_FOLLOWS);
         if (xbox_guest_span(who, 0x1000u)) asked = *(uint32_t *)(m + who + CHR_CAM_BEHIND);
@@ -12469,7 +12538,8 @@ void sub_000A28B0(void)
     sub_000A28B0_gen();
     fov_put_on(m);                  /* D8: the projection at the chosen field of view */
     rcam_apply(m, cam);
-    cam_walls_apply(m, cam, rcam_turned(cam), asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND));
+    cam_walls_apply(m, cam, rcam_turned(cam),
+                    s_rcam_put_behind || (asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND)));
 }
 extern void sub_000A2960_gen(void);
 void sub_000A2960(void) { jsrf_camcnt[1]++; sub_000A2960_gen(); }

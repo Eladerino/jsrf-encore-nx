@@ -28,7 +28,7 @@ cases = {
     "nosnap": ["nosnap: shallow and diagonal pushes keep both axes, in proportion"],
     "original": ["original: pass-through exact, stock output reproduced exactly"],
     "guest": ["guest: property 0 shaped, 2500 under ORIGINAL, stock threshold 8191"],
-    "cam": ["cam: 100% unchanged, speed scales and clamps, inverts flip their axis"],
+    "cam": ["cam: 100% unchanged, speed scales the turn, inverts flip their axis"],
     "bootread": ["bootread: saved ORIGINAL STICK resolves before the boot write, variable over file"],
     "rawcam": ["rawcam: the camera's raw right stick is the pad's own, shaping kept for the game; a silent poll reads zero"],
 }

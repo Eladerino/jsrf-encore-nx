@@ -76,8 +76,8 @@ static inline uint32_t jsrf_fov_scaled_angle(uint32_t angle, int deg)
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* The row's live value in degrees (75 until pushed; RECOMP_FOV
- * seeds it). The menu pushes through encore_fov_set. */
+/* The live value in degrees (75 until pushed; RECOMP_FOV seeds it).
+ * No row pushes it since 0.7.0 (port/recomp_manual.c says why). */
 void encore_fov_set(int deg);
 int  encore_fov_value(void);
 #ifdef __cplusplus

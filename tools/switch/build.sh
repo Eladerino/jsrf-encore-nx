@@ -456,16 +456,9 @@ write_default_options() {
         "# View kept out of walls (experimental): 1 = the camera shifts or" \
         "# comes in when a wall would cut into the edge of the picture," \
         "# for the game's own camera and right-stick turns alike. 0 = the" \
-        "# game's behaviour exactly. Also the VIEW KEPT OUT OF WALLS row" \
+        "# game's behaviour exactly. Also the KEEP OUT OF WALLS row" \
         "# (Controller > Camera)." \
         "RECOMP_CAM_WALLS=0" \
-        "" \
-        "# Right-stick camera turns kept out of walls (experimental):" \
-        "# 1 = the right stick turns the game's own camera round your" \
-        "# skater, so its own wall test applies, and the camera stays" \
-        "# where you put it. 0 = the stick turns the picture, as before." \
-        "# Also the TURNS KEPT OUT OF WALLS row (Controller > Camera)." \
-        "RECOMP_RCAM_WALLTEST=0" \
         "" \
         "# Graffiti camera: 1 = spraying cuts the camera to the spot, as" \
         "# on the Xbox. 0 = the camera stays behind your skater while you" \

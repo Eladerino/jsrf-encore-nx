@@ -277,12 +277,13 @@ public class JsrfActivity extends SDLActivity
 
     /** The touch camera's settings, out to the pad. */
     private void updateCamera() {
+        Settings.shareCamera(Settings.file(this));
         if (mPad == null) return;
         mPad.setCamera(nativeRstickCamera(),
                 Settings.get(this, "touchcam", TouchPadView.CAM_SWIPE),
-                Settings.get(this, "lookspeed", TouchLook.DEFAULT_SPEED),
-                Settings.get(this, "lookinvx", 0) != 0,
-                Settings.get(this, "lookinvy", 0) != 0);
+                Settings.get(this, "cam_speed", TouchLook.DEFAULT_SPEED),
+                Settings.get(this, "cam_invert_x", 0) != 0,
+                Settings.get(this, "cam_invert_y", 0) != 0);
     }
 
     private boolean touchPref() {
@@ -724,18 +725,18 @@ public class JsrfActivity extends SDLActivity
         final boolean rcam = nativeRstickCamera();
         final int scale = Settings.get(this, "scale", 2);
         final int cam = Math.max(0, Math.min(2, Settings.get(this, "touchcam", TouchPadView.CAM_SWIPE)));
-        final int speed = Settings.get(this, "lookspeed", TouchLook.DEFAULT_SPEED);
-        final boolean invx = Settings.get(this, "lookinvx", 0) != 0;
-        final boolean invy = Settings.get(this, "lookinvy", 0) != 0;
+        final int speed = Settings.get(this, "cam_speed", TouchLook.DEFAULT_SPEED);
+        final boolean invx = Settings.get(this, "cam_invert_x", 0) != 0;
+        final boolean invy = Settings.get(this, "cam_invert_y", 0) != 0;
         String[] items = {
             "Widescreen: " + (wide ? "on" : "off"),
             "On-screen controls: " + (touch ? "shown" : "hidden"),
             "Resolution: " + scale + "x",
             "Camera on the right stick: " + (rcam ? "on" : "off"),
             "Touch camera: " + TOUCH_CAM[cam] + (rcam ? "" : " (with the camera on the right stick)"),
-            "Look speed: " + speed,
-            "Invert look left and right: " + (invx ? "on" : "off"),
-            "Invert look up and down: " + (invy ? "on" : "off"),
+            "Camera speed: " + speed + "%",
+            "Invert left and right: " + (invx ? "on" : "off"),
+            "Invert up and down: " + (invy ? "on" : "off"),
             "Controls",
         };
         mPad.reset();
@@ -761,15 +762,15 @@ public class JsrfActivity extends SDLActivity
                     updateCamera();
                     break;
                 case 5:
-                    Settings.set(this, "lookspeed", speed % TouchLook.SPEED.length + 1);
+                    Settings.set(this, "cam_speed", speed < 100 ? 100 : speed < 150 ? 150 : speed < 200 ? 200 : 50);
                     updateCamera();
                     break;
                 case 6:
-                    Settings.set(this, "lookinvx", invx ? 0 : 1);
+                    Settings.set(this, "cam_invert_x", invx ? 0 : 1);
                     updateCamera();
                     break;
                 case 7:
-                    Settings.set(this, "lookinvy", invy ? 0 : 1);
+                    Settings.set(this, "cam_invert_y", invy ? 0 : 1);
                     updateCamera();
                     break;
                 default:
@@ -805,12 +806,12 @@ public class JsrfActivity extends SDLActivity
                 + "buttons; Start and Back are at the top, and the layout editor (the menu's TOUCH "
                 + "page) moves any of them.\n\n"
                 + "With the camera on the right stick (the settings), a controller's right stick "
-                + "turns the camera around you and it eases back behind you when let go; "
+                + "turns the camera around you, and it trails in behind you as you move; "
                 + "L trigger puts it straight behind at once.\n\n"
                 + "On screen, with the camera on the right stick, the right half turns it too "
                 + "(Touch camera in the settings): Swipe drags the view round, and a double tap "
                 + "puts it straight behind; Stick gives a right stick where your thumb lands; "
-                + "Off leaves the right half to the buttons. Look speed and the invert switches "
+                + "Off leaves the right half to the buttons. Camera speed and the invert switches "
                 + "are in the settings as well.\n\n"
                 + "A keyboard: WASD (by position) moves, arrows the camera, Space jump, E spray, "
                 + "Enter Start, Esc Back.\n\n"
