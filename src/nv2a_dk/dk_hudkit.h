@@ -30,9 +30,11 @@ extern "C" {
 typedef struct { float x, y; uint32_t col; } HkVert;
 
 /* Triangles, three vertices each, written into caller-owned memory. A full
- * HUD stays well under HK_MAX_VERTS; past it, pieces are dropped (counted
+ * HUD stays under HK_MAX_VERTS (the busiest is near 61,000, a boost with
+ * every piece up; under 65,536 for the backends that number vertices in 16
+ * bits); past it, pieces are dropped (counted
  * in `dropped`), never written out of bounds. */
-#define HK_MAX_VERTS 32768
+#define HK_MAX_VERTS 65532
 typedef struct { HkVert *v; int n, cap, dropped; } HkBuf;
 
 /* What to draw. Each show_ flag means "the game would show its own piece
@@ -87,6 +89,8 @@ typedef struct {
     float tags_pulse;       /* seconds since a tag was done; <0 none */
     int   show_area;
     char  area[40];         /* upper case; the kit draws A-Z, 0-9 and a little punctuation */
+    int   show_mission;
+    char  mission[200];     /* the mission's line, upper case like area; long ones take two strips */
     int   show_race;        /* the race block replaces the score */
     int   race_pos, lap, laps;
     int   show_timer;

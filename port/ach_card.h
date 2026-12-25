@@ -12,7 +12,7 @@
  *   - each surface draws into its OWN HkBuf with its OWN vertex
  *     array (sheet row 927, binding): the page gets 131,072 verts
  *     (80,000 to 105,000, more as tracks are done; the shared kit buffer's
- *     HK_MAX_VERTS is 32,768 and is never touched), the banner
+ *     HK_MAX_VERTS is 65,532 and is never touched), the banner
  *     16,384 (spec ~9,700). Both arrays are allocated only while a
  *     surface is on screen and freed by ach_card_release().
  *

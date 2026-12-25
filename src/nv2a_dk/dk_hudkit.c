@@ -2905,6 +2905,45 @@ static void deck_area(HkBuf *b, const HkState *s, float h, float u)
     rotate_since(b, n0, x + lw / 2, y + th / 2, -0.03f);
 }
 
+/* The mission's line, on tape of its own above the area's name (or in its
+ * place with no name up), the cyan marker line along it because it points
+ * to a place. Up to half the picture wide; a longer one goes on over a
+ * second strip, smaller if it must, and past that is cut at a word. */
+static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    const float room = w * 0.5f, x = EDGE * u - 3 * u;
+    const int named = s->show_area && s->area[0];
+    char row[2][sizeof s->mission + 4];
+    float size = 8.5f * u;
+    int n = 0, pass;
+    for (pass = 0; pass < 2; pass++, size = 7 * u) {
+        const char *p = s->mission;
+        for (n = 0; n < 2 && *p; n++) {
+            size_t end = 0, k;
+            for (k = 1; ; k++) {            /* the most whole words that fit */
+                if (p[k] && p[k] != ' ') continue;
+                memcpy(row[n], p, k); row[n][k] = 0;
+                if (text_width(row[n], size) > room) break;
+                end = k;
+                if (!p[k]) break;
+            }
+            if (!end) end = strcspn(p, " ");    /* one word wider than the room */
+            memcpy(row[n], p, end); row[n][end] = 0;
+            p += end;
+            while (*p == ' ') p++;
+        }
+        if (!*p) break;
+        if (pass == 1) strcat(row[1], "...");
+    }
+    if (n) {
+        const float th = size + 8 * u, gap = 1.5f * u;
+        float y = h - (named ? 41 : 21) * u - n * (th + gap);
+        int k;
+        for (k = 0; k < n; k++, y += th + gap)
+            hk_tape_label(b, row[k], x + k * 5 * u, y, size, u, 43 + 6 * k, k ? 0.008f : -0.012f, k == n - 1);
+    }
+}
+
 /* A name or label on masking tape, for any piece that takes the tape:
  * text in ink at size, the tape `pad` wider than the text each side,
  * tilted by ang. pointer draws a thin cyan marker line along the tape's
@@ -3079,6 +3118,7 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
         }
     }
     if (s->show_area && s->area[0]) deck_area(b, s, h, u);
+    if (s->show_mission && s->mission[0] && !s->show_race) deck_mission(b, s, w, h, u);
     if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);

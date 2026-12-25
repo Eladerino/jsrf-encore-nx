@@ -148,6 +148,8 @@ In v0.6.0, with bounded hardware testing in development builds:
   credit to ReJet for that inspiration. Deck is drawn from scratch in
   this project's own code, with its own lettering. No ReJet code, art,
   fonts or sprites are used.
+  *New in v0.7.0, not yet played:* the mission's line stays up on a strip
+  of tape above the area's name (**Show Mission**).
 
 ### Before and after
 

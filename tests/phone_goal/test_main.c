@@ -42,6 +42,26 @@ int main(void)
     }
     set("Tag 5 spots"); put(PHONE_GOAL_LANG, 5); CHECK(none());
     set("Tag 5 spots"); put(PHONE_GOAL_LANG, 0); CHECK(none());         /* no line in that one */
+    set("$x168$y20Tag $c25$c0 spots$nby $aday"); CHECK(go() && !strcmp(out, "Tag 5 spots by day"));
+    set("$x168"); CHECK(none());
+    set("Tag $$5"); CHECK(go() && !strcmp(out, "Tag 5"));
+    /* a call's box: its own flag, and only that */
+    set("Tag"); CHECK(!phone_goal_call(&mem)); put(RUN + 0x264, 1); CHECK(phone_goal_call(&mem)); put(RUN + 0x264, 0); CHECK(!phone_goal_call(&mem));
+    /* kept up: until the next line, another mission, another stage */
+    {
+        MissionLine k = { "", 0, 0 };
+        char big[300];
+        CHECK(!mission_line_step(&k, "", 101, 3) && !k.line[0]);
+        CHECK(mission_line_step(&k, "Tag 5 spots", 101, 3) && !strcmp(k.line, "Tag 5 spots"));
+        CHECK(!mission_line_step(&k, "Tag 5 spots", 101, 3));
+        CHECK(!mission_line_step(&k, "", 101, 3) && !strcmp(k.line, "Tag 5 spots"));
+        CHECK(mission_line_step(&k, "Go back", 101, 3) && !strcmp(k.line, "Go back"));
+        CHECK(mission_line_step(&k, "", 102, 3) && !k.line[0]);
+        CHECK(mission_line_step(&k, "One", 102, 3)); CHECK(mission_line_step(&k, "", 102, 4) && !k.line[0]);
+        CHECK(!mission_line_step(&k, "", 102, 4));
+        memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = 0;
+        CHECK(mission_line_step(&k, big, 102, 4) && strlen(k.line) == sizeof k.line - 1);
+    }
     set("Taggu\x83\x5e"); CHECK(none());
     set("bell\x07"); CHECK(none());
     set(""); CHECK(none());

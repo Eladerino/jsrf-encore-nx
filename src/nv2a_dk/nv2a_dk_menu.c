@@ -275,7 +275,7 @@ static int s_warn_cache = -1;
 static int s_np_cache = -1;
 static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
-static int s_loc_cache = -1;
+static int s_loc_cache = -1, s_mis_cache = -1;
 static int s_phone_cache = -1, s_pcover_cache = -1, s_pcharm_cache = -1, s_psound_cache = -1, s_phome_cache = -1, s_pzoom_cache = -1;
 static int s_quick_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
@@ -294,6 +294,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "vsync")) s_vsync_cache = -1;
     if (!strcmp(key, "tape_label")) s_tape_cache = -1;
     if (!strcmp(key, "hud_location")) s_loc_cache = -1;
+    if (!strcmp(key, "hud_mission")) s_mis_cache = -1;
     if (!strcmp(key, "phone")) s_phone_cache = -1;
     if (!strcmp(key, "phone_cover")) s_pcover_cache = -1;
     if (!strcmp(key, "phone_charm")) s_pcharm_cache = -1;
@@ -1273,6 +1274,10 @@ int dk_menu_hud_hidden(void) { return recomp_hud_hidden(); }
 static int  loc_get(intptr_t a) { (void)a; if (s_loc_cache < 0) s_loc_cache = cfg_get("hud_location", 1) != 0; return s_loc_cache; }
 static void loc_set(intptr_t a, int on) { (void)a; cfg_set("hud_location", !!on); }
 int dk_menu_hud_location(void) { return loc_get(0); }
+/* The Deck's mission line, above it: the hud_mission key. */
+static int  mis_get(intptr_t a) { (void)a; if (s_mis_cache < 0) s_mis_cache = cfg_get("hud_mission", 1) != 0; return s_mis_cache; }
+static void mis_set(intptr_t a, int on) { (void)a; cfg_set("hud_mission", !!on); }
+int dk_menu_hud_mission(void) { return mis_get(0) && hudstyle_get(0) != 0; }
 /* The Encore phone: whether it is there at all, and its cover and charm,
  * which its own SETUP page turns over. The settings file's phone,
  * phone_cover and phone_charm keys, read every frame, so cached. */
@@ -1332,6 +1337,7 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("HUD STYLE (EXPERIMENTAL)", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and the song or your skater on its label (TAPE LABEL). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; split screen and anything the port cannot read safely stay CLASSIC. The rest of the HUD stays the game's for now. Still being tested on the console. Applies at once; kept in options.txt. The White button (the right shoulder on a modern pad) hides the whole HUD in play and brings it back, whichever style is set.", hudstyle_get, hudstyle_set, k_hud_choices),
     CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. SKATER is the name of the skater you are playing as, and follows a change of skater. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
+    CHECK("SHOW MISSION", "The DECK HUD keeps the mission's line up above it: what the game last asked you to do.", mis_get, mis_set),
     CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
 };
 
@@ -3848,6 +3854,7 @@ static void reset_apply(void)
     hudstyle_set(0, 1);      /* DECK, the HUD default; CLASSIC the only other choice */
     tape_set(0, 1);          /* TAPE LABEL: TRACK */
     loc_set(0, 1);           /* SHOW LOCATION on */
+    mis_set(0, 1);           /* SHOW MISSION on */
     phone_set(0, 0);         /* FLIP PHONE off */
     cfg_set("phone_cover", 0);   /* its own SETUP page's: PEARL */
     cfg_set("phone_charm", 0);   /* CASSETTE */

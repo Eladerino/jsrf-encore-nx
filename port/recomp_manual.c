@@ -2755,7 +2755,7 @@ unsigned xbox_now_playing_last(char *title, size_t tn)
 static uint32_t s_phone_play_ms;
 __attribute__((weak)) int dk_menu_phone_on(void);
 __attribute__((weak)) int dk_menu_phone_on(void) { return 0; }
-static void phone_goal_step(double now);
+static void phone_goal_step(uint32_t mission, double now);
 static void phone_gate_step(uint32_t flow, uint32_t mission, double since, double now)
 {
     const uint32_t state = *(uint32_t *)((uint8_t *)g_xbox_mem_offset + flow + 0x5Cu);
@@ -4323,7 +4323,7 @@ void sub_00051FC0(void)
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);
         phone_gate_step(flow, flow_mission, map_state_at, now);
-        phone_goal_step(now);
+        phone_goal_step(flow_mission, now);
         phone_map_step(m, flow, dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
         /* A latched restart-to-title request (Cheats batch 1). */
         cheats_restart_step(flow, flow_mission);
@@ -8477,9 +8477,12 @@ int xbox_phone_out_why(void)
     return xbox_guest_list_menu_open() ? 3 : 1;
 }
 
-/* The line of the mission you are on, for the phone's standby screen
- * (phone_goal.h). Read on the flow's own thread, four times a second and
- * only with the phone switched on, and handed over whole. */
+/* The line of the mission you are on, for the Deck's mission line and the
+ * phone's standby screen (phone_goal.h). Read on the flow's own thread,
+ * four times a second and only where one of the two is switched on, and
+ * handed over whole. */
+__attribute__((weak)) int dk_menu_hud_mission(void);
+__attribute__((weak)) int dk_menu_hud_mission(void) { return 0; }
 #include "phone_goal.h"
 static uint32_t hud_mem_rd32(void *ctx, uint32_t addr);
 static int hud_mem_rd8(void *ctx, uint32_t addr, uint8_t *out);
@@ -8494,29 +8497,42 @@ static int phone_goal_rd8(void *ctx, uint32_t va, uint8_t *out)
     return xbox_guest_readable(va, 1u) && hud_mem_rd8(ctx, va, out);
 }
 static pthread_mutex_t s_phone_goal_mu = PTHREAD_MUTEX_INITIALIZER;
-static char s_phone_goal[200];
-static void phone_goal_step(double now)
+static MissionLine s_phone_goal;
+static int s_phone_goal_play, s_phone_goal_call;
+static void phone_goal_step(uint32_t mission, double now)
 {
     static const PhoneGoalMem mem = { phone_goal_rd32, phone_goal_rd8, NULL };
     static double next;
-    char line[sizeof s_phone_goal];
-    int fresh;
+    static int live;
+    char line[sizeof s_phone_goal.line];
+    int fresh, play, call = 0;
     if (now >= next || now < next - 1.0) next = now + 0.25; else return;
     line[0] = 0;
-    if (dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE))
+    play = (dk_menu_phone_on() || dk_menu_hud_mission()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
+    if (play) {
         phone_goal_read(&mem, line, sizeof line);
+        call = phone_goal_call(&mem);
+    }
     pthread_mutex_lock(&s_phone_goal_mu);
-    fresh = strcmp(line, s_phone_goal) != 0;
-    if (fresh) memcpy(s_phone_goal, line, sizeof line);
+    fresh = mission_line_step(&s_phone_goal, line, mission, s_stage);
+    s_phone_goal_play = play;
+    s_phone_goal_call = call;
     pthread_mutex_unlock(&s_phone_goal_mu);
-    if (fresh) fprintf(stderr, "[PHONE] goal: \"%s\"\n", line);
+    if (fresh || live != (line[0] != 0)) {
+        live = line[0] != 0;
+        fprintf(stderr, "[MISSION LINE] t=%.2f mission %u stage %d: \"%s\"%s\n", now, mission, s_stage,
+                s_phone_goal.line, live ? ", the game's own is up" : "");
+    }
 }
+/* 1 while a call's box is up, for the pieces it would cover. */
+int xbox_hud_call(void);
+int xbox_hud_call(void) { return s_phone_goal_call; }
 int xbox_phone_goal(char *out, size_t n);
 int xbox_phone_goal(char *out, size_t n)
 {
     if (!out || !n) return 0;
     pthread_mutex_lock(&s_phone_goal_mu);
-    snprintf(out, n, "%s", s_phone_goal);
+    snprintf(out, n, "%s", s_phone_goal_play ? s_phone_goal.line : "");
     pthread_mutex_unlock(&s_phone_goal_mu);
     return out[0] != 0;
 }

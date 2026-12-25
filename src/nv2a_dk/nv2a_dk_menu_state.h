@@ -91,6 +91,8 @@ int dk_menu_tape_track(void);
 int dk_menu_hud_hidden(void);
 /* 1 when the Deck HUD shows where you are, bottom left (LOCATION row) */
 int dk_menu_hud_location(void);
+/* 1 when the Deck HUD shows the mission's line above it (SHOW MISSION row) */
+int dk_menu_hud_mission(void);
 /* The BUTTONS rows (DK_R_BIND; arg is the job, slot 0 or 1). src is a
  * PAD_SRC_* seat, already turned for the Nintendo layout, so it is the
  * button to show. start opens the DK_ACT_BIND prompt; the front-end calls
