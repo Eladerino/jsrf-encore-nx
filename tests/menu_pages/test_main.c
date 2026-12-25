@@ -11,6 +11,7 @@ int recomp_music_track_pending(void) { return g_pending; }
 int recomp_custom_track_state(void) { return g_custom; }
 const char *recomp_custom_track_name(void) { return g_leaf; }
 const char *recomp_custom_tracks_dir(void) { return g_dir; }
+const char *recomp_graffiti_import_dir(void) { return "/storage/emulated/0/Android/data/io.github.eladerino.jsrfencore/files/graffiti_import"; }
 int xbox_music_mix_override(void) { return 0; }
 void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf(out, n, "%s", leaf ? leaf : ""); }
 
@@ -91,6 +92,10 @@ int main(int argc, char **argv)
                 }
         }
 #if defined(XBOXRECOMP_ENCORE_MENU)
+    /* HOW GRAFFITI WORKS: whole, at the end of its page, the folder last. */
+    { const char *h = graffiti_about(0, b, sizeof b), *f = strstr(h, "FOLDER: ");
+      CHECK(strlen(h) < sizeof b - 1 && f && !strcmp(f, "FOLDER: ANDROID/DATA/IO.GITHUB.ELADERINO.JSRFENCORE/FILES/GRAFFITI_IMPORT"));
+      CHECK(row_find(PG_GRAFFITI, "HOW GRAFFITI WORKS") == k_pages[PG_GRAFFITI].nrows - 1); }
     /* What Android leaves out is matched by name: every name is still a row's. */
     for (int k = 0; k < (int)(sizeof k_android_skip_rows / sizeof *k_android_skip_rows); k++) {
         int hit = 0;

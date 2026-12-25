@@ -2615,7 +2615,14 @@ static const char *graffiti_about(intptr_t a, char *buf, size_t n)
 {
     const char *d = recomp_graffiti_import_dir(), *shown = strstr(d, "/Android/");
     (void)a;
-    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME THE GAME STARTS, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. REMOVE IMPORTED TAG, ON THIS PAGE, TAKES A TAG YOU IMPORTED BACK OUT: ITS SAVE IS COPIED INTO THE SAVE-BACKUPS FOLDER FIRST, THEN DELETED BY NAME, FILE BY FILE, AND ITS ENTRY LEAVES THE IMPORT LIST. THE GAME'S OWN EDITOR HAS NO DELETE OF ITS OWN.", shown ? shown + 1 : d);
+    /* The folder goes last: a phone's path is the long part. */
+    snprintf(buf, n,
+        "SIZE: A PICTURE GOES TO THE NEAREST SHAPE: SQUARE IS S, 3:2 IS M, 2:1 IS L, WIDER IS XL. IT ISN'T CROPPED OR STRETCHED. THE REST STAYS CLEAR.\n\n"
+        "WHEN: NEW TAGS JOIN THE GAME'S LIST THE NEXT TIME IT STARTS, UP TO 280 IN ALL.\n\n"
+        "LIMITS: 4096 PIXELS ON A SIDE AND 16 MB.\n\n"
+        "ENCORE STUDIO: PICK .EGT TAGS WITH ADD GRAFFITI, OR COPY THEM TO THE FOLDER BY USB.\n\n"
+        "REMOVING: THE TAG'S SAVE IS COPIED TO SAVE-BACKUPS FIRST.\n\n"
+        "FOLDER: %s", shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
     return buf;
@@ -3218,15 +3225,15 @@ static int grfi_chg_avail(intptr_t a)
  * TRACKS, nothing else is. */
 static const DkRow k_graffiti_rows[] = {
     SECTION("DESIGN"),
-    CHOICEA("CHANGE GRAFFITI", "Change the graffiti design you spray, for one size at a time, without going back to the Garage. Pick a size, then a design you have: the game's own list, your saved tags and your imported tags. The pick is set at the next safe moment in play and kept when the game saves, but your sprays show it only once the game rebuilds its graffiti pictures: when the next chapter starts, or when you next load your save from the title. Dimmed in races, Test Runs and scenes, and while the game's own graffiti screen is open.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
+    CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. Your sprays show it from the next chapter, or once you load your save again. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
     SECTION("IMPORT"),
-    BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time the game starts. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
-    CHECK("GRAFFITI IMPORT", "The importer itself. On: pictures picked with ADD GRAFFITI, and .egt files dropped in the import folder, become tags when the game starts. Off is the kill switch: nothing is imported, and the game's own graffiti menu is left completely alone. Tags already imported stay in the game's list either way. Applies at once; kept in options.txt.", grfirow_get, grfirow_set),
+    BUTTON("ADD GRAFFITI", "Pick pictures on your phone to turn into tags. They join the game's list the next time it starts.", graffiti_import_run, NULL),
+    CHECK("GRAFFITI IMPORT", "On: your pictures and .egt files become tags when the game starts. Off: nothing is brought in, and tags you already have stay.", grfirow_get, grfirow_set),
     SECTION("REMOVE"),
-    CHECKA("ALLOW TAG REMOVAL", "The master switch for REMOVE IMPORTED TAG, below. Off, as this build ships: the list below stays hidden and no removal can run. On: REMOVE IMPORTED TAG shows your imported tags, and picking one -- after it asks, naming the tag -- copies its save into the save-backups folder, checks the copy, and only then deletes the save by name. Tags made in the game's own editor are never listed and never touched. Applies at once; kept in options.txt.", sw_get, sw_set, SW_GRFI_REMOVE),
-    CHOICEA("REMOVE IMPORTED TAG", "Take one of your imported tags back out of the game's graffiti list. The list is your imported tags only: tags made in the game's own editor never appear in it. Picking one asks first, naming it; its save is copied into the save-backups folder and verified before anything is deleted, any character slot using it falls back to its stock tag, and the picture stays in the import folder's done/ folder so it can be imported again. While the game's own graffiti list is open the removal will not run -- close it first.", grfi_tag_get, grfi_tag_set, s_grfi_tag_choices, 0, grfi_tag_avail),
+    CHECKA("ALLOW TAG REMOVAL", "Shows your imported tags in REMOVE IMPORTED TAG, below. Off, nothing can be removed.", sw_get, sw_set, SW_GRFI_REMOVE),
+    CHOICEA("REMOVE IMPORTED TAG", "Deletes a tag you imported. It asks first and keeps a copy. Characters using it go back to their own. Close the game's graffiti list first.", grfi_tag_get, grfi_tag_set, s_grfi_tag_choices, 0, grfi_tag_avail),
     SECTION("HELP"),
-    INFO("ABOUT ADD GRAFFITI", "What a tag is made from, the sizes, and where computer-made tags go.", graffiti_about),
+    INFO("HOW GRAFFITI WORKS", "Sizes, limits, Encore Studio tags and removing one.", graffiti_about),
 };
 #endif
 
