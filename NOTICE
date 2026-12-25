@@ -393,8 +393,10 @@ Encore phone -- drawings, lettering and picture packs
   its covers, the four charms, the icons and both alphabets on its
   displays. Nothing in it comes from a game's files. The small kana on
   the keys are set in M PLUS 1p (Copyright 2016 The M+ Project Authors,
-  SIL Open Font License, Version 1.1) and are in the pictures only: no
-  font file is included here or in the download. The packs' compression
+  SIL Open Font License, Version 1.1; the full text is in
+  LICENSES/OFL-MPLUS1p.txt). The files that draw the phone and make its
+  picture packs are in tools/phone_art/, with those eleven kana as a font
+  file; no font file is in the download. The packs' compression
   follows the QOI image format's published specification
   (https://qoiformat.org, by Dominic Szablewski); the reader in
   src/nv2a_dk/dk_phone_art.h is this project's own.

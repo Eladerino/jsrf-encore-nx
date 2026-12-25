@@ -56,6 +56,11 @@ It applies to `port/sse_p3.h`, taken from that project (see NOTICE).
 for Sedgwick Ave Display (Copyright 2017 The Sedgwick Ave Project
 Authors), used in the JSRF Encore banner and `.nro` icon lettering.
 
+`OFL-MPLUS1p.txt` is the SIL Open Font License, Version 1.1, for M PLUS
+1p (Copyright 2016 The M+ Project Authors). It covers
+`tools/phone_art/font/`, eleven kana of its Bold weight, which are on the
+keys in the Encore phone's pictures.
+
 `CC0-Kenney-Input-Prompts.txt` is the licence file that comes with
 Kenney's Input Prompts (www.kenney.nl), Creative Commons Zero. It covers
 the button pictures in `tools/button_icons/` and the header made from
