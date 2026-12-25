@@ -324,10 +324,28 @@ static void vsw_real_warn(void *ctx)
                 MEM16(((VswReal *)ctx)->obj + 0x12));
 }
 
+/* For the [FROZEN] report: which voice a thread is waiting on here, since
+ * when. The 0.2.37 Garage freeze (Sheet row 1292) left a thread holding
+ * DirectSound's section with no kernel calls after the APU handler; this
+ * says whether it was in this wait, and on which flags. */
+static volatile uint32_t s_vsw_obj, s_vsw_since_ms;
+static volatile unsigned long s_vsw_tid;
+void manual_vsw_frozen_line(void)
+{
+    uint32_t obj = s_vsw_obj;
+    if (!obj) { fprintf(stderr, "  [FROZEN] DirectSound stop wait: no thread inside\n"); return; }
+    fprintf(stderr, "  [FROZEN] DirectSound stop wait: thread %lu on voice %08X, flags %04X, "
+                    "for %u ms\n", s_vsw_tid, obj, MEM16(obj + 0x12),
+            (uint32_t)(jsrf_now() * 1000.0) - s_vsw_since_ms);
+}
+
 static void manual_sub_001A308E(void)
 {
     uint32_t obj = g_ecx;
     if (MEM8(obj + 0x12) & 1) {
+        s_vsw_since_ms = (uint32_t)(jsrf_now() * 1000.0);
+        s_vsw_tid = (unsigned long)GetCurrentThreadId();
+        s_vsw_obj = obj;
         VswReal real = { obj };
         VoiceStopWait w = { vsw_real_flags, vsw_real_deliver, vsw_real_kick,
                             vsw_real_yield, vsw_real_now_ms, vsw_real_warn,
@@ -351,6 +369,7 @@ static void manual_sub_001A308E(void)
             }
         }
         r = voice_stop_wait(&w);
+        s_vsw_obj = 0;
         if (g_manual_trace && r.polls) {
             static unsigned n;
             if (n++ < 5)

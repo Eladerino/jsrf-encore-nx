@@ -3125,6 +3125,29 @@ static void bridge_HalReadSMCTrayState(void)
  *
  * Returns 1 if the routine was found and called.
  */
+/* A deferred routine runs at DISPATCH_LEVEL.
+ *
+ * On the console a DPC always does, and DirectSound counts on it: its lock
+ * helper (0x0019E438) takes the library's critical section (0x001BA050) only
+ * at PASSIVE_LEVEL and returns "not locked" above it, so its own DPC can never
+ * wait on a game thread that is inside DirectSound. Run at the timer thread's
+ * PASSIVE_LEVEL, the same routine could take that section and wait on such a
+ * thread for ever. IRQL here is bookkeeping (kernel_hal.c), so this changes
+ * only what code that asks is told: the lock helpers above, and the on-thread
+ * interrupt deliveries, which do not deliver to a thread at DISPATCH_LEVEL.
+ * RECOMP_DPC_IRQL=0: as before, at the caller's IRQL. */
+static KIRQL dpc_irql_enter(void)
+{
+    static int on = -1;
+    KIRQL was = xbox_KeCurrentIrql();
+    if (on < 0) { const char *e = getenv("RECOMP_DPC_IRQL"); on = !(e && *e == '0'); }
+    if (on && was < DISPATCH_LEVEL) xbox_KfRaiseIrql(DISPATCH_LEVEL);
+    return was;
+}
+static void dpc_irql_exit(KIRQL was)
+{
+    if (xbox_KeCurrentIrql() != was) xbox_KfLowerIrql(was);
+}
 static int kernel_run_dpc_locked(uint32_t dpc_va, uint32_t arg1, uint32_t arg2);
 /* An interrupt, DPC or synchronize routine is running on this thread. The
  * console switches no threads until it returns, so neither does the guest
@@ -3187,9 +3210,13 @@ static int kernel_run_dpc_locked(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = dpc_va;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
-    guest_callback_enter();
-    fn();
-    guest_callback_exit();
+    {
+        KIRQL was = dpc_irql_enter();
+        guest_callback_enter();
+        fn();
+        guest_callback_exit();
+        dpc_irql_exit(was);
+    }
     return 1;
 }
 
@@ -3269,6 +3296,16 @@ static void bridge_KeRemoveQueueDpc(void)
 typedef struct { uint32_t dpc, arg1, arg2; } PendingDpc;
 static PendingDpc g_dpc_queue[XBOX_MAX_PENDING_DPC];
 static volatile LONG g_dpc_head, g_dpc_tail;
+/* Take the oldest queued DPC. The caller holds the guest lock, as every
+ * producer (bridge_KeInsertQueueDpc, a guest kernel call) does too. */
+static int kernel_pop_dpc_locked(PendingDpc *out)
+{
+    LONG head = g_dpc_head;
+    if (head == g_dpc_tail) return 0;
+    *out = g_dpc_queue[head];
+    g_dpc_head = (head + 1) % XBOX_MAX_PENDING_DPC;
+    return 1;
+}
 
 static void bridge_KeInsertQueueDpc(void)
 {
@@ -4182,11 +4219,15 @@ static void kernel_cvfs_watch(void)
  * stack and TIB that a deferred routine needs. */
 static void kernel_drain_dpcs(void)
 {
+    PendingDpc d;
+    /* The look is outside the lock, the take inside it: a guest thread
+     * that took an interrupt on itself also drains (xbox_dpc_drain_here),
+     * and two threads must never take the same entry. */
     while (g_dpc_head != g_dpc_tail) {
-        LONG head = g_dpc_head;
-        PendingDpc d = g_dpc_queue[head];
-        g_dpc_head = (head + 1) % XBOX_MAX_PENDING_DPC;
-        kernel_run_dpc(d.dpc, d.arg1, d.arg2);
+        xbox_guest_lock_acquire();
+        if (!kernel_pop_dpc_locked(&d)) { xbox_guest_lock_release(); break; }
+        kernel_run_dpc_locked(d.dpc, d.arg1, d.arg2);
+        xbox_guest_lock_release();
     }
 }
 
@@ -8540,6 +8581,86 @@ static int kernel_raise_interrupt_here(uint32_t vector)
     return r;
 }
 
+/* Run the queued DPCs on this thread, right after an interrupt it took
+ * on itself.
+ *
+ * On the console a DPC runs as soon as the processor drops below
+ * DISPATCH_LEVEL, which after an interrupt is before the interrupted thread
+ * gets its next instruction. DirectSound's stop-pending wait
+ * (manual_sub_001A308E) is built on that order: the APU's handler only
+ * queues a DPC (KeInsertQueueDpc from 0x001A2676), and it is the DPC
+ * (0x001A23CD, the voice service) that retires the voice the wait polls.
+ * Since DPCs were queued for the timer thread (8146ca2) the waiting thread
+ * took the interrupt on itself (row 988, G1) and then went on waiting for a
+ * timer-thread drain, holding DirectSound's critical section all the while:
+ * the 0.2.37 Garage freeze (Sheet row 1292), with the holder idle after
+ * ordinal 119 from 0x001A2676 and the title's next DirectSound call waiting
+ * on 0x001BA050 behind it. The deferred routine runs at DISPATCH_LEVEL
+ * (dpc_irql_enter), so DirectSound's lock helper does not try to take the
+ * section this thread already holds.
+ *
+ * The caller holds the guest lock. Guest registers ride along as in
+ * kernel_raise_interrupt_here. Not from inside an interrupt, DPC or
+ * synchronize routine, which on the console would not let one run.
+ * RECOMP_DPC_HERE=0: leave them all to the timer thread, as before. */
+static unsigned long g_dpc_here_runs;
+static int kernel_drain_dpcs_here(void)
+{
+    static int on = -1;
+    PendingDpc d;
+    int n = 0;
+    if (on < 0) { const char *e = getenv("RECOMP_DPC_HERE"); on = !(e && *e == '0');
+                  fprintf(stderr, "  [KERNEL] DPCs queued by an interrupt a thread takes on "
+                                  "itself run %s (RECOMP_DPC_HERE)\n",
+                          on ? "on that thread, after the handler" : "on the timer thread");
+                  fflush(stderr); }
+    if (!on || t_in_callback || xbox_KeCurrentIrql() >= DISPATCH_LEVEL)
+        return 0;
+    {
+        uint32_t s_eax = g_eax, s_ecx = g_ecx, s_edx = g_edx;
+        uint32_t s_ebx = g_ebx, s_esi = g_esi, s_edi = g_edi;
+        uint32_t s_esp = g_esp, s_seh = g_seh_ebp;
+        int s_fp_top = g_fp_top;
+        double s_fp_stack[8];
+        RecompXmm s_xmm0 = g_xmm0, s_xmm1 = g_xmm1, s_xmm2 = g_xmm2, s_xmm3 = g_xmm3;
+        RecompXmm s_xmm4 = g_xmm4, s_xmm5 = g_xmm5, s_xmm6 = g_xmm6, s_xmm7 = g_xmm7;
+        RecompMmx s_mm0 = g_mm0, s_mm1 = g_mm1, s_mm2 = g_mm2, s_mm3 = g_mm3;
+        RecompMmx s_mm4 = g_mm4, s_mm5 = g_mm5, s_mm6 = g_mm6, s_mm7 = g_mm7;
+        int s_fp_cmp = g_fp_cmp;
+        uint16_t s_fp_cc = g_fp_cc;
+        memcpy(s_fp_stack, g_fp_stack, sizeof s_fp_stack);
+        /* Bounded by the queue's size: a DPC queued from a DPC waits for the
+         * next drain, as kernel_drain_dpcs leaves it. */
+        while (n < XBOX_MAX_PENDING_DPC && kernel_pop_dpc_locked(&d)) {
+            kernel_run_dpc_locked(d.dpc, d.arg1, d.arg2);
+            g_esp = s_esp;
+            n++;
+        }
+        g_eax = s_eax; g_ecx = s_ecx; g_edx = s_edx;
+        g_ebx = s_ebx; g_esi = s_esi; g_edi = s_edi;
+        g_esp = s_esp; g_seh_ebp = s_seh;
+        g_fp_top = s_fp_top;
+        memcpy(g_fp_stack, s_fp_stack, sizeof g_fp_stack);
+        g_xmm0 = s_xmm0; g_xmm1 = s_xmm1; g_xmm2 = s_xmm2; g_xmm3 = s_xmm3;
+        g_xmm4 = s_xmm4; g_xmm5 = s_xmm5; g_xmm6 = s_xmm6; g_xmm7 = s_xmm7;
+        g_mm0 = s_mm0; g_mm1 = s_mm1; g_mm2 = s_mm2; g_mm3 = s_mm3;
+        g_mm4 = s_mm4; g_mm5 = s_mm5; g_mm6 = s_mm6; g_mm7 = s_mm7;
+        g_fp_cmp = s_fp_cmp;
+        g_fp_cc = s_fp_cc;
+    }
+    if (n) {
+        unsigned long k = (g_dpc_here_runs += (unsigned long)n);
+        static unsigned long said;
+        if (said < 3 || !(k & (k - 1))) {
+            said++;
+            fprintf(stderr, "  [KERNEL] ran %d DPC(s) on the thread that took the APU "
+                            "interrupt (%lu so far)\n", n, k);
+            fflush(stderr);
+        }
+    }
+    return n;
+}
+
 /* Take the APU's interrupt on this thread -- the exported form of
  * kernel_raise_interrupt_here for the one caller outside this file:
  * the DirectSound stop-pending wait (port/recomp_manual.c,
@@ -8570,6 +8691,8 @@ int xbox_apu_irq_deliver_here(void)
     if (__atomic_exchange_n(&g_apu_deliver_active, 1, __ATOMIC_ACQ_REL))
         return -1;
     r = kernel_raise_interrupt_here(APU_VECTOR);
+    /* And the DPC the handler queued, here too: see kernel_drain_dpcs_here. */
+    if (r > 0) kernel_drain_dpcs_here();
     __atomic_store_n(&g_apu_deliver_active, 0, __ATOMIC_RELEASE);
     return r;
 }
@@ -9265,6 +9388,12 @@ static void kernel_freeze_watch(void)
         }
         fprintf(stderr, "  [FROZEN] APU interrupts: %u raised, %u claimed by "
                         "the title's ISR\n", g_apu_raised, g_apu_claimed);
+    }
+    {   extern void manual_vsw_frozen_line(void) __attribute__((weak));
+        LONG q = (g_dpc_tail - g_dpc_head + XBOX_MAX_PENDING_DPC) % XBOX_MAX_PENDING_DPC;
+        fprintf(stderr, "  [FROZEN] DPCs: %ld queued, %lu run on the thread that took "
+                        "the APU interrupt\n", (long)q, g_dpc_here_runs);
+        if (manual_vsw_frozen_line) manual_vsw_frozen_line();
     }
     kthread_report();
     {   extern void nv2a_pb_exec_frozen_dump(void) __attribute__((weak));
