@@ -5,9 +5,9 @@
  * frame, half a degree for most, so a whole jump bends by about a twelfth
  * of a turn. STEERING makes the step three times that and leaves the rest:
  * the stick has to be past half, ten degrees off counts as straight on, and
- * pulling straight back brakes. A dash is new to this game: jump pressed
- * again in the air, once until something is touched, throws the skater the
- * way the stick is held.
+ * pulling straight back brakes. A dash is new to this game: the boost
+ * button pressed in the air, once until something is touched, throws the
+ * skater the way the stick is held.
  *
  * This is the part with no guest memory in it, so it can be checked on a
  * computer (tests/air_control). */

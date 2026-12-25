@@ -7,6 +7,8 @@
 #define DRV2 0x122000u
 #define MGR 0x130000u
 #define STATS 0x140000u
+#define FX 0x150000u
+#define PARAMS 0x151000u
 #define DEG(d) ((int)((d) * 65536.0 / 360.0))
 #define SKATE 1.62f
 #define TOP 2.7777f
@@ -15,7 +17,7 @@ ptrdiff_t g_xbox_mem_offset;
 RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 static uint8_t *M;
 static int fails, checks;
-extern int mode;            /* prefs.c */
+extern int mode, hold;      /* prefs.c */
 uint32_t nv2a_gl_flips(void) { return 0; }
 const char *encore_env_get(const char *k) { return getenv(k); }
 
@@ -46,14 +48,52 @@ void sub_0009A170_gen(void)
     }
     if (wall) { SPEED *= 0.3f; wall = 0; }
 }
-static int jump_was;
-static void frame(int jump)
+/* the game's boost sound: one copy, and a handle that only names the sound */
+static int playing, starts, stops, moves;
+static float heard[3];
+static void game_sound_start(void) { EQ(g_ecx, WHO); playing = 1; starts++; g_eax = 0x640006; g_ecx = 77; g_esp += 4; }
+static void game_sound_stop(void) { EQ(*U(g_esp + 4), 0x640006); playing = 0; stops++; g_eax = 1; g_esp += 4; }
+static void game_sound_move(void) { EQ(*U(g_esp + 4), 0x640006); memcpy(heard, M + *U(g_esp + 8), 12); moves++; g_esp += 4; }
+static int no_sounds;
+recomp_func_t recomp_lookup(uint32_t va)
 {
-    *U(DRV + 0x8C4) = jump ? 1u | (jump_was ? 0 : 0x10000u) : 0;
-    jump_was = jump;
-    if (*U(WHO + 0xE50) == 2) { g_ecx = WHO; g_esp = 0x20000; sub_0009A170(); }
-    air_dash_frame(WHO);
+    if (no_sounds) return 0;
+    return va == 0xA21C0u ? game_sound_start : va == 0x1186D0u ? game_sound_stop : va == 0x118BD0u ? game_sound_move : 0;
 }
+/* what asks whether a boost is on, to draw it */
+static int flames, blur;
+void sub_00094AB0_gen(void) { flames = *U(WHO + 0xE60) != 0; }
+void sub_000A2960_gen(void) { blur = *U(WHO + 0xE60) != 0; }
+/* the game's item button, on the ground and in the air */
+static int used, start_ok = 1;
+void sub_0009C690_gen(void)
+{
+    const int button = *U(g_esp + 4), press = (*U(DRV + 0x8C4) & 0x20000u) != 0;
+    if (*I(WHO + 0xFB4) < 0) {
+        if (button && press && !*U(WHO + 0xE60) && start_ok && *I(WHO + 0xFA0) >= 10) { *I(WHO + 0xFA0) -= 10; *U(WHO + 0xE60) = 180; }
+    } else if (press) { used++; *I(WHO + 0xFB4) = -1; }
+}
+void sub_00013A80_gen(void) {}
+int kernel_flipq_on(void) { return 0; }
+static int was, item_first;
+static void item(void) { g_ecx = WHO; g_esp = 0x20000; *U(g_esp + 4) = *U(WHO + 0xE50) != 2; sub_0009C690(); }
+/* one pass of the game: b is what is held, 2 boost, 1 jump */
+static void buttons(int b)
+{
+    const int air = *U(WHO + 0xE50) == 2;
+    *U(DRV + 0x8C4) = b | (b & ~was & 3) << 16;
+    was = b;
+    if (*U(WHO + 0xE60)) --*U(WHO + 0xE60);
+    if (!air || item_first) item();
+    if (air) { g_ecx = WHO; g_esp = 0x20000; g_ebx = 5; sub_0009A170(); EQ(g_esp, 0x20000); EQ(g_ebx, 5); }
+    if (air && !item_first) item();
+    boost_hold_frame(CAM, WHO);
+    air_dash_frame(WHO);
+    { const uint32_t t = *U(WHO + 0xE60);
+      g_ecx = FX; sub_00094AB0(); g_ecx = CAM; sub_000A2960(); EQ(*U(WHO + 0xE60), t); }
+    air_burst_tick();
+}
+static void frame(int dash) { buttons(dash ? 2 : 0); }
 static void run(int n) { while (n--) frame(0); }
 static void leap(void) { *U(WHO + 0xE50) = 2; *U(WHO + 0xAA0) = 0; *U(WHO + 0xAAC) = 0; RISE = 1; }
 static void stick(int deg, float push) { *U(DRV + 0x8BC) = DEG(deg) & 0xFFFF; *F(DRV + 0x8C0) = push; }
@@ -70,7 +110,12 @@ static void fresh(int m)
         *I(mv + 0x7C) = 0x71C; *I(mv + 0x80) = inv ? 0x6D : 0x5B; *I(mv + 0x84) = 0x6AAA;
     }
     memset(&s_air_dash, 0, sizeof s_air_dash); s_air_who = s_air_frames = 0;
-    mode = m; jump_was = 0; wall = 0; SPEED = SKATE;
+    *U(FX + 0x24) = WHO; *U(CAM + 0x24) = WHO;
+    *I(WHO + 0xFB4) = -1; *I(WHO + 0xFA0) = 20; *I(WHO + 0xFA4) = 30;
+    *U(WHO + 0x2A0) = PARAMS; *I(PARAMS + 0x20) = 180; *I(STATS + 0x4C) = 10;
+    memset(&s_boost_hold, 0, sizeof s_boost_hold); s_air_press = s_air_burst = 0; s_air_sound = -1; s_air_item = 0;
+    playing = starts = stops = moves = used = item_first = no_sounds = 0; start_ok = 1; hold = 0;
+    mode = m; was = 0; wall = 0; SPEED = SKATE;
     leap();
 }
 static double turned(void) { return (int16_t)(uint16_t)YAW * 360.0 / 65536; }
@@ -95,10 +140,11 @@ int main(void)
     EQ(air_steer_step(0x5B, 0x71C), 0x111); EQ(air_steer_step(0x400, 0x71C), 0x71C); EQ(air_steer_step(0x800, 0x71C), 0x800);
     EQ(air_steer_step(0, 0x71C), 0); EQ(air_steer_step(-5, 0x71C), -5); EQ(air_steer_step(0x5B, 0), 0x111);
 
-    /* the dash: STEERING alone has none, and the jump's own press is not one */
+    /* the dash: STEERING alone has none, and the press it left the ground with is not one */
     fresh(1); run(10); frame(1); NEAR(SPEED, SKATE, 0);
     fresh(0); run(10); frame(1); NEAR(SPEED, SKATE, 0); EQ(s_air_dash.spent, 0);
     fresh(2); frame(1); frame(1); NEAR(SPEED, SKATE, 0); EQ(s_air_dash.spent, 0);
+    fresh(2); run(10); buttons(1); buttons(0); NEAR(SPEED, SKATE, 0); EQ(s_air_dash.spent, 0);    /* jump is not it */
     /* straight on: boost speed at once, fading to what they had */
     fresh(2); run(10); frame(1); NEAR(SPEED, TOP, 0.001); NEAR(turned(), 0, 0); run(10); NEAR(SPEED, (TOP + SKATE) / 2, 0.001);
     run(10); NEAR(SPEED, SKATE, 0.001); run(20); NEAR(SPEED, SKATE, 0.001);
@@ -128,10 +174,53 @@ int main(void)
     /* versus, a recorded run, a computer's skater, a boost at its target, a hit */
     fresh(2); *U(MGR + 0x98 + 4 * 0xD) = DRV2; *U(DRV2) = DRV_CLASS; *U(DRV2 + 0x8AC) = 1; stick(120, 1); run(59); frame(1); NEAR(turned(), 30, 0.2); NEAR(SPEED, SKATE, 0);
     for (k = 2; k < 5; k += 2) { fresh(2); *U(DRV + 0x8B4) = k; stick(120, 1); run(59); frame(1); NEAR(turned(), 30, 0.2); NEAR(SPEED, SKATE, 0); }
-    fresh(2); *U(WHO + 0xE60) = 50; *I(WHO + 0xE64) = 7; stick(120, 1); run(59); frame(1); NEAR(turned(), 30, 0.2); NEAR(SPEED, SKATE, 0);
+    fresh(2); *U(WHO + 0xE60) = 200; *I(WHO + 0xE64) = 7; stick(120, 1); run(59); frame(1); NEAR(turned(), 30, 0.2); NEAR(SPEED, SKATE, 0);
     fresh(2); *I(WHO + 0x1174) = 5; run(10); frame(1); NEAR(SPEED, SKATE, 0);
     /* a boost with no target: both work */
     fresh(2); *U(WHO + 0xE60) = 50; run(10); frame(1); NEAR(SPEED, TOP, 0.001);
+
+    /* the burst: flames, blur and the boost's sound for 20 passes, and
+     * nothing of a boost but that */
+    fresh(2); run(10); EQ(flames | blur | starts, 0); *F(WHO + 0xCA4) = 12; frame(1);
+    EQ(flames, 1); EQ(blur, 1); EQ(starts, 1); EQ(playing, 1); NEAR(heard[0], 12, 0); EQ(*U(WHO + 0xE60), 0); EQ(*I(WHO + 0xFA0), 20);
+    EQ(air_burst_on(WHO), 1);
+    for (k = 0; k < 18; k++) { *F(WHO + 0xCA4) += 1; frame(0); EQ(flames & blur & playing, 1); }
+    NEAR(heard[0], 30, 0); run(1); EQ(playing, 0); EQ(stops, 1); run(1); EQ(flames | blur, 0); EQ(moves, 20);
+    /* it ends by itself in a scene that stops every other step */
+    fresh(2); run(10); frame(1); for (k = 0; k < 20; k++) sub_00013A80(); EQ(playing, 0); EQ(stops, 1); EQ(s_air_burst, 0);
+    /* without the game's sound calls it is only silent */
+    fresh(2); no_sounds = 1; run(10); frame(1); EQ(flames & blur, 1); run(30); EQ(starts + stops + moves, 0);
+    /* over a boost under way the sound is the boost's own */
+    fresh(2); *U(WHO + 0xE60) = 50; run(10); frame(1); EQ(starts, 0);
+    /* landing and boosting during it: the burst's sound stops first */
+    fresh(2); run(10); frame(1); EQ(playing, 1); *U(WHO + 0xE50) = 1; run(1); EQ(playing, 1); frame(1); EQ(*U(WHO + 0xE60), 180); EQ(playing, 0); EQ(*I(WHO + 0xFA0), 10);
+
+    /* what the press costs, and what it does to a landing: CLASSIC */
+    fresh(2); run(10); for (k = 0; k < 40; k++) frame(1); *U(WHO + 0xE50) = 1; for (k = 0; k < 40; k++) frame(1);
+    EQ(*U(WHO + 0xE60), 0); EQ(*I(WHO + 0xFA0), 20); run(1); frame(1); EQ(*U(WHO + 0xE60), 180); EQ(*I(WHO + 0xFA0), 10);
+    /* HOLD: a tap does nothing on landing; kept down, it is a boost there */
+    fresh(2); hold = 1; run(10); for (k = 0; k < 5; k++) frame(1); *U(WHO + 0xE50) = 1; run(20); EQ(*U(WHO + 0xE60), 0); EQ(*I(WHO + 0xFA0), 20);
+    fresh(2); hold = 1; run(10); for (k = 0; k < 40; k++) frame(1); EQ(*I(WHO + 0xFA0), 20); EQ(*U(WHO + 0xE60), 0);
+    *U(WHO + 0xE50) = 1; frame(1); EQ(*U(WHO + 0xE60) != 0, 1); EQ(*I(WHO + 0xFA0), 19); EQ(*U(DRV + 0x8C4), 2); EQ(s_air_press, 0);
+    for (k = 0; k < 36; k++) frame(1); EQ(*I(WHO + 0xFA0), 17); run(3); EQ(*U(WHO + 0xE60), 0); EQ(*I(WHO + 0xFA0), 17);
+    /* a late dash held on: the boost waits for the dash's length */
+    fresh(2); hold = 1; run(10); for (k = 0; k < 5; k++) frame(1); *U(WHO + 0xE50) = 1; for (k = 0; k < 15; k++) frame(1); EQ(*U(WHO + 0xE60), 0);
+    for (k = 0; k < 2; k++) frame(1); EQ(*U(WHO + 0xE60) != 0, 1);
+    /* on a rail as well; not without paint; and it can wait for the game */
+    fresh(2); hold = 1; run(10); for (k = 0; k < 40; k++) frame(1); *U(WHO + 0xE50) = 3; frame(1); EQ(*U(WHO + 0xE60) != 0, 1);
+    fresh(2); hold = 1; *I(WHO + 0xFA0) = 0; run(10); for (k = 0; k < 40; k++) frame(1); EQ(s_air_dash.spent, 1); *U(WHO + 0xE50) = 1; for (k = 0; k < 9; k++) frame(1); EQ(*U(WHO + 0xE60), 0); EQ(*I(WHO + 0xFA0), 0);
+    fresh(2); hold = 1; run(10); for (k = 0; k < 40; k++) frame(1); *U(WHO + 0xE50) = 1; start_ok = 0; frame(1); EQ(*I(WHO + 0xFA0), 20); start_ok = 1; frame(1); EQ(*U(WHO + 0xE60) != 0, 1); EQ(*I(WHO + 0xFA0), 19);
+    /* a held boost carried into a jump, let go, and a dash: no more cans */
+    fresh(2); hold = 1; *U(WHO + 0xE50) = 1; for (k = 0; k < 5; k++) frame(1); EQ(*I(WHO + 0xFA0), 19); leap(); run(1); EQ(*U(WHO + 0xE60) != 0, 1); run(1);
+    for (k = 0; k < 40; k++) frame(1); EQ(s_air_dash.spent, 1); EQ(*I(WHO + 0xFA0), 19); EQ(*U(WHO + 0xE60), 0);
+    /* with the dash not chosen, a press in the air is nothing, held or not */
+    fresh(1); hold = 1; run(10); for (k = 0; k < 40; k++) frame(1); *U(WHO + 0xE50) = 1; for (k = 0; k < 5; k++) frame(1); EQ(*U(WHO + 0xE60), 0); EQ(starts, 0);
+
+    /* a pickup: the press uses it, and is no dash, whichever comes first */
+    for (k = 0; k < 2; k++) {
+        fresh(2); hold = 1; item_first = k; *I(WHO + 0xFB4) = 9; run(10); frame(1); EQ(used, 1); EQ(s_air_dash.spent, 0); EQ(starts, 0); EQ(s_air_press, 0); NEAR(SPEED, SKATE, 0);
+        run(2); frame(1); EQ(s_air_dash.spent, 1);
+    }
 
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;

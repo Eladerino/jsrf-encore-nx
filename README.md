@@ -75,9 +75,11 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   adds a can for each trick landed on a rail.
 - **Air control** *(new in v0.7.0, off by default, not yet played)*. In
   the original a whole jump bends by about 30 degrees. **Air Control** can
-  make that three times as much, and add a dash: jump again in the air for
-  a push the way you hold the stick, once a jump. Versus games and recorded
-  runs keep the original.
+  make that three times as much, and add a dash: press boost in the air for
+  a push the way you hold the stick, once a jump, with a short burst of the
+  boost's own flames, blur and sound. It takes no spray cans. With **Boost**
+  on Hold, keep the button down and it turns into a boost when you land.
+  Versus games and recorded runs keep the original.
 - **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
   section sets each of the game's seven jobs (jump, boost dash, trick, turn
   round, camera, spray and pause) to one or two buttons: pick a row, press

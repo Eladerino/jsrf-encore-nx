@@ -7769,6 +7769,7 @@ void sub_00013930(void)
  * (+0x94), and the vblank counter the game keeps at 0x265174.
  * RECOMP_SPEED_LOG=1: the [SPEED] game-speed line, once a second.
  * RECOMP_FLIPQ_LOG=1: the [FLIPQ] counter block, once a second. */
+static void air_burst_tick(void);
 extern void sub_00013A80_gen(void);
 void sub_00013A80(void)
 {
@@ -7779,6 +7780,7 @@ void sub_00013A80(void)
     int fq = kernel_flipq_on(), son = speed_on();                       /* NEW */
     uint64_t p_t0 = 0, p_cum0 = 0;                                      /* NEW */
     if (on < 0) on = getenv("JSRF_FRAME_LOG") ? 1 : 0;
+    air_burst_tick();
     if (fq) {                                                           /* NEW */
         p_cum0 = kernel_flipq_wait_cum_ns();                            /* NEW */
         p_t0 = kernel_flipq_now_ns();                                   /* NEW */
@@ -12012,6 +12014,7 @@ void xbox_hud_rider(char *out, size_t n)
  * fields nothing here had read before, the grind's trick count and the
  * camera's blur count: [BOOSTHOLD] lines say what was read. */
 #include "boost_hold.h"
+#include "air_control.h"
 __attribute__((weak)) int nv_window_pref_boost_hold(void);
 __attribute__((weak)) int nv_window_pref_boost_hold(void) { return 0; }
 __attribute__((weak)) int nv_window_pref_boost_grind_cans(void);
@@ -12025,11 +12028,20 @@ __attribute__((weak)) int nv_window_pref_boost_grind_cans(void) { return 0; }
 #define CHR_GRIND_TRICKS  0x10CCu
 #define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
 #define BUTTON_DASH       2u
+#define BUTTON_DASH_NEW   0x20000u  /* pressed this frame */
+#define CHR_STATE         0xE50u    /* 2 in the air */
 #define CAM_BLUR_FRAME    0x1ACu
 #define DRV_FIRST_ID      0xCu      /* the four player managers' ids */
 #define ACT_MGR           0x22FCE0u /* what holds every object by its id (as for the HUD, below) */
 #define ACT_TABLE         0x98u
 static BoostHold s_boost_hold;
+/* Frames the boost button has been down since it was pressed in the air for
+ * AIR CONTROL's dash; 0 once it is let go. That press is the dash's: it takes
+ * no paint and starts no boost of its own. Kept down past the dash's length
+ * and onto the ground (or a rail) it is holding the button like any other,
+ * so with HOLD the boost starts there. CLASSIC, ten cans at once, wants a
+ * new press, as the game has it. */
+static unsigned s_air_press;
 
 /* The skater HOLD is for (above). */
 static int boost_hold_skater(const uint8_t *m, uint32_t who)
@@ -12071,9 +12083,19 @@ void sub_0009C690(void)
         sub_0009C690_gen();
         return;
     }
-    *cans = price;
-    sub_0009C690_gen();
+    {
+        uint32_t *press = NULL;
+        if (s_air_press > AIR_DASH_FRAMES && *(const uint32_t *)(m + who + CHR_STATE) != 2u) {
+            press = (uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS);
+            if (*press & BUTTON_DASH_NEW) press = NULL;     /* a press of its own */
+            else *press |= BUTTON_DASH_NEW;
+        }
+        *cans = price;
+        sub_0009C690_gen();
+        if (press) *press &= ~BUTTON_DASH_NEW;
+    }
     if (*timer == 0) { *cans = had; return; }       /* no press: nothing began */
+    s_air_press = 0;
     *cans = had - (recomp_cheat_infinite_cans_state() ? 0 : 1);
     p = *(const uint32_t *)(m + who + CHR_PARAMS);
     if (xbox_guest_span(p, 0x24u)) time = *(const int32_t *)(m + p + 0x20);
@@ -12105,7 +12127,8 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
     cans = (int32_t *)(m + who + CHR_CANS);
     if (s_boost_hold.who) {
         const uint32_t drv = *(const uint32_t *)(m + who + CHR_DRIVER);
-        const int held = on && (*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH) != 0;
+        const int held = on && !s_air_press
+                         && (*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH) != 0;
         const unsigned ran = s_boost_hold.frames;
         uint32_t *blur = (uint32_t *)(m + cam + CAM_BLUR_FRAME), was = *blur;
         if (boost_hold_step(&s_boost_hold, who, (uint32_t *)(m + who + CHR_BOOST_TIMER), cans,
@@ -12140,18 +12163,24 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
  *
  * The game's own air step (sub_0009A170, once a frame while a skater is in
  * the air) with, for STEERING, a wider turn in the skater's table for the
- * length of the call, and for the dash a look at the jump button after it
+ * length of the call, and for the dash a look at the boost button after it
  * (port/air_control.h has the rules). The table is shared and is put back
  * at once. For the same skater as BOOST: HOLD, so versus, computer skaters
  * and recorded runs are untouched; half pipes and wall rides have steps of
  * their own. A boost flying at its target is left alone too.
  *
- * Nothing in the game reads a new press of jump in the air: the button's
- * other uses are on the ground, a rail, a wall or a half pipe, each in its
- * own state, and this is only called in the air one. No faster than a
- * boost, so what stops one stops this, and gates and drops are found by the
- * line from the last place to this one, which a fast skater does not skip. */
-#include "air_control.h"
+ * In the air the game's item button (sub_0009C690) starts no boost: there it
+ * is called without the button, and the press only uses a pickup. So a press
+ * is the dash's unless a pickup is held. No faster than a boost, so what stops one stops this, and gates and drops are found by the
+ * line from the last place to this one, which a fast skater does not skip.
+ *
+ * The burst: for AIR_DASH_FRAMES the game's own boost look and sound. The
+ * flames at the skates and the camera's blur are kept up by code that asks
+ * whether the boost timer is running, each frame (sub_00094AB0,
+ * sub_000A2960), so the timer reads 1 for the length of those two calls and
+ * is put back: nothing else sees a boost, no paint goes, and what a boost
+ * knocks down is not knocked down. The sound is the boost's own, started by
+ * the game's own call and stopped by it (air_burst_tick). */
 __attribute__((weak)) int nv_window_pref_air_control(void);
 __attribute__((weak)) int nv_window_pref_air_control(void) { return 0; }
 #define CHR_AIR_FRAMES    0xAACu
@@ -12159,7 +12188,6 @@ __attribute__((weak)) int nv_window_pref_air_control(void) { return 0; }
 #define CHR_YAW           0xCC0u
 #define CHR_SPEED         0xCD4u
 #define CHR_RISE          0xCDCu    /* up or down a frame */
-#define CHR_STATE         0xE50u    /* 2 in the air */
 #define CHR_BOOST_TARGET  0xE64u
 #define CHR_INVINCIBLE    0x1168u
 #define CHR_RAM           0x1170u
@@ -12173,8 +12201,79 @@ __attribute__((weak)) int nv_window_pref_air_control(void) { return 0; }
 #define DRV_STICK_ANGLE   0x8BCu
 #define DRV_STICK_PUSH    0x8C0u
 #define BUTTON_JUMP_NEW   0x10000u
+/* The press that dashes: the boost button. "| BUTTON_JUMP_NEW" would make it
+ * either; jump alone was tried first, and one pressed early for a landing
+ * spends it. */
+#define AIR_DASH_PRESS    BUTTON_DASH_NEW
+#define CHR_POSITION      0xCA4u
+#define ACT_PARENT        0x24u     /* what an object belongs to, as CAM_FOLLOWS below */
 static AirDash s_air_dash;
 static uint32_t s_air_who, s_air_frames;
+static int s_air_item;              /* a pickup was held at the last look */
+static unsigned s_air_burst;        /* passes of the game's loop the burst has left */
+static int32_t s_air_sound = -1;    /* the game's handle of its sound */
+
+static int32_t air_sound_call(uint32_t va, uint32_t self, int nargs, const uint32_t *args)
+{
+    const uint32_t ecx = g_ecx;
+    recomp_func_t f = recomp_lookup(va);
+    int32_t r;
+    if (!f) return -1;
+    g_ecx = self;
+    r = (int32_t)guest_call_cdecl(f, va, nargs, args);
+    g_ecx = ecx;
+    return r;
+}
+/* The game's handle names the sound, not which of its copies plays, so this
+ * one is stopped before a real boost starts its own. */
+static void air_burst_sound_off(void)
+{
+    uint32_t a = (uint32_t)s_air_sound;
+    if (s_air_sound < 0) return;
+    s_air_sound = -1;
+    air_sound_call(0x001186D0u, 0, 1, &a);          /* StopSound(handle) */
+}
+static void air_burst_begin(uint32_t who, int boosting)
+{
+    air_burst_sound_off();
+    s_air_burst = AIR_DASH_FRAMES;
+    if (!boosting) s_air_sound = air_sound_call(0x000A21C0u, who, 0, NULL);     /* the boost's own start of its sound */
+    if (s_air_sound == 0) s_air_sound = -1;         /* no sound manager */
+}
+/* Once a pass of the game's loop, whatever it is showing, so nothing is left
+ * running by a scene or a new area that begins during a dash. */
+static void air_burst_tick(void)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    if (!s_air_burst && s_air_sound < 0) return;
+    if (s_air_burst) s_air_burst--;
+    if (!s_air_burst || !xbox_guest_span(s_air_who, CHR_AIR_SPAN)
+        || *(const uint32_t *)(m + s_air_who + CHR_BOOST_TIMER) != 0)
+        air_burst_sound_off();
+}
+static int air_burst_on(uint32_t who) { return s_air_burst != 0 && who == s_air_who; }
+/* fn with the boost timer reading 1 while who's burst is on */
+static void air_burst_seen(uint32_t who, void (*fn)(void))
+{
+    uint32_t *timer;
+    if (!air_burst_on(who) || !xbox_guest_span(who, CHR_AIR_SPAN)
+        || *(timer = (uint32_t *)((uint8_t *)g_xbox_mem_offset + who + CHR_BOOST_TIMER)) != 0) {
+        fn();
+        return;
+    }
+    *timer = 1;
+    fn();
+    *timer = 0;
+}
+/* The skater's own effects, once a frame. */
+extern void sub_00094AB0_gen(void);
+void sub_00094AB0(void)
+{
+    const uint32_t fx = g_ecx;
+    air_burst_seen(s_air_burst && xbox_guest_span(fx, 0xECu)
+                   ? *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + fx + ACT_PARENT) : 0,
+                   sub_00094AB0_gen);
+}
 
 extern void sub_0009A170_gen(void);
 void sub_0009A170(void)
@@ -12192,6 +12291,7 @@ void sub_0009A170(void)
         sub_0009A170_gen();
         return;
     }
+    const int item = s_air_item || *(const int32_t *)(m + who + CHR_ITEM) >= 0;
     stats = *(const uint32_t *)(m + who + CHR_STATS);
     if (!xbox_guest_span(stats, 0x1D8u)) { sub_0009A170_gen(); return; }
     mv = stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0);
@@ -12212,7 +12312,9 @@ void sub_0009A170(void)
     drv = *(const uint32_t *)(m + who + CHR_DRIVER);
     {
         float *speed = (float *)(m + who + CHR_SPEED);
-        if (!s_air_dash.spent && frames > 1 && (*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_JUMP_NEW)) {
+        const uint32_t press = frames > 1 ? *(const uint32_t *)(m + drv + DRV_BUTTONS) & AIR_DASH_PRESS : 0;
+        if ((press & BUTTON_DASH_NEW) && !item) s_air_press = 1;
+        if (!s_air_dash.spent && press && !(item && (press & BUTTON_DASH_NEW))) {
             uint32_t *yaw = (uint32_t *)(m + who + CHR_YAW);
             float *rise = (float *)(m + who + CHR_RISE);
             uint32_t to = *yaw, going = *speed < 0 ? *yaw + 0x8000u : *yaw;
@@ -12224,16 +12326,21 @@ void sub_0009A170(void)
             *speed = s_air_dash.set;
             /* a fall starts over from here; a rise goes on as it was */
             if (*(const uint32_t *)(m + who + CHR_AIR_PHASE) == 2u && *rise < 0) *rise = 0;
+            air_burst_begin(who, *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0);
             {
                 static int said;
                 if (said < 12) {
                     said++;
-                    fprintf(stderr, "[AIRDASH] frame %u: way %u -> %u, speed %.2f then %.2f\n",
-                            frames, going & 0xFFFFu, to & 0xFFFFu, s_air_dash.set, s_air_dash.base);
+                    fprintf(stderr, "[AIRDASH] frame %u: way %u -> %u, speed %.2f then %.2f, sound %d\n",
+                            frames, going & 0xFFFFu, to & 0xFFFFu, s_air_dash.set, s_air_dash.base, s_air_sound);
                 }
             }
         } else if (s_air_dash.left > 0)
             *speed = air_dash_step(&s_air_dash, *speed);
+        if (s_air_sound >= 0) {
+            uint32_t a[2] = { (uint32_t)s_air_sound, who + CHR_POSITION };
+            air_sound_call(0x00118BD0u, 0, 2, a);   /* SetSoundPosition3D(handle, where) */
+        }
     }
 }
 
@@ -12242,7 +12349,15 @@ void sub_0009A170(void)
 static void air_dash_frame(uint32_t who)
 {
     const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
-    if (who == s_air_who && *(const uint32_t *)(m + who + CHR_STATE) != 2u) air_dash_ready(&s_air_dash);
+    uint32_t drv;
+    if (who != s_air_who) return;
+    if (*(const uint32_t *)(m + who + CHR_STATE) != 2u) air_dash_ready(&s_air_dash);
+    s_air_item = *(const int32_t *)(m + who + CHR_ITEM) >= 0;
+    if (!s_air_press) return;
+    drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+    if (nv_window_pref_air_control() < 2 || !boost_hold_skater(m, who)
+        || !(*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH)) s_air_press = 0;
+    else if (s_air_press < 0xFFFFu) s_air_press++;
 }
 
 /* The menu's GRAFFITI CAMERA row and RECOMP_CAM_GRAFFITI: absent or 1
@@ -12833,7 +12948,15 @@ void sub_000A28B0(void)
                     s_rcam_put_behind || (asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND)));
 }
 extern void sub_000A2960_gen(void);
-void sub_000A2960(void) { jsrf_camcnt[1]++; sub_000A2960_gen(); }
+void sub_000A2960(void)
+{
+    const uint32_t cam = g_ecx;
+    jsrf_camcnt[1]++;
+    /* AIR CONTROL's dash: the boost's blur for its burst */
+    air_burst_seen(s_air_burst && xbox_guest_span(cam, 0x240u)
+                   ? *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + cam + CAM_FOLLOWS) : 0,
+                   sub_000A2960_gen);
+}
 extern void sub_000A3A70_gen(void);
 void sub_000A3A70(void) { jsrf_camcnt[2]++; sub_000A3A70_gen(); }
 extern void sub_000A3BD0_gen(void);
@@ -13961,7 +14084,7 @@ static void hud_caught(int piece)
     s_snap.cap = (int32_t)MEM32(chr + s_hud_fl[FL_CAP]);
     s_snap.gauge = MEMF(chr + s_hud_fl[FL_GAUGE]);
     s_snap.gaugemax = MEMF(chr + s_hud_fl[FL_GAUGEMAX]);
-    s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0;
+    s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0 || air_burst_on(chr);
     /* Ready by the item stat, not by +0xFB4 != -1: that reads as ready
      * for any pickup held, if it is the item (the HUD log has both). */
     s_snap.item_ok = s_stat.ok && hud_item_plausible(s_stat.v[ST_ITEM]);

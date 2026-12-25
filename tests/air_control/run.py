@@ -4,7 +4,8 @@ step (its turn, its brake and its fall). Checks how far a jump bends under
 each choice, that the skater's table is put back, the dash once a jump and
 back after a landing, a rail or a new jump, its speed and its fade, a wall
 met on the way, and that a game of two, recorded runs, a boost at its target
-and ORIGINAL stay the game's own. No game code or generated code is needed
+and ORIGINAL stay the game's own; the burst's flames, blur and sound; and what
+the press costs, does on landing and does with a pickup held. No game code or generated code is needed
 (see tests/rcam_guest).
 Requires GCC on PATH, on Linux. CC, when set, is the compiler instead of gcc.
 """

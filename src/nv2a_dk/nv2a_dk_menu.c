@@ -1699,7 +1699,7 @@ static const DkRow k_controller_rows[] = {
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
     CHOICE("BOOST", "CLASSIC: 10 cans for one set boost. HOLD: boost while you hold the button, a can at a time. Versus and recorded runs stay CLASSIC.", boost_get, boost_set, k_boost_choices),
     { "CANS FROM GRIND TRICKS", R_CHECK, "With HOLD, every trick you land on a rail gives you a can.", 0, boost_is_hold, bgrind_get, bgrind_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
-    CHOICE("AIR CONTROL", "STEERING turns you three times as fast in the air. DASH: jump again in the air for a push the way you hold, once a jump. Not in versus.", air_get, air_set, k_air_choices),
+    CHOICE("AIR CONTROL", "STEERING turns you three times as fast in the air. DASH: press boost in the air for a push the way you hold, once a jump, no cans. Not in versus.", air_get, air_set, k_air_choices),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
