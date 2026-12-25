@@ -9239,6 +9239,12 @@ typedef struct {
      * that is stuck in guest code and therefore making no kernel calls at
      * all, the exact case the rest of this table cannot describe. */
     volatile uint32_t mport;
+#if defined(__linux__) && !defined(__SWITCH__)
+    /* The same reach on Linux and Android: the thread, for a signal that
+     * makes it report where it is (thread_where_linux). */
+    pthread_t pth;
+    volatile int pth_set;
+#endif
 } KThreadState;
 static KThreadState g_kthreads[KTHREAD_SLOTS];
 static volatile long g_kthread_n;
@@ -9295,6 +9301,10 @@ static KThreadState *kthread_slot(void)
 #ifdef __APPLE__
             g_kthreads[i].mport = (uint32_t)pthread_mach_thread_np(pthread_self());
 #endif
+#if defined(__linux__) && !defined(__SWITCH__)
+            g_kthreads[i].pth = pthread_self();
+            __atomic_store_n(&g_kthreads[i].pth_set, 1, __ATOMIC_RELEASE);
+#endif
             t_kthread = &g_kthreads[i];
         } else {
             t_kthread = &g_kthreads[KTHREAD_SLOTS - 1];
@@ -9333,6 +9343,170 @@ static void thread_where(uint32_t mport, unsigned long long tid)
             pi.dli_sname ? pi.dli_sname : "?",
             pc - (uint64_t)(uintptr_t)pi.dli_saddr,
             li.dli_sname ? li.dli_sname : "?");
+}
+#endif
+
+#if defined(__linux__) && !defined(__SWITCH__)
+/* Where a guest thread is running, read on Linux and Android at a freeze.
+ *
+ * The kernel-call record says what a thread last asked for. A thread stuck
+ * in guest code makes no calls, so that record goes stale: 0.2.37's and
+ * 0.7.0's Garage freezes both show the game's main thread (1005) "idle after
+ * ordinal 119 from 0x001A2676" while it held DirectSound's section and,
+ * by the [LOCK] counters, the guest lock for 4,899 ms of 5,011. That reads as
+ * running, not waiting, and only where it runs can say what loop it is in.
+ *
+ * So the freeze report signals the thread; its handler copies its own host
+ * program counter and its guest registers and stack (thread-local, so real
+ * only on that thread) into one buffer, and the report prints them, three
+ * times a quarter-second apart. A program counter that stays in one
+ * function names the loop; the guest frames name who called it; ECX is
+ * usually the object it is spinning on. Nothing is changed in the thread:
+ * the handler only reads. RECOMP_FREEZE_WHERE=0 turns it off. */
+#include <signal.h>
+#include <ucontext.h>
+#include <dlfcn.h>
+/* dladdr and Dl_info: always in bionic, only under _GNU_SOURCE in glibc,
+ * which this file is not built with. Without them a look prints the bare
+ * program counter. */
+#if defined(__ANDROID__)   /* as port's android_backtrace.h uses it */
+#define WHERE_HAVE_DLADDR 1
+#endif
+extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi;
+#define WHERE_STACK_WORDS 64
+static struct {
+    volatile int ready;
+    uint64_t pc, lr;
+    uint32_t regs[7];               /* eax ecx edx ebx esi edi esp */
+    uint32_t stack[WHERE_STACK_WORDS];
+    int stack_n;
+} g_where;
+static void where_signal(int sig, siginfo_t *si, void *ucv)
+{
+    ucontext_t *uc = (ucontext_t *)ucv;
+    uint32_t sp;
+    int i;
+    (void)sig; (void)si;
+#if defined(__aarch64__)
+    g_where.pc = (uint64_t)uc->uc_mcontext.pc;
+    g_where.lr = (uint64_t)uc->uc_mcontext.regs[30];
+#elif defined(__x86_64__)
+#ifdef REG_RIP
+    g_where.pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+#else
+    g_where.pc = (uint64_t)uc->uc_mcontext.gregs[16];   /* REG_RIP */
+#endif
+    g_where.lr = 0;
+#else
+    (void)uc;
+    g_where.pc = g_where.lr = 0;
+#endif
+#if !defined(JSRF_GUEST_REGS_IN_CPU)
+    g_where.regs[0] = g_eax; g_where.regs[1] = g_ecx; g_where.regs[2] = g_edx;
+    g_where.regs[3] = g_ebx; g_where.regs[4] = g_esi; g_where.regs[5] = g_edi;
+    g_where.regs[6] = sp = g_esp;
+    g_where.stack_n = 0;
+    if (sp && sp < XBOX_TOTAL_RAM - WHERE_STACK_WORDS * 4) {
+        for (i = 0; i < WHERE_STACK_WORDS; i++)
+            g_where.stack[i] = *(const volatile uint32_t *)((uintptr_t)(sp + i * 4u)
+                                                             + g_xbox_mem_offset);
+        g_where.stack_n = WHERE_STACK_WORDS;
+    }
+#else
+    (void)sp; (void)i;
+    memset(g_where.regs, 0, sizeof g_where.regs);
+    g_where.stack_n = 0;
+#endif
+    __atomic_store_n(&g_where.ready, 1, __ATOMIC_RELEASE);
+}
+static int where_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FREEZE_WHERE");
+        struct sigaction sa;
+        on = !(e && *e == '0');
+        if (on) {
+            memset(&sa, 0, sizeof sa);
+            sa.sa_sigaction = where_signal;
+            sa.sa_flags = SA_SIGINFO | SA_RESTART;
+            sigemptyset(&sa.sa_mask);
+            if (sigaction(SIGRTMIN + 6, &sa, NULL) != 0) on = 0;
+        }
+    }
+    return on;
+}
+static void where_name(const char *what, uint64_t pc)
+{
+#if defined(WHERE_HAVE_DLADDR)
+    Dl_info di;
+    if (!pc) return;
+    if (dladdr((void *)(uintptr_t)pc, &di) && di.dli_fbase) {
+        const char *lib = di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+        fprintf(stderr, " %s %s+0x%llx", what,
+                lib ? lib + 1 : (di.dli_fname ? di.dli_fname : "?"),
+                (unsigned long long)(pc - (uint64_t)(uintptr_t)di.dli_fbase));
+        if (di.dli_sname)
+            fprintf(stderr, " (%s+0x%llx)", di.dli_sname,
+                    (unsigned long long)(pc - (uint64_t)(uintptr_t)di.dli_saddr));
+    } else {
+        fprintf(stderr, " %s 0x%llx", what, (unsigned long long)pc);
+    }
+#else
+    if (pc) fprintf(stderr, " %s 0x%llx", what, (unsigned long long)pc);
+#endif
+}
+/* One look at one thread. 0 if it did not answer within 200 ms. */
+static int thread_where_linux(const KThreadState *k, int sample)
+{
+    int i, frames = 0;
+    long long t0;
+    if (!__atomic_load_n(&k->pth_set, __ATOMIC_ACQUIRE)) return 0;
+    __atomic_store_n(&g_where.ready, 0, __ATOMIC_RELEASE);
+    if (pthread_kill(k->pth, SIGRTMIN + 6) != 0) return 0;
+    t0 = (long long)GetTickCount64();
+    while (!__atomic_load_n(&g_where.ready, __ATOMIC_ACQUIRE)) {
+        if ((long long)GetTickCount64() - t0 > 200) {
+            fprintf(stderr, "  [WHERE] tid %llu look %d: no answer in 200 ms\n", k->tid, sample);
+            return 0;
+        }
+        usleep(1000);
+    }
+    fprintf(stderr, "  [WHERE] tid %llu look %d:", k->tid, sample);
+    where_name("host pc", g_where.pc);
+    where_name("lr", g_where.lr);
+    fprintf(stderr, "\n  [WHERE]   guest eax %08X ecx %08X edx %08X ebx %08X esi %08X "
+                    "edi %08X esp %08X\n  [WHERE]   guest frames:",
+            g_where.regs[0], g_where.regs[1], g_where.regs[2], g_where.regs[3],
+            g_where.regs[4], g_where.regs[5], g_where.regs[6]);
+    for (i = 0; i < g_where.stack_n && frames < 10; i++)
+        if (g_where.stack[i] >= g_xbox_code_lo && g_where.stack[i] < g_xbox_code_hi) {
+            fprintf(stderr, " %08X@+%X", g_where.stack[i], (unsigned)i * 4);
+            frames++;
+        }
+    if (!frames) fprintf(stderr, " none found");
+    fprintf(stderr, "\n  [WHERE]   stack:");
+    for (i = 0; i < g_where.stack_n && i < 24; i++)
+        fprintf(stderr, "%s%08X", i % 8 ? " " : "\n  [WHERE]     ", g_where.stack[i]);
+    fprintf(stderr, "\n");
+    return 1;
+}
+/* Every guest thread not inside a kernel call -- the stuck holder is one --
+ * three looks, 250 ms apart, only on the first report of a freeze. */
+static void freeze_where_all(void)
+{
+    long i, n = g_kthread_n;
+    int look;
+    if (!where_on()) return;
+    for (look = 1; look <= 3; look++) {
+        for (i = 0; i < n && i < KTHREAD_SLOTS; i++) {
+            const KThreadState *k = &g_kthreads[i];
+            if (!k->left_ms) continue;          /* parked in a call: the record says where */
+            if (k->tid == (unsigned long long)(uintptr_t)GetCurrentThreadId()) continue;
+            thread_where_linux(k, look);
+        }
+        if (look < 3) usleep(250000);
+    }
 }
 #endif
 
@@ -9396,6 +9570,14 @@ static void kernel_freeze_watch(void)
         if (manual_vsw_frozen_line) manual_vsw_frozen_line();
     }
     kthread_report();
+    {   extern void mcpx_apu_frozen_voices(void) __attribute__((weak));
+        if (mcpx_apu_frozen_voices) mcpx_apu_frozen_voices();
+    }
+#if defined(__linux__) && !defined(__SWITCH__)
+    {   static long long where_for;
+        if (where_for != since) { where_for = since; freeze_where_all(); }
+    }
+#endif
     {   extern void nv2a_pb_exec_frozen_dump(void) __attribute__((weak));
         if (nv2a_pb_exec_frozen_dump) nv2a_pb_exec_frozen_dump();
     }
