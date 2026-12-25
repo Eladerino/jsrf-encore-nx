@@ -41,6 +41,20 @@ page.
   are now read a few at a time in play, so the lists are there the first
   time they are asked for. The phone also names the song with NOW
   PLAYING off, whichever HUD is on. This screen is new in 0.2.36 and first ran on a phone in 0.2.36-test, a short session.
+- **FLIP PHONE: Up and Down on its first screen.** With HOME on MAP,
+  Up brings the map closer and Down takes it away, in three steps: the
+  whole area, the part round you as before, and close in with the names
+  of the streets. It stays where you leave it. With HOME on TAPE, Up
+  plays the next track and Down starts the one playing over; Down again
+  soon after goes back to the one before it, as far back as sixteen.
+  The songs an area starts by itself count too, and a DJ mix or a track
+  of your own comes back as you heard it. Small signs between CLOSE and
+  MENU show both, and can be tapped; a swipe up or down does the same.
+  Not yet run in the game.
+- **TITLE can be picked again.** PLAY A TRACK and NEXT TRACK took TITLE
+  for a song already playing and let the pick go, so NEXT TRACK could go
+  no further than THATS. The same went for SET 01A while a track of your
+  own played. Not yet run in the game.
 - **FLIP PHONE: MAP and SKATER.** MAP is the pause screen's own map of
   the area, small, with you, the graffiti souls that are out and the
   spots left to spray, and the game carries on under it. CLOSER brings

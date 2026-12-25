@@ -20,8 +20,9 @@ want = zlib.decompress((pathlib.Path(__file__).parent / "approved.bin").read_byt
 names = ["standby", "standby, Right down", "bars", "flash", "dark"] + [f"menu {i}" for i in range(6)] + [
     "paint 35%", "paint 80%", "menu pressed", "music", "music, Left down", "setup"] + [
     f"push in {i}" for i in range(4)] + [f"push back {i}" for i in range(4)] + ["sizes", "designs", "designs, reading", "sizes, set",
-    "map unread", "map whole", "map closer", "home, unread", "home, map", "home, no goal", "skaters"]
-soft = {"map whole", "map closer", "home, map", "home, no goal"}     # drawn in floats: another compiler may round an edge the other way
+    "map unread", "map whole", "map closer", "home, unread", "home, map", "home, no goal",
+    "home, zoom signs", "home, all of it", "home, close in", "tape, song signs", "tape, Down", "skaters"]
+soft = {"map whole", "map closer", "home, map", "home, no goal", "home, zoom signs", "home, all of it", "home, close in"}     # drawn in floats: another compiler may round an edge the other way
 size = 132 * 176 * 3
 
 with tempfile.TemporaryDirectory(prefix="phone_lcd-") as d:

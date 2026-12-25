@@ -567,8 +567,9 @@ static void arrow(Surf s, float x, float y, float dx, float dy, float r, Rgb c)
 }
 
 /* A place's name over where it is, black as the pause screen's with the
- * street's colour round it, so the dark walls don't swallow it. */
-static void map_name(Surf s, const PhMap *m, const PhMarks *k, int i, int ox, int oy)
+ * street's colour round it, so the dark walls don't swallow it. inside: the
+ * window is small, so a name whose place shows is moved in to be read. */
+static void map_name(Surf s, const PhMap *m, const PhMarks *k, int i, int ox, int oy, int inside)
 {
     static const Rgb street = { 78, 166, 148 };
     const char *t = ph_map_name(k->name[i]), *e;
@@ -576,11 +577,17 @@ static void map_name(Surf s, const PhMap *m, const PhMarks *k, int i, int ox, in
     float fx, fy;
     int lines = 1, x, y, u, v;
     if (!t || !ph_map_at(m, PH_MAP_CLOSE, k->name_at[i], &fx, &fy)) return;
+    if (inside && (fx - ox < -6 || fx - ox >= s.w + 6 || fy - oy < -4 || fy - oy >= s.h + 4)) return;
     for (e = t; *e; e++) lines += *e == '|';
-    for (y = (int)lrintf(fy) - oy - lines * 9 / 2; *t; t = *e ? e + 1 : e, y += 9) {
+    y = (int)lrintf(fy) - oy - lines * 9 / 2;
+    if (inside) y = y > s.h - 2 - lines * 9 ? s.h - 2 - lines * 9 : y;
+    if (inside && y < 3) y = 3;
+    for (; *t; t = *e ? e + 1 : e, y += 9) {
         for (e = t; *e && *e != '|'; e++) ;
         snprintf(line, sizeof line, "%.*s", (int)(e - t), t);
         x = (int)lrintf(fx) - ox - ph_text_width(line) / 2;
+        if (inside) x = x > s.w - 3 - ph_text_width(line) ? s.w - 3 - ph_text_width(line) : x;
+        if (inside && x < 3) x = 3;
         if (x < -200 || x > s.w + 200 || y < -20 || y > s.h + 20) continue;
         for (v = -1; v <= 1; v++) for (u = -1; u <= 1; u++) if (u || v) small(s, line, x + u, y + v, street);
         small(s, line, x, y, INK);
@@ -590,12 +597,12 @@ static void map_name(Surf s, const PhMap *m, const PhMarks *k, int i, int ox, in
 /* The map in a w x h window at x0, y0: the game's teal and its grid, the
  * area, the two long lines through you, what's left to spray and to pick
  * up, and you. */
-static void map_in(Surf full, int x0, int y0, int w, int h, const PhMap *m, const PhMarks *k, int pic)
+static void map_in(Surf full, int x0, int y0, int w, int h, const PhMap *m, const PhMarks *k, int pic, int inside)
 {
     static const Rgb teal = { 70, 146, 146 }, grid = { 56, 126, 128 }, cross = { 226, 222, 60 }, dark = { 30, 26, 8 }, you = { 255, 240, 40 };
     static const Rgb spot0 = { 120, 64, 14 }, spot1 = { 250, 206, 40 }, spot2 = { 255, 240, 140 };
     static const Rgb soul0 = { 70, 18, 6 }, soul1 = { 238, 92, 20 }, soul2 = { 255, 170, 90 };
-    static const int step[PH_MAP_PICS] = { 6, 6, 13 };
+    static const int step[PH_MAP_PICS] = { 6, 6, 13, 5 };
     const PhMapPic *p = m ? &m->pic[pic] : NULL;
     const int close = pic == PH_MAP_CLOSE;
     uint8_t win[PH_MAP_PAGE_H * PH_MAP_PAGE_W * 3];     /* drawn on its own, so no mark can leave the window */
@@ -609,8 +616,9 @@ static void map_in(Surf full, int x0, int y0, int w, int h, const PhMap *m, cons
         if (len > 1e-3f) { dx /= len; dy /= len; } else { dx = 0; dy = -1; }
     }
     if (p && pic != PH_MAP_WHOLE) {              /* it slides under you */
-        ox = (here ? (int)lrintf(ux) : p->w / 2) - w / 2;
-        oy = (here ? (int)lrintf(uy) : p->h / 2) - h / 2;
+        const int you_in = here && pic != PH_MAP_FAR;       /* the whole of it stays put */
+        ox = (you_in ? (int)lrintf(ux) : p->w / 2) - w / 2;
+        oy = (you_in ? (int)lrintf(uy) : p->h / 2) - h / 2;
         ux -= (float)ox; uy -= (float)oy;
     }
     for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
@@ -641,7 +649,7 @@ static void map_in(Surf full, int x0, int y0, int w, int h, const PhMap *m, cons
         x = (int)lrintf(fx) - ox; y = (int)lrintf(fy) - oy;
         disc(s, x, y, r + 1, soul0); disc(s, x, y, r, soul1); dot(s, x - 1, y - 1, soul2);
     }
-    for (i = 0; close && m && k && i < k->names; i++) map_name(s, m, k, i, ox, oy);
+    for (i = 0; close && m && k && i < k->names; i++) map_name(s, m, k, i, ox, oy, inside);
     if (here) {
         float z = close ? 1.25f : .8f;
         arrow(s, ux, uy, dx, dy, z + .42f, dark);
@@ -663,7 +671,7 @@ void ph_lcd_map(PhLcd *p, const PhMapPage *a)
     int w;
     ground_plain(s);
     status(s, a->clock);
-    if (a->map) map_in(s, 0, y0, s.w, PH_MAP_PAGE_H, a->map, a->marks, a->close ? PH_MAP_CLOSE : PH_MAP_WHOLE);
+    if (a->map) map_in(s, 0, y0, s.w, PH_MAP_PAGE_H, a->map, a->marks, a->close ? PH_MAP_CLOSE : PH_MAP_WHOLE, 0);
     else small(s, "Reading the map.", (s.w - ph_text_width("Reading the map.")) / 2, (y0 + y1) / 2 - 4, GREY);
     box(s, 0, y0 - 1, s.w, y0, INK);
     box(s, 0, y1, s.w, y1 + 1, LINE);
@@ -685,6 +693,25 @@ void ph_lcd_map(PhLcd *p, const PhMapPage *a)
     soft(s, "BACK", a->right ? a->right : "", a->keys);
 }
 
+/* What Up and Down do on the first screen, small, between its two captions:
+ * + and - for the map, the next song and the one before for the tape. */
+static void hints(Surf s, int kind, int up, int down, int dim)
+{
+    static const char *const sign[2][2][5] = {
+        { { "..#..", "..#..", "#####", "..#..", "..#.." }, { ".....", ".....", "#####", ".....", "....." } },
+        { { "#..#..#", "##.##.#", "#######", "##.##.#", "#..#..#" }, { "#..#..#", "#.##.##", "#######", "#.##.##", "#..#..#" } } };
+    static const Rgb off = { 70, 72, 84 };
+    const int w = kind == 1 ? 5 : 7, n = 8 + w, y = s.h - 13;
+    int x = 68 - (2 * n + 9) / 2, i, u, v;
+    if (!kind) return;
+    for (i = 0; i < 2; i++, x += n + 9) {
+        const int lit = i ? down : up, no = dim >> i & 1;
+        if (lit) box(s, x - 2, y + 1, x + n + 2, s.h, WHITE);
+        for (v = 0; v < 3; v++) for (u = -v; u <= v; u++) dot(s, x + 2 + u, y + (i ? 7 - v : 5 + v), lit ? INK : no ? off : GREY);
+        for (v = 0; v < 5; v++) for (u = 0; u < w; u++) if (sign[kind - 1][i][v][u] == '#') dot(s, x + 8 + u, y + 4 + v, lit ? INK : no ? off : WHITE);
+    }
+}
+
 void ph_lcd_standby(PhLcd *p, const PhStandby *a)
 {
     static const Rgb top = { 30, 32, 43 }, bot = { 12, 12, 17 }, under = { 4, 4, 7 };
@@ -695,7 +722,7 @@ void ph_lcd_standby(PhLcd *p, const PhStandby *a)
     ground(s, top, bot);
     if (a->print) {                     /* from edge to edge, down to the keys; higher with nothing to do */
         const int y = a->goal && *a->goal ? 81 : 63;
-        map_in(s, 0, y, s.w, s.h - 13 - y, a->map, a->marks, PH_MAP_HOME);
+        map_in(s, 0, y, s.w, s.h - 13 - y, a->map, a->marks, a->zoom < 0 ? PH_MAP_FAR : a->zoom ? PH_MAP_CLOSE : PH_MAP_HOME, 1);
         box(s, 0, y - 1, s.w, y, INK);
     } else if (a->track && *a->track) cassette(s, 13, 92, 105, 63, a->reel, a->prog, a->track, a->scroll, 7);
     else cassette(s, 13, 92, 105, 63, a->reel, a->prog, "SIDE B", 0, 7);
@@ -718,6 +745,7 @@ void ph_lcd_standby(PhLcd *p, const PhStandby *a)
     }
     status(s, NULL);
     soft(s, "CLOSE", "MENU", a->keys);
+    hints(s, a->hint, a->up, a->down, a->dim);
 }
 
 void ph_lcd_menu(PhLcd *p, const PhMenu *a)

@@ -50,6 +50,7 @@ static void t_picture(void)
     CHECK(p && p->tris > 10 && p->textures == 1 && p->names == 2);
     CHECK(p->pic[PH_MAP_HOME].w > 60 && p->pic[PH_MAP_HOME].w <= 160 && p->pic[PH_MAP_HOME].h > 40 && p->pic[PH_MAP_HOME].h <= 103);
     CHECK(p->pic[PH_MAP_WHOLE].w == PH_MAP_PAGE_W && p->pic[PH_MAP_WHOLE].h == PH_MAP_PAGE_H);
+    CHECK(p->pic[PH_MAP_FAR].w > 40 && p->pic[PH_MAP_FAR].w <= 109 && p->pic[PH_MAP_FAR].h > 27 && p->pic[PH_MAP_FAR].h <= 71);     /* the whole of it, in the home screen's window */
     for (i = 0; i < PH_MAP_PICS; i++) {
         const PhMapPic *q = &p->pic[i];
         int full = 0, clear = 0;

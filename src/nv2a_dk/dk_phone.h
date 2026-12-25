@@ -72,6 +72,11 @@ typedef struct {
     int  (*map_state)(void);                    /* PH_MAPS_* */
     const PhMap *(*map)(void);                  /* good until it is asked for again */
     int  (*map_marks)(PhMarks *k);
+    /* The first screen's Up and Down. */
+    void (*track_restart)(void);                /* the song playing, from its start */
+    void (*track_back)(void);                   /* the one before it, or the same again when there is none */
+    int  (*zoom)(void);                         /* the map's there, kept: -1 all of it, 0, 1 close in */
+    void (*zoom_set)(int z);
 } PhHost;
 
 enum { PH_MAPS_NONE, PH_MAPS_READING, PH_MAPS_READY };
@@ -133,7 +138,9 @@ typedef struct {
     int  key, key_t;
     int  push_t, push_back;                     /* steps into a push, -1 for none */
     int  grow_t, row_t;                         /* since the pick moved */
-    int  wind_t;                                /* steps left of a tape change */
+    int  wind_t, wind_back;                     /* steps left of a tape change, and whether it runs backwards */
+    float wind_from;                            /* how far along the tape was when it began to */
+    int  back_t;                                /* steps left in which another Down is the song before */
     int  clock_t;                               /* steps since the phone was first run */
     float reel;
     int  track_t;                               /* steps since the song began */

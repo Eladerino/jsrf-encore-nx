@@ -1926,6 +1926,13 @@ void recomp_music_track_cancel(void)
     __atomic_store_n(&s_menu_track_request, 0u, __ATOMIC_RELEASE);
 }
 
+/* The flip phone's Down key: the song playing starts over, or the one
+ * before it comes back (music_back.h). music_back_step(), beside the other
+ * consumers, takes it. */
+static volatile int s_music_back_request;      /* 1 the same again, 2 the one before */
+void recomp_music_restart_request(void) { __atomic_store_n(&s_music_back_request, 1, __ATOMIC_RELEASE); }
+void recomp_music_back_request(void)    { __atomic_store_n(&s_music_back_request, 2, __ATOMIC_RELEASE); }
+
 /* What the sound manager last landed on, kept by bgm_watch() further
  * down (the [BGM] observer riding the sound manager's own per-frame
  * update): the newest value written to sndmgr+0x9C (PlayBGM's flip
@@ -3684,7 +3691,10 @@ __attribute__((constructor)) static void jsrf_wide_boot(void)
  * path -- they arrive as stage requests through the same dispatcher.
  * If the pick is already the current id the dispatcher itself would
  * bail (it compares against sndmgr+0x9C before calling), so the
- * consumer does the same and says so instead of restarting it. */
+ * consumer does the same and says so instead of restarting it
+ * (music_pick_plays: not when a custom track or a mix plays under that
+ * id, and the queued id at +0xB8 only while a stream waits with it). */
+#include "music_back.h"
 extern void sub_00116F50(void);
 /* Review 4: set when a pick or an area assignment fired a game track in
  * this flow step, so the hand-back (later in the same step) never talks
@@ -3697,6 +3707,7 @@ static void music_track_step(uint32_t flow, double state_at, double now)
     uint32_t want = __atomic_load_n(&s_menu_track_request, __ATOMIC_ACQUIRE);
     uint32_t state, mission, id, sm = s_bgm_sndmgr;
     uint32_t id9c = 0xFFFFFFFFu, idb8 = 0xFFFFFFFFu;
+    int staged = 0;
     if (!want) return;
     state = *(uint32_t *)(m + flow + 0x5Cu);
     mission = *(uint32_t *)(m + flow + 0x58u);
@@ -3709,8 +3720,9 @@ static void music_track_step(uint32_t flow, double state_at, double now)
     if (xbox_guest_readable(sm, 0x120u)) {   /* readable, not just in span (review 3, row 1093) */
         id9c = *(uint32_t *)(m + sm + 0x9Cu);
         idb8 = *(uint32_t *)(m + sm + 0xB8u);
+        staged = *(uint32_t *)(m + sm + 0x7Cu + 4u * ((*(uint32_t *)(m + sm + 0x78u) ^ 1u) & 1u)) == 2u;
     }
-    if (id9c == id || idb8 == id) {
+    if (music_pick_plays(id, id9c, xbox_now_playing_id_replaced(id), idb8, staged)) {
         fprintf(stderr, "[TRACK] t=%.2f pick id %u is already current (id9c %08X idb8 %08X); not fired\n",
                 now, id, id9c, idb8);
         return;
@@ -3723,6 +3735,69 @@ static void music_track_step(uint32_t flow, double state_at, double now)
         fprintf(stderr, "[TRACK] PlayBGM(%u) returned %08X; watch for the [BGM] line and its [ADXOPEN]\n",
                 id, r);
         xbox_now_playing_notify_id(id); } }
+}
+
+/* ---- the song before, and the same again (music_back.h) ------------
+ *
+ * Called before the two pick consumers, so what plays is what the last
+ * frame left. It lists the songs as they come, and takes the phone's Down
+ * under the picks' gate; a Down out of play is dropped, not kept for the
+ * next area. With a pick still on its way it waits for that one.
+ *
+ * PlayBGM has no "already playing" check of its own (sub_00116F50 opens
+ * the file on the other channel and fades the old one; the check is the
+ * dispatcher's and music_track_step's), so the same id again is the song
+ * from its start. A custom track goes through its own latch, which has
+ * always fired a second pick over a first under the one id. A set opens
+ * with the mix it was heard with, and the DJ MIX row's own choice is put
+ * back after: the open is over when PlayBGM returns. */
+static struct music_back s_music_back = { .next = { .id = MUSIC_BACK_NONE } };
+static void music_back_step(uint32_t flow, double state_at, double now)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t state = *(uint32_t *)(m + flow + 0x5Cu), mission = *(uint32_t *)(m + flow + 0x58u), sm = s_bgm_sndmgr;
+    const int busy = recomp_music_track_pending() >= 0 || __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE) == 1;
+    const struct music_song *s;
+    struct music_song is = { 0xFFFFFFFFu, 0, "" };
+    char path[640];
+    int want, mix, with;
+    if ((state != 15u && state != 31u) || mission == 0x5Au || now - state_at < 1.0 || !xbox_guest_readable(sm, 0x120u)) {
+        __atomic_store_n(&s_music_back_request, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    is.id = *(uint32_t *)(m + sm + 0x9Cu);
+    if (is.id == 0x3Cu && xbox_custom_track_on_carrier(path, sizeof path)) {
+        const char *slash = strrchr(path, '/');
+        snprintf(is.leaf, sizeof is.leaf, "%.95s", slash ? slash + 1 : path);
+    } else if (is.id != 0xFFFFFFFFu && xbox_now_playing_id_replaced(is.id)) {
+        is.mix = xbox_music_mix_override();
+        if (is.mix <= 0) is.mix = -1;       /* the row was cleared since: still a stand-in, no new song */
+    }
+    music_back_hear(&s_music_back, &is, now);
+    if (busy || s_music_back.next.id != MUSIC_BACK_NONE) return;       /* one that only just came on is listed first */
+    want = __atomic_exchange_n(&s_music_back_request, 0, __ATOMIC_ACQ_REL);
+    if (!want) return;
+    do s = music_back_take(&s_music_back, want == 2, is.id);
+    while (s && s->leaf[0] && !district_custom_leaf_ok(s->leaf) && want == 2 && s_music_back.n > 1);  /* a file gone since: the one before that */
+    if (!s || (s->leaf[0] && !district_custom_leaf_ok(s->leaf))) {
+        fprintf(stderr, "[BACK] t=%.2f no song to start (id %08X, %d heard)\n", now, is.id, s_music_back.n);
+        return;
+    }
+    fprintf(stderr, "[BACK] t=%.2f %s: id %u%s%s mix %d, was id %08X, %d heard\n", now, want == 2 ? "the song before" : "from the start",
+            s->id, s->leaf[0] ? " " : "", s->leaf, s->mix, is.id, s_music_back.n);
+    if (s->leaf[0]) {
+        if (xbox_music_mix_override() > 0) xbox_music_mix_select(0);     /* as any custom pick does */
+        recomp_custom_track_request(s->leaf);                             /* fires below, in this same step */
+        return;
+    }
+    mix = xbox_music_mix_override();
+    with = s->mix > 0 ? s->mix : 0;
+    if (mix != with) xbox_music_mix_select(with);
+    { uint32_t a[3]; a[0] = s->id; a[1] = 0; a[2] = 1;
+      fprintf(stderr, "[BACK] PlayBGM(%u) returned %08X\n", s->id, guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a)); }
+    if (mix != with) xbox_music_mix_select(mix);
+    s_flow_music_fired = 1;
+    xbox_now_playing_notify_id(s->id);
 }
 /* ---- the custom hand-back: the area's music returns at the end -----
  *
@@ -4091,6 +4166,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
         }
     }
     s_done = 1;   /* one decision per entry, whatever it is */
+    if (s_entry_id_valid) music_back_forget(&s_music_back, s_entry_id, s_change_at);
     if (kind == DISTRICT_KIND_TRACK) {
         uint32_t sm = s_bgm_sndmgr;
         uint32_t id9c = 0xFFFFFFFFu, idb8 = 0xFFFFFFFFu;
@@ -4222,6 +4298,8 @@ void sub_00051FC0(void)
          * fresh state read inside keeps a same-call map jump ahead of
          * it: the pick then fires once the new area settles). */
         s_flow_music_fired = 0;
+        /* The phone's Down: the song again, or the one before. */
+        music_back_step(flow, map_state_at, now);
         music_track_step(flow, map_state_at, now);
         /* A latched custom-track pick, under the same gate. */
         music_custom_step(flow, map_state_at, now);

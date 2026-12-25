@@ -46,6 +46,8 @@ void recomp_skater_pick(int i) { (void)i; }
 const char *recomp_skater_name(int i) { (void)i; return ""; }
 const void *phone_map_get(void) { return 0; }
 void recomp_skater_change_request(void) { }
+void recomp_music_restart_request(void) { }
+void recomp_music_back_request(void) { }
 const char *recomp_custom_tracks_dir(void) { return ""; }
 const char *recomp_graffiti_import_dir(void) { return ""; }
 const char *xbox_stage_name(void) { return ""; }

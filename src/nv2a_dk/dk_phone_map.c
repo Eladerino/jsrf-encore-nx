@@ -443,11 +443,11 @@ PhMap *ph_map_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t 
         p->oy = (float)p->h / 2 - p->zoom * (y0 + y1) / 2;
         if (!picture(p, &a, tex, 0)) goto out;
     }
-    for (i = 0; i < PH_MAP_PICS; i++) {     /* and two that slide under you */
+    for (i = 0; i < PH_MAP_PICS; i++) {     /* two that slide under you, and the home screen's whole */
         PhMapPic *p = &m->pic[i];
         float zx = 104 / (x1 - x0), zy = 66 / (y1 - y0);
         if (i == PH_MAP_WHOLE) continue;
-        p->zoom = i == PH_MAP_CLOSE ? m->pic[PH_MAP_WHOLE].zoom * PH_MAP_CLOSER : (zx < zy ? zx : zy) * PH_MAP_HOME_CLOSER;
+        p->zoom = i == PH_MAP_CLOSE ? m->pic[PH_MAP_WHOLE].zoom * PH_MAP_CLOSER : (zx < zy ? zx : zy) * (i == PH_MAP_FAR ? 1 : PH_MAP_HOME_CLOSER);
         p->w = (int)(p->zoom * (x1 - x0)) + 4; p->h = (int)(p->zoom * (y1 - y0)) + 4;
         p->ox = 2 - p->zoom * x0; p->oy = 2 - p->zoom * y0;
         if (!picture(p, &a, tex, i == PH_MAP_CLOSE)) goto out;

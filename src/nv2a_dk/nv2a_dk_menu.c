@@ -101,6 +101,8 @@ extern void recomp_mission_redirect_toggle(void);
 extern int  xbox_music_mix_override(void);
 extern void recomp_music_track_request(uint32_t bgm_id);
 extern int  recomp_music_track_pending(void);
+extern void recomp_music_restart_request(void);
+extern void recomp_music_back_request(void);
 extern void recomp_music_track_cancel(void);
 extern uint32_t recomp_music_now_id(void);
 extern int  recomp_hud_hidden(void);   /* item 39: the White button's HUD toggle, the engine's flag */
@@ -273,7 +275,7 @@ static int s_np_cache = -1;
 static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
 static int s_loc_cache = -1;
-static int s_phone_cache = -1, s_pcover_cache = -1, s_pcharm_cache = -1, s_psound_cache = -1, s_phome_cache = -1;
+static int s_phone_cache = -1, s_pcover_cache = -1, s_pcharm_cache = -1, s_psound_cache = -1, s_phome_cache = -1, s_pzoom_cache = -1;
 static int s_quick_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
 static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
@@ -297,6 +299,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "phone_charm")) s_pcharm_cache = -1;
     if (!strcmp(key, "phone_sounds")) s_psound_cache = -1;
     if (!strcmp(key, "phone_home")) s_phome_cache = -1;
+    if (!strcmp(key, "phone_zoom")) s_pzoom_cache = -1;
     if (!strcmp(key, "quick_start")) s_quick_cache = -1;
     if (!strcmp(key, "menu_pause")) s_pause_cache = -1;
     if (!strcmp(key, "volume")) s_vol_cache = -1;
@@ -3843,6 +3846,7 @@ static void reset_apply(void)
     cfg_set("phone_charm", 0);   /* CASSETTE */
     cfg_set("phone_sounds", 1);  /* KEY SOUNDS on */
     cfg_set("phone_home", 0);    /* HOME: the tape */
+    cfg_set("phone_zoom", 1);    /* its map round you */
     /* Controller */
     rcam_set_mode(1);       /* CAMERA */
     /* The fresh-install values since 1d20c66 (ease back on, hold view
@@ -4164,6 +4168,9 @@ static int phone_choices(void) { return s_district_nchoices; }
 static const char *phone_choice(int j) { return j >= 0 && j < s_district_nchoices ? s_district_choices[j] : ""; }
 static int phone_area_get(int i) { return district_stage_of(i); }
 static void phone_area_set(int i, int j) { if (i >= 0 && i < JSRF_MAP_COUNT) district_set(i, j); }
+static int phone_zoom(void)     /* kept as 0, 1, 2 */
+{ if (s_pzoom_cache < 0) s_pzoom_cache = cfg_get("phone_zoom", 1); return s_pzoom_cache <= 0 ? -1 : s_pzoom_cache > 1; }
+static void phone_zoom_set(int z) { cfg_set("phone_zoom", z + 1); }
 static void phone_full_menu(void) { xbox_MenuSetOpen(1); }
 
 static const char *phone_sw_text(int sw)
@@ -4236,7 +4243,8 @@ const PhHost *dk_menu_phone_host(void)
         recomp_skater_change_ready, recomp_skater_count, recomp_skater_name, recomp_skater_now, recomp_skater_pick, phone_sw_text, phone_sw_next, phone_full_menu, NULL,
         recomp_grfi_change_can, phone_grfi_open, recomp_grfi_change_ready, recomp_grfi_change_design_count,
         phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
-        recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get };
+        recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get,
+        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set };
     if (!h.version) h.version = recomp_version();
     return &h;
 }
