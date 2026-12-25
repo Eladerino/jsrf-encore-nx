@@ -1,5 +1,5 @@
 //
-//  JSRF Unleashed - launcher
+//  JSRF Encore - launcher
 //
 //  Double-click, and the game runs. The first launch asks where the game's
 //  files are; after that it remembers, and only asks again if they have gone.
@@ -106,7 +106,7 @@ enum Library {
     static var root: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask)[0]
-            .appendingPathComponent("JSRF Unleashed")
+            .appendingPathComponent("JSRF Encore")
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         return base
     }
@@ -168,7 +168,7 @@ enum Game {
     /// The flags the port needs. Kept here rather than in a shell script so
     /// there is one place they are true, and overridable from `defaults` for
     /// anyone who wants to experiment without a rebuild:
-    ///   defaults write com.jumatt.jsrf-unleashed env -array RECOMP_GL_SCALE=2
+    ///   defaults write io.github.eladerino.jsrfencore env -array RECOMP_GL_SCALE=2
     static func environment(gameDir: URL) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         let base = [

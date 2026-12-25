@@ -324,14 +324,19 @@ static void nv2a_flush_wake(void)
  * thread of its own on core 0 (run 11), KickOff's spin went from nothing to
  * about 5% of the game thread in heavy scenes. One step above the others,
  * the ack thread runs the moment KickOff wakes it. RECOMP_NV2A_ACK_PRIO=0
- * leaves it where it was. (port/switch) */
+ * leaves it where it was. (port/switch) Behind __SWITCH__ because a Mac will
+ * not link a weak reference that nothing defines. */
+#if defined(__SWITCH__)
 extern void sw_thread_raise(const char *what) __attribute__((weak));
+#endif
 static DWORD WINAPI nv2a_flush_ack_thread(LPVOID param)
 {
     volatile uint32_t *r = (volatile uint32_t *)((char *)param + 0x100410);
     unsigned spins = 0;
+#if defined(__SWITCH__)
     { const char *e = encore_env_get("RECOMP_NV2A_ACK_PRIO");
       if (sw_thread_raise && !(e && e[0] == '0')) sw_thread_raise("flush ack"); }
+#endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
         pthread_mutex_lock(&s_flush_mu);
         if (!s_hurry) {
