@@ -307,9 +307,10 @@ Run on a phone: the flip phone with its songs, covers, charms, map and
 skater change (0.2.34 and 0.2.35), WIDE MENUS, the custom songs and tags,
 the save backups and the button rows.
 
-Not yet run on any device, new in 0.2.36: the sound freeze fix, the counter
-logo from its picture, the phone's map from edge to edge, the street names
-in CLOSER, the GRAFFITI pictures and your saved designs in its lists.
+New in 0.2.36, first run on a phone in a short session on 25 December:
+the sound freeze fix, the counter logo from its picture, the phone's map
+from edge to edge, the street names in CLOSER, the GRAFFITI pictures and
+your saved designs in its lists. A long session has not been played yet.
 
 NOT TESTED in these builds:
 
@@ -329,8 +330,8 @@ NOT TESTED in these builds:
 The three known issues of 0.2.33 are fixed in the source since 0.2.34:
 REMOVE CUSTOM TRACK backs up only the track's own files and checks the free
 space first, REMOVE IMPORTED TAG reads the tags the game really saves, and
-the true widescreen rules follow WIDE MENUS. Until a 0.2.36 run says
-otherwise, treat the phone's map names and design pictures as untested.
+the true widescreen rules follow WIDE MENUS. The phone's map names and design
+pictures have had one short run so far.
 
 ## Install
 

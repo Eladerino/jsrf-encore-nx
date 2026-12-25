@@ -40,7 +40,7 @@ page.
   its graffiti (save and reload, or the next chapter). The saved designs
   are now read a few at a time in play, so the lists are there the first
   time they are asked for. The phone also names the song with NOW
-  PLAYING off, whichever HUD is on. This screen is new in 0.2.36 and not yet run on a device.
+  PLAYING off, whichever HUD is on. This screen is new in 0.2.36 and first ran on a phone in 0.2.36-test, a short session.
 - **FLIP PHONE: MAP and SKATER.** MAP is the pause screen's own map of
   the area, small, with you, the graffiti souls that are out and the
   spots left to spray, and the game carries on under it. CLOSER brings
@@ -48,20 +48,20 @@ page.
   HOME in SETUP puts the same map on its first screen, from edge to
   edge and centred on you, in the tape's place. SKATER is a list of everyone you
   have met: a pick changes to them without the game's change screen, and
-  the area starts again from where you stood. MAP and SKATER first ran on a phone in 0.2.35-test; the edge-to-edge home map and the street names are new in 0.2.36 and not yet run on a device.
+  the area starts again from where you stood. MAP and SKATER first ran on a phone in 0.2.35-test; the edge-to-edge home map and the street names are new in 0.2.36 and first ran on a phone in 0.2.36-test, a short session.
 - **Sound freeze fixed.** The sound chip reported only the first
   finished voice on each pass, so a voice behind one the game chose to
   keep was never reported, and a thread waiting for it waited forever.
   Every finished voice is now queued and handed to the game one at a
-  time, as the hardware does. Found in the 0.2.35 phone log; not yet
-  run on a device.
+  time, as the hardware does. Found in the 0.2.35 phone log; first
+  run on a phone in 0.2.36-test, a short session.
 - **Graffiti counter logo.** The counter's tile draws the marker's own
   shape from its picture, and keeps its ring when no picture gives a
-  usable shape. Not yet run on a device.
+  usable shape. First run on a phone in 0.2.36-test.
 - **Your saved designs in CHANGE GRAFFITI.** The list read each save
   with a check that refused any file larger than its small header, so
   none of your designs was ever listed. It now reads only the header.
-  Not yet run on a device.
+  First run on a phone in 0.2.36-test.
 - **WIDE MENUS.** A Graphics setting (off by default for now, applies
   from the next start): in TRUE WIDE the menus are laid out for the
   wide screen instead of squeezed into the middle of it. The pause
