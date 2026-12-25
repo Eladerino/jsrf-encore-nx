@@ -1687,6 +1687,27 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
             label(b, cap, L + 12 * u + 3 * (cw + 2 * u) + 1.5f * u, cy0 + 5 * u, 7 * u, C_SOFT);
         }
     }
+    /* BOOST: HOLD, the cans as one level: slanted segments, right of the
+     * count, yellow, and pink while the boost runs it down */
+    if (s->boost_hold) {
+        enum { SEGS = 15 };
+        const float x0 = L + 84 * u, x1 = R - 13 * u, y0 = T + 56 * u, bh = 12 * u, lean = 3.5f * u;
+        const float sw = (x1 - x0 - lean) / SEGS, seg = sw - 1.7f * u;
+        const float cap = s->cans_cap > 0 ? (float)s->cans_cap : 30.0f;
+        const float lit = cans >= cap ? SEGS : cans / cap * SEGS;
+        int k;
+        round_rect(b, x0 - 3 * u, y0 - 2.4f * u, x1 + 2.6f * u, y0 + bh + 2.4f * u, 3.4f * u, C_LAMP);
+        for (k = 0; k < SEGS; k++) {
+            const float sx = x0 + k * sw + 0.6f * u, f = lit - k;
+            float p[8];
+            para(p, sx, y0, seg, bh, lean);
+            hk_quad(b, p, C_EMPTY, C_EMPTY);
+            if (f > 0.02f) {
+                para(p, sx, y0, f < 1 ? seg * f : seg, bh, lean);
+                hk_quad(b, p, s->boosting ? C_PINK_T : C_YEL_T, s->boosting ? C_PINK_B : C_YEL_B);
+            }
+        }
+    } else
     /* the boost lamps, right-aligned: lit yellow with a glow, ochre as
      * they fill, dark when empty */
     {

@@ -493,6 +493,7 @@ static const DkSwitch k_dk_sw[DK_SW_COUNT] = {
 static volatile int s_rcam_mode = -1;   /* 0 off, 1 on, 2 look only */
 static volatile int s_rcam_stays = -1;  /* WHEN YOU LET GO: 1 STAYS PUT */
 static volatile int s_cam_close = -1;   /* CAMERA FEEL: 1 CLOSE */
+static volatile int s_boost_hold = -1, s_boost_grind = -1;   /* BOOST: 1 HOLD; CANS FROM GRIND TRICKS */
 static volatile int s_layout = -1;
 
 int nv_window_pref_rstick_camera(void)
@@ -529,6 +530,21 @@ int nv_window_pref_camera_close(void)
 {
     if (s_cam_close < 0) s_cam_close = cfg_get("cam_close", 0) != 0;
     return s_cam_close;
+}
+
+/* BOOST and CANS FROM GRIND TRICKS (port/recomp_manual.c, boost_hold):
+ * asked on every update, so cached. */
+int nv_window_pref_boost_hold(void);
+int nv_window_pref_boost_hold(void)
+{
+    if (s_boost_hold < 0) s_boost_hold = cfg_get("boost_hold", 0) != 0;
+    return s_boost_hold;
+}
+int nv_window_pref_boost_grind_cans(void);
+int nv_window_pref_boost_grind_cans(void)
+{
+    if (s_boost_grind < 0) s_boost_grind = cfg_get("boost_grind_cans", 0) != 0;
+    return s_boost_grind;
 }
 
 int nv_window_pref_nintendo_layout(void)
@@ -1321,6 +1337,12 @@ static const DkRow k_graphics_rows[] = {
 
 /* Controller */
 static const char *k_feel_choices[] = { "ORIGINAL", "CLOSE" };
+static const char *k_boost_choices[] = { "CLASSIC", "HOLD" };
+static int  boost_get(intptr_t a) { (void)a; return nv_window_pref_boost_hold(); }
+static void boost_set(intptr_t a, int i) { (void)a; s_boost_hold = i == 1; cfg_set("boost_hold", s_boost_hold); }
+static int  boost_is_hold(intptr_t a) { (void)a; return nv_window_pref_boost_hold(); }
+static int  bgrind_get(intptr_t a) { (void)a; return nv_window_pref_boost_grind_cans(); }
+static void bgrind_set(intptr_t a, int on) { (void)a; s_boost_grind = !!on; cfg_set("boost_grind_cans", s_boost_grind); }
 static int  feel_get(intptr_t a) { (void)a; return nv_window_pref_camera_close(); }
 static void feel_set(intptr_t a, int i) { (void)a; s_cam_close = i == 1; cfg_set("cam_close", s_cam_close); }
 /* Shown on first; the settings count 0 off, 1 on, 2 look only. */
@@ -1655,6 +1677,8 @@ static const DkRow k_controller_rows[] = {
     CHOICE("STICK DEAD ZONE", "How far a stick moves before the skater answers. On the Xbox the game itself deadened a square quarter of every stick, each axis on its own, so slow diagonals snapped to the axes. Here the zone is round and the travel beyond it is stretched over what is left, so the skater starts moving the moment the zone ends and full push is still full push. ORIGINAL is the game's own feel exactly, square zone and all. Applies at once; kept in the settings file.", dz_get, dz_set, k_dz_choices),
     SECTION("SKATER"),
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
+    CHOICE("BOOST", "CLASSIC: 10 cans for one set boost. HOLD: boost while you hold the button, a can at a time. Versus and recorded runs stay CLASSIC.", boost_get, boost_set, k_boost_choices),
+    { "CANS FROM GRIND TRICKS", R_CHECK, "With HOLD, every trick you land on a rail gives you a can.", 0, boost_is_hold, bgrind_get, bgrind_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -3832,6 +3856,8 @@ static void reset_apply(void)
     cfg_set("phone_zoom", 1);    /* its map round you */
     /* Controller */
     feel_set(0, 0);         /* CAMERA FEEL: ORIGINAL */
+    boost_set(0, 0);        /* BOOST: CLASSIC */
+    bgrind_set(0, 0);       /* CANS FROM GRIND TRICKS: off */
     rcam_set_mode(1);       /* TURN THE CAMERA: ON */
     rcam_set_stays(0);      /* WHEN YOU LET GO: BACK AS YOU SKATE */
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */

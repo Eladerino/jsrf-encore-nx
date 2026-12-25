@@ -11958,6 +11958,149 @@ void xbox_hud_rider(char *out, size_t n)
                      s_rider_seen, jsrf_now(), out, n);
 }
 
+/* ---- BOOST: HOLD, and CANS FROM GRIND TRICKS -------------------------------
+ *
+ * The press goes through the game's own item button (sub_0009C690), so what
+ * a boost does at its start is all still done there: the dash at a locked-on
+ * point, the slide and the brake let go. That call wants the whole price, so
+ * for its length the count reads as the price; afterwards the count is put
+ * back and one can taken (port/boost_hold.h has the rules). After that the
+ * step below, once a frame from the skater's own camera, keeps the boost
+ * running or ends it.
+ *
+ * Only the skater the first pad moves in a game of one: with a second pad
+ * skating every player keeps the game's boost, and so does a run being
+ * recorded, since its replay plays the buttons back with the game's rules.
+ * A pickup held on the button is the game's as well.
+ *
+ * Both off by default. What a device run has still to show is the two
+ * fields nothing here had read before, the grind's trick count and the
+ * camera's blur count: [BOOSTHOLD] lines say what was read. */
+#include "boost_hold.h"
+__attribute__((weak)) int nv_window_pref_boost_hold(void);
+__attribute__((weak)) int nv_window_pref_boost_hold(void) { return 0; }
+__attribute__((weak)) int nv_window_pref_boost_grind_cans(void);
+__attribute__((weak)) int nv_window_pref_boost_grind_cans(void) { return 0; }
+#define CHR_PARAMS        0x2A0u    /* +0x20: how long its boost runs, in frames */
+#define CHR_STATS         0xC90u    /* +0x4C: what its boost costs, in cans */
+#define CHR_BOOST_TIMER   0xE60u
+#define CHR_CANS          0xFA0u
+#define CHR_CANS_CAP      0xFA4u
+#define CHR_ITEM          0xFB4u    /* below 0: no pickup held */
+#define CHR_GRIND_TRICKS  0x10CCu
+#define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
+#define BUTTON_DASH       2u
+#define CAM_BLUR_FRAME    0x1ACu
+#define DRV_FIRST_ID      0xCu      /* the four player managers' ids */
+#define ACT_MGR           0x22FCE0u /* what holds every object by its id (as for the HUD, below) */
+#define ACT_TABLE         0x98u
+static BoostHold s_boost_hold;
+
+/* The skater HOLD is for (above). */
+static int boost_hold_skater(const uint8_t *m, uint32_t who)
+{
+    uint32_t drv, mgr, i;
+    if (!xbox_guest_span(who, CHR_GRIND_TRICKS + 4u) || !cam_pad_steered(m, who)) return 0;
+    drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+    if (*(const uint32_t *)(m + drv + DRV_CONTROL) != DRV_PAD_PLAYS) return 0;
+    mgr = *(const uint32_t *)(m + ACT_MGR);
+    if (!xbox_guest_span(mgr, ACT_TABLE + 4u * (DRV_FIRST_ID + 4u))) return 0;
+    for (i = 0; i < 4; i++) {
+        uint32_t other = *(const uint32_t *)(m + mgr + ACT_TABLE + 4u * (DRV_FIRST_ID + i));
+        if (other != drv && xbox_guest_span(other, 0x1000u)
+            && *(const uint32_t *)(m + other) == DRV_CLASS
+            && *(const uint32_t *)(m + other + DRV_PAD) != DRV_NO_PAD)
+            return 0;
+    }
+    return 1;
+}
+
+extern void sub_0009C690_gen(void);
+void sub_0009C690(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    int32_t *cans, had, price = 0, time = 0;
+    uint32_t *timer, p;
+    if (!nv_window_pref_boost_hold() || !boost_hold_skater(m, who)
+        || *(const int32_t *)(m + who + CHR_ITEM) >= 0) {
+        sub_0009C690_gen();
+        return;
+    }
+    cans = (int32_t *)(m + who + CHR_CANS);
+    timer = (uint32_t *)(m + who + CHR_BOOST_TIMER);
+    had = *cans;
+    p = *(const uint32_t *)(m + who + CHR_STATS);
+    if (xbox_guest_span(p, 0x50u)) price = *(const int32_t *)(m + p + 0x4C);
+    if (*timer != 0 || had < 1 || price < 1 || price > 99) {
+        sub_0009C690_gen();
+        return;
+    }
+    *cans = price;
+    sub_0009C690_gen();
+    if (*timer == 0) { *cans = had; return; }       /* no press: nothing began */
+    *cans = had - (recomp_cheat_infinite_cans_state() ? 0 : 1);
+    p = *(const uint32_t *)(m + who + CHR_PARAMS);
+    if (xbox_guest_span(p, 0x24u)) time = *(const int32_t *)(m + p + 0x20);
+    boost_hold_begin(&s_boost_hold, who, boost_hold_per(price, time));
+    *timer = BOOST_HOLD_KEEP;
+    {
+        static int said;
+        if (said < 8) {
+            said++;
+            fprintf(stderr, "[BOOSTHOLD] starts: price %d time %d, a can every %d frames, cans %d\n",
+                    price, time, s_boost_hold.per, *cans);
+        }
+    }
+}
+
+static void boost_hold_frame(uint32_t cam, uint32_t who)
+{
+    static uint32_t tricks_of, tricks;
+    static int said;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const int on = nv_window_pref_boost_hold();
+    int32_t *cans;
+    if ((!on && !s_boost_hold.who) || !boost_hold_skater(m, who)) {
+        /* another camera's skater, or turned off: a boost under way runs
+         * out on what is left of its timer */
+        if (!on || s_boost_hold.who == who) s_boost_hold.who = 0;
+        return;
+    }
+    cans = (int32_t *)(m + who + CHR_CANS);
+    if (s_boost_hold.who) {
+        const uint32_t drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+        const int held = on && (*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH) != 0;
+        const unsigned ran = s_boost_hold.frames;
+        uint32_t *blur = (uint32_t *)(m + cam + CAM_BLUR_FRAME), was = *blur;
+        if (boost_hold_step(&s_boost_hold, who, (uint32_t *)(m + who + CHR_BOOST_TIMER), cans,
+                            held, recomp_cheat_infinite_cans_state()))
+            *blur = boost_blur_frame(was);
+        else if (said < 8) {
+            said++;
+            fprintf(stderr, "[BOOSTHOLD] ends after %u frames, cans %d, blur count %u, button %d\n",
+                    ran, *cans, was, held);
+        }
+    }
+    {
+        const uint32_t now = *(const uint32_t *)(m + who + CHR_GRIND_TRICKS);
+        if (on && nv_window_pref_boost_grind_cans() && tricks_of == who) {
+            const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
+            const int got = boost_grind_cans(tricks, now, *cans, cap);
+            if (got) {
+                static int told;
+                *cans += got;
+                if (told < 8) {
+                    told++;
+                    fprintf(stderr, "[BOOSTHOLD] grind trick %u: %d can(s), now %d/%d\n", now, got, *cans, cap);
+                }
+            }
+        }
+        tricks_of = who;
+        tricks = now;
+    }
+}
+
 /* The menu's GRAFFITI CAMERA row and RECOMP_CAM_GRAFFITI: absent or 1
  * is the game's own behaviour. Read every call: the menu sets it live
  * (setenv), so a toggle applies from the next camera update. */
@@ -12011,6 +12154,8 @@ void sub_000A5070(void)
             ach_player_set(who);    /* not a plain store: refused while a load is in progress (row 1026 check 1) */
         }
     }
+    if (xbox_guest_span(cam, 0x240u))
+        boost_hold_frame(cam, ((const uint32_t *)(m + cam))[0x24 / 4]);
     save_menu_open_step();
     mission_at_step();
     find_proj_step();
@@ -14767,6 +14912,10 @@ void xbox_hud_read_item(int *known, int *item)
     *known = sn.valid && sn.item_ok && now >= sn.multi_until
           && now - sn.seen[HUD_HEALTH] < 0.25;
     *item = *known ? sn.item : -1;
+    /* BOOST: HOLD starts from a single can, where the game's own stat
+     * waits for the whole price: BOOST! is up whenever there is paint. */
+    if (*known && sn.item == -1 && sn.cans > 0 && nv_window_pref_boost_hold())
+        *item = 0;
 }
 
 /* ---- The popups: the area's tags -----------------------------------------

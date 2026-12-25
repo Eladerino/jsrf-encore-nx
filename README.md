@@ -67,6 +67,12 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   in the camera when a wall would cut into the edge of the picture, your
   own turns included. Half pipe, scene and graffiti cameras are left as
   they are.
+- **Boost, held** *(new in v0.7.0, off by default, not yet played)*. The
+  Xbox takes ten spray cans for one three-second boost. Set **Boost** to
+  Hold and it runs for as long as you hold the button, a can at a time at
+  the same rate, from a single can up. The Deck HUD shows the cans left as
+  one level; the Classic HUD's count goes down. **Cans From Grind Tricks**
+  adds a can for each trick landed on a rail.
 - **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
   section sets each of the game's seven jobs (jump, boost dash, trick, turn
   round, camera, spray and pause) to one or two buttons: pick a row, press

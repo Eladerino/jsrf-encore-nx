@@ -3293,6 +3293,7 @@ __attribute__((weak)) void xbox_hud_read_name(int *show, char *buf, size_t cap,
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
+__attribute__((weak)) int nv_window_pref_boost_hold(void);   /* BOOST: HOLD (nv2a_dk_menu.c) */
 __attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
 __attribute__((weak)) int xbox_save_protect_notice(char *out, size_t n);
@@ -3369,6 +3370,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     }
     s.show_health = show[0]; s.health_trail = trail;
     s.show_cans = show[1];
+    s.boost_hold = nv_window_pref_boost_hold ? nv_window_pref_boost_hold() : 0;
     s.show_speed = show[2];
     if (xbox_hud_read_score) {
         int fin;
