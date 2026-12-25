@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="index-runs-") as directory:
     tmp = pathlib.Path(directory)
     walk = str(tmp / "walk")
     subprocess.run(["gcc", "-O2", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(root / "src"), str(here / "test_walk.c"),
-                    str(root / "src/kernel/nv2a_pb_scan.c"), "-o", walk], check=True)
+                    str(root / "src/kernel/nv2a_pb_scan.c"), str(root / "src/platform/encore_env.c"), "-o", walk], check=True)
     logs = {}
     for name in ("scan", "whole"):
         env = {k: v for k, v in os.environ.items() if k not in ("RECOMP_PB_SCAN", "RECOMP_PB_NOCALL")}

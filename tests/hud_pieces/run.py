@@ -15,7 +15,7 @@ that rule.
 tags_rules: a count is an area's only if it could be one, and the
 tags popup's count is the area's tags only with the area's own total
 and no step back. tags_draw: the count sits under the deck at the
-right, its tape fills, every tag done turns it cyan, one more tag
+right, its tape fills, every tag done turns it yellow, one more tag
 kicks it, and Deck leaves the area strip where it is.
 left_rules: LEFT is the pair read each frame, shown once a total
 agrees with itself, held and hushed on an area change, hidden and

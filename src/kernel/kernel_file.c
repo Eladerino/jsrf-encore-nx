@@ -16,6 +16,8 @@
 
 #define _GNU_SOURCE   /* FNM_CASEFOLD */
 #include "kernel.h"
+#include "../platform/encore_env.h" /* item 15: jsrf_dbg_on */
+#include "../../port/save_protect.h"   /* item 17: the pure save-protection decisions */
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>      /* getenv -- gcc lets an implicit declaration slide,
@@ -42,6 +44,76 @@ static const char* get_xbox_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
         !ObjectAttributes->ObjectName->Buffer)
         return NULL;
     return ObjectAttributes->ObjectName->Buffer;
+}
+
+/* ── Item 17: protect the save after a map jump ────────────────────
+ * The session state the pure decisions in port/save_protect.h are
+ * consulted with. The row's value (CHEATS > MAP JUMPS > PROTECT SAVE
+ * AFTER A JUMP, settings key protect_save, default ON) is pushed in
+ * by the menu at boot / menu open and on change, the way D1 pushes
+ * PAUSE GAME IN MENU; until the first push the default here is ON,
+ * the row's own default, so a jump fired before the menu was ever
+ * opened is still protected. Arming is set where a jump actually
+ * happens (port/recomp_manual.c) and ends at the next normal title
+ * load (Review 3). The state lives in the platform-independent part of
+ * this file so every backend links the arm and the setter; the
+ * protection itself is applied in the POSIX backend below, the
+ * backend the Switch and Android builds run. */
+static volatile int s_save_protect_enabled = 1;   /* the row, default ON */
+static volatile int s_save_protect_armed;         /* a jump happened */
+static volatile int s_save_protect_wrote_side;    /* a side file was written */
+static volatile int s_save_protect_delete_logged; /* the kept-back line, once */
+
+void xbox_save_protect_set_enabled(int on)
+{
+    __atomic_store_n(&s_save_protect_enabled, on != 0, __ATOMIC_RELEASE);
+}
+
+int xbox_save_protect_enabled(void)
+{
+    return __atomic_load_n(&s_save_protect_enabled, __ATOMIC_ACQUIRE);
+}
+
+int xbox_save_protect_armed(void)
+{
+    return xbox_save_protect_enabled()
+        && __atomic_load_n(&s_save_protect_armed, __ATOMIC_ACQUIRE);
+}
+
+void xbox_save_protect_arm(const char *why)
+{
+    int was = 0;
+    if (!xbox_save_protect_enabled())
+        return;   /* the row is off: jumps save over the save, as before */
+    if (__atomic_compare_exchange_n(&s_save_protect_armed, &was, 1, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        fprintf(stderr, "[SAVE] protection armed: %s\n", why ? why : "map jump");
+}
+
+/* Review 3: protection ends at the next normal title load (the
+ * call sits on the title step in port/recomp_manual.c) instead of
+ * lasting the whole session with no sign it was ever on. The side
+ * file stays on disk; from the title on, the save is the game's
+ * again. */
+void xbox_save_protect_disarm(void)
+{
+    int was = 1;
+    if (!__atomic_compare_exchange_n(&s_save_protect_armed, &was, 0, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return;
+    __atomic_store_n(&s_save_protect_wrote_side, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_save_protect_delete_logged, 0, __ATOMIC_RELEASE);
+    fprintf(stderr, "[SAVE] protection ended at the title: the save is the game's again\n");
+}
+
+/* The kept-back delete line, said once per session: the game's save
+ * writer deletes before every save, and once is enough to know. */
+static void save_protect_note_delete_kept(void)
+{
+    int was = 0;
+    if (__atomic_compare_exchange_n(&s_save_protect_delete_logged, &was, 1, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        fprintf(stderr, "[SAVE] protected: the game's delete of JSRFDATA.SAV was kept back\n");
 }
 
 static volatile int s_music_mix_override;
@@ -86,11 +158,11 @@ void xbox_music_mix_select(int set)
  * report: mic.adx is "Rockin' the Mic" by the stem's literal
  * reading; the other candidate, "Humming the Bassline", then
  * exists only inside the set streams. Custom tracks are not in
- * this table at all: their display name comes from the Encore
- * Studio titles dictionary staged beside them (titles.txt, the
- * reader below) when it names the file, then from a name file
- * beside the track, and otherwise from the file name itself,
- * verbatim -- the whole leaf, .adx and underscores as they are.
+ * this table at all: their display name comes from a name file
+ * beside the track when there is one, then from the Encore Studio
+ * titles dictionary staged there (titles.txt, the reader below),
+ * and otherwise from the file name itself, verbatim -- the whole
+ * leaf, .adx and underscores as they are.
  * A song from a mods pack takes the name in its name file, or
  * the pack's name, never the stock name (xbox_song_name_file in
  * kernel_mods.c). */
@@ -217,13 +289,83 @@ void xbox_now_playing_notify_leaf(const char *leaf)
     }
 }
 
-/* A BGM table id started sounding (a district assignment's fire). */
+/* ── What a game stream really plays ────────────────────────────────
+ * A custom track rides the game's SET 01A stream and a DJ mix rewrites
+ * an area's set, so the id the game calls current names a song that is
+ * not the one sounding. The open names the right one, but the now-
+ * playing watch (port/npw_watch.h) hears the id a couple of frames
+ * later and named the carrier over it: DJ Mix 01A for every first
+ * custom pick. So each stream open under the game's BGM folder is
+ * noted here -- the file it was given when that was not its own, and
+ * nothing when it was -- and an id is named by that note first.
+ *
+ * One entry per stream name, since a queued stream (sndmgr+0xB8) can
+ * be opened now and become current after others have opened. Only the
+ * sets are ever rewritten, so the table cannot fill. Opens come from
+ * the game's threads and the menu asks from the renderer's: a spin
+ * lock over a few string copies. */
+void xbox_now_playing_notify_custom(const char *path);
+
+#define NP_SERVED_MAX 24
+typedef struct { char stem[16]; int custom; char to[MAX_PATH]; } NpServed;
+static NpServed s_np_served[NP_SERVED_MAX];
+static volatile int s_np_served_lock;
+
+static void np_served_enter(void)
+{ while (__atomic_exchange_n(&s_np_served_lock, 1, __ATOMIC_ACQUIRE)) { } }
+static void np_served_leave(void)
+{ __atomic_store_n(&s_np_served_lock, 0, __ATOMIC_RELEASE); }
+
+/* What the stream was given: 0 its own file, 1 a custom track (out is
+ * its host path), 2 another of the game's files (out is its leaf). */
+static int np_served_get(const char *stem, char *out, size_t n)
+{
+    int i, kind = 0;
+    np_served_enter();
+    for (i = 0; i < NP_SERVED_MAX; i++)
+        if (s_np_served[i].stem[0] && !strcmp(s_np_served[i].stem, stem)) {
+            snprintf(out, n, "%s", s_np_served[i].to);
+            kind = s_np_served[i].custom ? 1 : 2;
+            break;
+        }
+    np_served_leave();
+    return kind;
+}
+
+/* The custom track last given to the carrier stream, as a host path:
+ * 1 when there is one, 0 when SET 01A last opened as itself. Whether
+ * the carrier is what sounds now is the caller's to know
+ * (recomp_custom_track_playing). */
+int xbox_custom_track_on_carrier(char *out, size_t n)
+{
+    if (!out || !n) return 0;
+    return np_served_get("s_set_01a", out, n) == 1;
+}
+
+/* 1 when the id's stream last opened as another file than its own. */
+int xbox_now_playing_id_replaced(uint32_t id)
+{
+    size_t i;
+    char to[MAX_PATH];
+    for (i = 0; i < sizeof k_np_ids / sizeof k_np_ids[0]; i++)
+        if (k_np_ids[i].id == id)
+            return np_served_get(k_np_ids[i].stem, to, sizeof to) != 0;
+    return 0;
+}
+
+/* A BGM table id started sounding (a district assignment's fire, a
+ * track pick, or the watch on the game's own current id). */
 void xbox_now_playing_notify_id(uint32_t id)
 {
     size_t i;
     for (i = 0; i < sizeof k_np_ids / sizeof k_np_ids[0]; i++)
         if (k_np_ids[i].id == id) {
-            xbox_now_playing_notify_leaf(k_np_ids[i].stem);
+            char to[MAX_PATH];
+            switch (np_served_get(k_np_ids[i].stem, to, sizeof to)) {
+            case 1:  xbox_now_playing_notify_custom(to); break;
+            case 2:  xbox_now_playing_notify_leaf(to); break;
+            default: xbox_now_playing_notify_leaf(k_np_ids[i].stem); break;
+            }
             return;
         }
 }
@@ -269,7 +411,7 @@ typedef struct { char file[NP_TITLES_LEAF_MAX + 1];
                  char title[NP_TITLES_TITLE_MAX + 1]; } NpTitleEntry;
 static NpTitleEntry s_np_titles[NP_TITLES_MAX];
 static int s_np_titles_n;
-static int s_np_titles_tried;
+static volatile int s_np_titles_tried;   /* 0 nobody yet, 1 being read, 2 read */
 static char s_np_titles_buf[NP_TITLES_FILE_MAX + 1];
 
 static void np_titles_fold(char *s)
@@ -360,7 +502,6 @@ static void np_titles_load(const char *dir, size_t dir_len)
     char path[1024];
     FILE *f;
     size_t n;
-    s_np_titles_tried = 1;
     if (dir_len + sizeof "/titles.txt" > sizeof path) return;
     memcpy(path, dir, dir_len);
     memcpy(path + dir_len, "/titles.txt", sizeof "/titles.txt");
@@ -388,9 +529,18 @@ static const char *np_titles_lookup(const char *path)
     int i;
     for (p = path; *p; p++)
         if (*p == '/' || *p == '\\') sep = p;
-    if (!s_np_titles_tried) {
-        if (sep) np_titles_load(path, (size_t)(sep - path));
-        else s_np_titles_tried = 1;
+    /* The game's thread (a track starts) and the renderer's (the menu
+     * lists the folder) can both be first to ask: one reads the table,
+     * the other waits the moment that takes. */
+    if (__atomic_load_n(&s_np_titles_tried, __ATOMIC_ACQUIRE) != 2) {
+        int nobody = 0;
+        if (__atomic_compare_exchange_n(&s_np_titles_tried, &nobody, 1, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (sep) np_titles_load(path, (size_t)(sep - path));
+            __atomic_store_n(&s_np_titles_tried, 2, __ATOMIC_RELEASE);
+        } else {
+            while (__atomic_load_n(&s_np_titles_tried, __ATOMIC_ACQUIRE) != 2) { }
+        }
     }
     if (!sep || !s_np_titles_n) return NULL;
     ln = strlen(sep + 1);
@@ -403,42 +553,51 @@ static const char *np_titles_lookup(const char *path)
     return NULL;
 }
 
-/* A custom file started sounding. Its name resolves in this order:
- * the Encore Studio titles dictionary staged beside it, a name
- * file beside the track, and otherwise the file name itself,
- * verbatim -- the whole leaf, .adx and underscores as they are.
- * That fallback is the owner's rule, and a deliberate change from
- * the shipped build, which cleaned it (extension stripped,
- * underscores shown as spaces). */
+/* The name a custom file shows, on the Deck and in the menu's list. It
+ * resolves in this order: a name file beside the track (<track>.txt,
+ * title then artist), the Encore Studio titles dictionary staged there,
+ * and otherwise the file name itself, verbatim -- the whole leaf, .adx
+ * and underscores as they are. That fallback is the owner's rule.
+ *
+ * The name file comes first because it is what the phone's naming step
+ * writes: a name typed on the device must show, and Studio's table is
+ * Studio's alone to write. It is read at every call, so a new name
+ * needs no restart. artist is "" when there is none.
+ *
+ * titles.txt and README.txt are the folder's own files, never the name
+ * files of a titles.adx or a readme.adx. */
+void xbox_custom_track_label(const char *path, char *artist, size_t an, char *title, size_t tn)
+{
+    const char *leaf, *back, *t;
+    char folded[16];
+    size_t i;
+    if (artist && an) artist[0] = 0;
+    if (!title || !tn) return;
+    title[0] = 0;
+    if (!path) return;
+    leaf = strrchr(path, '/');
+    back = strrchr(path, '\\');
+    if (!leaf || (back && back > leaf)) leaf = back;
+    leaf = leaf ? leaf + 1 : path;
+    snprintf(folded, sizeof folded, "%s", leaf);
+    np_titles_fold(folded);
+    if (strcmp(folded, "titles.adx") && strcmp(folded, "readme.adx")
+     && xbox_song_name_file(path, artist, an, title, tn))
+        return;
+    if (artist && an) artist[0] = 0;
+    t = np_titles_lookup(path);          /* no artist in v1 */
+    if (!t) t = leaf;
+    for (i = 0; t[i] && i + 1 < tn; i++) title[i] = t[i];
+    title[i] = 0;
+}
+
+/* A custom file started sounding. */
 void xbox_now_playing_notify_custom(const char *path)
 {
-    const char *leaf;
-    char disp[160];
-    size_t n;
+    char artist[96], title[192];
     if (!path) return;
-    {
-        const char *t = np_titles_lookup(path);
-        if (t) {
-            recomp_now_playing_publish(NULL, t);   /* no artist in v1 */
-            return;
-        }
-    }
-    {
-        char artist[96], title[160];
-        if (xbox_song_name_file(path, artist, sizeof artist, title, sizeof title)) {
-            recomp_now_playing_publish(artist[0] ? artist : NULL, title);
-            return;
-        }
-    }
-    leaf = strrchr(path, '/');
-    { const char *back = strrchr(path, '\\');
-      if (!leaf || (back && back > leaf)) leaf = back; }
-    leaf = leaf ? leaf + 1 : path;
-    n = strlen(leaf);
-    if (n >= sizeof disp) n = sizeof disp - 1;
-    memcpy(disp, leaf, n);
-    disp[n] = 0;
-    recomp_now_playing_publish(NULL, disp);   /* no artist: the file name alone */
+    xbox_custom_track_label(path, artist, sizeof artist, title, sizeof title);
+    recomp_now_playing_publish(artist[0] ? artist : NULL, title);
 }
 
 /* ── Custom tracks: a one-shot host-path redirect ────────────────────
@@ -562,6 +721,51 @@ static int switch_music_override_path(const char *path, char out[MAX_PATH])
     fprintf(stderr, "[MUSIC] next stream %s -> %s\n", leaf, p);
     xbox_now_playing_notify_leaf(p);   /* the mix's stream starts here */
     return 1;
+}
+#endif
+
+#if !defined(_WIN32)
+/* Every plain file open passes here with the path the guest asked for
+ * and what it was given instead: a custom track's host path, a mix's
+ * path, or neither. Only the game's own streams (a BGM folder path) are
+ * noted; see np_served_get. */
+static void np_served_note(const char *asked, const char *custom, const char *mix)
+{
+    char folded[MAX_PATH], stem[16];
+    const char *leaf, *to = custom ? custom : mix;
+    size_t len, i;
+    int slot = -1, k;
+    if (!asked || (len = strlen(asked)) >= sizeof folded) return;
+    memcpy(folded, asked, len + 1);
+    np_titles_fold(folded);
+    if (!strstr(folded, "\\bgm\\") && !strstr(folded, "/bgm/")) return;
+    leaf = strrchr(folded, '/');
+    { const char *back = strrchr(folded, '\\');
+      if (!leaf || (back && back > leaf)) leaf = back; }
+    leaf++;                             /* there is one: the folder matched */
+    for (i = 0; leaf[i] && leaf[i] != '.' && i < sizeof stem - 1; i++) stem[i] = leaf[i];
+    stem[i] = 0;
+    if (!stem[0]) return;
+    if (mix && !custom) {
+        const char *s = strrchr(mix, '/'), *back = strrchr(mix, '\\');
+        if (!s || (back && back > s)) s = back;
+        if (s) to = s + 1;
+    }
+    np_served_enter();
+    for (k = 0; k < NP_SERVED_MAX; k++) {
+        if (!strcmp(s_np_served[k].stem, stem)) { slot = k; break; }
+        if (slot < 0 && !s_np_served[k].stem[0]) slot = k;
+    }
+    if (slot >= 0) {
+        if (to) {
+            snprintf(s_np_served[slot].stem, sizeof s_np_served[slot].stem, "%s", stem);
+            s_np_served[slot].custom = custom != NULL;
+            snprintf(s_np_served[slot].to, sizeof s_np_served[slot].to, "%s", to);
+        } else {
+            s_np_served[slot].stem[0] = 0;
+        }
+    }
+    np_served_leave();
 }
 #endif
 
@@ -699,7 +903,18 @@ static BOOL translate_obj_path(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes,
     const char* xbox_path = get_xbox_path(ObjectAttributes);
     if (!xbox_path)
         return FALSE;
-    return xbox_translate_path(xbox_path, win_path, buf_size);
+    return xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                  win_path, buf_size);
+}
+
+/* Said for every delete, and before any delete is made: the title asks for
+ * few of them, and a wrong one costs the player files. */
+static BOOL delete_allowed(const WCHAR* host_path)
+{
+    BOOL ok = xbox_path_deletable(host_path);
+    fprintf(stderr, "  [FILE] delete %S%s\n", host_path,
+            ok ? "" : " REFUSED: outside the save folders");
+    return ok;
 }
 
 NTSTATUS __stdcall xbox_NtCreateFile(
@@ -937,7 +1152,10 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
     WCHAR win_path[MAX_PATH];
     if (!translate_obj_path(ObjectAttributes, win_path, MAX_PATH))
         return STATUS_OBJECT_PATH_NOT_FOUND;
-    XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %S", win_path);
+    if (GetFileAttributesW(win_path) == INVALID_FILE_ATTRIBUTES)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!delete_allowed(win_path))
+        return STATUS_ACCESS_DENIED;
     if (DeleteFileW(win_path))    return STATUS_SUCCESS;
     if (RemoveDirectoryW(win_path)) return STATUS_SUCCESS;
     return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -1086,10 +1304,20 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         case XboxFileDispositionInformation: {
             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
             FILE_DISPOSITION_INFO fdi;
+            WCHAR path[MAX_PATH];
             fdi.DeleteFile = info->DeleteFile;
-            if (!SetFileInformationByHandle(FileHandle, FileDispositionInfo, &fdi, sizeof(fdi)))
-                xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
-                         "SetFileDispositionInfo failed: err=%u", GetLastError());
+            if (info->DeleteFile) {
+                DWORD n = GetFinalPathNameByHandleW(FileHandle, path, MAX_PATH, FILE_NAME_NORMALIZED);
+                if (n == 0 || n >= MAX_PATH || !delete_allowed(path)) {
+                    IoStatusBlock->Status = STATUS_ACCESS_DENIED;
+                    return STATUS_ACCESS_DENIED;
+                }
+            }
+            if (!SetFileInformationByHandle(FileHandle, FileDispositionInfo, &fdi, sizeof(fdi))) {
+                fprintf(stderr, "  [FILE] delete FAILED err=%u\n", (unsigned)GetLastError());
+                IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+                return STATUS_UNSUCCESSFUL;
+            }
             IoStatusBlock->Status = STATUS_SUCCESS;
             return STATUS_SUCCESS;
         }
@@ -1267,6 +1495,12 @@ static DIR_CONTEXT* find_or_create_dir_context(HANDLE FileHandle, BOOL create)
     return NULL;
 }
 
+/* Item 17's protection lives in the POSIX backend (the #else half
+ * of this file); on Windows there is no side file, so the bridge's
+ * close note and the HUD's notice have nothing to say. */
+void xbox_save_protect_note_close(HANDLE Handle) { (void)Handle; }
+int xbox_save_protect_notice(char *out, size_t n) { (void)out; (void)n; return 0; }
+
 /* See the POSIX twin below: a closed directory handle's enumeration must not
  * outlive it, or the next handle given the same value continues it. */
 void xbox_dir_context_release(HANDLE FileHandle)
@@ -1290,6 +1524,7 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     PXBOX_ANSI_STRING FileName, BOOLEAN RestartScan)
 {
     DIR_CONTEXT* ctx;
+    BOOL more = TRUE;
     PXBOX_FILE_DIRECTORY_INFORMATION entry;
     (void)Event; (void)ApcRoutine; (void)ApcContext;
 
@@ -1333,13 +1568,18 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         }
         ctx->first_done = TRUE;
     } else {
-        if (!FindNextFileW(ctx->find_handle, &ctx->find_data)) {
-            FindClose(ctx->find_handle);
-            ctx->find_handle = NULL;
-            ctx->file_handle = NULL;
-            IoStatusBlock->Status = STATUS_NO_MORE_FILES;
-            return STATUS_NO_MORE_FILES;
-        }
+        more = FindNextFileW(ctx->find_handle, &ctx->find_data);
+    }
+    /* FATX has no "." and "..": see the POSIX twin below. */
+    while (more && (!wcscmp(ctx->find_data.cFileName, L".")
+                    || !wcscmp(ctx->find_data.cFileName, L"..")))
+        more = FindNextFileW(ctx->find_handle, &ctx->find_data);
+    if (!more) {
+        FindClose(ctx->find_handle);
+        ctx->find_handle = NULL;
+        ctx->file_handle = NULL;
+        IoStatusBlock->Status = STATUS_NO_MORE_FILES;
+        return STATUS_NO_MORE_FILES;
     }
 
     entry = (PXBOX_FILE_DIRECTORY_INFORMATION)FileInformation;
@@ -1436,6 +1676,30 @@ static NTSTATUS errno_to_status(int e)
     }
 }
 
+/* Every delete a title makes ends here, by path or through an open handle.
+ * Said each time, because the title asks for few and a wrong one costs the
+ * player files. */
+static NTSTATUS posix_delete(const char *host_path)
+{
+    struct stat st;
+    int rc;
+
+    if (lstat(host_path, &st) != 0)
+        return errno_to_status(errno);
+    if (!xbox_path_deletable(host_path)) {
+        fprintf(stderr, "  [FILE] delete %s REFUSED: outside the save folders\n", host_path);
+        return STATUS_ACCESS_DENIED;
+    }
+    rc = S_ISDIR(st.st_mode) ? rmdir(host_path) : unlink(host_path);
+    if (rc != 0) {
+        int e = errno;
+        fprintf(stderr, "  [FILE] delete %s FAILED errno=%d\n", host_path, e);
+        return errno_to_status(e);
+    }
+    fprintf(stderr, "  [FILE] delete %s\n", host_path);
+    return STATUS_SUCCESS;
+}
+
 #if defined(__SWITCH__)
 /* An fd for a directory handle: a read-only open of an empty file kept
  * beside the game folder for the purpose. */
@@ -1451,6 +1715,54 @@ static int switch_dir_fd(void)
     return fd;
 }
 #endif
+
+/* Item 17, POSIX side: the handles of side-file writes still open,
+ * so NtClose can say the protected-save line for the write that just
+ * landed. A handful is plenty: the game writes its one save through
+ * one handle at a time. Unlocked, like the I/O totals above -- a lost
+ * entry costs the log line, never the protection. */
+static HANDLE s_sp_side_handles[16];
+
+static void sp_side_handle_add(HANDLE h)
+{
+    int i;
+    if (!h) return;
+    for (i = 0; i < 16; i++)
+        if (!s_sp_side_handles[i]) { s_sp_side_handles[i] = h; return; }
+}
+
+static int sp_side_handle_take(HANDLE h)
+{
+    int i;
+    for (i = 0; i < 16; i++)
+        if (s_sp_side_handles[i] == h) { s_sp_side_handles[i] = NULL; return 1; }
+    return 0;
+}
+
+/* The protected-save notice's deadline (Review 3): the protection
+ * used to run the whole session with nothing on screen and its log
+ * line on a close path the guest never takes. The line is now said
+ * from xbox_save_protect_note_close, which both close paths call,
+ * and the notice stays up for a few seconds from the same moment. */
+static volatile uint64_t s_sp_notice_until_us;
+
+void xbox_save_protect_note_close(HANDLE Handle)
+{
+    if (!sp_side_handle_take(Handle)) return;
+    fprintf(stderr, "[SAVE] protected: the game saved after a jump; written to "
+                    "JSRFDATA.SAV.jumped, your save is unchanged\n");
+    __atomic_store_n(&s_sp_notice_until_us,
+                     io_now_us() + 6000000ull, __ATOMIC_RELEASE);
+}
+
+int xbox_save_protect_notice(char *out, size_t n)
+{
+    if (!out || n == 0) return 0;
+    if (io_now_us() >= __atomic_load_n(&s_sp_notice_until_us, __ATOMIC_ACQUIRE))
+        return 0;
+    snprintf(out, n, "SAVE PROTECTED - WRITTEN TO JSRFDATA.SAV.JUMPED INSTEAD");
+    return 1;
+}
 
 NTSTATUS __stdcall xbox_NtCreateFile(
     PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
@@ -1477,9 +1789,13 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     char custom_path[MAX_PATH];
     int use_custom = !(CreateOptions & XBOX_FILE_DIRECTORY_FILE)
         && switch_custom_track_take(xbox_path, custom_path, sizeof custom_path);
+    if (!(CreateOptions & XBOX_FILE_DIRECTORY_FILE))
+        np_served_note(get_xbox_path(ObjectAttributes), use_custom ? custom_path : NULL,
+                       xbox_path == music_path ? music_path : NULL);
     extern int g_xbox_translate_want_dir;
     g_xbox_translate_want_dir = (CreateOptions & XBOX_FILE_DIRECTORY_FILE) ? 1 : 0;
-    BOOL tr = xbox_path && xbox_translate_path(xbox_path, host_path, MAX_PATH);
+    BOOL tr = xbox_path && xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                                  host_path, MAX_PATH);
     if (use_custom) {
         snprintf(host_path, MAX_PATH, "%s", custom_path);
         tr = TRUE;
@@ -1493,6 +1809,7 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     int fd;
+    int sp_diverted = 0;   /* item 17: this open was diverted to the side file */
     if (CreateOptions & XBOX_FILE_DIRECTORY_FILE) {
         if (CreateDisposition == XBOX_FILE_CREATE || CreateDisposition == XBOX_FILE_OPEN_IF)
             mkdir(host_path, 0755);   /* EEXIST is fine */
@@ -1514,6 +1831,46 @@ NTSTATUS __stdcall xbox_NtCreateFile(
 #endif
     } else {
         int flags = posix_open_flags(DesiredAccess, CreateDisposition);
+        /* Item 17 (port/save_protect.h): while protection is armed, the
+         * story save's writes go to the side file and its reads follow
+         * a side file this session wrote. Decided on the translated
+         * host path (Review 3): a relative open through a directory
+         * handle never spells the U: name, so the guest name cannot
+         * be what is matched. Decided before the mods lookup below: a
+         * pack's copy is never the save, and the save is never a
+         * pack's file.
+         * The divert no longer truncates (Review 3): every write open
+         * used to land on an empty side file, so a read-write open
+         * saw an empty save. On the session's first diverted write
+         * the real save is copied into the side file, and the side
+         * file then opens as it stands -- the game's writes land on a
+         * copy of the save it thinks it has, and the real
+         * JSRFDATA.SAV is not touched at all. */
+        {
+            int want_write = ((flags & O_ACCMODE) != O_RDONLY)
+                          || (flags & (O_CREAT | O_TRUNC));
+            enum SpAction act = sp_classify_host(
+                host_path, xbox_save_protect_armed(),
+                __atomic_load_n(&s_save_protect_wrote_side, __ATOMIC_ACQUIRE),
+                want_write ? SP_OP_OPEN_WRITE : SP_OP_OPEN_READ);
+            if (act == SP_DIVERT_WRITE || act == SP_READ_SIDE) {
+                char side_path[MAX_PATH];
+                if (sp_side_name(host_path, side_path, sizeof side_path)) {
+                    fprintf(stderr, "  [SAVE] protected: open %s -> %s\n",
+                            xbox_path, side_path);
+                    if (act == SP_DIVERT_WRITE
+                        && !__atomic_load_n(&s_save_protect_wrote_side, __ATOMIC_ACQUIRE))
+                        sp_copy_file(host_path, side_path);   /* seed the side file with the real save */
+                    snprintf(host_path, MAX_PATH, "%s", side_path);
+                    if (act == SP_DIVERT_WRITE) {
+                        flags = (flags & ~(O_EXCL | O_TRUNC)) | O_CREAT;
+                        if ((flags & O_ACCMODE) == O_RDONLY)
+                            flags = (flags & ~O_ACCMODE) | O_RDWR;
+                        sp_diverted = 1;
+                    }
+                }
+            }
+        }
         /* The mods folder (kernel_mods.c): a plain open of an existing file in
          * the game folder reads a pack's copy when one has it. Only an open
          * that creates or truncates nothing is redirected, and the pack's file
@@ -1555,6 +1912,13 @@ NTSTATUS __stdcall xbox_NtCreateFile(
     }
 
     *FileHandle = w32_open_handle(fd, host_path);
+    if (sp_diverted) {
+        /* The session has a side file now: later read-only opens of
+         * the save read it back (sp_classify_host's SP_READ_SIDE),
+         * and the close of this handle says the protected-save line. */
+        __atomic_store_n(&s_save_protect_wrote_side, 1, __ATOMIC_RELEASE);
+        sp_side_handle_add(*FileHandle);
+    }
     if (IoStatusBlock) {
         IoStatusBlock->Status = STATUS_SUCCESS;
         IoStatusBlock->Information = (CreateDisposition == XBOX_FILE_CREATE) ? 2 : 1;
@@ -1686,6 +2050,7 @@ NTSTATUS __stdcall xbox_NtClose(HANDLE Handle)
 {
     XBOX_TRACE(XBOX_LOG_FILE, "NtClose(handle=%p)", Handle);
     if (Handle && Handle != INVALID_HANDLE_VALUE) {
+        xbox_save_protect_note_close(Handle);   /* item 17 */
         xbox_dir_context_release(Handle);
         CloseHandle(Handle);
         return STATUS_SUCCESS;
@@ -1698,12 +2063,25 @@ NTSTATUS __stdcall xbox_NtDeleteFile(PXBOX_OBJECT_ATTRIBUTES ObjectAttributes)
     uint64_t io_t0_ = io_now_us();   /* [perf] I/O totals (skeammer) */
     char host_path[MAX_PATH];
     const char* xbox_path = get_xbox_path(ObjectAttributes);
-    if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
-        return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_PATH_NOT_FOUND);
-    XBOX_TRACE(XBOX_LOG_FILE, "NtDeleteFile: %s", host_path);
-    if (unlink(host_path) == 0) return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
-    if (rmdir(host_path)  == 0) return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
-    return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_NAME_NOT_FOUND);
+    NTSTATUS st = STATUS_OBJECT_PATH_NOT_FOUND;
+    int tr = xbox_path && xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                                 host_path, MAX_PATH);
+    /* Item 17: while armed, the story save's delete is kept back --
+     * the game's writer deletes before it creates, so letting this
+     * through would lose the real save before the diverted write
+     * even opens. The game is told the delete happened. Matched on
+     * the translated host path, not the guest name (Review 3): a
+     * relative delete through a directory handle never spells the
+     * U: name. */
+    if (tr && sp_classify_host(host_path, xbox_save_protect_armed(), 0, SP_OP_DELETE)
+            == SP_KEEP_DELETE) {
+        save_protect_note_delete_kept();
+        return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_,
+                STATUS_SUCCESS);
+    }
+    if (tr)
+        st = posix_delete(host_path);
+    return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, st);
 }
 
 NTSTATUS __stdcall xbox_NtQueryInformationFile(
@@ -1797,7 +2175,7 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
     int fd = w32_handle_fd(FileHandle);
     if (fd < 0)
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_INVALID_HANDLE);
-    if (getenv("JSRF_DBG")) fprintf(stderr, "  [FILE] NtSetInformationFile class %d len %u fd %d\n", (int)FileInformationClass, (unsigned)Length, fd);
+    if (jsrf_dbg_on()) fprintf(stderr, "  [FILE] NtSetInformationFile class %d len %u fd %d\n", (int)FileInformationClass, (unsigned)Length, fd);
 
     switch (FileInformationClass) {
         case XboxFilePositionInformation: {
@@ -1816,14 +2194,24 @@ NTSTATUS __stdcall xbox_NtSetInformationFile(
         }
         case XboxFileDispositionInformation: {
             PXBOX_FILE_DISPOSITION_INFORMATION info = (PXBOX_FILE_DISPOSITION_INFORMATION)FileInformation;
+            NTSTATUS st = STATUS_SUCCESS;
             /* POSIX: unlinking an open file removes it on last close -- this
              * matches NT "delete on close" semantics exactly. */
             if (info->DeleteFile) {
                 const char* p = w32_handle_path(FileHandle);
-                if (p) unlink(p);
+                /* Item 17: the same kept-back delete as NtDeleteFile,
+                 * arriving through an open handle (the writer's own
+                 * route, and the one D6's temp logic never covered):
+                 * while armed, neither the real save nor its side
+                 * file is unlinked, and the game is told it was. */
+                if (p && xbox_save_protect_armed()
+                    && (sp_is_story_save_host_path(p)
+                        || sp_is_story_save_side_host_path(p)))
+                    save_protect_note_delete_kept();
+                else if (p) st = posix_delete(p);
             }
-            IoStatusBlock->Status = STATUS_SUCCESS;
-            return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
+            IoStatusBlock->Status = st;
+            return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, st);
         }
         case XboxFileBasicInformation:
             /* Setting file times is non-essential for the game; accept it. */
@@ -1931,7 +2319,8 @@ NTSTATUS __stdcall xbox_NtQueryFullAttributesFile(
     if (!FileInformation)
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_INVALID_PARAMETER);
     const char* xbox_path = get_xbox_path(ObjectAttributes);
-    if (!xbox_path || !xbox_translate_path(xbox_path, host_path, MAX_PATH))
+    if (!xbox_path || !xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                              host_path, MAX_PATH))
         return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_OBJECT_PATH_NOT_FOUND);
     {   /* A pack's file answers for its size and times too (kernel_mods.c). */
         char mod_path[MAX_PATH];
@@ -2057,6 +2446,10 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
             IoStatusBlock->Status = STATUS_NO_MORE_FILES;
             return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_NO_MORE_FILES);
         }
+        /* FATX has no "." and "..". A title that walks a folder opens every
+         * name it is given, and these two lead the walk out of the folder. */
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
         if (fnmatch(ctx->pattern, de->d_name, FNM_CASEFOLD) == 0)
             break;
     }
@@ -2087,7 +2480,7 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
         memcpy(entry->FileName, de->d_name, name_len);
     IoStatusBlock->Status = STATUS_SUCCESS;
     IoStatusBlock->Information = header_size + name_len;
-    if (getenv("JSRF_DBG"))
+    if (jsrf_dbg_on())
         fprintf(stderr, "  [DIR] %s: %s size=%lld attrs=0x%X (hdr %u, len %u)\n",
                 dpath ? dpath : "?", de->d_name, (long long)st.st_size,
                 (unsigned)entry->FileAttributes, (unsigned)header_size, Length);

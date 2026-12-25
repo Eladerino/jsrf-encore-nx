@@ -10,6 +10,203 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
+## 0.6.9 - in development, not released
+
+- **FLIP PHONE.** A 2002 flip phone in the bottom left corner while
+  you skate, off by default for now (Graphics page). Up on the D-pad
+  opens it and the game carries on: play a song, a set or your own
+  tracks, choose an area's soundtrack, turn the HUD's pieces on and
+  off, change skater, and set the volume. A new song has it peek up,
+  still shut, with the name on its outer display. It has four covers
+  and four charms (or none), picked in its own SETUP page and kept
+  between runs. It shuts by itself when you are hit, spray, or leave
+  play. On Android it stands beside the on-screen stick, a PHONE
+  button beside the gear opens it, and it works by touch. First run
+  on an Android phone on 24 December (0.2.34-test), and again with songs,
+  map and skater change in 0.2.35-test; not yet run on a console.
+- **FLIP PHONE: sounds, shuffle and the goal.** The keys have quiet
+  sounds of their own, made for Encore and worked out as they play;
+  they follow VOLUME and MUTE, and KEY SOUNDS in SETUP turns them off.
+  SHUFFLE on its MUSIC page says what RANDOM TRACK picks from: the
+  game's tracks, your own, or both (the new SHUFFLE POOL row on the
+  Music page is the same setting). Its first screen shows the line of
+  the mission you are on, in English for now. First run on a phone in 0.2.35-test.
+- **FLIP PHONE: GRAFFITI.** Its GRAFFITI page picks the design you
+  spray. Each size shows the picture that is on it now; go into one and
+  its designs go by on a wall, the ones you have unlocked and then your
+  own, and Right or a tap sets the one you see. The pictures are the
+  game's own files and your saves, read as they are shown. It is CHANGE
+  GRAFFITI's own road, so sprays show the pick once the game next loads
+  its graffiti (save and reload, or the next chapter). The saved designs
+  are now read a few at a time in play, so the lists are there the first
+  time they are asked for. The phone also names the song with NOW
+  PLAYING off, whichever HUD is on. This screen is new in 0.2.36 and first ran on a phone in 0.2.36-test, a short session.
+- **FLIP PHONE: MAP and SKATER.** MAP is the pause screen's own map of
+  the area, small, with you, the graffiti souls that are out and the
+  spots left to spray, and the game carries on under it. CLOSER brings
+  the part around you nearer, with the names of the streets around it.
+  HOME in SETUP puts the same map on its first screen, from edge to
+  edge and centred on you, in the tape's place. SKATER is a list of everyone you
+  have met: a pick changes to them without the game's change screen, and
+  the area starts again from where you stood. MAP and SKATER first ran on a phone in 0.2.35-test; the edge-to-edge home map and the street names are new in 0.2.36 and first ran on a phone in 0.2.36-test, a short session.
+- **Sound freeze fixed.** The sound chip reported only the first
+  finished voice on each pass, so a voice behind one the game chose to
+  keep was never reported, and a thread waiting for it waited forever.
+  Every finished voice is now queued and handed to the game one at a
+  time, as the hardware does. Found in the 0.2.35 phone log; first
+  run on a phone in 0.2.36-test, a short session.
+- **Graffiti counter logo.** The counter's tile draws the marker's own
+  shape from its picture, and keeps its ring when no picture gives a
+  usable shape. First run on a phone in 0.2.36-test.
+- **Your saved designs in CHANGE GRAFFITI.** The list read each save
+  with a check that refused any file larger than its small header, so
+  none of your designs was ever listed. It now reads only the header.
+  First run on a phone in 0.2.36-test.
+- **WIDE MENUS.** A Graphics setting (off by default for now, applies
+  from the next start): in TRUE WIDE the menus are laid out for the
+  wide screen instead of squeezed into the middle of it. The pause
+  menus spread to the edges, the loading and list menus fill the
+  sides, the result screens' choices sit under the banner's end, and
+  the title is shown wide. While it is on, HOLD 4:3 SCREENS does not
+  hold its screens. Ported from spriteice's JSRF-PC (commit cb69b65);
+  see NOTICE.
+
+## 0.2.33-test - 23 December 2026
+
+An Android test build. Phone tested by hand; the Switch build of the same
+tree was compile checked only, and nothing in this entry is a performance
+claim.
+
+- **The second skater swap no longer crashes.** Swapping skaters twice in
+  one area, from the Encore menu or from the game's own character option,
+  killed the game at the end of the second swap. The fault was in Encore's
+  own camera wrapper: a cheat stage key read a cached game object through
+  a range check that cannot see a page the swap teardown had taken away.
+  The read now takes the page readable guard the achievements readers
+  already use, so a torn down object reads as gone instead of crashing.
+  A second read of the same kind in the wide menus code got the same
+  guard. An env gated watch (JSRF_OBJ9_WATCH, off by default) can log the
+  cached object's stores and takings if the shape ever returns.
+- **Backup folders prune themselves.** Setup backups keep the newest 5
+  and removal backups (tag and track) keep the newest 10; older ones are
+  removed after the new copy verifies. The setup screen's free space
+  check now counts the save copy it is about to make. A failed delete in
+  a removal now logs the state it left behind, file by file.
+- Not in this build: the True Wide band and boost rules still answer to
+  their own switches, not the WIDE MENUS switch.
+- Known issues, found after this build: REMOVE CUSTOM TRACK copies the
+  whole custom_tracks folder on each removal without checking for free
+  space, so a large folder can fill the phone's storage; and REMOVE
+  IMPORTED TAG (off by default) refuses real tags, because it does not
+  expect the way the game writes a tag's name. It deletes nothing when it
+  refuses.
+
+## 0.2.32-test - 23 December 2026
+
+An Android test build. Phone tested by hand; the Switch build of the same
+tree was compile checked only.
+
+- **The Garage freeze is fixed.** Both 0.2.31 sessions froze in the
+  Garage: the sound service thread held the sound lock while waiting for
+  work only the kernel thread could finish, and the kernel thread could
+  not get in. The holder now drops the guest lock briefly, at most once
+  every 20 ms and only after a 250 ms hold with a thread queued on it,
+  so the wait completes. The host test reproduces the lock out: the
+  waiter starves without the fix and completes with it.
+- **Remove Imported Tag.** The Garage can remove an imported graffiti
+  tag, host side and backup first: the whole tag store is copied to the
+  save backups and verified before anything is deleted, and deletion is
+  by exact path. It ships behind the ALLOW TAG REMOVAL switch, off by
+  default.
+- **Remove Custom Track.** The same treatment for imported music tracks:
+  backup first, exact path delete, and the track that is playing or
+  latched cannot be removed.
+- Known issue at release: the second skater swap crash (see 0.2.33) was
+  still in this build, and it also fires from the game's own character
+  swap option, not only from the Encore menu.
+
+## 0.2.31-test - 23 December 2026
+
+An Android test build, put together before the wide menus fixes had been
+reviewed. Phone tested by hand.
+
+- **Wide Menus.** The Graphics setting from the 0.6.9 notes above is
+  in this build, off by default. First verdict on the phone: the initial
+  menus pass at first glance; deeper screens and runs are still owed.
+- **A diagnostic for the Garage stalls.** A witness in the sound lock
+  bridge records the holder's call chain when a hold runs long, so a
+  freeze names the routine instead of a neighbourhood.
+- Known issues at release: the Garage freeze this diagnostic then
+  captured in both sessions (fixed in 0.2.32), and a crash at the end of
+  a second Change Player swap in one area (fixed in 0.2.33).
+
+## 0.2.30-test - 23 December 2026
+
+An Android test build. All five phone checks passed: the crash fix held
+in the wild, the menu pause freeze behaves, song names show, and the
+achievements page and its back step work by hand.
+
+- **The 0.2.29 graffiti crash is fixed, properly.** Setting two custom
+  tags and leaving for the Garage crashed the game: the achievements
+  tracker kept a pointer to the player across a stage teardown. The fix
+  was reworked after review: the free hook now spans the whole player
+  allocation, the load window closes only when a new player is seen, and
+  the tracker reads through a page readable bitmap fed by the memory
+  layer. In this build's first phone run the hook caught a real free of
+  exactly that shape and the run continued.
+- **Menu pause audio.** Voices freeze and ramp down only once the pause
+  fade has fully landed; stops still retire. Music while the menu is
+  open plays only when the pause setting is off.
+- **Performance batch.** The guest registers block and the lookup
+  negative cache from the Unleashed audit, behind a switch so the phone
+  can A/B them.
+- **Song names and the achievements page:** imported songs show their
+  own names, and the achievements page uses the phone layout (one side
+  at a time, big side buttons, taller rows).
+- Small fixes: the right stick reads zero when centred on every poll,
+  the pause hold waits on the right clock, a wait is bounded at 250 ms,
+  HRTF reads through one helper, and the voice fix logs its first routed
+  call.
+
+## 0.2.29-test - 23 December 2026
+
+An Android test build. Phone tested by hand.
+
+- **Save safety, first half.** The setup screen's save handling is
+  guarded: saves are copied before anything is deleted, and a failed
+  copy refuses the delete. Every launch now makes a save backup (the
+  newest 5 are kept), proven live at this build's first launch.
+- **Garage audio fixes.** APU pacing on Android, a stall detector fix,
+  a pending interrupt delivered on the waiting thread, and a frame kick
+  when the audio pipeline makes no progress.
+- **Settings resolve from boot.** Values the game reads before the first
+  menu open (stick, volume, brightness, headphones) now come from the
+  saved settings on first use instead of the defaults.
+- **Achievements by touch.** The X plate on the achievements page steps
+  back to the Encore menu instead of closing to the game.
+- **Touch controls default to 25 percent opacity** (was 60).
+- Known issue at release: setting two custom graffiti tags and leaving
+  for the Garage crashed this build. Saves were not harmed (the launch
+  backup held). Fixed in 0.2.30.
+
+## 0.2.28-test - 22 December 2026
+
+An Android test build: the full Encore look, audited piece by piece
+against the design record before it shipped. Phone tested by hand; the
+player's verdict was that the new look lands.
+
+- **The setup screen is the designed one**, not plain system text and
+  buttons.
+- **Touch controls are drawn in the Encore style**, with their editor.
+- **The frame rate counter** is drawn in the Encore style.
+- **Achievements** in their first composite form (the set ships with its
+  master switch off by default).
+- Ten smaller fixes ride along. Corrections to them landed across 0.2.29
+  and 0.2.30.
+- Graffiti tag imports and their Garage previews were verified clean on
+  this build: both test tags imported, previews read the whole tag, and
+  nothing was deleted.
+
 ## 0.6.1 — 31 October 2026
 
 Widescreen: a 21:9 picture for ultrawide screens on Mac, Windows and Linux,

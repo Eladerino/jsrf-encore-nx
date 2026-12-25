@@ -28,6 +28,15 @@ with tempfile.TemporaryDirectory(prefix="graffiti-import-") as directory:
     env = dict(os.environ, GRFI_TEST_ROOT=str(tree))
     subprocess.run([exe], check=True, timeout=30, env=env)
 
+    # REMOVE IMPORTED TAG (S3): the pure sequence and the verified
+    # backup, against synthetic trees only.
+    exe_r = str(work / "test_remove.exe")
+    command_r = ["gcc", "-std=gnu11", "-Wall", "-Wextra", "-Iport",
+                 "tests/graffiti_import/test_remove.c",
+                 "-o", exe_r]
+    subprocess.run(command_r, cwd=root, check=True)
+    subprocess.run([exe_r], check=True, timeout=30)
+
     # The guest-buffer contract (the 0.2.19 allocator fix) against
     # the header's own acquire/release logic, mock allocator.
     exe2 = str(work / "test_alloc.exe")
@@ -47,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix="graffiti-import-") as directory:
                 "tests/graffiti_import/test_partial.c",
                 "src/kernel/kernel_path.c", "src/kernel/kernel_mods.c",
                 "src/kernel/kernel_file.c", "src/platform/win32_compat.c",
+               "src/platform/encore_env.c",
                 "-o", exe3, "-lm", "-lpthread"]
     subprocess.run(command3, cwd=root, check=True)
     subprocess.run([exe3, str(game), str(save)], check=True, timeout=30,

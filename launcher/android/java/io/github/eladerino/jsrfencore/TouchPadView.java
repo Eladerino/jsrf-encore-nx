@@ -5,9 +5,12 @@ import android.graphics.Canvas;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.DashPathEffect;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Handler;
@@ -31,10 +34,12 @@ import java.util.Locale;
  * screen is the stick's centre, and it moves the pad's left stick by as far
  * as it goes (the skater's speed follows) -- and the pad's buttons under the
  * right: A B X Y as on the controller, R (talk, spray) and L above them and
- * above the stick, and the Xbox's White and Black as a hollow and a filled
- * circle. A thumb can slide from one button to the next. Back and Start are
- * at the top, the settings at the top left (shown with a controller too).
- * Drawn, not images.
+ * above the stick, and the Xbox's White and Black, lettered. A thumb can
+ * slide from one button to the next. Back and Start are at the top, the
+ * settings at the top left (shown with a controller too). Drawn, not
+ * images, in Encore's look (ENCORE-LOOK.md): charcoal discs with an ink
+ * keyline, yellow while held, a tape reel for the stick, black strips for
+ * Back and Start.
  *
  * What is held goes to the engine through JsrfActivity.nativeTouch
  * (port/android/jsrf_android.c), in the bits and order the input layer
@@ -68,7 +73,7 @@ final class TouchPadView extends View {
     private static final int[] ANALOG = { 0, 1, 2, 3, 7, 6, 4, 5 };
     /* SLID: a finger that started on a button and slid off onto empty
      * glass; it holds nothing until it slides onto a button again. */
-    private static final int STICK = -1, LOOK = -2, RSTICK = -3, SLID = -4, P_BACK = 100, P_START = 101, P_GEAR = 102;
+    private static final int STICK = -1, LOOK = -2, RSTICK = -3, SLID = -4, P_BACK = 100, P_START = 101, P_GEAR = 102, P_PHONE = 103, PHONE = -5;
     /* TOUCH CAMERA: what the camera's half does when the camera is on the right stick. */
     static final int CAM_SWIPE = 0, CAM_STICK = 1, CAM_OFF = 2;
     private static final String GEAR = "⚙︎";
@@ -91,6 +96,23 @@ final class TouchPadView extends View {
             STICK_DEAD = { 0f, 0.1f, 0.25f }, STICK_RUN = { 2f, 1f, 0.5f, 0f };
     /* A thumb lands off-centre: what it can hit is a little larger than what is drawn. */
     private static final float HIT_GROW = 1.3f;
+
+    /* Encore's look (ENCORE-LOOK.md, Claude's design), the kit's colours:
+     * charcoal discs with an ink keyline and kit lettering, yellow while
+     * held, a reel for the stick, black strips for BACK and START. Places,
+     * sizes, touch areas and the opacity setting are unchanged. */
+    private static final int PLATE_T = Color.rgb(40, 41, 54);
+    private static final int PLATE_B = Color.rgb(18, 18, 26);
+    private static final int INK = Color.rgb(12, 12, 18);
+    private static final int YEL_T = Color.rgb(255, 230, 70);
+    private static final int YEL_B = Color.rgb(246, 172, 0);
+    private static final int PAPER = Color.rgb(248, 248, 242);
+    private static final int CYA_T = Color.rgb(124, 238, 255);
+    private static final int CYA_B = Color.rgb(16, 172, 226);
+    /* The disc gradient being drawn (places repeat from frame to frame). */
+    private Shader mDiscShader;
+    private float mDiscR = -1, mDiscY;
+    private boolean mDiscHeld;
 
     private final Listener mListener;
     private final float dp;
@@ -139,11 +161,52 @@ final class TouchPadView extends View {
     private int mMenuPtr = -1;
     private final Runnable mMenuPoll = new Runnable() {
         @Override public void run() {
+            phonePoll();
             boolean open = JsrfActivity.nativeMenuIsOpen();
             if (open != mMenu) setMenu(open);
-            mUi.postDelayed(this, mMenu ? 120 : 250);
+            mUi.postDelayed(this, mMenu ? 120 : mPhone != 0 ? 60 : 250);   /* shut but to hand too: a pad opening shows its box within 60 ms */
         }
     };
+
+    /* The flip phone (native, drawn by the engine): 0 not to be had now, 1
+     * shut, 2 up, and then where, in the view's pixels. Its button stands
+     * beside the gear; a finger that lands on it is its own from then on,
+     * and reaches neither the stick, the camera nor the game. */
+    private int mPhone, mPhonePtr = -1;
+    private final RectF mPhoneBox = new RectF(), mPhonePill = new RectF();
+    private final float[] mBox4 = new float[4];
+    private boolean mPhoneDown;
+    private float mControlsSent = -1f;
+
+    private void phonePoll() {
+        int s = mMenu || mEdit ? 0 : JsrfActivity.nativePhoneWhere(mBox4);
+        float W = getWidth(), H = getHeight(), end = phoneBeside();
+        if (end != mControlsSent) {
+            mControlsSent = end;
+            JsrfActivity.nativePhoneControls(end);
+        }
+        if (s == 2) mPhoneBox.set(mBox4[0] * W, mBox4[1] * H, mBox4[2] * W, mBox4[3] * H);
+        if (s != mPhone) {
+            mPhone = s;
+            invalidate();
+        }
+    }
+
+    /* Where the phone is to stand clear of: the right end of the controls on
+     * the left half, as a fraction of the width. 0 with none there, or with
+     * a controller: the phone then has the corner to itself. */
+    private float phoneBeside() {
+        float W = getWidth(), end = 0;
+        if (!mControls || mEdit || W <= 0) return 0;
+        if (!chide[C_STICK] && !(mFloat && mStickHide) && mHomeX < W * 0.5f) end = mHomeX + mReach;
+        for (int i = 0; i < COUNT; i++)
+            if (!chide[OWNER[i]] && cx[i] < W * 0.5f) end = Math.max(end, cx[i] + rad[i]);
+        return Math.min(end / W, 1f);
+    }
+
+    private void phoneTouch(float x, float y, int what) {
+        JsrfActivity.nativePhoneTouch(x / Math.max(1, getWidth()), y / Math.max(1, getHeight()), what);
+    }
 
     /* The camera's half: a look finger (Swipe) or a floating right stick (Stick). */
     private final TouchLook mLook = new TouchLook();
@@ -192,7 +255,7 @@ final class TouchPadView extends View {
     /** The TOUCH page's settings, from the settings file (each time the menu closes). */
     void loadSettings() {
         Context c = getContext();
-        mOpacity = clampStep(Settings.get(c, "touch_opacity", 1), OPACITY.length);
+        mOpacity = clampStep(Settings.get(c, "touch_opacity", 3), OPACITY.length);
         mSize = clampStep(Settings.get(c, "touch_size", 1), SIZE.length);
         mSwap = Settings.get(c, "touch_swap", 0) != 0;
         mVibrate = Settings.get(c, "touch_vibrate", 1) != 0;
@@ -267,6 +330,9 @@ final class TouchPadView extends View {
         JsrfActivity.nativeTouchRstick(0, 0, false);
         mPills = 0;
         mGearDown = false;
+        mPhoneDown = false;
+        if (mPhonePtr >= 0) phoneTouch(0f, 0f, 3);
+        mPhonePtr = -1;
         publish();
     }
 
@@ -437,6 +503,11 @@ final class TouchPadView extends View {
         pillAt(mBack, "BACK", 15, cscale[C_BACK], ccx[C_BACK], ccy[C_BACK]);
         pillAt(mStart, "START", 15, cscale[C_START], ccx[C_START], ccy[C_START]);
         pillAt(mGear, GEAR, 24, cscale[C_GEAR], ccx[C_GEAR], ccy[C_GEAR]);
+        /* PHONE goes with the gear, on whichever side of it there is room. */
+        float[] pw = pillSize("PHONE", 15, cscale[C_GEAR]);
+        float px = mGear.right + 8 * dp + pw[0] / 2;
+        if (px + pw[0] / 2 > getWidth()) px = mGear.left - 8 * dp - pw[0] / 2;
+        pillAt(mPhonePill, "PHONE", 15, cscale[C_GEAR], px, mGear.centerY());
     }
 
     /* A pill's box: text at `size` dp times s, 16 dp either side, at least
@@ -455,7 +526,9 @@ final class TouchPadView extends View {
 
     private float[] pillSize(String t, float size, float s) {
         mText.setTextSize(size * dp * s);
-        mText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        /* Measured as drawn: the strips in bold, the gear in medium. */
+        mText.setTypeface(t.equals(GEAR) ? Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                : Typeface.DEFAULT_BOLD);
         float h = Math.max((mText.descent() - mText.ascent()) + 14 * dp * s, 44 * dp * s);
         float w = mText.measureText(t) + 32 * dp * s;
         if (t.equals(GEAR)) w = h = Math.max(w, Math.max(h, 52 * dp * s));
@@ -492,7 +565,9 @@ final class TouchPadView extends View {
 
     /* ---- drawing --------------------------------------------------------- */
 
-    /* The Opacity setting: 60% (its default) draws as it always has. */
+    /* The Opacity setting: strengths are scaled against the 60% step
+     * the artwork was tuned at; the default step is 25% (row 965:
+     * the controls start much fainter; a saved choice still wins). */
     private float alpha(float a) {
         return Math.min(1f, a * OPACITY[mOpacity] / 0.6f);
     }
@@ -507,40 +582,107 @@ final class TouchPadView extends View {
         if (mControls) {
             for (int i = 0; i < COUNT; i++) {
                 if (chide[OWNER[i]]) continue;
-                drawButton(c, i, mHeld[i] ? 0.42f : 0.16f, 0.55f, 0.92f, false);
+                drawButton(c, i, mHeld[i], false, 1f);
             }
             if (!chide[C_STICK]) {
                 boolean on = mStickPtr >= 0 && mLeft.held();
                 if (on || !(mFloat && mStickHide)) {
                     float sx = on ? mLeft.centreX() : mHomeX, sy = on ? mLeft.centreY() : mHomeY;
                     float kx = sx + (on ? mLeft.x() * mReach : 0), ky = sy + (on ? mLeft.y() * mReach : 0);
-                    circle(c, sx, sy, mReach, alpha(0.08f), alpha(on ? 0.45f : 0.3f), false);
-                    circle(c, kx, ky, mReach * 0.42f, alpha(on ? 0.45f : 0.25f), alpha(0.6f), false);
+                    drawStick(c, sx, sy, kx, ky, mReach, on, false, 1f);
                 }
             }
             if (mRight.held()) {
                 /* The right stick shows only while a thumb is on it. */
                 float rx = mRight.x() * mReach0, ry = mRight.y() * mReach0;
                 float ox = mRightAtX - rx, oy = mRightAtY - ry;
-                circle(c, ox, oy, mReach0, alpha(0.08f), alpha(0.45f), false);
-                circle(c, mRightAtX, mRightAtY, mReach0 * 0.42f, alpha(0.45f), alpha(0.6f), false);
+                drawStick(c, ox, oy, mRightAtX, mRightAtY, mReach0, true, false, 1f);
             }
             if (!chide[C_BACK]) drawPill(c, mBack, "BACK", 15 * cscale[C_BACK], (mPills & KB_BACK) != 0, false, 1f);
             if (!chide[C_START]) drawPill(c, mStart, "START", 15 * cscale[C_START], (mPills & KB_START) != 0, false, 1f);
         }
         drawPill(c, mGear, GEAR, 24 * cscale[C_GEAR], mGearDown, false, 1f);
+        if (mControls && mPhone != 0) drawPill(c, mPhonePill, "PHONE", 15 * cscale[C_GEAR], mPhoneDown, false, 1f);
     }
 
-    private void drawButton(Canvas c, int i, float fill, float line, float text, boolean dashed) {
-        circle(c, cx[i], cy[i], rad[i], dashed ? fill : alpha(fill), dashed ? line : alpha(line), dashed);
+    /* A colour at the Opacity setting's strength (dim: the editor's
+     *  faint for a hidden control). */
+    private int fade(int color, float a) {
+        float k = Math.max(0f, Math.min(1f, alpha(a)));
+        return Color.argb(Math.round(Color.alpha(color) * k),
+                Color.red(color), Color.green(color), Color.blue(color));
+    }
+
+    /* A button as the look draws it: a charcoal disc with an ink keyline
+     * (a reel's plate), yellow while held, lettered in the kit's leaning
+     * block capitals -- white, or ink on the yellow. */
+    private void disc(Canvas c, float x, float y, float r, boolean held, boolean dashed, float dim) {
+        mFill.setShader(null);
+        mFill.setColor(fade(INK, 0.45f * dim));
+        c.drawCircle(x, y + 2.5f * dp, r, mFill);
+        if (mDiscShader == null || mDiscR != r || mDiscY != y || mDiscHeld != held) {
+            mDiscShader = new LinearGradient(0, y - r, 0, y + r,
+                    held ? YEL_T : PLATE_T, held ? YEL_B : PLATE_B, Shader.TileMode.CLAMP);
+            mDiscR = r;
+            mDiscY = y;
+            mDiscHeld = held;
+        }
+        mFill.setShader(mDiscShader);
+        mFill.setColor(fade(Color.WHITE, dim * (dashed ? 0.4f : 1f)));
+        c.drawCircle(x, y, r, mFill);
+        mFill.setShader(null);
+        mLine.setColor(fade(INK, 0.95f * dim));
+        mLine.setStrokeWidth(2.5f * dp);
+        mLine.setPathEffect(dashed ? mDash : null);
+        c.drawCircle(x, y, r - 1.2f * dp, mLine);
+        mLine.setPathEffect(null);
+    }
+
+    private void drawButton(Canvas c, int i, boolean held, boolean dashed, float dim) {
+        disc(c, cx[i], cy[i], rad[i], held, dashed, dim);
         mText.setTypeface(Typeface.DEFAULT_BOLD);
-        /* A word is lettered small enough to sit inside the ring: BLACK,
+        mText.setTextSkewX(-0.22f);
+        /* A word is lettered small enough to sit inside the disc: BLACK,
          * the wider, is 3.14 em in bold Roboto, so at 0.42 of the radius
          * its corners reach 0.68 of it (0.36, 0.2.9's, left a phone's
          * small buttons about 9 dp letters). */
         mText.setTextSize(rad[i] * (LABEL[i].length() > 1 ? 0.42f : 0.78f));
-        mText.setColor(white(dashed ? text : alpha(text)));
+        mText.setColor(fade(held ? INK : PAPER, dim * (dashed ? 0.45f : 1f)));
         c.drawText(LABEL[i], cx[i], cy[i] - (mText.descent() + mText.ascent()) / 2, mText);
+        mText.setTextSkewX(0f);
+    }
+
+    /* The stick as the look draws it: a charcoal base disc, and for a
+     * knob the tape reel -- a white flange with an ink keyline and a
+     * cyan hub, its three holes round the hub. */
+    private void drawStick(Canvas c, float sx, float sy, float kx, float ky, float reach,
+                           boolean active, boolean dashed, float dim) {
+        disc(c, sx, sy, reach, false, dashed, dim * 0.9f);
+        float kr = reach * 0.42f;
+        mFill.setShader(null);
+        mFill.setColor(fade(INK, 0.4f * dim));
+        c.drawCircle(kx, ky + 2 * dp, kr, mFill);
+        mFill.setColor(fade(PAPER, dim * (dashed ? 0.4f : 1f)));
+        c.drawCircle(kx, ky, kr, mFill);
+        mLine.setColor(fade(INK, 0.95f * dim));
+        mLine.setStrokeWidth(2.5f * dp);
+        mLine.setPathEffect(dashed ? mDash : null);
+        c.drawCircle(kx, ky, kr - 1.2f * dp, mLine);
+        mLine.setPathEffect(null);
+        mFill.setShader(new LinearGradient(0, ky - kr * 0.52f, 0, ky + kr * 0.52f,
+                CYA_T, CYA_B, Shader.TileMode.CLAMP));
+        mFill.setColor(fade(Color.WHITE, dim));
+        c.drawCircle(kx, ky, kr * 0.52f, mFill);
+        mFill.setShader(null);
+        mLine.setStrokeWidth(2 * dp);
+        c.drawCircle(kx, ky, kr * 0.52f - 1 * dp, mLine);
+        mFill.setColor(fade(INK, (active ? 0.9f : 0.6f) * dim));
+        for (int h = 0; h < 3; h++) {
+            double a = Math.toRadians(90 + h * 120);
+            c.drawCircle(kx + (float) Math.cos(a) * kr * 0.76f,
+                    ky - (float) Math.sin(a) * kr * 0.76f, kr * 0.1f, mFill);
+        }
+        c.drawCircle(kx, ky, kr * 0.13f, mFill);
     }
 
     /* The editor: every control, hidden ones faint and dashed, the picked
@@ -550,18 +692,17 @@ final class TouchPadView extends View {
         c.drawColor(Color.argb(90, 0, 0, 0));
         for (int i = 0; i < COUNT; i++) {
             boolean hid = chide[OWNER[i]];
-            drawButton(c, i, hid ? 0.05f : 0.2f, hid ? 0.35f : 0.7f, hid ? 0.4f : 0.95f, hid);
+            drawButton(c, i, false, hid, hid ? 0.55f : 1f);
         }
         boolean sh = chide[C_STICK];
-        circle(c, mHomeX, mHomeY, mReach, sh ? 0.03f : 0.1f, sh ? 0.35f : 0.6f, sh);
-        circle(c, mHomeX, mHomeY, mReach * 0.42f, sh ? 0.05f : 0.25f, sh ? 0.35f : 0.7f, sh);
+        drawStick(c, mHomeX, mHomeY, mHomeX, mHomeY, mReach, false, sh, sh ? 0.55f : 1f);
         drawPill(c, mBack, "BACK", 15 * cscale[C_BACK], false, chide[C_BACK], 1f);
         drawPill(c, mStart, "START", 15 * cscale[C_START], false, chide[C_START], 1f);
         drawPill(c, mGear, GEAR, 24 * cscale[C_GEAR], false, false, 1f);
         if (mSel >= 0) {
             RectF b = bounds(mSel);
             mLine.setPathEffect(null);
-            mLine.setColor(Color.rgb(255, 196, 0));
+            mLine.setColor(YEL_T);
             mLine.setStrokeWidth(3 * dp);
             c.drawRoundRect(b, 12 * dp, 12 * dp, mLine);
         }
@@ -611,30 +752,59 @@ final class TouchPadView extends View {
         return Color.argb(Math.round(Math.max(0f, Math.min(1f, a)) * 255), 255, 255, 255);
     }
 
-    private void circle(Canvas c, float x, float y, float r, float fill, float line, boolean dashed) {
-        mFill.setColor(white(fill));
-        c.drawCircle(x, y, r, mFill);
-        mLine.setColor(white(line));
-        mLine.setStrokeWidth(2 * dp);
-        mLine.setPathEffect(dashed ? mDash : null);
-        c.drawCircle(x, y, r, mLine);
-        mLine.setPathEffect(null);
-    }
-
+    /* BACK and START as the look draws them: black strips, leaning, no
+     * keyline, kit lettering; yellow with ink lettering while held. The
+     * gear is a small charcoal plate with its keyline. The editor's
+     * toolbar takes the same strips. */
     private void drawPill(Canvas c, RectF box, String s, float size, boolean down, boolean dashed, float dim) {
-        float rr = Math.min(box.height() / 2, 22 * dp);
         float k = mEdit ? 1f : OPACITY[mOpacity] / 0.6f;
-        mFill.setColor(Color.argb(Math.round(Math.min(255, 140 * k * dim)), 38, 38, 38));
-        c.drawRoundRect(box, rr, rr, mFill);
-        mLine.setColor(white(Math.min(1f, 0.25f * k) * dim));
-        mLine.setStrokeWidth(1 * dp);
-        mLine.setPathEffect(dashed ? mDash : null);
-        c.drawRoundRect(box, rr, rr, mLine);
-        mLine.setPathEffect(null);
-        mText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (s.equals(GEAR)) {
+            float rr = 8 * dp;
+            mFill.setShader(null);
+            mFill.setColor(fade(INK, 0.4f * dim));
+            RectF sh = new RectF(box);
+            sh.offset(0, 2 * dp);
+            c.drawRoundRect(sh, rr, rr, mFill);
+            mFill.setShader(new LinearGradient(0, box.top, 0, box.bottom,
+                    PLATE_T, PLATE_B, Shader.TileMode.CLAMP));
+            mFill.setColor(fade(Color.WHITE, dim));
+            c.drawRoundRect(box, rr, rr, mFill);
+            mFill.setShader(null);
+            mLine.setColor(fade(INK, 0.95f * dim));
+            mLine.setStrokeWidth(2 * dp);
+            c.drawRoundRect(box, rr, rr, mLine);
+            mText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            mText.setTextSize(size * dp);
+            mText.setColor(fade(down ? YEL_T : PAPER, dim * Math.min(1f, k)));
+            c.drawText(s, box.centerX(), box.centerY() - (mText.descent() + mText.ascent()) / 2, mText);
+            return;
+        }
+        float lean = box.height() * 0.22f;
+        Path p = new Path();
+        p.moveTo(box.left + lean, box.top);
+        p.lineTo(box.right, box.top);
+        p.lineTo(box.right - lean, box.bottom);
+        p.lineTo(box.left, box.bottom);
+        p.close();
+        mFill.setShader(down ? new LinearGradient(0, box.top, 0, box.bottom,
+                YEL_T, YEL_B, Shader.TileMode.CLAMP) : null);
+        mFill.setColor(down ? fade(Color.WHITE, dim)
+                : Color.argb(Math.round(232 * Math.min(1f, k) * dim * (dashed ? 0.45f : 1f)), 10, 10, 14));
+        c.drawPath(p, mFill);
+        mFill.setShader(null);
+        if (dashed) {
+            mLine.setColor(white(0.4f * dim));
+            mLine.setStrokeWidth(1.5f * dp);
+            mLine.setPathEffect(mDash);
+            c.drawPath(p, mLine);
+            mLine.setPathEffect(null);
+        }
+        mText.setTypeface(Typeface.DEFAULT_BOLD);
+        mText.setTextSkewX(-0.22f);
         mText.setTextSize(size * dp);
-        mText.setColor(white(Math.min(1f, (down ? 0.5f : 0.9f) * Math.min(1f, k)) * (dashed ? 0.45f : 1f) * dim));
+        mText.setColor(fade(down ? INK : PAPER, dim * Math.min(1f, k) * (dashed ? 0.45f : 1f)));
         c.drawText(s, box.centerX(), box.centerY() - (mText.descent() + mText.ascent()) / 2, mText);
+        mText.setTextSkewX(0f);
     }
 
     /* ---- touches --------------------------------------------------------- */
@@ -893,6 +1063,17 @@ final class TouchPadView extends View {
             mGearDown = true;
         } else if (!mControls) {
             return false;
+        } else if (mPhone != 0 && near(mPhonePill, x, y, m)) {
+            on = P_PHONE;
+            mPhoneDown = true;
+            buzz();
+        } else if (mPhone == 2 && mPhoneBox.contains(x, y) && buttonAt(x, y) < 0) {
+            /* On the phone: its own finger. A second one there does nothing. */
+            on = PHONE;
+            if (mPhonePtr < 0) {
+                mPhonePtr = id;
+                phoneTouch(x, y, 0);
+            }
         } else if (!chide[C_START] && near(mStart, x, y, m)) {
             on = P_START;
             pillDown(KB_START, 1);
@@ -934,7 +1115,9 @@ final class TouchPadView extends View {
     private void move(int id, float x, float y) {
         int i = slotOf(id);
         if (i < 0) return;
-        if (mOn[i] == STICK) {
+        if (mOn[i] == PHONE) {
+            if (id == mPhonePtr) phoneTouch(x, y, 1);
+        } else if (mOn[i] == STICK) {
             mLeft.move(x, y);
         } else if (mOn[i] == LOOK) {
             float[] d = mLook.move(x, y);
@@ -979,6 +1162,16 @@ final class TouchPadView extends View {
             break;
         case P_BACK:
             pillUp(KB_BACK, 0);
+            break;
+        case PHONE:
+            if (id == mPhonePtr) {
+                phoneTouch(x, y, lifted ? 2 : 3);
+                mPhonePtr = -1;
+            }
+            break;
+        case P_PHONE:
+            mPhoneDown = false;
+            if (lifted && near(mPhonePill, x, y, 16 * dp)) JsrfActivity.nativePhoneButton();
             break;
         case P_GEAR:
             mGearDown = false;

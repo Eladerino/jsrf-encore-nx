@@ -130,4 +130,22 @@ static inline uint32_t hud_slot_resolve(hud_word_read_fn read_word,
     return read_word(ctx, table_addr + slot_id * 4u);
 }
 
+/* HUD hide (item 39): the White button's toggle. While it is on,
+ * the host draws no HUD at all, so the draws the catches exist to
+ * replace are left out on the same identity terms, with nothing
+ * needed in their place: the trio keeps its life-call rule (its
+ * first call still goes through, for the census's byte write),
+ * the count keeps identity only (no proven count is needed when
+ * nothing is shown instead). Style is not an input: hidden hides
+ * under either HUD. */
+static inline int hud_trio_hide(int hidden, int identity_ok,
+                                unsigned long life_call)
+{
+    return hidden && identity_ok && life_call >= 2;
+}
+static inline int hud_count_hide(int hidden, int identity_ok)
+{
+    return hidden && identity_ok;
+}
+
 #endif /* JSRF_HUD_SKIP_H */

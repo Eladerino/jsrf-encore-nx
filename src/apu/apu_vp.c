@@ -22,6 +22,8 @@
 #include "apu_state.h"
 #include <string.h>
 #include "fpconv.h"
+#include "../../port/hrir_decode.h"  /* D9: the HRIR tap format, and the 3D sound switch */
+#include "../../port/lazy_cfg.h"     /* row 967 fix 2: first-use resolution of the row's value */
 
 /* #define DEBUG_MCPX */
 
@@ -311,7 +313,42 @@ static void set_hrir_coeff_tar(MCPXAPUState *d, int channel, int coeff_idx,
                                int8_t value)
 {
     int entry = d->vp.hrtf.current_entry;
-    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] = int8_to_float(value);
+    /* D9: a tap byte is the hardware's sign/exponent/mantissa
+     * format (port/hrir_decode.h), not a plain signed value --
+     * int8_to_float read every tap wrong. The helper stays; this
+     * was its only caller here. */
+    d->vp.hrtf.entries[entry].hrir[channel][coeff_idx] =
+        hrir_decode((uint8_t)value);
+}
+
+/* ── D9: HEADPHONES 3D SOUND ─────────────────────────────────────
+ * The gate below reads g_config.audio.hrtf, the xemu config stub
+ * in apu_shim.h -- a per-file static, so the switch has to live in
+ * this file, the one whose copy the gate reads. RECOMP_APU_HRTF
+ * seeds it (the value, not merely its presence), the saved hrtf_3d
+ * under it; the AUDIO row
+ * pushes it live through the setter and writes the variable too,
+ * so the row and the variable agree. Off by default. */
+static volatile int s_hrtf_row = -1;   /* -1 = unpushed */
+
+void encore_hrtf_set_enabled(int on)
+{
+    __atomic_store_n(&s_hrtf_row, on ? 1 : 0, __ATOMIC_RELEASE);
+    g_config.audio.hrtf = on != 0;
+}
+
+int encore_hrtf_enabled(void)
+{
+    int v = __atomic_load_n(&s_hrtf_row, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        /* The menu's own order -- the variable, else the saved
+         * hrtf_3d, else off -- resolved on first use, so the saved
+         * value acts before the menu has ever opened. */
+        v = lazy_cfg_int("RECOMP_APU_HRTF", "hrtf_3d", 0) != 0;
+        __atomic_store_n(&s_hrtf_row, v, __ATOMIC_RELEASE);
+        g_config.audio.hrtf = v != 0;
+    }
+    return v;
 }
 
 /* ============================================================
@@ -835,6 +872,8 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
     qemu_mutex_unlock(&d->lock);
 }
 
+static void idle_reports_deliver(MCPXAPUState *d);
+
 void mcpx_apu_vp_drain(MCPXAPUState *d)
 {
     qemu_mutex_lock(&d->lock);
@@ -842,6 +881,10 @@ void mcpx_apu_vp_drain(MCPXAPUState *d)
         fe_method(d, d->vp.pending[i].method, d->vp.pending[i].argument);
     }
     d->vp.pending_count = 0;
+    /* The title's handler has just returned the front end to free-running:
+     * hand over the next queued idle-voice report now, as the hardware's
+     * queue would, rather than a frame later. */
+    idle_reports_deliver(d);
     qemu_mutex_unlock(&d->lock);
 }
 
@@ -1629,7 +1672,7 @@ static void voice_process(MCPXAPUState *d,
 
     /* HRTF processing for 3D voices */
     int hrtf_ran = 0;
-    if (v < MCPX_HW_MAX_3D_VOICES && g_config.audio.hrtf) {
+    if (v < MCPX_HW_MAX_3D_VOICES && encore_hrtf_enabled()) {
         uint16_t hrtf_handle =
             (uint16_t)voice_get_mask(d, v, NV_PAVS_VOICE_CFG_HRTF_TARGET,
                                      NV_PAVS_VOICE_CFG_HRTF_TARGET_HANDLE);
@@ -1764,6 +1807,77 @@ static void voice_process(MCPXAPUState *d,
 }
 
 /* ============================================================
+ * Idle-voice reports (apu_idle_reports.h)
+ *
+ * Called with d->lock held: from the end of each frame's walk, and from
+ * mcpx_apu_vp_drain when the title's handler returns the front end to
+ * free-running.
+ * ============================================================ */
+
+static int idle_fe_free(void *ctx)
+{
+    MCPXAPUState *d = (MCPXAPUState *)ctx;
+    return (d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+           == NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING;
+}
+
+static int idle_still_idle(void *ctx, uint16_t v)
+{
+    MCPXAPUState *d = (MCPXAPUState *)ctx;
+    if (voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                       NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE))
+        return 0;                       /* switched on again */
+    /* DirectSound's RemoveIdleVoice links each voice it takes out of a
+     * list to itself. */
+    return voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                          NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE) != v;
+}
+
+static void idle_report(void *ctx, uint16_t v)
+{
+    MCPXAPUState *d = (MCPXAPUState *)ctx;
+    ApuIdleReports *q = &d->vp.idle_reports;
+    /* A voice the title has let go about a second's worth of times in a
+     * row: named once, so a run shows which voice the old one-per-frame
+     * rule would have parked everything behind. */
+    if (q->repeats[v] == 200) {
+        fprintf(stderr, "  [APU] idle voice %u: reported 200 times in a row "
+                        "and still in its list (the title lets it go); the "
+                        "reports queued behind it still go out\n", v);
+        fflush(stderr);
+    }
+    fe_method(d, SE2FE_IDLE_VOICE, v);
+}
+
+static void idle_reports_deliver(MCPXAPUState *d)
+{
+    ApuIdleReports *q = &d->vp.idle_reports;
+    uint64_t before = q->held_back;
+    apu_idle_reports_deliver(q, d, idle_fe_free, idle_still_idle, idle_report);
+    if (q->held_back != before) {
+        /* The fix acting: a report sent for a voice that sat behind another
+         * idle voice in its walk, which the old rule never sent on that
+         * frame. The first few are printed, then at most one a minute. */
+        static unsigned printed;
+        static int64_t last_ms;
+        int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
+        if (printed < 5 || now - last_ms >= 60000) {
+            printed++;
+            last_ms = now;
+            fprintf(stderr, "  [APU] idle report for voice %u sent from "
+                            "behind another idle voice after %u frame(s) in "
+                            "the queue; %llu such of %llu reports so far "
+                            "(longest wait %u frames, %llu stale skipped)\n",
+                    q->last_held_back, q->last_wait,
+                    (unsigned long long)q->held_back,
+                    (unsigned long long)q->delivered, q->longest_wait,
+                    (unsigned long long)q->skipped);
+            fflush(stderr);
+        }
+    }
+}
+
+/* ============================================================
  * VP Frame - Process all voice lists
  *
  * Simplified single-threaded version (no worker threads initially)
@@ -1774,6 +1888,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
 {
     memset(d->vp.sample_buf, 0, sizeof(d->vp.sample_buf));
 
+    apu_idle_reports_begin_walk(&d->vp.idle_reports);
     for (int list = 0; list < 3; list++) {
         hwaddr top, current, next;
         top = voice_list_regs[list].top;
@@ -1794,18 +1909,18 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
 
             if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
                                 NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
-                /* Only while the front end is free to take it. The voice
-                 * processor now keeps running while the front end is trapped
-                 * (apu_core.c), and a second report then would overwrite the
-                 * method and parameter the title's handler is about to read
-                 * (FEDECMETH/FEDECPARAM). An idle voice stays in its list
-                 * until the handler takes it out, so it is simply reported
-                 * again on the first frame after the trap clears -- the
-                 * hardware queues these; this re-detects them. */
-                if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
-                    == NV_PAPU_FECTL_FEMETHMODE_FREE_RUNNING)
-                    fe_method(d, SE2FE_IDLE_VOICE, v);
+                /* Queued, not reported here. Only one report may be out
+                 * at a time: a second, while the front end is trapped,
+                 * would overwrite the method and parameter the title's
+                 * handler is about to read (FEDECMETH/FEDECPARAM). Reporting
+                 * only the first idle voice met on each frame starved every
+                 * idle voice behind one the handler lets go, and froze a
+                 * DirectSound thread waiting on such a voice (0.2.35). The
+                 * queue hands them over one per trap, as the hardware's
+                 * does (apu_idle_reports.h, idle_reports_deliver). */
+                apu_idle_reports_found(&d->vp.idle_reports, v);
             } else {
+                apu_idle_reports_active(&d->vp.idle_reports, v);
                 /* Process voice directly (single-threaded) */
                 voice_process(d, mixbins, d->vp.sample_buf, v, list);
                 /* A one-shot that reached its end during this frame is
@@ -1819,6 +1934,7 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
             d->regs[current] = d->regs[next];
         }
     }
+    idle_reports_deliver(d);
 
     /* VP monitor output */
     if (d->monitor.point == MCPX_APU_DEBUG_MON_VP) {
@@ -1835,6 +1951,95 @@ void mcpx_apu_vp_frame(MCPXAPUState *d,
     }
 }
 
+/* Row 991 rework: the retire-only pass, run in place of
+ * mcpx_apu_vp_frame while the menu pause hold has the voices frozen
+ * (apu_core.c). It walks the three voice lists exactly as the full
+ * frame does, but a voice that is still playing is left exactly
+ * where it stands -- no position advance, no envelope step, no
+ * mixing -- while a voice that has been switched off is reported
+ * idle, the report the full frame would have made. The switch-off
+ * itself already happened on the front-end path (voice_off clears
+ * the active bit when the game issues VOICE_OFF); only this report
+ * was missing under the freeze, and without it the title's handler
+ * never retires the voice, so a guest thread that stopped a sound
+ * during the hold would spin in the stop-pending wait until the
+ * menu closed (Review 2, row 991 item 2). One exception to "left
+ * exactly where it stands", added by Review 3 (note 3 in the walk
+ * below): a voice in a release state is stepped, because its
+ * switch-off only ever happens inside that step. */
+void mcpx_apu_vp_retire_frame(MCPXAPUState *d)
+{
+    /* Scratch mixing for the release step below: a voice the guest
+     * released is processed exactly as the full frame would process
+     * it, but nothing it makes may reach the mix while held. */
+    float scratch_bins[NUM_MIXBINS][NUM_SAMPLES_PER_FRAME];
+    float scratch_buf[NUM_SAMPLES_PER_FRAME][2];
+
+    apu_idle_reports_begin_walk(&d->vp.idle_reports);
+    for (int list = 0; list < 3; list++) {
+        hwaddr top, current, next;
+        top = voice_list_regs[list].top;
+        current = voice_list_regs[list].current;
+        next = voice_list_regs[list].next;
+
+        d->regs[current] = d->regs[top];
+
+        for (int i = 0; d->regs[current] != 0xFFFF; i++) {
+            if (i >= MCPX_HW_MAX_VOICES) {
+                DPRINTF("Voice list contains invalid entry!\n");
+                break;
+            }
+
+            uint16_t v = (uint16_t)d->regs[current];
+            d->regs[next] = voice_get_mask(d, v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+
+            if (!voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE)) {
+                /* Queued, as in the full frame's walk (see
+                 * mcpx_apu_vp_frame). */
+                apu_idle_reports_found(&d->vp.idle_reports, v);
+            } else {
+                apu_idle_reports_active(&d->vp.idle_reports, v);
+                /* Review 3, row 991 note 3: a VOICE_RELEASE stop
+                 * leaves the voice ACTIVE until its envelopes finish
+                 * inside voice_process -- the release states decay a
+                 * step a frame, and FORCE_RELEASE on the amplitude
+                 * envelope switches the voice off in the step itself.
+                 * The walk above only reports voices already off, so
+                 * under the freeze a released voice never finished,
+                 * and a guest thread waiting on the stop would spin
+                 * until the menu closed, the same shape the VOICE_OFF
+                 * report above was added for. Step a released voice
+                 * here, into scratch bins that are then dropped, and
+                 * mirror the full frame's end-of-source step. A voice
+                 * in any other state is not touched: no envelope but
+                 * a release may advance under the hold. (Whether the
+                 * game's stop path in fact waits this way is not
+                 * provable from this side; the step is what the full
+                 * frame would do, at the same rate, minus the mix.) */
+                uint32_t ea = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                             NV_PAVS_VOICE_PAR_STATE_EACUR);
+                uint32_t ef = voice_get_mask(d, v, NV_PAVS_VOICE_PAR_STATE,
+                                             NV_PAVS_VOICE_PAR_STATE_EFCUR);
+                if (ea == NV_PAVS_VOICE_PAR_STATE_EFCUR_RELEASE
+                    || ea == NV_PAVS_VOICE_PAR_STATE_EFCUR_FORCE_RELEASE
+                    || ef == NV_PAVS_VOICE_PAR_STATE_EFCUR_RELEASE
+                    || ef == NV_PAVS_VOICE_PAR_STATE_EFCUR_FORCE_RELEASE) {
+                    memset(scratch_bins, 0, sizeof(scratch_bins));
+                    voice_process(d, scratch_bins, scratch_buf, v, list);
+                    if (d->vp.filters[v].rs_done) {
+                        voice_off(d, v);
+                        d->vp.filters[v].rs_done = false;
+                    }
+                }
+            }
+            d->regs[current] = d->regs[next];
+        }
+    }
+    idle_reports_deliver(d);
+}
+
 /* ============================================================
  * VP Init / Finalize / Reset
  * ============================================================ */
@@ -1843,12 +2048,15 @@ void mcpx_apu_vp_init(MCPXAPUState *d)
 {
     /* Single-threaded - no worker dispatch needed */
     (void)d;
-    /* g_config is a per-file stub (apu_shim.h); this file is the one that
-     * reads .hrtf, so the switch is set here. */
-    { const char *e = getenv("RECOMP_APU_HRTF");
-      g_config.audio.hrtf = e && atoi(e) > 0;
-      if (g_config.audio.hrtf)
-          fprintf(stderr, "  [APU] HRTF on for 3D voices (RECOMP_APU_HRTF=1)\n"); }
+    /* One reader (Review 2): this block used to read RECOMP_APU_HRTF
+     * itself, beside encore_hrtf_enabled above, and the two disagreed
+     * -- atoi(e) > 0 here, atoi(e) != 0 there, so =-1 read off here
+     * and on at the voice gate -- while the census label reads
+     * g_config, so it could say "off" until the first 3D voice
+     * resolved the gate's copy. Resolve through the gate's reader;
+     * it writes g_config itself. */
+    if (encore_hrtf_enabled())
+        fprintf(stderr, "  [APU] HRTF on for 3D voices (RECOMP_APU_HRTF=1)\n");
 }
 
 void mcpx_apu_vp_finalize(MCPXAPUState *d)
@@ -1859,6 +2067,7 @@ void mcpx_apu_vp_finalize(MCPXAPUState *d)
 void mcpx_apu_vp_reset(MCPXAPUState *d)
 {
     d->vp.pending_count = 0;
+    apu_idle_reports_reset(&d->vp.idle_reports);
     d->vp.ssl_base_page = 0;
     d->vp.hrtf_headroom = 0;
     memset(d->vp.ssl, 0, sizeof(d->vp.ssl));

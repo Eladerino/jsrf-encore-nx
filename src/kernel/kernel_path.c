@@ -152,6 +152,35 @@ static int resolve_symlink(const char* xbox_path, char* out, size_t out_size)
     return 0;
 }
 
+/* A full path names its own place: a drive letter, or the root of the object
+ * namespace. Anything else means something only relative to an open folder. */
+static int is_full_path(const char *p)
+{
+    return p[0] == '\\' || p[0] == '/' || (p[0] && p[1] == ':');
+}
+
+/* "." and ".." are host names for places outside the folder they are found
+ * in. FATX has neither, so no title means one. */
+static int has_dot_component(const char *p)
+{
+    while (*p) {
+        size_t n = strcspn(p, "\\/");
+        if ((n == 1 && p[0] == '.') || (n == 2 && p[0] == '.' && p[1] == '.'))
+            return 1;
+        p += n;
+        while (*p == '\\' || *p == '/') p++;
+    }
+    return 0;
+}
+
+/* The folders a title may delete from: E:'s two save trees, which the
+ * Partition1 rule puts in the game folder, and the save-side folders. */
+static const struct { int to_save; const char *sub; } s_delete_roots[] = {
+    { 0, "UDATA" }, { 0, "TDATA" },
+    { 1, "UserData" }, { 1, "TitleData" }, { 1, "Cache" },
+};
+#define DELETE_ROOT_COUNT ((int)(sizeof(s_delete_roots) / sizeof(s_delete_roots[0])))
+
 /* Set by NtCreateFile while it translates a FILE_DIRECTORY_FILE open: a
  * partition device opened as a directory is its filesystem, not the device
  * image. */
@@ -466,6 +495,12 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
         }
     }
 
+    /* A bare name would land in the process's working folder, which is the
+     * game folder. The console has no such thing, so it finds nothing there. */
+    if (!is_full_path(xbox_path)) {
+        fprintf(stderr, "  [PATH] %s: names no drive, device or open folder; not found\n", xbox_path);
+        return FALSE;
+    }
     xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "Unrecognized Xbox path: %s", xbox_path);
     MultiByteToWideChar(CP_ACP, 0, xbox_path, -1, host_path_buf, buf_size);
     return TRUE;
@@ -509,6 +544,72 @@ translate:
         xbox_remember_host_path(host_path_buf);
         return TRUE;
     }
+}
+
+BOOL xbox_translate_path_at(HANDLE root, const char* xbox_path,
+                            xbox_host_char* host_path_buf, DWORD buf_size)
+{
+    WCHAR  child[MAX_PATH];
+    DWORD  base_len;
+    size_t n;
+
+    if (!xbox_path || !host_path_buf || buf_size == 0)
+        return FALSE;
+    if (!root || is_full_path(xbox_path))
+        return xbox_translate_path(xbox_path, host_path_buf, buf_size);
+    if (has_dot_component(xbox_path)) {
+        fprintf(stderr, "  [PATH] %s: leads out of its folder; not found\n", xbox_path);
+        return FALSE;
+    }
+    base_len = GetFinalPathNameByHandleW(root, host_path_buf, buf_size, FILE_NAME_NORMALIZED);
+    if (base_len == 0 || base_len >= buf_size)
+        return xbox_translate_path(xbox_path, host_path_buf, buf_size);   /* not a folder of ours */
+    if (!MultiByteToWideChar(CP_ACP, 0, xbox_path, -1, child, MAX_PATH)
+        || base_len + 1 + wcslen(child) >= buf_size)
+        return FALSE;
+    host_path_buf[base_len] = L'\\';
+    wcscpy_s(host_path_buf + base_len + 1, buf_size - base_len - 1, child);
+    for (WCHAR* p = host_path_buf; *p; p++)
+        if (*p == L'/') *p = L'\\';
+    n = wcslen(host_path_buf);
+    while (n > 1 && host_path_buf[n - 1] == L'\\')
+        host_path_buf[--n] = L'\0';
+    xbox_remember_host_path(host_path_buf);
+    return TRUE;
+}
+
+/* Where a path really is, links followed; a link named by the path itself is
+ * followed only when asked, because deleting a link leaves its target alone. */
+static BOOL real_path(const WCHAR* path, BOOL follow, WCHAR* out, DWORD n)
+{
+    DWORD  len;
+    HANDLE h = CreateFileW(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+                           | (follow ? 0 : FILE_FLAG_OPEN_REPARSE_POINT), NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return FALSE;
+    len = GetFinalPathNameByHandleW(h, out, n, FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    return len > 0 && len < n;
+}
+
+BOOL xbox_path_deletable(const xbox_host_char* host_path)
+{
+    WCHAR target[1024], dir[MAX_PATH], root[1024];
+
+    if (!s_initialized || !real_path(host_path, FALSE, target, 1024))
+        return FALSE;
+    for (int i = 0; i < DELETE_ROOT_COUNT; i++) {
+        size_t n;
+        swprintf_s(dir, MAX_PATH, L"%s\\%S",
+                   s_delete_roots[i].to_save ? s_save_dir : s_game_dir, s_delete_roots[i].sub);
+        if (!real_path(dir, TRUE, root, 1024))
+            continue;
+        n = wcslen(root);
+        if (_wcsnicmp(target, root, n) == 0 && target[n] == L'\\')
+            return TRUE;
+    }
+    return FALSE;
 }
 
 /* ======================================================================== */
@@ -778,6 +879,14 @@ BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, D
         }
     }
 
+    /* A name that is not absolute on the host would land in the process's
+     * working folder, which is the game folder. The console has no such
+     * thing, so it finds nothing there. */
+    if (xbox_path[0] != '\\' && xbox_path[0] != '/') {
+        fprintf(stderr, "  [PATH] %s: names no drive, device or open folder; not found\n", xbox_path);
+        return FALSE;
+    }
+
     /* Unrecognized path: pass through, just normalize separators. */
     xbox_log(XBOX_LOG_WARN, XBOX_LOG_PATH, "Unrecognized Xbox path: %s", xbox_path);
     snprintf(host_path_buf, buf_size, "%s", xbox_path);
@@ -828,6 +937,79 @@ translate:
         XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
         return TRUE;
     }
+}
+
+BOOL xbox_translate_path_at(HANDLE root, const char* xbox_path,
+                            xbox_host_char* host_path_buf, DWORD buf_size)
+{
+    const char *base;
+    size_t n;
+
+    if (!xbox_path || !host_path_buf || buf_size == 0)
+        return FALSE;
+    base = root ? w32_handle_path(root) : NULL;
+    if (!base || is_full_path(xbox_path))
+        return xbox_translate_path(xbox_path, host_path_buf, buf_size);
+    if (has_dot_component(xbox_path)) {
+        fprintf(stderr, "  [PATH] %s: leads out of its folder; not found\n", xbox_path);
+        return FALSE;
+    }
+    if ((size_t)snprintf(host_path_buf, buf_size, "%s/%s", base, xbox_path) >= buf_size)
+        return FALSE;
+    for (char* p = host_path_buf + strlen(base); *p; p++)
+        if (*p == '\\') *p = '/';
+    n = strlen(host_path_buf);
+    while (n > 1 && host_path_buf[n - 1] == '/')
+        host_path_buf[--n] = '\0';
+    resolve_case(host_path_buf, base);
+    XBOX_TRACE(XBOX_LOG_PATH, "%s -> %s", xbox_path, host_path_buf);
+    return TRUE;
+}
+
+/* Where a folder really is, links followed. The SD card's file system has no
+ * links and newlib no realpath, so there the path as written is the answer. */
+static BOOL real_folder(const char *path, char *out, size_t n)
+{
+#if defined(__SWITCH__)
+    return !has_dot_component(path) && (size_t)snprintf(out, n, "%s", path) < n;
+#else
+    char *real = realpath(path, NULL);
+    BOOL ok = real && (size_t)snprintf(out, n, "%s", real) < n;
+    free(real);
+    return ok;
+#endif
+}
+
+BOOL xbox_path_deletable(const xbox_host_char* host_path)
+{
+    char parent[1024], target[1024], dir[1024], root[1024];
+    const char *leaf = strrchr(host_path, '/');
+    size_t n;
+
+    /* Follow the links above the name, not the name itself: unlink and rmdir
+     * take away a link, never what it points at. */
+    if (!s_initialized || !leaf || !leaf[1] || has_dot_component(leaf + 1))
+        return FALSE;
+    if ((size_t)snprintf(parent, sizeof parent, "%.*s/", (int)(leaf - host_path), host_path)
+            >= sizeof parent
+        || !real_folder(parent, target, sizeof target))
+        return FALSE;
+    n = strlen(target);
+    if ((size_t)snprintf(target + n, sizeof target - n, "%s%s",
+                         target[n - 1] == '/' ? "" : "/", leaf + 1) >= sizeof target - n)
+        return FALSE;
+
+    for (int i = 0; i < DELETE_ROOT_COUNT; i++) {
+        const char *base = s_delete_roots[i].to_save ? s_save_dir : s_game_dir;
+        snprintf(dir, sizeof dir, "%s/%s", base, s_delete_roots[i].sub);
+        resolve_case(dir, base);
+        if (!real_folder(dir, root, sizeof root))
+            continue;
+        n = strlen(root);
+        if (strncasecmp(target, root, n) == 0 && target[n] == '/')
+            return TRUE;
+    }
+    return FALSE;
 }
 
 #endif /* _WIN32 */

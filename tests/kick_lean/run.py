@@ -39,6 +39,7 @@ prelude = """#define _GNU_SOURCE
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#include "platform/encore_env.h"   /* the cut flush-ack code reads through the overlay (Review 3) */
 typedef void *LPVOID; typedef unsigned long DWORD;
 #define WINAPI
 static volatile long g_nv2a_ack_stop;
@@ -55,7 +56,7 @@ source = (prelude + handshake + kick
 with tempfile.TemporaryDirectory(prefix="kick_lean-") as directory:
     exe = str(pathlib.Path(directory) / "test")
     subprocess.run(["gcc", "-std=gnu11", "-O2", "-Wall", "-Wno-unused-function",
-                    "-pthread", "-x", "c", "-", "-o", exe],
+                    "-pthread", "-Isrc", "-x", "c", "-", "src/platform/encore_env.c", "-o", exe],
                    input=source, text=True, check=True)
     rc = 0
     for lean in ("1", None):

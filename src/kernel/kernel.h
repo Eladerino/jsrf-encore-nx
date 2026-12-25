@@ -541,6 +541,16 @@ const wchar_t *xbox_LastHostPath(void);
 
 BOOL xbox_translate_path(const char* xbox_path, xbox_host_char* host_path_buf, DWORD buf_size);
 
+/* The same for a name given relative to an open folder, as
+ * OBJECT_ATTRIBUTES.RootDirectory does. With no folder, or a name that is
+ * already a full path, this is xbox_translate_path. */
+BOOL xbox_translate_path_at(HANDLE root, const char* xbox_path,
+                            xbox_host_char* host_path_buf, DWORD buf_size);
+
+/* Whether the title may delete this host path: only things inside the save
+ * folders, wherever links lead. The path must exist. */
+BOOL xbox_path_deletable(const xbox_host_char* host_path);
+
 /* The read-only mods folder (kernel_mods.c): the game folder's sibling
  * "mods", one folder per pack, each laid out like the game folder. Read once
  * at path init. xbox_mods_lookup maps a host path in the game folder to a
@@ -700,6 +710,11 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     PXBOX_ANSI_STRING FileName, BOOLEAN RestartScan);
 /* Drop the enumeration state of a directory handle being closed (NtClose). */
 void xbox_dir_context_release(HANDLE FileHandle);
+/* Item 17: say the protected-save line (and raise the on-screen
+ * notice) when a diverted write's handle closes. Called from both
+ * close paths: the kernel's own NtClose and the bridge's, which is
+ * the one guest closes actually take. */
+void xbox_save_protect_note_close(HANDLE FileHandle);
 
 NTSTATUS __stdcall xbox_NtFsControlFile(
     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,

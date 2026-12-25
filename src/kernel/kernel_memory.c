@@ -11,15 +11,35 @@
 
 #include "kernel.h"
 #include <string.h>
+#include "xbox_memory_layout.h"   /* the guest view, for MEM_DECOMMIT and the free hook below */
 #if defined(_WIN32)
 /* _aligned_malloc/_aligned_free; POSIX gets them from win32_compat.h */
 #include <malloc.h>
-#include "xbox_memory_layout.h"   /* the guest view, for MEM_DECOMMIT */
 #endif
 
 /* ============================================================================
  * Helper: Xbox protect flags → Win32 protect flags
  * ============================================================================ */
+
+/* Achievements player-pointer guard (port/ach_runtime.c, row 1026
+ * check 2): the free paths in this file tell it the range they
+ * unmap, and it drops the cached player pointer when the range
+ * covers the player object. Weak, and every call guarded: a flavour
+ * that links this file without the achievements runtime has no
+ * pointer to guard.
+ *
+ * The same paths feed the page-readable bitmap (xbox_guest_readable,
+ * xbox_memory_layout.h, row 1039): a decommit clears the range's
+ * pages, a commit sets them, and xbox_MmSetAddressProtect below
+ * clears on PAGE_NOACCESS / PAGE_GUARD and sets otherwise -- the
+ * protect path was the unhooked way to make a page unreadable. */
+extern void ach_player_free_hook(uint32_t base, uint32_t size) __attribute__((weak));
+
+/* Row 1066's watch (JSRF_OBJ9_WATCH, port/recomp_manual.c): the
+ * take-away paths below tell it the range they took, beside the
+ * free hook, and it logs any that overlap the watched object.
+ * Weak and every call guarded, like the hook. */
+extern void obj9_watch_note(const char *kind, uint32_t base, uint32_t size) __attribute__((weak));
 
 static DWORD xbox_protect_to_win32(ULONG xbox_protect)
 {
@@ -190,7 +210,32 @@ ULONG __stdcall xbox_MmQueryAddressProtect(PVOID VirtualAddress)
 VOID __stdcall xbox_MmSetAddressProtect(PVOID BaseAddress, ULONG NumberOfBytes, ULONG NewProtect)
 {
     DWORD old_protect;
-    VirtualProtect(BaseAddress, NumberOfBytes, xbox_protect_to_win32(NewProtect), &old_protect);
+    DWORD wp = xbox_protect_to_win32(NewProtect);
+    /* Row 1039: a protect is the other way to make a guest page
+     * unreadable, and nothing fed the guard from here. Inside the
+     * guest view, record the page truth in the bitmap, and when the
+     * new protection takes access away (PAGE_NOACCESS, or a guard
+     * page) drop the cached player pointer like a free does.
+     * Review 3: the bitmap is fed in the free order -- the clear
+     * (with the hook and the watch) lands before the access goes,
+     * and the set only when the grant actually landed. */
+    {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)BaseAddress;
+        int in_view = view && a >= view && a - view < xbox_GetMappedSize();
+        int takes = (wp == PAGE_NOACCESS || (NewProtect & 0x100u));
+        uint32_t gbase = in_view ? (uint32_t)(a - view) : 0;
+        if (in_view && takes) {
+            xbox_guest_pages_mark(gbase, NumberOfBytes, 0);
+            if (ach_player_free_hook)
+                ach_player_free_hook(gbase, NumberOfBytes);
+            if (obj9_watch_note)
+                obj9_watch_note("MmSetAddressProtect", gbase, NumberOfBytes);
+        }
+        if (VirtualProtect(BaseAddress, NumberOfBytes, wp, &old_protect)
+            && in_view && !takes)
+            xbox_guest_pages_mark(gbase, NumberOfBytes, 1);
+    }
     XBOX_TRACE(XBOX_LOG_MEM, "MmSetAddressProtect(%p, %u, 0x%X)", BaseAddress, NumberOfBytes, NewProtect);
 }
 
@@ -275,6 +320,19 @@ NTSTATUS __stdcall xbox_NtAllocateVirtualMemory(
     *BaseAddress = result;
     XBOX_TRACE(XBOX_LOG_MEM, "NtAllocateVirtualMemory(%p, %u) = %p",
         *BaseAddress, (ULONG)*RegionSize, result);
+    /* Row 1039: a commit inside the guest view makes its pages
+     * readable again (unless the protection itself denies access);
+     * feed the bitmap, so a range decommitted earlier and committed
+     * back reads as readable. */
+    if (AllocationType & MEM_COMMIT) {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)result;
+        DWORD wp = xbox_protect_to_win32(Protect);
+        if (view && a >= view && a - view < xbox_GetMappedSize() &&
+            wp != PAGE_NOACCESS && !(Protect & 0x100u))
+            xbox_guest_pages_mark((uint32_t)(a - view),
+                                  (uint32_t)*RegionSize, 1);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -303,6 +361,11 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
             uintptr_t lo = (a + 0xFFF) & ~(uintptr_t)0xFFF;
             uintptr_t hi = (a + size) & ~(uintptr_t)0xFFF;
             DWORD old;
+            /* The bitmap is cleared before the access goes (review
+             * 3): a reader without the guest lock is then down to
+             * its own check as the only window. If the protect
+             * fails the bits stay cleared -- the safe direction. */
+            xbox_guest_pages_mark((uint32_t)(a - view), (uint32_t)size, 0);
             if (hi > lo && !VirtualProtect((void *)lo, hi - lo, PAGE_NOACCESS, &old)) {
                 xbox_log(XBOX_LOG_WARN, XBOX_LOG_MEM,
                     "NtFreeVirtualMemory: decommit of %p (%u bytes) in the guest view failed: err=%u",
@@ -311,10 +374,31 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
             }
             XBOX_TRACE(XBOX_LOG_MEM, "NtFreeVirtualMemory(%p, 0x%X) in the guest view",
                 *BaseAddress, FreeType);
+            if (ach_player_free_hook)
+                ach_player_free_hook((uint32_t)(a - view), (uint32_t)size);
+            if (obj9_watch_note)
+                obj9_watch_note("NtFreeVirtualMemory MEM_DECOMMIT",
+                                (uint32_t)(a - view), (uint32_t)size);
             return STATUS_SUCCESS;
         }
     }
 #endif
+
+    /* Review 3 (c0f18a8 #1 and #3): a decommit's bitmap clear lands
+     * here, before the VirtualFree below takes the access away. A
+     * MEM_RELEASE clears nothing at all: the shim's VirtualFree
+     * with size 0 unmaps nothing and the view stays mapped, so the
+     * old clear -- from the release's base to the top of RAM, for a
+     * base that need not be a heap-block start -- only ever lied,
+     * and the lie was sticky for the session: every guarded reader
+     * above that address silently switched off. */
+    {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)*BaseAddress;
+        if (view && a >= view && a - view < xbox_GetMappedSize()
+            && !(FreeType & MEM_RELEASE) && size)
+            xbox_guest_pages_mark((uint32_t)(a - view), (uint32_t)size, 0);
+    }
 
     if (!VirtualFree(*BaseAddress, size, FreeType)) {
         xbox_log(XBOX_LOG_WARN, XBOX_LOG_MEM,
@@ -324,6 +408,38 @@ NTSTATUS __stdcall xbox_NtFreeVirtualMemory(
     }
 
     XBOX_TRACE(XBOX_LOG_MEM, "NtFreeVirtualMemory(%p, 0x%X)", *BaseAddress, FreeType);
+
+    {
+        uintptr_t view = (uintptr_t)xbox_GetMemoryBase();
+        uintptr_t a = (uintptr_t)*BaseAddress;
+        if (view && a >= view && a - view < xbox_GetMappedSize()) {
+            uint32_t gbase = (uint32_t)(a - view);
+            if (!(FreeType & MEM_RELEASE) && size) {
+                if (ach_player_free_hook)
+                    ach_player_free_hook(gbase, (uint32_t)size);
+                if (obj9_watch_note)
+                    obj9_watch_note("NtFreeVirtualMemory MEM_DECOMMIT",
+                                    gbase, (uint32_t)size);
+            } else if (FreeType & MEM_RELEASE) {
+                /* Nothing was unmapped (above), so no bitmap clear.
+                 * The free hook still drops cached pointers over
+                 * the range, as review 2 accepted -- a dropped
+                 * pointer re-points next frame; a cleared bit did
+                 * not -- and this line shows whether a title ever
+                 * releases an address the heap does not know as a
+                 * block start (the bridge's block releases do not
+                 * reach here). */
+                uint32_t range = (uint32_t)(xbox_GetMappedSize() - gbase);
+                xbox_log(XBOX_LOG_INFO, XBOX_LOG_MEM,
+                    "NtFreeVirtualMemory: MEM_RELEASE of %p reached the kernel free; not a heap block release",
+                    *BaseAddress);
+                if (ach_player_free_hook)
+                    ach_player_free_hook(gbase, range);
+                if (obj9_watch_note)
+                    obj9_watch_note("NtFreeVirtualMemory", gbase, range);
+            }
+        }
+    }
 
     if (FreeType & MEM_RELEASE)
         *BaseAddress = NULL;

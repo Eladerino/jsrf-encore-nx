@@ -36,11 +36,32 @@
 #include "nv2a_dk_menu.h"
 #include "nv2a_dk_ui.h"
 #include "nv2a_dk_menu_state.h"
+#include "dk_phone.h"
+#include "../../port/phone_tags.h" /* the designs' pictures for the phone */
 #include "../jsrf_maps.h"
 #include "../../port/cheats.h"   /* Cheats batch 1: the slot record and its gates */
+#include "../input/pad_remap.h"
+#include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
+#include "../../port/save_protect.h" /* item 17: PROTECT SAVE AFTER A JUMP's runtime (kernel_file.c) */
+#include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
+#include "../../port/voice_fix.h"  /* D3: the voice fix's runtime (recomp_manual.c) */
+#include "../../port/shuffle_pool.h" /* item 39, cross-pool: the shuffle pick's pool draw */
+#include "../../port/stick_feel.h" /* D2: the stick shaping's runtime (xinput_device.c) */
+#include "../../port/safe_write.h"  /* D6 rework: safe settings writes */
+#include "../platform/encore_env.h" /* item 15: run-time writes go through the overlay, never setenv */
 
 /* The engine pieces the rows drive. */
 extern int  recomp_cheat_infinite_cans_state(void);
+extern int  recomp_skater_change_ready(void);
+extern void recomp_skater_change_request(void);
+extern int  recomp_skater_count(void);
+extern const char *recomp_skater_name(int i);
+extern int  recomp_skater_now(void);
+extern void recomp_skater_pick(int i);
+extern int  recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
+extern int  phone_map_state(void);              /* port/phone_map.h */
+extern const PhMap *phone_map_get(void);
+extern int  phone_map_marks_get(PhMarks *k);
 extern void recomp_cheat_infinite_cans_toggle(void);
 extern void recomp_cheat_refill_cans(void);
 extern int  recomp_cheat_no_damage_state(void);          /* Cheats batch 1 */
@@ -61,16 +82,34 @@ extern void recomp_cheat_teleport_request(float x, float y, float z);
 extern int  recomp_map_jump_available(void);
 extern void recomp_map_jump_request(uint32_t mission);
 extern int  recomp_mission_redirect_state(void);
+extern int  recomp_grfi_tag_count(void);
+extern int  recomp_grfi_tag_label(int idx, char *buf, size_t n);
+extern int  recomp_grfi_tag_hash(int idx, char *buf, size_t n);
+extern void recomp_grfi_remove_request(const char *hash_hex);
+extern void recomp_grfi_change_seed(void);
+extern int  recomp_grfi_change_ready(void);
+extern int  recomp_grfi_change_size_name(int cls, char *buf, size_t n);
+extern int  recomp_grfi_change_size_label(int cls, char *buf, size_t n);
+extern int  recomp_grfi_change_design_count(int cls);
+extern int  recomp_grfi_change_design_label(int cls, int idx, char *buf, size_t n);
+extern int  recomp_grfi_change_design_current(int cls);
+extern void recomp_grfi_change_request(int cls, int idx);
+extern int  recomp_grfi_change_can(void);
+extern int  recomp_grfi_change_result(void);
+extern void recomp_grfi_change_refresh(void);
 extern void recomp_mission_redirect_toggle(void);
 extern int  xbox_music_mix_override(void);
 extern void recomp_music_track_request(uint32_t bgm_id);
 extern int  recomp_music_track_pending(void);
 extern void recomp_music_track_cancel(void);
 extern uint32_t recomp_music_now_id(void);
+extern int  recomp_hud_hidden(void);   /* item 39: the White button's HUD toggle, the engine's flag */
 extern void recomp_custom_track_request(const char *leaf);
+extern void recomp_track_remove_request(const char *leaf);
 extern const char *recomp_custom_tracks_dir(void);   /* the folder: the card's on the Switch, the app's on Android */
 extern int  recomp_custom_track_state(void);
 extern const char *recomp_custom_track_name(void);
+extern void recomp_custom_track_label(const char *leaf, char *out, size_t n);   /* the name the Deck shows for it */
 extern int  recomp_district_music_get(uint32_t mission, uint32_t *id_out, char *leaf_out, size_t leaf_n);
 extern void recomp_district_music_set(uint32_t mission, int kind, uint32_t id, const char *leaf);
 extern void xbox_now_playing_enable(int on);
@@ -134,7 +173,9 @@ static int cfg_get(const char *key, int def)
     FILE *f;
     int v = def;
     cfg_path(path, sizeof path);
-    if (!path[0] || !(f = fopen(path, "r"))) return def;
+    /* D6 rework: a missing settings file falls back to its .bak
+     * (safe_fopen_read_text logs the recovery). */
+    if (!path[0] || !(f = safe_fopen_read_text(path))) return def;
     while (fgets(line, sizeof line, f))
         if (!strncmp(line, key, kl) && line[kl] == '=') v = atoi(line + kl + 1);
     fclose(f);
@@ -142,10 +183,18 @@ static int cfg_get(const char *key, int def)
 }
 
 /* Every write to the settings file and options.txt goes through here,
- * one at a time: each is read, rewritten to a .tmp and renamed over, so
- * two writers at once (the menu on the draw thread, the window layer on
- * Android, which now writes through here too) could each drop the
- * other's line. */
+ * one at a time (the mutex): two writers at once (the menu on the draw
+ * thread, the window layer on Android, which now writes through here
+ * too) could each drop the other's line. The write itself is the D6
+ * rework's: the new contents are built in memory and landed with
+ * safe_write_bytes (port/safe_write.h) -- written to path.tmp,
+ * flushed and synced, the previous file kept as path.bak, then
+ * renamed over path -- so a crash or power loss at any step leaves a
+ * whole old or whole new file, never a torn one, and never the old
+ * code's window where the rename fallback removed the real file
+ * before renaming again. The existing contents are read through the
+ * .bak-aware reader, so a store whose file was lost still rebuilds
+ * from its backup. */
 static pthread_mutex_t s_file_mu = PTHREAD_MUTEX_INITIALIZER;
 static void file_set_locked(const char *path, const char *key, const char *val, int drop);
 static void file_set(const char *path, const char *key, const char *val, int drop)
@@ -156,25 +205,58 @@ static void file_set(const char *path, const char *key, const char *val, int dro
 }
 static void file_set_locked(const char *path, const char *key, const char *val, int drop)
 {
-    char tmp[1100], line[1200];
+    char line[1200];
     size_t kl = strlen(key);
-    FILE *in, *out;
+    FILE *in;
     int done = 0;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
     if (!path[0]) return;
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (!(out = fopen(tmp, "w"))) return;
-    if ((in = fopen(path, "r")) != NULL) {
+    if ((in = safe_fopen_read_text(path)) != NULL) {
         while (fgets(line, sizeof line, in)) {
+            const char *put = line;
+            char replaced[1200];
             if (!strncmp(line, key, kl) && line[kl] == '=') {
-                if (!done && !drop) fprintf(out, "%s=%s\n", key, val);
+                if (done || drop) continue;
+                snprintf(replaced, sizeof replaced, "%s=%s\n", key, val);
+                put = replaced;
                 done = 1;
-            } else fputs(line, out);
+            }
+            {
+                size_t pl = strlen(put);
+                if (len + pl + 1 > cap) {
+                    size_t ncap = (len + pl + 1) * 2 + 256;
+                    char *nb = (char *)realloc(buf, ncap);
+                    if (!nb) { free(buf); fclose(in); return; }
+                    buf = nb;
+                    cap = ncap;
+                }
+                memcpy(buf + len, put, pl);
+                len += pl;
+            }
         }
+        if (ferror(in)) { fclose(in); free(buf); return; }   /* a read that failed partway must not be rebuilt over (Review 3) */
         fclose(in);
     }
-    if (!done && !drop) fprintf(out, "%s=%s\n", key, val);
-    fclose(out);
-    if (rename(tmp, path) != 0) { remove(path); rename(tmp, path); }
+    /* Review 3 (row 1114): a store that is there but could not be
+     * read (and has no readable .bak) must not be rebuilt from
+     * nothing over contents nobody saw: leave the file as it
+     * stands. */
+    if (!in && safe_store_unreadable(path)) {
+        fprintf(stderr, "[SAFE] %s is there but cannot be read; leaving it as it stands\n", path);
+        return;
+    }
+    if (!done && !drop) {
+        char newline_[1200];
+        snprintf(newline_, sizeof newline_, "%s=%s\n", key, val);
+        if (!safe_buf_append_line(&buf, &len, &cap, newline_, strlen(newline_))) {
+            free(buf);
+            return;
+        }
+    }
+    if (buf) buf[len] = 0;
+    safe_write_bytes(path, buf ? buf : "", len);
+    free(buf);
 }
 
 /* warn_get (the Cheats page's CHEAT WARNINGS row) is called by the
@@ -191,7 +273,13 @@ static int s_np_cache = -1;
 static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
 static int s_loc_cache = -1;
+static int s_phone_cache = -1, s_pcover_cache = -1, s_pcharm_cache = -1, s_psound_cache = -1, s_phome_cache = -1;
 static int s_quick_cache = -1;
+static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
+static int s_vol_cache, s_duck_cache, s_mbg_cache, s_mute_cache;   /* D5: defined with the audio rows, below */
+static int s_vfix_cache;   /* D3: defined with the voice row, below */
+static int s_dz_cache, s_orig_cache, s_cspd_cache, s_cix_cache, s_ciy_cache;   /* D2: defined with the stick rows, below */
+static int s_fov_cache;   /* D8: defined with the FOV row, below */
 
 static void cfg_set(const char *key, int val)
 {
@@ -204,16 +292,42 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "vsync")) s_vsync_cache = -1;
     if (!strcmp(key, "tape_label")) s_tape_cache = -1;
     if (!strcmp(key, "hud_location")) s_loc_cache = -1;
+    if (!strcmp(key, "phone")) s_phone_cache = -1;
+    if (!strcmp(key, "phone_cover")) s_pcover_cache = -1;
+    if (!strcmp(key, "phone_charm")) s_pcharm_cache = -1;
+    if (!strcmp(key, "phone_sounds")) s_psound_cache = -1;
+    if (!strcmp(key, "phone_home")) s_phome_cache = -1;
     if (!strcmp(key, "quick_start")) s_quick_cache = -1;
+    if (!strcmp(key, "menu_pause")) s_pause_cache = -1;
+    if (!strcmp(key, "volume")) s_vol_cache = -1;
+    if (!strcmp(key, "menu_duck")) s_duck_cache = -1;
+    if (!strcmp(key, "mute_background")) s_mbg_cache = -1;
+    if (!strcmp(key, "muted")) s_mute_cache = -1;
+    if (!strcmp(key, "voice_fix")) s_vfix_cache = -1;
+    if (!strcmp(key, "stick_deadzone")) s_dz_cache = -1;
+    if (!strcmp(key, "stick_original")) s_orig_cache = -1;
+    if (!strcmp(key, "cam_speed")) s_cspd_cache = -1;
+    if (!strcmp(key, "cam_invert_x")) s_cix_cache = -1;
+    if (!strcmp(key, "cam_invert_y")) s_ciy_cache = -1;
+    if (!strcmp(key, "fov")) s_fov_cache = -1;
 }
 
-#if defined(XBOXRECOMP_ENCORE_MENU)
-/* Android: the window layer (nv2a_gl.c) reads and writes the settings
- * file through these, so the app has one copy of the file code and one
- * writer, and the menu's caches hear about its changes too. */
+/* The engine's first-use resolution of the D rows' saved values
+ * (port/lazy_cfg.h) reads the settings file through this reader, in
+ * every build of this menu core. It used to sit inside the Android
+ * block below, so on the Switch -- which builds this same core
+ * without XBOXRECOMP_ENCORE_MENU -- the weak reference in
+ * lazy_cfg.h was null and every saved D value waited for the first
+ * menu open, ORIGINAL STICK at the boot-time write and a saved
+ * voice-fix OFF included (Review 2 on 4de9697). */
 int  encore_cfg_get(const char *key, int def);
-void encore_cfg_set(const char *key, int val);
 int  encore_cfg_get(const char *key, int def) { return cfg_get(key, def); }
+
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* Android: the window layer (nv2a_gl.c) writes the settings file
+ * through this, so the app has one copy of the file code and one
+ * writer, and the menu's caches hear about its changes too. */
+void encore_cfg_set(const char *key, int val);
 static void touch_forget(void);
 void encore_cfg_set(const char *key, int val) { cfg_set(key, val); touch_forget(); }
 #endif
@@ -270,7 +384,7 @@ typedef struct { const char *var, *opt; int def, pres, drop; } DkSwitch;
 
 static int switch_get(const DkSwitch *sw)
 {
-    const char *e = getenv(sw->var);
+    const char *e = encore_env_get(sw->var);
     return e ? (sw->pres ? 1 : atoi(e) != 0) : sw->def;
 }
 
@@ -278,12 +392,12 @@ static void switch_flip(const DkSwitch *sw)
 {
     int v = !switch_get(sw);
     if (sw->pres && !v) {
-        unsetenv(sw->var);
+        encore_env_set(sw->var, NULL);
         options_set(sw->opt, NULL);
     } else {
         char b[8];
         snprintf(b, sizeof b, "%d", v);
-        setenv(sw->var, sw->pres ? "1" : b, 1);
+        encore_env_set(sw->var, sw->pres ? "1" : b);
         options_set(sw->opt, b);
     }
     fprintf(stderr, "[MENU] %s = %d, from the next start (%s in options.txt)\n",
@@ -307,7 +421,8 @@ static void switch_reset(const DkSwitch *sw, int target)
 enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
        SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
-       SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER, SW_COUNT };
+       SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
+       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_COUNT };
 static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOG]       = { "JSRF_LOG",              "log",            1, 0, 0 },
     [SW_SAMPLE]    = { "JSRF_SAMPLE",           "sample",         0, 0, 0 },
@@ -331,6 +446,15 @@ static const DkSwitch k_sw[SW_COUNT] = {
      * "the executor writes the real values, so do not mirror". */
     [SW_FENCEMIRROR] = { "RECOMP_FENCE_MIRROR", "RECOMP_FENCE_MIRROR", 0, 0, 0 },
     [SW_DKSERVER]  = { "JSRF_DKSERVER",         "dkserver",       0, 0, 0 },
+    [SW_ACHIEVEMENTS] = { "RECOMP_ACHIEVEMENTS", "RECOMP_ACHIEVEMENTS", 0, 0, 0 },
+    /* The launch-time save backups (port/save_backup.h): read by
+     * jsrf_android.c at start, from this line of options.txt. On
+     * the Switch the same key gates that side's own boot snapshot. */
+    [SW_SAVE_BACKUPS] = { "JSRF_SAVE_BACKUPS", "save_backups", 1, 0, 0 },
+    /* REMOVE IMPORTED TAG's master switch (S3, row 968): default OFF
+     * in the first build that carries the redo. The engine resolves
+     * the same key lazily and refuses a removal while it is off. */
+    [SW_GRFI_REMOVE] = { "RECOMP_GRFI_REMOVE", "grfi_remove", 0, 0, 0 },
 };
 
 /* The Deko3D page's own switches, all read by the renderer at start. */
@@ -396,7 +520,7 @@ int nv_window_pref_rstick_holdview(void)
 int nv_window_pref_nintendo_layout(void)
 {
     if (s_layout < 0) {
-        const char *e = getenv("RECOMP_NINTENDO_LAYOUT");
+        const char *e = encore_env_get("RECOMP_NINTENDO_LAYOUT");
         s_layout = e ? atoi(e) != 0 : cfg_get("nintendo_layout", 0) != 0;
     }
     return s_layout;
@@ -422,13 +546,62 @@ static void rcam_set_hold(int on)
     cfg_set("rstick_holdview", s_rcam_hold);
 }
 
+/* The button map (src/input/pad_remap.h): the settings file's pad_map line.
+ * Only the renderer's thread changes s_padmap, through the rows; the game's
+ * thread reads s_padroute, the same map packed into one word. No line is
+ * the plain pad, so a card that never remapped plays exactly as before. */
+static PadMap s_padmap;
+static PadRoute s_padroute;      /* 0 until the file has been read: no real route is 0 */
+
+static void padmap_load(void)
+{
+    char path[1024], line[1200];
+    FILE *f;
+    if (__atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE)) return;
+    pad_map_default(&s_padmap);
+    cfg_path(path, sizeof path);
+    if (path[0] && (f = fopen(path, "r")) != NULL) {
+        while (fgets(line, sizeof line, f))
+            if (!strncmp(line, "pad_map=", 8)) pad_map_parse(&s_padmap, line + 8);
+        fclose(f);
+    }
+    __atomic_store_n(&s_padroute, pad_route_from_map(&s_padmap), __ATOMIC_RELEASE);
+}
+
+static void padmap_store(void)
+{
+    char path[1024], val[160];
+    __atomic_store_n(&s_padroute, pad_route_from_map(&s_padmap), __ATOMIC_RELEASE);
+    cfg_path(path, sizeof path);
+    pad_map_format(&s_padmap, val, sizeof val);
+    file_set(path, "pad_map", val, pad_map_is_default(&s_padmap));
+    fprintf(stderr, "[MENU] buttons: %s\n", val);
+}
+
+PadRoute nv_window_pref_pad_route(void)
+{
+    PadRoute r = __atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE);
+    if (r) return r;
+    padmap_load();
+    return __atomic_load_n(&s_padroute, __ATOMIC_ACQUIRE);
+}
+
+static void padmap_note_clear(void);
+static void padmap_reset(void)
+{
+    pad_map_default(&s_padmap);
+    padmap_note_clear();
+    padmap_store();
+}
+
 static void layout_set(int on)
 {
     s_layout = on ? 1 : 0;
+    padmap_note_clear();   /* it named buttons that have just traded places */
     cfg_set("nintendo_layout", s_layout);
     options_set_int("nintendo_layout", s_layout);   /* the env stands over the file */
-    if (on) setenv("RECOMP_NINTENDO_LAYOUT", "1", 1);
-    else unsetenv("RECOMP_NINTENDO_LAYOUT");
+    if (on) encore_env_set("RECOMP_NINTENDO_LAYOUT", "1");
+    else encore_env_set("RECOMP_NINTENDO_LAYOUT", NULL);
 }
 
 /* For the window layer on Android (nv2a_gl.c), which keeps F7 and the
@@ -448,7 +621,11 @@ enum { ACT_NONE = DK_ACT_NONE, ACT_CHEAT_WARNING = DK_ACT_CHEAT_WARNING,
        ACT_MAP_JUMP = DK_ACT_MAP_JUMP, ACT_REDIRECT = DK_ACT_REDIRECT,
        ACT_REBUILD_PACK = DK_ACT_REBUILD_PACK, ACT_WARNINGS_OFF = DK_ACT_WARNINGS_OFF,
        ACT_RESET_ALL = DK_ACT_RESET_ALL, ACT_RESTART_TITLE = DK_ACT_RESTART_TITLE,
-       ACT_NOTICE = DK_ACT_NOTICE };
+       ACT_NOTICE = DK_ACT_NOTICE, ACT_RESET_BUTTONS = DK_ACT_RESET_BUTTONS,
+       ACT_BIND = DK_ACT_BIND,
+       ACT_GRFI_REMOVE = DK_ACT_GRFI_REMOVE,
+       ACT_GRFI_CHANGE = DK_ACT_GRFI_CHANGE,
+       ACT_TRACK_REMOVE = DK_ACT_TRACK_REMOVE };
 static volatile int s_modal_action;
 static volatile uint32_t s_modal_param;
 static char s_modal_title[48];
@@ -470,7 +647,8 @@ void xbox_MenuSetOpen(int on);   /* defined with the entry points, below */
 /* The row model itself (DkRow, DkPage and the DK_R_* kinds) is
  * shared with the front-end: nv2a_dk_menu_state.h. */
 enum { R_SECTION = DK_R_SECTION, R_INFO = DK_R_INFO, R_CHECK = DK_R_CHECK,
-       R_CHOICE = DK_R_CHOICE, R_BUTTON = DK_R_BUTTON, R_SLIDER = DK_R_SLIDER };
+       R_CHOICE = DK_R_CHOICE, R_BUTTON = DK_R_BUTTON, R_SLIDER = DK_R_SLIDER,
+       R_BIND = DK_R_BIND };
 
 #define SECTION(lbl)            { lbl, R_SECTION, NULL, 0, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 #define SECTION_NS(lbl)         { lbl, R_SECTION, NULL, 0, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, DK_ROW_F_NEXTSTART }
@@ -584,6 +762,11 @@ static void log_export_run(intptr_t a)
     __atomic_store_n(&s_log_export, 1, __ATOMIC_RELEASE);
     xbox_MenuSetOpen(0);
 }
+/* sw_get / sw_set are defined with the Developer switches below;
+ * declared here for the SAVE BACKUPS row in k_file_rows. */
+static int  sw_get(intptr_t a);
+static void sw_set(intptr_t a, int on);
+
 static const DkRow k_file_rows[] = {
     { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
     INFO("BUILD", "The build you are running. The letters after the version are the source revision it was made from.", file_build_value),
@@ -592,6 +775,7 @@ static const DkRow k_file_rows[] = {
     BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched.", reset_run, NULL),
 #if defined(__ANDROID__)
     BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
+    CHECKA_NS("SAVE BACKUPS (RESTART)", "At every start, copy the game's saves and the imported graffiti tags into a save-backups folder in the app folder, keeping the newest five, so a lost or damaged save can be put back by copying one over. A start that changed nothing makes no new copy. From the next start; kept in options.txt.", sw_get, sw_set, SW_SAVE_BACKUPS),
 #endif
     BUTTON("CLOSE MENU", "Close the menu and go back to the game. The - button does the same.", close_run, NULL),
 };
@@ -639,22 +823,33 @@ static void scale_set(intptr_t a, int i)
  * targets once, so a pick applies from the next start. There is no AUTO or
  * MAX here: those are the Switch renderer's dynamic scale. */
 static const char *k_gscale_choices[] = { "1X  640X480", "2X  1280X960", "3X  1920X1440", "4X  2560X1920" };
+/* Latched like their siblings (optimization pass 4, row 1172): the
+ * ImGui front-end asks every frame the GRAPHICS page is open, and the
+ * reader scans the whole settings file each call. The file stays the
+ * store of record; the setters update the latch too. */
+static int s_gscale_cache = -1, s_ganiso_cache = -1;
 static int  gscale_get(intptr_t a)
 {
     int v;
     (void)a;
-    v = cfg_get("scale", 2);
+    if (s_gscale_cache < 0) s_gscale_cache = cfg_get("scale", 2);
+    v = s_gscale_cache;
     return (v < 1 ? 1 : v > 4 ? 4 : v) - 1;
 }
-static void gscale_set(intptr_t a, int i) { (void)a; cfg_set("scale", i + 1); }
+static void gscale_set(intptr_t a, int i) { (void)a; cfg_set("scale", i + 1); s_gscale_cache = i + 1; }
 static const char *k_aniso_values_g[] = { "0", "2", "4", "8", "16" };
 /* Android: the GL renderer's forced anisotropy, aniso= in the settings file
  * (RECOMP_GL_ANISO over it), 16 when never set. Read once at start. */
 static int  ganiso_get(intptr_t a)
 {
-    const char *e = getenv("RECOMP_GL_ANISO");
-    int v = cfg_get("aniso", e ? atoi(e) : 16), i;
+    int v, i;
     (void)a;
+    if (s_ganiso_cache < 0) {
+        const char *e = getenv("RECOMP_GL_ANISO");
+        s_ganiso_cache = cfg_get("aniso", e ? atoi(e) : 16);
+        if (s_ganiso_cache < 0) s_ganiso_cache = 0;
+    }
+    v = s_ganiso_cache;
     for (i = 4; i > 0; i--)
         if (v >= atoi(k_aniso_values_g[i])) return i;
     return 0;
@@ -663,7 +858,11 @@ static int  ganiso_get(intptr_t a)
  * read at start into RECOMP_GL_ANISO and win over it, so a pick here
  * drops that line. */
 static void ganiso_set(intptr_t a, int i)
-{ (void)a; cfg_set("aniso", i == 0 ? 1 : atoi(k_aniso_values_g[i])); options_set("aniso", NULL); }
+{
+    (void)a;
+    s_ganiso_cache = i == 0 ? 1 : atoi(k_aniso_values_g[i]);
+    cfg_set("aniso", s_ganiso_cache); options_set("aniso", NULL);
+}
 #endif
 static int  fps_get(intptr_t a) { (void)a; return dk_ui_fps_state(); }
 static void fps_set(intptr_t a, int on)
@@ -690,24 +889,24 @@ static const char *k_post_choices[] = { "OFF", "LOW", "MED", "HIGH", "MAX" };
 static int  postcrt_get(intptr_t a) { (void)a; return dk_ui_post_crt(); }
 static void postcrt_set(intptr_t a, int i)
 { char b[8]; (void)a; dk_ui_set_post_crt(i);
-  snprintf(b, sizeof b, "%d", i); setenv("RECOMP_DK_POST_CRT", b, 1);
+  snprintf(b, sizeof b, "%d", i); encore_env_set("RECOMP_DK_POST_CRT", b);
   options_set_int("RECOMP_DK_POST_CRT", i); }
 static int  postvig_get(intptr_t a) { (void)a; return dk_ui_post_vig(); }
 static void postvig_set(intptr_t a, int i)
 { char b[8]; (void)a; dk_ui_set_post_vig(i);
-  snprintf(b, sizeof b, "%d", i); setenv("RECOMP_DK_POST_VIGNETTE", b, 1);
+  snprintf(b, sizeof b, "%d", i); encore_env_set("RECOMP_DK_POST_VIGNETTE", b);
   options_set_int("RECOMP_DK_POST_VIGNETTE", i); }
 static const char *k_post_aa_choices[] = { "OFF", "ON" };
 static int  postaa_get(intptr_t a) { (void)a; return dk_ui_post_aa(); }
 static void postaa_set(intptr_t a, int i)
 { char b[8]; (void)a; dk_ui_set_post_aa(i);
-  snprintf(b, sizeof b, "%d", i); setenv("RECOMP_DK_POST_AA", b, 1);
+  snprintf(b, sizeof b, "%d", i); encore_env_set("RECOMP_DK_POST_AA", b);
   options_set_int("RECOMP_DK_POST_AA", i); }
 static const char *k_post_sharp_choices[] = { "OFF", "LOW", "MED", "HIGH" };
 static int  postsharp_get(intptr_t a) { (void)a; return dk_ui_post_sharp(); }
 static void postsharp_set(intptr_t a, int i)
 { char b[8]; (void)a; dk_ui_set_post_sharp(i);
-  snprintf(b, sizeof b, "%d", i); setenv("RECOMP_DK_POST_SHARPEN", b, 1);
+  snprintf(b, sizeof b, "%d", i); encore_env_set("RECOMP_DK_POST_SHARPEN", b);
   options_set_int("RECOMP_DK_POST_SHARPEN", i); }
 
 /* The frame rate cap, the GL menu's row in this renderer's terms:
@@ -766,7 +965,7 @@ static void fpscap_set(intptr_t a, int i)
  * restart-effective; the row keeps all three stores in step. */
 static int  vsync_get(intptr_t a)
 {
-    const char *e = getenv("RECOMP_VSYNC");
+    const char *e = encore_env_get("RECOMP_VSYNC");
     (void)a;
     if (e) return atoi(e) != 0;
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -779,7 +978,7 @@ static int  vsync_get(intptr_t a)
     return s_vsync_cache;
 }
 static void vsync_set(intptr_t a, int on)
-{ (void)a; cfg_set("vsync", on); options_set_int("RECOMP_VSYNC", on); setenv("RECOMP_VSYNC", on ? "1" : "0", 1); }
+{ (void)a; cfg_set("vsync", on); options_set_int("RECOMP_VSYNC", on); encore_env_set("RECOMP_VSYNC", on ? "1" : "0"); }
 /* The AUTO render scale's GPU budget (RECOMP_DK_GPU_MS): how much
  * GPU time a frame may take before Auto steps the internal
  * resolution down, and how far under it a frame must run before it
@@ -798,7 +997,7 @@ static const char *k_gpubudget_choices[] = { "8 MS", "11 MS", "14 MS", "17 MS", 
 static const int k_gpubudget_values[] = { 8, 11, 14, 17, 20 };
 static int gpubudget_value(void)
 {
-    const char *e = getenv("RECOMP_DK_GPU_MS");
+    const char *e = encore_env_get("RECOMP_DK_GPU_MS");
     return e ? atoi(e) : 14;
 }
 static int gpubudget_custom(void)
@@ -820,7 +1019,7 @@ static int  gpubudget_get(intptr_t a)
 static void gpubudget_set(intptr_t a, int i)
 { char b[16]; int v = i == 5 ? gpubudget_value() : k_gpubudget_values[i];   /* the custom entry keeps its value */
   (void)a; snprintf(b, sizeof b, "%d", v);
-  setenv("RECOMP_DK_GPU_MS", b, 1); options_set("RECOMP_DK_GPU_MS", b); }
+  encore_env_set("RECOMP_DK_GPU_MS", b); options_set("RECOMP_DK_GPU_MS", b); }
 /* The menu's own look (CLASSIC is the menu as shipped; GRAFFITI
  * sprays the selection band and draws the page in the Remade HUD's
  * design). RECOMP_MENU_LOOK in options.txt, exported to the
@@ -830,11 +1029,20 @@ static void gpubudget_set(intptr_t a, int i)
  * changes meaning. */
 static const char *k_look_choices[] = { "CLASSIC", "GRAFFITI" };
 static int  look_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_MENU_LOOK"); return (e && !strcmp(e, "classic")) ? 0 : 1; }
+{ (void)a; const char *e = encore_env_get("RECOMP_MENU_LOOK"); return (e && !strcmp(e, "classic")) ? 0 : 1; }
 static void look_set(intptr_t a, int i)
-{ (void)a; setenv("RECOMP_MENU_LOOK", i ? "graffiti" : "classic", 1);
+{ (void)a; encore_env_set("RECOMP_MENU_LOOK", i ? "graffiti" : "classic");
   options_set("RECOMP_MENU_LOOK", i ? "graffiti" : "classic"); }
 int dk_menu_look(void) { return look_get(0); }
+/* PAUSE GAME IN MENU (D1): the settings file's menu_pause key is the
+ * store (default on); the setter also pushes the live value into the
+ * hold's runtime in the kernel, so turning it off from inside the
+ * menu releases a hold already in progress, and the value the
+ * present hooks act on is the one sampled when the menu opens. */
+static int s_pause_cache = -1;
+static int  pause_get(intptr_t a) { (void)a; if (s_pause_cache < 0) s_pause_cache = cfg_get("menu_pause", 1) != 0; return s_pause_cache; }
+static void pause_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_pause_cache = on; cfg_set("menu_pause", on); menu_pause_set_enabled(on); }
 /* Rows that only matter while another row is on are dimmed and
  * skipped while it is off, rather than left live with a tip that
  * says they do nothing (the INFO/BUTTON enabled() rule the imgui
@@ -856,6 +1064,7 @@ static const DkRow k_display_rows[] = {
     { "SHOW DRAWS (DRW/F)", R_CHECK, "Add the draws in each frame, averaged over the counter's half second, under the frame rate counter's number: the heavier a scene is to draw, the higher it reads. It appears only while SHOW FRAME RATE is on, and the row is dimmed until then. Applies at once and is kept in options.txt.", 0, fps_shown, fpsdrw_get, fpsdrw_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     SECTION("MENU"),
     CHOICE("MENU LOOK", "How this menu looks. CLASSIC is the menu as it has always been; GRAFFITI draws it in Encore's sprayed style, sprays the selected row on like paint, drips and all, and lets ZL and ZR step between a page's sections. Only the look changes, never a setting. Applies at once and is kept in options.txt.", look_get, look_set, k_look_choices),
+    CHECK("PAUSE GAME IN MENU", "While this menu is open, the game itself pauses: its timer stops, nothing moves, and no time is owed when you close the menu -- play resumes from the moment you left it, with no jump. The music pauses with it and picks up where it left off. Off: the game runs on behind the menu, as it always has. Applies at once; kept in the settings file.", pause_get, pause_set),
 };
 
 /* Graphics */
@@ -883,7 +1092,7 @@ static void wide_set(intptr_t a, int i)
       /* 4:3 and STRETCH, live as shipped. */
       s_wide_live = i;
       nv2a_set_widescreen(on); nv2a_set_wide_stretch(stretch);
-      setenv("RECOMP_WIDESCREEN", on ? "1" : "0", 1);
+      encore_env_set("RECOMP_WIDESCREEN", on ? "1" : "0");
   }
   fprintf(stderr, "[WIDE] wide_set: choice %d, live %d%s\n", i, s_wide_live,
           i == s_wide_live ? "" : " (from the next start)");
@@ -898,34 +1107,38 @@ static void wide_set(intptr_t a, int i)
    * The live environment is left alone when the choice is pending:
    * the presenter reads RECOMP_WIDESCREEN. */
   if (i == s_wide_live)
-      unsetenv("JSRF_WIDE_STRETCH");
+      encore_env_set("JSRF_WIDE_STRETCH", NULL);
   options_set("JSRF_WIDE_STRETCH", NULL); }
 static int  wshud_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_WS_HUD"); return !(e && e[0] == '0'); }
+{ (void)a; const char *e = encore_env_get("RECOMP_WS_HUD"); return !(e && e[0] == '0'); }
 static void wshud_set(intptr_t a, int on)
-{ (void)a; setenv("RECOMP_WS_HUD", on ? "1" : "0", 1); options_set("RECOMP_WS_HUD", on ? "1" : "0"); }
+{ (void)a; encore_env_set("RECOMP_WS_HUD", on ? "1" : "0"); options_set("RECOMP_WS_HUD", on ? "1" : "0"); }
 static int  wshold_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_WS_HOLD43"); return !(e && e[0] == '0'); }
+{ (void)a; const char *e = encore_env_get("RECOMP_WS_HOLD43"); return !(e && e[0] == '0'); }
 static void wshold_set(intptr_t a, int on)
-{ (void)a; setenv("RECOMP_WS_HOLD43", on ? "1" : "0", 1); options_set("RECOMP_WS_HOLD43", on ? "1" : "0"); }
+{ (void)a; encore_env_set("RECOMP_WS_HOLD43", on ? "1" : "0"); options_set("RECOMP_WS_HOLD43", on ? "1" : "0"); }
 static int  wscull_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_WS_CULLING"); return e && e[0] == '1'; }
+{ (void)a; const char *e = encore_env_get("RECOMP_WS_CULLING"); return e && e[0] == '1'; }
 static void wscull_set(intptr_t a, int on)
-{ (void)a; setenv("RECOMP_WS_CULLING", on ? "1" : "0", 1); options_set("RECOMP_WS_CULLING", on ? "1" : "0"); }
+{ (void)a; encore_env_set("RECOMP_WS_CULLING", on ? "1" : "0"); options_set("RECOMP_WS_CULLING", on ? "1" : "0"); }
+static int  wsmenus_get(intptr_t a)
+{ (void)a; const char *e = encore_env_get("RECOMP_WIDE_MENUS"); return e && e[0] == '1'; }
+static void wsmenus_set(intptr_t a, int on)
+{ (void)a; encore_env_set("RECOMP_WIDE_MENUS", on ? "1" : "0"); options_set("RECOMP_WIDE_MENUS", on ? "1" : "0"); }
 /* Precise depth: options.txt's precise_depth, exported by the launcher as
  * RECOMP_DK_PRECISE_DEPTH, which the renderer reads once before its first
  * depth buffer (nv2a_dk.c, zrev_on). Off unless it reads 1. */
 static int  pdepth_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_DK_PRECISE_DEPTH"); return e && e[0] == '1'; }
+{ (void)a; const char *e = encore_env_get("RECOMP_DK_PRECISE_DEPTH"); return e && e[0] == '1'; }
 static void pdepth_set(intptr_t a, int on)
-{ (void)a; setenv("RECOMP_DK_PRECISE_DEPTH", on ? "1" : "0", 1); options_set("precise_depth", on ? "1" : "0"); }
+{ (void)a; encore_env_set("RECOMP_DK_PRECISE_DEPTH", on ? "1" : "0"); options_set("precise_depth", on ? "1" : "0"); }
 /* Read once by the renderer at start, so the row only stores it. */
 static int s_dxtfix = -1;
 static int  dxtfix_get(intptr_t a)
 {
     (void)a;
     if (s_dxtfix < 0) {
-        const char *e = getenv("RECOMP_DK_DXT_FIX");
+        const char *e = encore_env_get("RECOMP_DK_DXT_FIX");
         s_dxtfix = e && *e && *e != '0';
     }
     return s_dxtfix;
@@ -934,7 +1147,7 @@ static void dxtfix_set(intptr_t a, int on)
 {
     (void)a;
     s_dxtfix = on != 0;
-    setenv("RECOMP_DK_DXT_FIX", on ? "1" : "0", 1);
+    encore_env_set("RECOMP_DK_DXT_FIX", on ? "1" : "0");
     options_set_int("RECOMP_DK_DXT_FIX", on != 0);
 }
 static const char *k_aniso_choices[] = { "OFF", "2X", "4X", "8X", "16X" };
@@ -949,7 +1162,7 @@ static int  aniso_get(intptr_t a)
 {
     (void)a;
     if (s_aniso_choice < 0) {
-        const char *e = getenv("RECOMP_DK_ANISO");
+        const char *e = encore_env_get("RECOMP_DK_ANISO");
         int i;
         s_aniso_choice = dk_ui_aniso_index();
         if (e)
@@ -959,7 +1172,7 @@ static int  aniso_get(intptr_t a)
     return s_aniso_choice;
 }
 static void aniso_set(intptr_t a, int i)
-{ (void)a; s_aniso_choice = i; setenv("RECOMP_DK_ANISO", k_aniso_values[i], 1); options_set("RECOMP_DK_ANISO", k_aniso_values[i]); }
+{ (void)a; s_aniso_choice = i; encore_env_set("RECOMP_DK_ANISO", k_aniso_values[i]); options_set("RECOMP_DK_ANISO", k_aniso_values[i]); }
 /* HUD style: the overlay draws Deck in place of the game's
  * health bar, cans and speed meter (port/recomp_manual.c catches them).
  * Weak, so a build without the port's half links and keeps the game's. */
@@ -976,29 +1189,67 @@ static void hudstyle_set(intptr_t a, int i)
     (void)a;
     xbox_hud_set_style(style);
     snprintf(v, sizeof v, "%d", style);
-    setenv("RECOMP_DK_HUD", v, 1);
+    encore_env_set("RECOMP_DK_HUD", v);
     options_set_int("RECOMP_DK_HUD", style);
 }
 /* The Deck's tape label: the rider (SIDE B until the port can read one)
  * or the track playing, from the same names the kernel publishes.
  * The settings file's tape_label key is the store; the overlay reads it
  * every frame, so it is cached like the other per-frame rows. */
-static const char *k_tape_choices[] = { "RIDER", "TRACK" };
+static const char *k_tape_choices[] = { "SKATER", "TRACK" };
 static int  tape_get(intptr_t a)
 { (void)a; if (s_tape_cache < 0) s_tape_cache = cfg_get("tape_label", 1) ? 1 : 0; return s_tape_cache; }
 static void tape_set(intptr_t a, int i) { (void)a; cfg_set("tape_label", i ? 1 : 0); }
 int dk_menu_tape_track(void) { return tape_get(0); }
+/* The engine's HUD-hide flag (item 39, the White button): while it
+ * is set the front-end draws no host HUD at all. */
+int dk_menu_hud_hidden(void) { return recomp_hud_hidden(); }
 /* The Deck's location strip, bottom left: the area you are skating in.
  * The settings file's hud_location key, read every frame, so cached. */
 static int  loc_get(intptr_t a) { (void)a; if (s_loc_cache < 0) s_loc_cache = cfg_get("hud_location", 1) != 0; return s_loc_cache; }
 static void loc_set(intptr_t a, int on) { (void)a; cfg_set("hud_location", !!on); }
 int dk_menu_hud_location(void) { return loc_get(0); }
+/* The Encore phone: whether it is there at all, and its cover and charm,
+ * which its own SETUP page turns over. The settings file's phone,
+ * phone_cover and phone_charm keys, read every frame, so cached. */
+static const char *const k_phone_covers[PH_COVERS] = { "PEARL", "DECK", "SPRAY", "CYAN" };
+static const char *const k_phone_charms[PH_CHARMS] = { "CASSETTE", "SPRAY CAN", "WHEEL", "RICE BALL", "NONE" };
+static int  phone_get(intptr_t a) { (void)a; if (s_phone_cache < 0) s_phone_cache = cfg_get("phone", 0) != 0; return s_phone_cache; }
+static void phone_set(intptr_t a, int on) { (void)a; cfg_set("phone", !!on); }
+int dk_menu_phone_on(void) { return phone_get(0); }
+int dk_menu_phone_cover(void)
+{ if (s_pcover_cache < 0) s_pcover_cache = cfg_get("phone_cover", 0); return s_pcover_cache < 0 || s_pcover_cache >= PH_COVERS ? 0 : s_pcover_cache; }
+int dk_menu_phone_charm(void)
+{ if (s_pcharm_cache < 0) s_pcharm_cache = cfg_get("phone_charm", 0); return s_pcharm_cache < 0 || s_pcharm_cache >= PH_CHARMS ? 0 : s_pcharm_cache; }
+int dk_menu_phone_sounds(void) { if (s_psound_cache < 0) s_psound_cache = cfg_get("phone_sounds", 1) != 0; return s_psound_cache; }
+int dk_menu_phone_home(void) { if (s_phome_cache < 0) s_phome_cache = cfg_get("phone_home", 0) == 1; return s_phome_cache; }
+/* ── Brightness (D4) ───────────────────────────────────────────────
+ * The settings file's brightness key holds hundredths (70..150);
+ * the value is pushed live into port/recomp_manual.c, where the
+ * gamma wrap's captured ramp lives, and both renderers' post
+ * passes read the pair every frame. At 100 with an identity ramp
+ * the passes are skipped entirely. */
+__attribute__((weak)) void  encore_brightness_set(float b);
+__attribute__((weak)) float encore_brightness_value(void);
+static const char *k_bright_choices[] = { "0.70", "0.75", "0.80", "0.85", "0.90", "0.95", "1.00", "1.05", "1.10", "1.15", "1.20", "1.25", "1.30", "1.35", "1.40", "1.45", "1.50" };
+static int s_bright_cache = -1;
+static int  bright_centi(void) { if (s_bright_cache < 0) s_bright_cache = cfg_get("brightness", 100); return s_bright_cache < 70 ? 70 : s_bright_cache > 150 ? 150 : s_bright_cache; }
+static int  bright_get(intptr_t a) { (void)a; return (bright_centi() - 70 + 2) / 5; }
+static void bright_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 16) i = 16; s_bright_cache = 70 + i * 5; cfg_set("brightness", s_bright_cache);
+  if (encore_brightness_set) encore_brightness_set(s_bright_cache / 100.0f); }
+/* Push the stored value at menu open, like the audio rows. */
+static void brightness_seed(void)
+{
+    if (encore_brightness_set) encore_brightness_set(bright_centi() / 100.0f);
+}
 static const DkRow k_graphics_rows[] = {
     SECTION("PICTURE"),
     CHOICE("WIDESCREEN", "4:3 shows the game's picture at its own shape, with black bars at the sides. STRETCH fills the whole screen with the 4:3 picture stretched to fit. TRUE WIDE shows more of the scene at the sides with nothing stretched. Split screen and some setup screens are not fully tested yet. 4:3 and STRETCH apply at once; a change to or from TRUE WIDE applies from the next start. Kept in the settings file and options.txt.", wide_get, wide_set, k_wide_choices),
     CHECK_NS("HUD AT SCREEN EDGES (RESTART)", "In TRUE WIDE, move the health bar, gauge and spray count out to the screen's edges instead of leaving them where the 4:3 picture had them. Off leaves the whole cluster in the middle. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshud_get, wshud_set),
-    CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
+    CHECK_NS("HOLD 4:3 SCREENS (RESTART)", "In TRUE WIDE, keep character select at 4:3, and the VS and graffiti setup screens the same way. Those setup screens are not fully tested yet. Menus and pause are not held. Off squeezes those setup screens too. While WIDE MENUS is on, this does not hold its screens: the wide menus lay those screens out instead. The setting is read at start, so it applies from the next start. Kept in options.txt.", wshold_get, wshold_set),
     CHECK_NS("WIDE CULLING (RESTART)", "In TRUE WIDE, keep scenery at the sides of the screen drawn instead of letting the game cull it for the 4:3 picture, so less pops in at the edges. Off by default: the extra scenery can slow heavy areas noticeably. The setting is read at start, so it applies from the next start. Kept in options.txt.", wscull_get, wscull_set),
+    CHECK_NS("WIDE MENUS (RESTART)", "In TRUE WIDE, lay the menus out for the wide screen instead of squeezing them into the middle of it: the pause menus spread to the edges, the loading and list menus fill the sides, the result screens' choices sit under the banner's end, and the title is shown wide. While this is on, HOLD 4:3 SCREENS does not hold its screens. Off by default for now. The setting is read at start, so it applies from the next start. Kept in options.txt.", wsmenus_get, wsmenus_set),
     CHECK_NS("SMOOTH CUT-OUT EDGES (RESTART)", "Removes the dark outline that leaves, fences and other cut-out textures pick up when the picture is drawn above 1x. Those textures are re-encoded once as they load, which takes a little more memory. Off is the original look. Applies from the next start; kept in options.txt.", dxtfix_get, dxtfix_set),
 #if defined(XBOXRECOMP_ENCORE_MENU)
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level; 16X is the default. The renderer reads it once at start, so it applies from the next start. Kept in the settings file.", ganiso_get, ganiso_set, k_aniso_choices),
@@ -1006,15 +1257,17 @@ static const DkRow k_graphics_rows[] = {
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level. The renderer's samplers are built with it, so it applies from the next start. Kept in options.txt. Your options.txt aniso choice is honoured until you change this.", aniso_get, aniso_set, k_aniso_choices),
 #endif
     CHECK_NS("PRECISE DEPTH (RESTART)", "Keep the picture's depth far more precisely than the Xbox's 24 bits, for distant windows, signs and panels that flicker against the wall they sit on as the camera moves. It doubles the memory the depth takes, and what it costs the console's GPU is not measured yet, so it is off by default. The depth is set up at start, so it applies from the next start. Kept in options.txt.", pdepth_get, pdepth_set),
+    CHOICE("BRIGHTNESS", "How bright the picture is: a curve over the whole picture that keeps black at black and white at white and lifts or drops everything between. 1.00 is the game as it has always looked. The game's own gamma ramp, if it ever asks for one that is not the plain ramp, is applied under this. Applies at once; kept in the settings file.", bright_get, bright_set, k_bright_choices),
     SECTION("POST-PROCESSING"),
     CHOICE("CRT FILTER", "The texture of a CRT television over the picture: fine dark lines between the picture's rows and the colour grille a tube's mask makes, stronger towards MAX. Applies at once; kept in options.txt.", postcrt_get, postcrt_set, k_post_choices),
     CHOICE("VIGNETTE", "The picture's corners and edges fall off into shadow, as a tube's light does; the middle is untouched. Stronger towards MAX. Applies at once; kept in options.txt.", postvig_get, postvig_set, k_post_choices),
     CHOICE("ANTI-ALIASING", "Smooths the jagged edges where shapes meet in the picture: edges are found and filtered along their run, while flat areas and fine detail are left alone. Applies at once; kept in options.txt.", postaa_get, postaa_set, k_post_aa_choices),
     CHOICE("SHARPEN", "Adds edge definition back to the picture, sharpening detail against a softened copy of itself; the dose is stronger towards HIGH. Applies at once; kept in options.txt.", postsharp_get, postsharp_set, k_post_sharp_choices),
     SECTION("HUD"),
-    CHOICE("HUD STYLE (EXPERIMENTAL)", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and your rider's name on the label (SIDE B until the port can read it). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; split screen and anything the port cannot read safely stay CLASSIC. The rest of the HUD stays the game's for now. Still being tested on the console. Applies at once; kept in options.txt.", hudstyle_get, hudstyle_set, k_hud_choices),
-    CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. RIDER is your rider's name, or SIDE B. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
+    CHOICE("HUD STYLE (EXPERIMENTAL)", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and the song or your skater on its label (TAPE LABEL). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; split screen and anything the port cannot read safely stay CLASSIC. The rest of the HUD stays the game's for now. Still being tested on the console. Applies at once; kept in options.txt. The White button (the right shoulder on a modern pad) hides the whole HUD in play and brings it back, whichever style is set.", hudstyle_get, hudstyle_set, k_hud_choices),
+    CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. SKATER is the name of the skater you are playing as, and follows a change of skater. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
+    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
 };
 
 /* Controller */
@@ -1037,12 +1290,12 @@ static void quick_set(intptr_t a, int on) { (void)a; cfg_set("quick_start", !!on
  * the port's half links and reads the environment. */
 __attribute__((weak)) int  xbox_rcam_walltest(void);
 __attribute__((weak)) int  xbox_rcam_walltest(void)
-{ const char *e = getenv("RECOMP_RCAM_WALLTEST"); return e && e[0] == '1'; }
+{ const char *e = encore_env_get("RECOMP_RCAM_WALLTEST"); return e && e[0] == '1'; }
 __attribute__((weak)) void xbox_rcam_walltest_set(int on);
 __attribute__((weak)) void xbox_rcam_walltest_set(int on) { (void)on; }
 static int  walltest_get(intptr_t a) { (void)a; return xbox_rcam_walltest(); }
 static void walltest_set(intptr_t a, int on)
-{ (void)a; xbox_rcam_walltest_set(on); setenv("RECOMP_RCAM_WALLTEST", on ? "1" : "0", 1);
+{ (void)a; xbox_rcam_walltest_set(on); encore_env_set("RECOMP_RCAM_WALLTEST", on ? "1" : "0");
   options_set_int("RECOMP_RCAM_WALLTEST", on); }
 static int rcam_on(intptr_t a) { (void)a; return nv_window_pref_rstick_camera() != 0; }
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
@@ -1056,9 +1309,9 @@ static void sw_set(intptr_t a, int on) { (void)on; switch_flip(&k_sw[a]); }
  * launcher and set live here; absent or 1 is the game's behaviour, so
  * the row reads ON until a player turns it off. */
 static int  grafcam_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_CAM_GRAFFITI"); return !(e && e[0] == '0'); }
+{ (void)a; const char *e = encore_env_get("RECOMP_CAM_GRAFFITI"); return !(e && e[0] == '0'); }
 static void grafcam_set(intptr_t a, int on)
-{ (void)a; setenv("RECOMP_CAM_GRAFFITI", on ? "1" : "0", 1);
+{ (void)a; encore_env_set("RECOMP_CAM_GRAFFITI", on ? "1" : "0");
   options_set_int("RECOMP_CAM_GRAFFITI", on); }
 /* The camera wall fix (port/recomp_manual.c): it reads
  * RECOMP_CAM_WALLS once and latches the answer, so unlike the
@@ -1069,7 +1322,267 @@ static int  camwalls_get(intptr_t a)
 { (void)a; const char *e = getenv("RECOMP_CAM_WALLS"); return (e && e[0] == '1'); }
 static void camwalls_set(intptr_t a, int on)
 { (void)a; options_set_int("RECOMP_CAM_WALLS", on); }
+/* Hold + to skip a cutscene (port/recomp_manual.c). The port keeps the
+ * switch, read from RECOMP_CUTSCENE_SKIP at its first cutscene, and the
+ * row sets it live; options.txt carries it to the next start. Absent or
+ * 1 is on: without the hold it changes nothing the game does. Weak, so
+ * a build without the port's half links and reads the environment. */
+__attribute__((weak)) int  xbox_cutscene_skip(void);
+__attribute__((weak)) int  xbox_cutscene_skip(void)
+{ const char *e = encore_env_get("RECOMP_CUTSCENE_SKIP"); return !(e && e[0] == '0'); }
+__attribute__((weak)) void xbox_cutscene_skip_set(int on);
+__attribute__((weak)) void xbox_cutscene_skip_set(int on) { (void)on; }
+static int  cskip_get(intptr_t a) { (void)a; return xbox_cutscene_skip(); }
+static void cskip_set(intptr_t a, int on)
+{ (void)a; xbox_cutscene_skip_set(on); encore_env_set("RECOMP_CUTSCENE_SKIP", on ? "1" : "0");
+  options_set_int("RECOMP_CUTSCENE_SKIP", on); }
 static int ease_on(intptr_t a) { (void)a; return nv_window_pref_rstick_ease(); }
+/* ── Stick feel (D2) ───────────────────────────────────────────────
+ * The STICKS section at the foot of the Controller page (below the
+ * PAD section; PR #59's BUTTONS section is not in this tree's
+ * lineage, so the stick rows close the page). STICK DEAD ZONE is
+ * one round host dead zone with rescale (port/stick_feel.h), its
+ * first choice ORIGINAL restoring the game's own 2500 property and
+ * turning the host shaping off. CAMERA STICK SPEED and the INVERT
+ * CAMERA rows act on Encore's own right-stick camera. All five live
+ * in the settings file and are pushed live into the pad bridge by
+ * their setters. Defaults: dead zone 12% (10% for Android pads),
+ * speed 100%, inverts off. */
+__attribute__((weak)) void encore_stick_set_deadzone(int pct);
+__attribute__((weak)) void encore_stick_set_original(int on);
+__attribute__((weak)) void encore_stick_set_cam_speed(int pct);
+__attribute__((weak)) void encore_stick_set_cam_invert(int x, int y);
+static const char *k_dz_choices[] = { "ORIGINAL", "0%", "1%", "2%", "3%", "4%", "5%", "6%", "7%", "8%", "9%", "10%", "11%", "12%", "13%", "14%", "15%", "16%", "17%", "18%", "19%", "20%", "21%", "22%", "23%", "24%", "25%", "26%", "27%", "28%", "29%", "30%", "31%", "32%", "33%", "34%", "35%", "36%", "37%", "38%", "39%", "40%" };
+static const char *k_cspd_choices[] = { "50%", "55%", "60%", "65%", "70%", "75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%", "115%", "120%", "125%", "130%", "135%", "140%", "145%", "150%", "155%", "160%", "165%", "170%", "175%", "180%", "185%", "190%", "195%", "200%" };
+static int s_dz_cache = -1, s_orig_cache = -1, s_cspd_cache = -1, s_cix_cache = -1, s_ciy_cache = -1;
+#if defined(__ANDROID__)
+#define STICK_DZ_DEFAULT 10   /* Android pads (the plan's default) */
+#else
+#define STICK_DZ_DEFAULT 12   /* the Switch (the plan's default) */
+#endif
+static int  dz_value(void) { if (s_dz_cache < 0) s_dz_cache = cfg_get("stick_deadzone", STICK_DZ_DEFAULT); return s_dz_cache < 0 ? 0 : s_dz_cache > 40 ? 40 : s_dz_cache; }
+static int  orig_value(void) { if (s_orig_cache < 0) s_orig_cache = cfg_get("stick_original", 0) != 0; return s_orig_cache; }
+static int  dz_get(intptr_t a) { (void)a; return orig_value() ? 0 : dz_value() + 1; }
+static void dz_set(intptr_t a, int i)
+{ (void)a; if (i <= 0) { s_orig_cache = 1; cfg_set("stick_original", 1); }
+  else { s_orig_cache = 0; cfg_set("stick_original", 0);
+         if (i > 41) i = 41; s_dz_cache = i - 1; cfg_set("stick_deadzone", s_dz_cache); }
+  if (encore_stick_set_original) encore_stick_set_original(orig_value());
+  if (encore_stick_set_deadzone) encore_stick_set_deadzone(dz_value()); }
+static int  cspd_value(void) { if (s_cspd_cache < 0) s_cspd_cache = cfg_get("cam_speed", 100); return s_cspd_cache < 50 ? 50 : s_cspd_cache > 200 ? 200 : s_cspd_cache; }
+static int  cspd_get(intptr_t a) { (void)a; return (cspd_value() - 50) / 5; }
+static void cspd_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 30) i = 30; s_cspd_cache = 50 + 5 * i; cfg_set("cam_speed", s_cspd_cache);
+  if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(s_cspd_cache); }
+static int  cix_value(void) { if (s_cix_cache < 0) s_cix_cache = cfg_get("cam_invert_x", 0) != 0; return s_cix_cache; }
+static int  ciy_value(void) { if (s_ciy_cache < 0) s_ciy_cache = cfg_get("cam_invert_y", 0) != 0; return s_ciy_cache; }
+static void cinv_push(void) { if (encore_stick_set_cam_invert) encore_stick_set_cam_invert(cix_value(), ciy_value()); }
+static int  cix_get(intptr_t a) { (void)a; return cix_value(); }
+static void cix_set(intptr_t a, int on) { (void)a; s_cix_cache = !!on; cfg_set("cam_invert_x", s_cix_cache); cinv_push(); }
+static int  ciy_get(intptr_t a) { (void)a; return ciy_value(); }
+static void ciy_set(intptr_t a, int on) { (void)a; s_ciy_cache = !!on; cfg_set("cam_invert_y", s_ciy_cache); cinv_push(); }
+/* Push the stored stick values into the pad bridge: called when
+ * the menu opens, so a session starts from the file even if no row
+ * is touched. */
+static void stick_seed(void)
+{
+    if (encore_stick_set_original) encore_stick_set_original(orig_value());
+    if (encore_stick_set_deadzone) encore_stick_set_deadzone(dz_value());
+    if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(cspd_value());
+    cinv_push();
+}
+/* ── Field of view (D8) ──────────────────────────────────────────
+ * FIELD OF VIEW on the Controller page's CAMERA section: 60 to 100
+ * degrees in steps of 1, default 75 (the game's own). The value is
+ * pushed live into port/recomp_manual.c, where the camera hook
+ * scales the projection by the tan-half-angle ratio
+ * (port/fov_scale.h); the game's preset constants are never
+ * written. Kept in the settings file. */
+__attribute__((weak)) void encore_fov_set(int deg);
+static const char *k_fov_choices[] = { "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100" };
+static int s_fov_cache = -1;
+static int  fov_value(void) { if (s_fov_cache < 0) s_fov_cache = cfg_get("fov", 75); return s_fov_cache < 60 ? 60 : s_fov_cache > 100 ? 100 : s_fov_cache; }
+static int  fov_get(intptr_t a) { (void)a; return fov_value() - 60; }
+static void fov_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 40) i = 40; s_fov_cache = 60 + i; cfg_set("fov", s_fov_cache);
+  if (encore_fov_set) encore_fov_set(s_fov_cache); }
+/* Push the stored value at menu open, like the stick rows. */
+static void fov_seed(void)
+{
+    if (encore_fov_set) encore_fov_set(fov_value());
+}
+
+/* The BUTTONS rows. A row is a job the game has, not a button on the pad,
+ * and carries the Xbox button the game's prompts draw for it, so a player
+ * who moved JUMP can still read an A prompt. What each one does is SEGA's
+ * manual; the rows leave out Black and White, which it says are not used,
+ * and the stick clicks and Back, which it does not explain. */
+static char s_bind_tip[PAD_ACT_COUNT][720];
+static const char *const k_bind_what[PAD_ACT_COUNT] = {
+    "Jump: hold longer to jump higher. In the game's menus it is also OK. The game's prompts show it as the Xbox A button.",
+    "Boost dash, for ten spray cans, and the item in VS mode. In the game's menus it is also go back. The game's prompts show it as the Xbox B button.",
+    "Tricks in the air and on a grind, and the hand plant at a ramp's edge. The game's prompts show it as the Xbox X button.",
+    "Turn round to skate backwards, and tricks. The game's prompts show it as the Xbox Y button.",
+    "Put the camera straight behind you; in a fight, look at your rivals. The game's prompts show it as the Xbox L trigger.",
+    "Spray graffiti, and talk to people. The game's prompts show it as the Xbox R trigger.",
+    "Pause. The game's prompts show it as the Xbox Start button.",
+};
+static const char *const k_bind_job[PAD_ACT_COUNT] = {
+    "JUMP", "BOOST DASH", "TRICK", "TURN ROUND", "CAMERA BEHIND", "SPRAY / TALK", "PAUSE" };
+
+const char *dk_menu_bind_name(int src)
+{
+#if defined(ANDROID)
+    static const char *const k[PAD_SRC_COUNT] = { "", "A", "B", "X", "Y", "LB", "RB", "LT", "RT",
+                                                  "L3", "R3", "START" };
+#else
+    static const char *const k[PAD_SRC_COUNT] = { "", "B", "A", "Y", "X", "L", "R", "ZL", "ZR",
+                                                  "LEFT STICK CLICK", "RIGHT STICK CLICK", "+" };
+#endif
+    return src > 0 && src < PAD_SRC_COUNT ? k[src] : "";
+}
+/* A saved seat as the button to show, and back: the layout's swap is its
+ * own inverse. */
+static int bind_turn(int src) { return nv_window_pref_nintendo_layout() ? pad_src_nintendo(src) : src; }
+int dk_menu_bind_src(intptr_t act, int slot)
+{
+    if (act < 0 || act >= PAD_ACT_COUNT || slot < 0 || slot >= PAD_SLOTS) return 0;
+    padmap_load();
+    return bind_turn(s_padmap.src[act][slot]);
+}
+
+/* A row's help: what the last change did, if it was this row's, then the
+ * job, then how the row works. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+#define BIND_HOW "Needs a controller connected; the on-screen buttons keep their own jobs. " \
+                 "Tap a button's box to change it, or use left, right and A. "
+#else
+#define BIND_HOW "Left and right pick the first or the second button; A changes it. "
+#endif
+static void bind_tip(int act, const char *note)
+{
+    snprintf(s_bind_tip[act], sizeof s_bind_tip[act],
+             "%s%s%s\n\n" BIND_HOW
+             "A button does one job at a time, so one that is busy elsewhere trades places. "
+             "Applies at once; kept in the settings file.",
+             note ? note : "", note ? "\n\n" : "", k_bind_what[act]);
+}
+static void padmap_note_clear(void)
+{
+    int a;
+    for (a = 0; a < PAD_ACT_COUNT; a++) bind_tip(a, NULL);
+}
+
+/* The prompt. The renderer's thread asks and the game's thread, which
+ * polls the pad, answers: one word each way. */
+static int s_cap_ask;       /* 1 begin, -1 call off */
+static int s_cap_answer;    /* a PAD_SRC_*, or -1 for none; 0 while waiting */
+static int s_cap_live;      /* the prompt is up, for the menu button */
+static uint32_t s_cap_left = PAD_CAP_MS;
+static PadCapture s_cap;    /* the game thread's own */
+static int s_bind_act, s_bind_slot;
+
+int nv2a_dk_menu_capture(int port, uint16_t held, uint32_t now)
+{
+    /* Any player may be holding the pad that opened the menu, so every
+     * port's buttons count as one pad's. */
+    static uint16_t by_port[4];
+    uint16_t down = 0;
+    int i, ask, got;
+    by_port[port & 3] = held;
+    for (i = 0; i < 4; i++) down |= by_port[i];
+    ask = __atomic_exchange_n(&s_cap_ask, 0, __ATOMIC_ACQ_REL);
+    if (ask > 0) pad_capture_begin(&s_cap, down, now);
+    else if (ask < 0) s_cap.state = PAD_CAP_IDLE;
+    if (s_cap.state == PAD_CAP_IDLE) return 0;
+    got = pad_capture_step(&s_cap, down, now);
+    if (s_cap.state == PAD_CAP_LISTEN)
+        __atomic_store_n(&s_cap_left, PAD_CAP_MS - (now - s_cap.at), __ATOMIC_RELAXED);
+    if (got) __atomic_store_n(&s_cap_answer, got, __ATOMIC_RELEASE);
+    return s_cap.state != PAD_CAP_IDLE;
+}
+
+int nv2a_dk_menu_capture_cancel(void)
+{
+    if (!__atomic_exchange_n(&s_cap_live, 0, __ATOMIC_ACQ_REL)) return 0;
+    __atomic_store_n(&s_cap_ask, -1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_cap_answer, -1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+int dk_menu_bind_left(void)
+{ return (int)((__atomic_load_n(&s_cap_left, __ATOMIC_RELAXED) + 999u) / 1000u); }
+
+void dk_menu_bind_start(const DkRow *r, int slot)
+{
+    char body[200];
+    int act = (int)r->arg, cur = dk_menu_bind_src(act, slot);
+    if (act < 0 || act >= PAD_ACT_COUNT) return;
+    s_bind_act = act;
+    s_bind_slot = slot;
+    if (cur && dk_menu_bind_src(act, 1))
+        snprintf(body, sizeof body, "Press the button to use. Pressing %s again takes it off this job.",
+                 dk_menu_bind_name(cur));
+    else
+        snprintf(body, sizeof body, "Press the button to use.");
+    __atomic_store_n(&s_cap_answer, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_cap_left, PAD_CAP_MS, __ATOMIC_RELAXED);
+    __atomic_store_n(&s_cap_live, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_cap_ask, 1, __ATOMIC_RELEASE);
+    modal_open(ACT_BIND, 0, k_bind_job[act], body);
+}
+
+int dk_menu_bind_poll(void)
+{
+    char note[200];
+    const char *nm;
+    int got = __atomic_exchange_n(&s_cap_answer, 0, __ATOMIC_ACQ_REL), other, did, had = 0, act = s_bind_act;
+    if (!got) return 0;
+    __atomic_store_n(&s_cap_live, 0, __ATOMIC_RELEASE);
+    modal_close();
+    if (got < 0) return 1;
+    nm = dk_menu_bind_name(got);
+    pad_map_find(&s_padmap, bind_turn(got), &had);   /* where a traded button will land */
+    did = pad_map_bind(&s_padmap, act, s_bind_slot, bind_turn(got), &other);
+    padmap_note_clear();
+    switch (did) {
+    case PAD_BIND_SWAPPED:
+        snprintf(note, sizeof note, "%s is now on %s. %s was using it, so it has %s instead.", nm, k_bind_job[act],
+                 k_bind_job[other], dk_menu_bind_name(dk_menu_bind_src(other, had)));
+        break;
+    case PAD_BIND_TAKEN:
+        snprintf(note, sizeof note, "%s is now on %s. %s keeps its other button.", nm, k_bind_job[act],
+                 k_bind_job[other]);
+        break;
+    case PAD_BIND_CLEARED:
+        snprintf(note, sizeof note, "%s is off this job.", nm);
+        break;
+    case PAD_BIND_KEPT:
+        snprintf(note, sizeof note, "Nothing changed: %s is this job's only button.", nm);
+        break;
+    case PAD_BIND_REFUSED:
+        snprintf(note, sizeof note, "Nothing changed: %s is the only button %s has. Give that one another first.",
+                 nm, k_bind_job[other]);
+        break;
+    default:
+        snprintf(note, sizeof note, "%s is now on %s.", nm, k_bind_job[act]);
+        break;
+    }
+    bind_tip(act, note);
+    if (did != PAD_BIND_KEPT && did != PAD_BIND_REFUSED) padmap_store();
+    return 1;
+}
+
+static void buttons_reset_run(intptr_t a)
+{ (void)a; modal_open(ACT_RESET_BUTTONS, 0, "RESET BUTTONS",
+    "Put every button back on the job it starts with?\n\nNINTENDO LAYOUT and the other settings stay as they are."); }
+/* A prompt nobody can answer is a ten-second wait, so where the front end
+ * can tell (the touch builds) the rows are grey until a controller is in. */
+extern int dk_ui_pad_connected(void) __attribute__((weak));
+static int bind_on(intptr_t a) { (void)a; return !dk_ui_pad_connected || dk_ui_pad_connected(); }
+#define BIND(lbl, act) { lbl, R_BIND, s_bind_tip[act], act, bind_on, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
+static int  skater_ready(intptr_t a) { (void)a; return recomp_skater_change_ready(); }
+static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xbox_MenuSetOpen(0); }
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CHOICE("RIGHT-STICK CAMERA", "Off: the right stick is the game's own (its first-person look). Camera: the stick turns the view and the skater's heading with it, so up on the left stick goes where the camera looks. Tracking: the stick turns the view only; the skater keeps their heading. Applies at once; kept in the settings file.", rcam_get, rcam_set, k_rcam_choices),
@@ -1083,10 +1596,28 @@ static const DkRow k_controller_rows[] = {
      * and its key stay in the build, default off.
     CHECK_NS("CAMERA WALLS (RESTART)", "On: the game's camera is kept out of walls, so at a glancing angle scenery never swallows the view at the screen edges. Off: the game's own camera exactly, blind spots included. The fix reads this once at start, so a change here applies from the next start; kept in options.txt.", camwalls_get, camwalls_set),
     */
+    CHOICE("FIELD OF VIEW", "How wide the camera's view is, in degrees: 75 is the game's own view, higher shows more of the scene at the sides and top, lower zooms in. The projection is scaled at the camera; the game's own camera settings are never changed. Applies at once; kept in the settings file.", fov_get, fov_set, k_fov_choices),
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+    SECTION("BUTTONS"),
+    BIND("JUMP / OK (XBOX A)", PAD_ACT_JUMP),
+    BIND("BOOST DASH / BACK (XBOX B)", PAD_ACT_DASH),
+    BIND("TRICK (XBOX X)", PAD_ACT_TRICK),
+    BIND("TURN ROUND / TRICK (XBOX Y)", PAD_ACT_TURN),
+    BIND("CAMERA BEHIND (XBOX L)", PAD_ACT_CAMERA),
+    BIND("SPRAY / TALK (XBOX R)", PAD_ACT_SPRAY),
+    BIND("PAUSE (XBOX START)", PAD_ACT_PAUSE),
+    BUTTON("RESET BUTTONS", "Put every button above back on the job it starts with. A confirmation is asked first. NINTENDO LAYOUT stays as it is: it swaps A with B and X with Y whatever they are set to.", buttons_reset_run, NULL),
+    SECTION("STICKS"),
+    CHOICE("STICK DEAD ZONE", "How far a stick moves before the skater answers. On the Xbox the game itself deadened a square quarter of every stick, each axis on its own, so slow diagonals snapped to the axes. Here the zone is round and the travel beyond it is stretched over what is left, so the skater starts moving the moment the zone ends and full push is still full push. ORIGINAL is the game's own feel exactly, square zone and all. Applies at once; kept in the settings file.", dz_get, dz_set, k_dz_choices),
+    CHOICE("CAMERA STICK SPEED", "How fast Encore's right-stick camera turns (RIGHT-STICK CAMERA, above): 100% is the speed it has always had, 50% half as fast, 200% twice. The camera's own dead zone and curve do not change. Applies at once; kept in the settings file.", cspd_get, cspd_set, k_cspd_choices),
+    CHECK("INVERT CAMERA X", "The right-stick camera turns the other way left and right: push right to look left. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", cix_get, cix_set),
+    CHECK("INVERT CAMERA Y", "The right-stick camera tilts the other way up and down: push up to look down. Only Encore's camera; the game's own first-person look is unchanged. Applies at once; kept in the settings file.", ciy_get, ciy_set),
+    CHECK("CUTSCENE SKIP", "Hold + for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
+    SECTION("SKATER"),
+    BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -1102,7 +1633,7 @@ enum { TK_SHOW, TK_OPACITY, TK_SIZE, TK_SWAP, TK_VIBRATE, TK_FLOAT, TK_SSIZE, TK
 /* base: what the first choice is stored as (look speed is kept 1..5). */
 static const TouchKey k_touch_keys[TK_COUNT] = {
     [TK_SHOW]    = { "touch", 1, 0 },
-    [TK_OPACITY] = { "touch_opacity", 1, 0 },
+    [TK_OPACITY] = { "touch_opacity", 3, 0 },
     [TK_SIZE]    = { "touch_size", 1, 0 },
     [TK_SWAP]    = { "touch_swap", 0, 0 },
     [TK_VIBRATE] = { "touch_vibrate", 1, 0 },
@@ -1370,14 +1901,24 @@ static void maps_init(void)
         for (i = s_map_counts[d]; i < 8; i++)
             s_map_names[d][i] = "";
 }
+/* PROTECT SAVE AFTER A JUMP (item 17): the settings file's
+ * protect_save key is the store (default on); the setter also pushes
+ * the live value into the kernel's file layer, and the seed below
+ * pushes it at menu open, the way PAUSE GAME IN MENU pushes D1's. */
+static int s_protect_cache = -1;
+static int  protect_get(intptr_t a) { (void)a; if (s_protect_cache < 0) s_protect_cache = cfg_get("protect_save", 1) != 0; return s_protect_cache; }
+static void protect_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_protect_cache = on; cfg_set("protect_save", on); xbox_save_protect_set_enabled(on); }
+static void protect_seed(void) { xbox_save_protect_set_enabled(protect_get(0)); }
 static int  map_get(intptr_t d) { return s_map_choice[d]; }
 static void map_set(intptr_t d, int i)
 {
-    char body[200];
+    char body[512];
     if (i < 0 || i >= s_map_counts[d]) return;
     s_map_choice[d] = i;
-    snprintf(body, sizeof body, "Jump to %s?\n\nThis loads a new area and can move your story progress. The game may offer to save it that way.",
-             s_map_names[d][i]);
+    snprintf(body, sizeof body, "Jump to %s?\n\nThis loads a new area and can move your story progress. The game may offer to save it that way.%s",
+             s_map_names[d][i],
+             protect_get(0) ? " While PROTECT SAVE AFTER A JUMP is on, that save goes to a side file and your real save stays as it was." : "");
     modal_open(ACT_MAP_JUMP, s_map_missions[d][i], "MAP JUMP", body);
 }
 static int  map_avail(intptr_t a) { (void)a; return recomp_map_jump_available(); }
@@ -1388,7 +1929,9 @@ static int  map_avail(intptr_t a) { (void)a; return recomp_map_jump_available();
 #define CUSTOM_MAX 64
 #define CUSTOM_NAME_MAX 96
 static char s_custom_leaf[CUSTOM_MAX][CUSTOM_NAME_MAX];
-static const char *s_custom_names[CUSTOM_MAX];
+#define CUSTOM_LABEL_MAX 96
+static char s_custom_label[CUSTOM_MAX][CUSTOM_LABEL_MAX];   /* what each one is called: the Deck's name for it */
+static const char *s_custom_names[CUSTOM_MAX];              /* the lists show these */
 static int s_custom_count, s_custom_invalid, s_custom_capped;
 static volatile int s_custom_choice;
 
@@ -1401,6 +1944,24 @@ static volatile int s_custom_choice;
 #define DISTRICT_CHOICES_MAX (1 + 64 + CUSTOM_MAX)
 static const char *s_district_choices[DISTRICT_CHOICES_MAX];
 static int s_district_nchoices;
+
+/* REMOVE IMPORTED TAG's list (the GRAFFITI page): one label per
+ * ledger entry, rebuilt at every menu open by grfi_tag_seed;
+ * the fill count is what row_nchoices reports. */
+#define GRFI_TAG_CHOICES_MAX 280
+static char s_grfi_tag_text[GRFI_TAG_CHOICES_MAX][48];
+static const char *s_grfi_tag_choices[GRFI_TAG_CHOICES_MAX];
+static int s_grfi_tag_nchoices;
+
+/* CHANGE GRAFFITI's list (the GRAFFITI page): one row, two
+ * steps -- the five sizes, then one size's designs (with a way
+ * back at the head). Rebuilt by grfi_chg_seed at every menu
+ * open and as its steps turn; the fill count is what
+ * row_nchoices reports. */
+#define GRFI_CHG_CHOICES_MAX (28 + 280 + 1)
+static char s_grfi_chg_text[GRFI_CHG_CHOICES_MAX][48];
+static const char *s_grfi_chg_choices[GRFI_CHG_CHOICES_MAX];
+static int s_grfi_chg_nchoices;
 
 /* The district rows' choice arrays have room for 8 names, but only
  * s_map_counts[d] slots are filled; the rest are NULL. Seven more
@@ -1428,6 +1989,10 @@ static int row_nchoices(const DkRow *r)
         return s_custom_count;
     if (r->choices == s_district_choices)
         return s_district_nchoices;
+    if (r->choices == s_grfi_tag_choices)
+        return s_grfi_tag_nchoices;
+    if (r->choices == s_grfi_chg_choices)
+        return s_grfi_chg_nchoices;
     if (r->choices == k_scale_choices) return scale_custom() ? 8 : 7;
     if (r->choices == k_fpscap_choices) return fpscap_custom() ? 3 : 2;
     if (r->get == gpu_get) return gpu_custom() ? 5 : 4;
@@ -1450,6 +2015,7 @@ static const DkRow k_cheat_rows[] = {
     BUTTON("TELEPORT TO COORDINATES", "Move to the coordinates set above, on the next game update. Your position before the jump is bookmarked, so Return can undo it. Live memory only; the save is never touched.", teleport_run, tp_ready),
     BUTTON("RETURN TO BOOKMARK", "Go back to where the last teleport started from.", bookmark_run, bookmark_ok),
     SECTION("MAP JUMPS (PROGRESS)"),
+    CHECK("PROTECT SAVE AFTER A JUMP", "After a map jump or redirect this session, the game's saves go to a side file (JSRFDATA.SAV.jumped) and your real save stays as it was. Turn off to let jumps save over your save. Teleport does not count: it moves you inside the current area and changes no progress. On by default; kept in the settings file.", protect_get, protect_set),
     CHOICEA("SHIBUYA-CHO", "Jump to a free-skate area in Shibuya-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[0], 0, map_avail),
     CHOICEA("KOGANE-CHO", "Jump to a free-skate area in Kogane-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[1], 1, map_avail),
     CHOICEA("BENTEN-CHO", "Jump to a free-skate area in Benten-cho. Loads a new area; can move story progress.", map_get, map_set, s_map_names[2], 2, map_avail),
@@ -1666,14 +2232,51 @@ static const char *track_status(intptr_t a, char *buf, size_t n)
 static const char *track_about(intptr_t a, char *buf, size_t n)
 { (void)a; snprintf(buf, n, "A TRACK PLAYS THROUGH THE GAME'S OWN MUSIC CHANGER, SO IT STARTS AS SOON AS THE GAME IS IN PLAY AND THE GAME'S OWN BOOKKEEPING AGREES WITH WHAT YOU HEAR. IT LASTS UNTIL THE GAME NEXT CHANGES THE MUSIC ITSELF (AN AREA CHANGE, A MISSION), LIKE ANY TRACK THE GAME STARTS."); return buf; }
 static double menu_now(void);   /* defined with the Developer rows, below */
-/* A shuffle over the same table the PLAY A TRACK row lists, through
- * the same commit -- latch, override reconciliation and the [TRACK]
- * log line all included. The seed is the menu core's own clock, in
- * milliseconds at the moment of the press. */
-static void track_random_run(intptr_t a)
+/* The shuffle pick's pool (item 39, cross-pool): which side of the
+ * music RANDOM TRACK draws from -- the game's tracks, the player's
+ * custom tracks, or both together. The settings file's shuffle_pool
+ * key, through a cache like the other rows; GAME ONLY is the
+ * default and the standing behaviour. */
+static const char *k_shuffle_pool_choices[] = { "GAME ONLY", "CUSTOM ONLY", "BOTH" };
+static int s_shuffle_pool_cache = -1;
+static int  shufflepool_get(intptr_t a)
 {
     (void)a;
-    track_set(0, (int)(menu_now() * 1000.0) % N_TRACKS);
+    if (s_shuffle_pool_cache < 0) {
+        s_shuffle_pool_cache = cfg_get("shuffle_pool", 0);
+        if (s_shuffle_pool_cache < 0 || s_shuffle_pool_cache > 2) s_shuffle_pool_cache = 0;     /* a number no version wrote */
+    }
+    return s_shuffle_pool_cache;
+}
+static void shufflepool_set(intptr_t a, int i) { (void)a; s_shuffle_pool_cache = i; cfg_set("shuffle_pool", i); }
+static void custom_set(intptr_t a, int i);   /* the custom pick's commit, below */
+
+/* A shuffle over the pool SHUFFLE POOL names, through the winning
+ * side's own commit -- the latch, the override reconciliation and
+ * the log line are the pick's own (track_set for a game track,
+ * custom_set for a custom file). The draw is shuffle_pool.h's:
+ * item 39's clock-mixed seed and the game's own LCG, weighted by
+ * what each side holds. The game's own in-area shuffle is not this
+ * pick and stays on the game's tracks: the dispatcher makes those
+ * picks inside the game, from its own tables (see shuffle_pool.h). */
+static void track_random_run(intptr_t a)
+{
+    struct shuffle_pool_pick pick;
+    double now = menu_now();
+    uint32_t secs = (uint32_t)now;
+    uint32_t state = shuffle_seed_from_clock(secs,
+                        (uint32_t)((now - (double)secs) * 1000000.0));
+    (void)a;
+    if (!shuffle_pool_draw(&state, shufflepool_get(0), N_TRACKS,
+                           s_custom_count, &pick)) {
+        /* The scoped pools are empty -- CUSTOM ONLY with an empty
+         * folder. The button is never dead: the game's list, as it
+         * always was. */
+        shuffle_pool_draw(&state, SHUFFLE_POOL_GAME_ONLY, N_TRACKS, 0, &pick);
+        fprintf(stderr, "[TRACK] random pick: the shuffle pool is empty; the game's list instead\n");
+    }
+    if (pick.custom) custom_set(0, pick.index);
+    else track_set(0, pick.index);
 }
 static void track_cancel_run(intptr_t a)
 { (void)a; recomp_music_track_cancel(); }
@@ -1684,9 +2287,10 @@ static void track_cancel_run(intptr_t a)
  * now-playing banner names it as it does any pick. A second press
  * before it plays steps on from the latched one; with nothing from
  * the list playing yet, the staged pick plays. The playlist design's
- * first stage: a menu row, and no gameplay button, which waits on a
- * hands-on check that the D-pad is free in play. Host-side only:
- * nothing in it reads a game value that needs proving. */
+ * first stage was this menu row; item 39 added the gameplay button
+ * the design waited for, on Black -- a button the game never reads,
+ * so no D-pad question arises. Host-side only: nothing in it reads
+ * a game value that needs proving. */
 static void track_next_run(intptr_t a)
 {
     int pend = recomp_music_track_pending(), i;
@@ -1698,6 +2302,12 @@ static void track_next_run(intptr_t a)
         return;
     }
     track_set(0, (i + 1) % N_TRACKS);
+}
+/* The Black button in play (item 39) presses this same row, through
+ * the engine: the same commit, the same latch, the same banner. */
+void dk_ui_music_next_button(void)
+{
+    track_next_run(0);
 }
 #endif
 
@@ -1716,9 +2326,10 @@ static int  track_pending(intptr_t a)
  * carrier stream through the kernel's one-shot host redirect (see
  * recomp_manual.c and kernel_file.c). The scan's storage is declared
  * up by row_nchoices, which reads the count. */
-/* CUSTOMSCAN-BEGIN -- the scan functions (libc only, over the storage
- * declared above row_nchoices): the host unit test extracts this span
- * verbatim, declares the same storage, and runs it against a
+/* CUSTOMSCAN-BEGIN -- the scan functions (libc and
+ * recomp_custom_track_label only, over the storage declared above
+ * row_nchoices): the host unit test (tests/custom_scan) extracts this
+ * span verbatim, declares the same storage, and runs it against a
  * synthetic folder. */
 static int custom_name_is_adx(const char *name)
 {
@@ -1767,6 +2378,49 @@ static int custom_foldcmp(const void *a, const void *b)
         x++; y++;
     }
 }
+/* One track as the lists sort it: by the name shown, then by file. */
+typedef struct { char label[CUSTOM_LABEL_MAX]; char leaf[CUSTOM_NAME_MAX]; } CustomRow;
+static int custom_rowcmp(const void *a, const void *b)
+{
+    const CustomRow *x = (const CustomRow *)a, *y = (const CustomRow *)b;
+    int c = custom_foldcmp(x->label, y->label);
+    return c ? c : custom_foldcmp(x->leaf, y->leaf);
+}
+/* The names for the lists. Two tracks can be given one name, and then
+ * both say which file they are; a name cut to fit ends on a whole
+ * character. */
+static void custom_label_rows(void)
+{
+    static CustomRow rows[CUSTOM_MAX];
+    char full[320];
+    int i;
+    for (i = 0; i < s_custom_count; i++) {
+        size_t n;
+        strcpy(rows[i].leaf, s_custom_leaf[i]);
+        recomp_custom_track_label(rows[i].leaf, full, sizeof full);
+        if (!full[0]) snprintf(full, sizeof full, "%s", rows[i].leaf);
+        n = strlen(full);
+        if (n >= CUSTOM_LABEL_MAX) {
+            n = CUSTOM_LABEL_MAX - 1;
+            while (n && ((unsigned char)full[n] & 0xC0) == 0x80) n--;
+        }
+        memcpy(rows[i].label, full, n);
+        rows[i].label[n] = 0;
+    }
+    if (s_custom_count > 1)
+        qsort(rows, (size_t)s_custom_count, sizeof rows[0], custom_rowcmp);
+    for (i = 0; i < s_custom_count; i++) {
+        int twin = (i > 0 && !custom_foldcmp(rows[i].label, rows[i - 1].label))
+                || (i + 1 < s_custom_count && !custom_foldcmp(rows[i].label, rows[i + 1].label));
+        strcpy(s_custom_leaf[i], rows[i].leaf);
+        if (twin && strcmp(rows[i].label, rows[i].leaf))
+            snprintf(s_custom_label[i], CUSTOM_LABEL_MAX, "%.*s (%.40s)",
+                     50, rows[i].label, rows[i].leaf);
+        else
+            strcpy(s_custom_label[i], rows[i].label);
+        s_custom_names[i] = s_custom_label[i];
+    }
+}
 static void custom_scan_dir(const char *dir)
 {
     DIR *d;
@@ -1798,12 +2452,9 @@ static void custom_scan_dir(const char *dir)
         s_custom_count++;
     }
     closedir(d);
-    /* FAT readdir order is arbitrary; the list reads alphabetically,
-     * like the track list above it. Names are re-pointed after the
-     * sort because qsort moves the leaf storage they point into. */
-    if (s_custom_count > 1)
-        qsort(s_custom_leaf, (size_t)s_custom_count, CUSTOM_NAME_MAX, custom_foldcmp);
-    for (i = 0; i < s_custom_count; i++) s_custom_names[i] = s_custom_leaf[i];
+    /* FAT readdir order is arbitrary; the list reads alphabetically by
+     * the names shown, like the track list above it. */
+    custom_label_rows();
 }
 /* CUSTOMSCAN-END */
 static void custom_scan(void)
@@ -1852,8 +2503,11 @@ static void custom_stage_step(const DkRow *row, int d)
 static const char *custom_status(intptr_t a, char *buf, size_t n)
 {
     int st = recomp_custom_track_state();
-    const char *nm = recomp_custom_track_name();
+    const char *leaf = recomp_custom_track_name();
+    char label[256];
+    const char *nm = leaf ? label : NULL;
     size_t off = 0;
+    recomp_custom_track_label(leaf, label, sizeof label);
     (void)a;
     if (s_custom_count > 0)
         off += (size_t)snprintf(buf + off, n - off, "FOLDER: %d CUSTOM TRACK(S) READY.", s_custom_count);
@@ -1875,7 +2529,57 @@ static const char *custom_status(intptr_t a, char *buf, size_t n)
         snprintf(buf + off, n - off, "\nNOTHING LATCHED.");
     return buf;
 }
-#define CUSTOM_RULES "ONLY REAL CRI ADX FILES ARE LISTED: THE GAME DECODES ADX ITSELF, AND A FILE THAT IS NOT ADX CAN RAISE ITS DISC ERROR, SO ANYTHING ELSE IS KEPT OUT. LOOPS COME FROM THE FILE'S OWN HEADER, SO CONVERT WITH LOOP POINTS SET (VGAUDIO ENCODES ADX AND WRITES THEM). A PICK RIDES ON THE GAME'S SET 01A STREAM, WHICH IS WHY THE GAME'S OWN MUSIC DISPLAY CALLS IT SET 01A WHILE YOUR FILE PLAYS."
+
+/* ── Custom tracks: taking one back out ─────────────────────────────
+ * REMOVE CUSTOM TRACK shares the scan's list with PLAY A CUSTOM
+ * TRACK (the same s_custom_names / s_custom_leaf storage) but
+ * stages its own pick, so browsing one never moves the other.
+ * Confirming the list asks first, naming the track; the modal's
+ * confirm hands the leaf to the engine
+ * (recomp_track_remove_request), which runs the removal on the
+ * flow thread -- track_remove.h's sequence: the gate, the exact-
+ * name verify, the verified backup of the whole folder, the dry
+ * run, the delete. No ALLOW switch, by the owner's ask: the
+ * two-step (pick it from the list, then confirm it by name) is
+ * the gate, the same shape as REMOVE IMPORTED TAG's confirm. */
+static volatile int s_trkrm_choice;
+static int  trkrm_stage(void) { return __atomic_load_n(&s_trkrm_choice, __ATOMIC_ACQUIRE); }
+static int  trkrm_get(intptr_t a)
+{
+    int i = trkrm_stage();
+    (void)a;
+    if (i < 0) i = 0;
+    if (i >= s_custom_count) i = s_custom_count - 1;
+    return i < 0 ? 0 : i;
+}
+static void trkrm_set(intptr_t a, int i)   /* the commit: list confirm only */
+{
+    char body[320], label[256];
+    (void)a;
+    if (s_custom_count <= 0) return;
+    if (i < 0) i = 0;
+    if (i >= s_custom_count) i = s_custom_count - 1;
+    __atomic_store_n(&s_trkrm_choice, i, __ATOMIC_RELEASE);
+    recomp_custom_track_label(s_custom_leaf[i], label, sizeof label);
+    if (!label[0]) snprintf(label, sizeof label, "%s", s_custom_leaf[i]);
+    snprintf(body, sizeof body,
+             "Take %s out of the custom_tracks folder?\n\n"
+             "The whole folder is copied into save-backups first, "
+             "and the removal only runs when that copy checks out. "
+             "Then the track file and its name file are deleted by "
+             "name. This cannot be undone.", label);
+    modal_open(ACT_TRACK_REMOVE, (uint32_t)i, "REMOVE CUSTOM TRACK",
+               body);
+}
+static void trkrm_stage_step(const DkRow *row, int d)
+{
+    int nc = row_nchoices(row), v = trkrm_stage() + d;
+    if (nc <= 0) return;
+    if (v < 0) v = nc - 1;
+    else if (v >= nc) v = 0;
+    __atomic_store_n(&s_trkrm_choice, v, __ATOMIC_RELEASE);
+}
+#define CUSTOM_RULES "ONLY REAL CRI ADX FILES ARE LISTED: THE GAME DECODES ADX ITSELF, AND A FILE THAT IS NOT ADX CAN RAISE ITS DISC ERROR, SO ANYTHING ELSE IS KEPT OUT. LOOPS COME FROM THE FILE'S OWN HEADER, SO CONVERT WITH LOOP POINTS SET (VGAUDIO ENCODES ADX AND WRITES THEM). A FILE WITHOUT LOOP POINTS PLAYS THROUGH ONCE, AND WHEN IT ENDS THE AREA'S OWN MUSIC COMES BACK. A PICK RIDES ON THE GAME'S SET 01A STREAM, WHICH IS WHY THE GAME'S OWN MUSIC DISPLAY CALLS IT SET 01A WHILE YOUR FILE PLAYS."
 #if defined(XBOXRECOMP_ENCORE_MENU)
 /* Android: the folder as a computer over USB shows it, from Android/
  * on, in capitals like every other value (the Switch's reads
@@ -1884,7 +2588,7 @@ static const char *custom_about(intptr_t a, char *buf, size_t n)
 {
     const char *d = CUSTOM_DIR, *shown = strstr(d, "/Android/");
     (void)a;
-    snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (%s) EACH TIME THE MENU OPENS. ADD CUSTOM TRACKS COPIES FILES IN WITH THE PHONE'S FILE PICKER; A COMPUTER CONNECTED BY USB CAN PUT THEM THERE TOO. " CUSTOM_RULES,
+    snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (%s) EACH TIME THE MENU OPENS. ADD CUSTOM TRACKS COPIES FILES IN WITH THE PHONE'S FILE PICKER; A COMPUTER CONNECTED BY USB CAN PUT THEM THERE TOO. REMOVE CUSTOM TRACK TAKES A FILE BACK OUT: THE FOLDER IS COPIED INTO SAVE-BACKUPS AND CHECKED FIRST. " CUSTOM_RULES,
              shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
@@ -1907,6 +2611,18 @@ static void tracks_import_run(intptr_t a)
 /* The app's side: was the file picker asked for (taken once). */
 int encore_tracks_import_take(void);
 int encore_tracks_import_take(void) { return __atomic_exchange_n(&s_tracks_import, 0, __ATOMIC_ACQ_REL); }
+
+/* NAME CUSTOM TRACKS, the same way: the app lists the folder's songs and
+ * takes a title and an artist for each (encore_tracks_name_take). */
+static volatile int s_tracks_name;
+static void tracks_name_run(intptr_t a)
+{
+    (void)a;
+    __atomic_store_n(&s_tracks_name, 1, __ATOMIC_RELEASE);
+    xbox_MenuSetOpen(0);
+}
+int encore_tracks_name_take(void);
+int encore_tracks_name_take(void) { return __atomic_exchange_n(&s_tracks_name, 0, __ATOMIC_ACQ_REL); }
 
 /* ADD GRAFFITI is its own page (the GRAFFITI page, below), not a
  * MUSIC row: it closes the menu and asks the app for the phone's
@@ -1936,12 +2652,12 @@ int encore_log_export_take(void) { return __atomic_exchange_n(&s_log_export, 0, 
  * run, so this applies at once; the options.txt line keeps it for
  * the next start. On by default. */
 static int  grfirow_get(intptr_t a)
-{ (void)a; const char *e = getenv("RECOMP_GRAFFITI_IMPORT");
+{ (void)a; const char *e = encore_env_get("RECOMP_GRAFFITI_IMPORT");
   if (e) return e[0] != '0';
-  e = getenv("RECOMP_GRFI_IMPORT"); return !(e && e[0] == '0'); }
+  e = encore_env_get("RECOMP_GRFI_IMPORT"); return !(e && e[0] == '0'); }
 static void grfirow_set(intptr_t a, int on)
-{ (void)a; setenv("RECOMP_GRAFFITI_IMPORT", on ? "1" : "0", 1);
-  setenv("RECOMP_GRFI_IMPORT", on ? "1" : "0", 1);
+{ (void)a; encore_env_set("RECOMP_GRAFFITI_IMPORT", on ? "1" : "0");
+  encore_env_set("RECOMP_GRFI_IMPORT", on ? "1" : "0");
   options_set_int("RECOMP_GRAFFITI_IMPORT", on); }
 
 extern const char *recomp_graffiti_import_dir(void);   /* port/recomp_manual.c */
@@ -1949,14 +2665,14 @@ static const char *graffiti_about(intptr_t a, char *buf, size_t n)
 {
     const char *d = recomp_graffiti_import_dir(), *shown = strstr(d, "/Android/");
     (void)a;
-    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME THE GAME STARTS, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. TAKING A TAG BACK OUT IS THE GAME'S OWN GRAFFITI EDITOR'S JOB.", shown ? shown + 1 : d);
+    snprintf(buf, n, "ADD GRAFFITI TURNS YOUR OWN PICTURES INTO GRAFFITI TAGS. EACH PICTURE IS FITTED TO THE TAG SIZE ITS SHAPE IS CLOSEST TO -- ABOUT SQUARE BECOMES S, ABOUT 3:2 BECOMES M, ABOUT 2:1 BECOMES L, WIDER BECOMES XL -- WITHOUT CROPPING OR STRETCHING, AND THE REST OF THE TAG STAYS CLEAR. THE TAG JOINS THE GAME'S OWN GRAFFITI LIST THE NEXT TIME THE GAME STARTS, UP TO 280 TAGS IN ALL. A PICTURE OVER 4096 PIXELS ON A SIDE, OR A FILE OVER 16 MB, IS LEFT OUT, AND THE APP SAYS SO. TAGS MADE ON A COMPUTER WITH ENCORE STUDIO (.EGT FILES) GO IN THE SAME WAY: PICK THEM HERE, OR DROP THEM IN THE IMPORT FOLDER (%s) BY USB. REMOVE IMPORTED TAG, ON THIS PAGE, TAKES A TAG YOU IMPORTED BACK OUT: ITS SAVE IS COPIED INTO THE SAVE-BACKUPS FOLDER FIRST, THEN DELETED BY NAME, FILE BY FILE, AND ITS ENTRY LEAVES THE IMPORT LIST. THE GAME'S OWN EDITOR HAS NO DELETE OF ITS OWN.", shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
     return buf;
 }
 #else
 static const char *custom_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS) EACH TIME THE MENU OPENS. " CUSTOM_RULES); return buf; }
+{ (void)a; snprintf(buf, n, "CUSTOM TRACKS ARE YOUR OWN .ADX FILES, READ FROM THE CUSTOM_TRACKS FOLDER IN THE APP FOLDER (SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS) EACH TIME THE MENU OPENS. REMOVE CUSTOM TRACK TAKES A FILE BACK OUT: THE FOLDER IS COPIED INTO SAVE-BACKUPS AND CHECKED FIRST. " CUSTOM_RULES); return buf; }
 #endif
 
 /* ── District soundtracks: an assignment per free-skate area ─────────
@@ -2117,10 +2833,12 @@ static const char *district_status(intptr_t a, char *buf, size_t n)
                                         off ? "\n" : "", name, id);
         } else {
             int found = 0;
+            char label[256];
+            recomp_custom_track_label(leaf, label, sizeof label);
             for (j = 0; j < s_custom_count; j++)
                 if (!strcmp(s_custom_leaf[j], leaf)) { found = 1; break; }
             off += (size_t)snprintf(buf + off, n - off, "%s%s: %s%s.",
-                                    off ? "\n" : "", name, leaf,
+                                    off ? "\n" : "", name, label,
                                     found ? "" : " (NOT IN THE FOLDER NOW - THE GAME'S MUSIC PLAYS)");
         }
     }
@@ -2129,7 +2847,7 @@ static const char *district_status(intptr_t a, char *buf, size_t n)
     return buf;
 }
 static const char *district_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "AN ASSIGNMENT IS THE FIRST MUSIC AN AREA PLAYS: WHEN YOU ENTER THE AREA IT TAKES OVER FROM THE AREA'S OWN MUSIC AT THE FIRST IN-PLAY MOMENT -- ONE OF THE GAME'S TRACKS OR SETS, OR ONE OF YOUR CUSTOM FILES ON THE SET 01A CARRIER -- AND PLAYS UNTIL THE GAME NEXT CHANGES THE MUSIC ITSELF. A TRACK OR CUSTOM FILE YOU PICK BY HAND OUTRANKS AN ASSIGNMENT. IF AN ASSIGNMENT'S STREAM WOULD BE REWRITTEN BY THE DJ MIX, THE MIX IS SET BACK TO USE AREA MIX AS THE ASSIGNMENT FIRES, LIKE A MANUAL PICK. ASSIGNMENTS ARE KEPT IN THE SETTINGS FILE. THEY APPLY TO THE FREE-SKATE AREAS LISTED HERE; STORY MISSIONS IN THE SAME STREETS KEEP THE GAME'S MUSIC."); return buf; }
+{ (void)a; snprintf(buf, n, "AN ASSIGNMENT IS THE FIRST MUSIC AN AREA PLAYS: WHEN YOU ENTER THE AREA IT TAKES OVER FROM THE AREA'S OWN MUSIC AT THE FIRST IN-PLAY MOMENT -- ONE OF THE GAME'S TRACKS OR SETS, OR ONE OF YOUR CUSTOM FILES ON THE SET 01A CARRIER -- AND PLAYS UNTIL THE GAME NEXT CHANGES THE MUSIC ITSELF; A CUSTOM FILE WITHOUT LOOP POINTS PLAYS THROUGH ONCE, AND THEN THE AREA'S OWN MUSIC COMES BACK. A TRACK OR CUSTOM FILE YOU PICK BY HAND OUTRANKS AN ASSIGNMENT. IF AN ASSIGNMENT'S STREAM WOULD BE REWRITTEN BY THE DJ MIX, THE MIX IS SET BACK TO USE AREA MIX AS THE ASSIGNMENT FIRES, LIKE A MANUAL PICK. ASSIGNMENTS ARE KEPT IN THE SETTINGS FILE. THEY APPLY TO THE FREE-SKATE AREAS LISTED HERE; STORY MISSIONS IN THE SAME STREETS KEEP THE GAME'S MUSIC."); return buf; }
 
 /* ── Now playing ───────────────────────────────────────────────────
  * The toggle for the track-name banner. The banner itself lives in
@@ -2142,7 +2860,99 @@ static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_g
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
 static const char *np_about(intptr_t a, char *buf, size_t n)
-{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A PICK FROM PLAY A TRACK, NEXT TRACK OR RANDOM TRACK, A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS THE TITLE ENCORE STUDIO GAVE IT, OR ITS FILE NAME EXACTLY AS IT IS. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
+{ (void)a; snprintf(buf, n, "WHEN A TRACK YOU CHOSE STARTS -- A PICK FROM PLAY A TRACK, NEXT TRACK OR RANDOM TRACK, A CUSTOM FILE, THE DJ MIX'S NEXT STREAM, OR AN AREA'S ASSIGNED TRACK -- ITS NAME IS PUBLISHED TO THE DECK HUD'S TAPE LABEL, WHERE IT STAYS UNTIL THE NEXT SONG IS NAMED; THERE IS NO POP-UP PANEL. GAME TRACKS SHOW THEIR REAL NAMES; A CUSTOM TRACK SHOWS THE NAME YOU GAVE IT, OR THE TITLE ENCORE STUDIO GAVE IT, OR ITS FILE NAME EXACTLY AS IT IS. SHOW TRACK NAMES (ABOVE) TURNS THE PUBLISHING OFF AND ON; WITH IT OFF, NO NAMES ARE PUBLISHED AND THE TAPE READS SIDE B."); return buf; }
+/* ── Audio (D5) ────────────────────────────────────────────────────
+ * The AUDIO section at the foot of the Music page. The pre-check the
+ * plan asked for -- does the game's own Options screen already have
+ * music and effects levels? -- is inconclusive from this tree: no
+ * code, doc or comment here names guest-side levels, so all three
+ * rows are built as planned. VOLUME, MUSIC WHILE MENU OPEN and MUTE
+ * IN BACKGROUND live in the settings file and are pushed live into
+ * the APU's gain stage (apu_core.c) by their setters; MUTE keeps its
+ * options.txt line as the next start's seed, but is a live gain of 0
+ * now, not a restart switch. */
+__attribute__((weak)) void encore_audio_set_volume(int pct);
+__attribute__((weak)) void encore_audio_set_duck(int duck);
+__attribute__((weak)) void encore_audio_set_mute_background(int on);
+__attribute__((weak)) void encore_audio_set_muted(int on);
+static const char *k_vol_choices[] = { "0", "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70", "75", "80", "85", "90", "95", "100" };
+static int s_vol_cache = -1, s_duck_cache = -1, s_mbg_cache = -1, s_mute_cache = -1;
+static int  vol_value(void) { if (s_vol_cache < 0) s_vol_cache = cfg_get("volume", 100); return s_vol_cache < 0 ? 0 : s_vol_cache > 100 ? 100 : s_vol_cache; }
+static int  vol_get(intptr_t a) { (void)a; return (vol_value() + 2) / 5; }
+static void vol_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 20) i = 20; s_vol_cache = i * 5; cfg_set("volume", s_vol_cache);
+  if (encore_audio_set_volume) encore_audio_set_volume(s_vol_cache); }
+static const char *k_duck_choices[] = { "FULL", "HALF", "OFF" };
+static int  duck_get(intptr_t a) { (void)a; if (s_duck_cache < 0) s_duck_cache = cfg_get("menu_duck", 1); return s_duck_cache < 0 ? 0 : s_duck_cache > 2 ? 2 : s_duck_cache; }
+static void duck_set(intptr_t a, int i)
+{ (void)a; if (i < 0) i = 0; if (i > 2) i = 2; s_duck_cache = i; cfg_set("menu_duck", i);
+  if (encore_audio_set_duck) encore_audio_set_duck(i); }
+static int  mbg_get(intptr_t a) { (void)a; if (s_mbg_cache < 0) s_mbg_cache = cfg_get("mute_background", 1) != 0; return s_mbg_cache; }
+static void mbg_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_mbg_cache = on; cfg_set("mute_background", on);
+  if (encore_audio_set_mute_background) encore_audio_set_mute_background(on); }
+static int  mute_get(intptr_t a)
+{ (void)a; if (s_mute_cache < 0) { const char *e = encore_env_get("RECOMP_MUTE");
+    s_mute_cache = e ? atoi(e) != 0 : cfg_get("muted", 0) != 0; } return s_mute_cache; }
+static void mute_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_mute_cache = on; cfg_set("muted", on);
+  encore_env_set("RECOMP_MUTE", on ? "1" : "0"); options_set_int("mute", on);
+  if (encore_audio_set_muted) encore_audio_set_muted(on); }
+/* Push the stored audio values into the gain stage: called when the
+ * menu opens, so a session starts from the file even if no row is
+ * touched (the APU's own defaults match, but the file may not). */
+static void audio_seed(void)
+{
+    if (encore_audio_set_volume) encore_audio_set_volume(vol_value());
+    if (encore_audio_set_duck) encore_audio_set_duck(duck_get(0));
+    if (encore_audio_set_mute_background) encore_audio_set_mute_background(mbg_get(0));
+    if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
+}
+/* ── Yoyo and NT 3000 voices (D3) ──────────────────────────────────
+ * One row in the AUDIO section at the foot of the Music page. On
+ * (the default): NT 3000 speaks with his own bank, pv_yoyob.dat --
+ * the boot write and the path-builder wrap live in
+ * port/recomp_manual.c, and the value pushed here is the one the
+ * boot check acts on. Off: the stock game, both riders on Yoyo's
+ * bank. The write happens once, a few seconds into a start, so a
+ * change here applies from the next start. */
+__attribute__((weak)) void encore_voice_fix_set_enabled(int on);
+__attribute__((weak)) int  encore_voice_fix_enabled(void);
+static int s_vfix_cache = -1;
+static int  vfix_get(intptr_t a)
+{ (void)a; if (s_vfix_cache < 0) s_vfix_cache = cfg_get("voice_fix", 1) != 0; return s_vfix_cache; }
+static void vfix_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_vfix_cache = on; cfg_set("voice_fix", on);
+  if (encore_voice_fix_set_enabled) encore_voice_fix_set_enabled(on); }
+/* Push the stored value at menu open, like the audio rows: the
+ * boot check acts on the file's value even if the row is never
+ * touched (its own default matches, but the file may not). */
+static void voice_fix_seed(void)
+{
+    if (encore_voice_fix_set_enabled) encore_voice_fix_set_enabled(vfix_get(0));
+}
+/* ── Headphones 3D sound (D9) ────────────────────────────────────
+ * One row in the AUDIO section at the foot of the Music page. Off
+ * by default. The settings file's hrtf_3d key is the store; the
+ * value is pushed live into the APU's HRTF gate (apu_vp.c) by its
+ * setter, and RECOMP_APU_HRTF is written too -- that variable is
+ * the gate's seed, so the row and the variable agree, and either
+ * one alone at a start gives the same answer. */
+__attribute__((weak)) void encore_hrtf_set_enabled(int on);
+__attribute__((weak)) int  encore_hrtf_enabled(void);
+static int s_hrtf_cache = -1;
+static int  hrtf_get(intptr_t a)
+{ (void)a; if (s_hrtf_cache < 0) { const char *e = encore_env_get("RECOMP_APU_HRTF");
+    s_hrtf_cache = e ? atoi(e) != 0 : cfg_get("hrtf_3d", 0) != 0; } return s_hrtf_cache; }
+static void hrtf_set(intptr_t a, int on)
+{ (void)a; on = !!on; s_hrtf_cache = on; cfg_set("hrtf_3d", on);
+  encore_env_set("RECOMP_APU_HRTF", on ? "1" : "0");
+  if (encore_hrtf_set_enabled) encore_hrtf_set_enabled(on); }
+/* Push the stored value at menu open, like the audio rows. */
+static void hrtf_seed(void)
+{
+    if (encore_hrtf_set_enabled) encore_hrtf_set_enabled(hrtf_get(0));
+}
 static const DkRow k_music_rows[] = {
     SECTION("MUSIC"),
     CHOICE("DJ MIX (NEXT STREAM)", "Which of the game's DJ mixes plays, instead of each area's own. Use Area Mix gives the choice back to the game. Left and right stage a pick; open the list and select it to apply it. It takes over on the next music stream the game starts, never mid-track. This session only.", music_get, music_set, k_music_names),
@@ -2151,17 +2961,20 @@ static const DkRow k_music_rows[] = {
     SECTION("TRACKS"),
     CHOICE("PLAY A TRACK", "Play one track now: the game's licensed songs, its standalones and every DJ set, from the game's own music table. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment and runs until the game changes the music itself. Picking a track also resets the DJ mix above to USE AREA MIX; picking a set keeps that set as the mix. This session only.", track_get, track_set, k_track_names),
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    BUTTON("NEXT TRACK", "Play the track after the one playing now, in the order of the Play a Track list, through the same latch: it starts at the next in-play moment, its name shows if Show Track Names is on, and it resets the DJ mix the same way a pick does. Press it again before it plays to step on. This session only.", track_next_run, NULL),
+    BUTTON("NEXT TRACK", "Play the track after the one playing now, in the order of the Play a Track list, through the same latch: it starts at the next in-play moment, its name shows if Show Track Names is on, and it resets the DJ mix the same way a pick does. Press it again before it plays to step on. This session only. In play, Black (the left shoulder on a modern pad) presses this row for you.", track_next_run, NULL),
 #endif
-    BUTTON("RANDOM TRACK", "Play a track picked at random from the same list as Play a Track, through the same latch: it starts at the next in-play moment, and resets the DJ mix the same way a pick does. This session only.", track_random_run, NULL),
+    BUTTON("RANDOM TRACK", "Play a track picked at random, through the same latch: it starts at the next in-play moment, and resets the DJ mix the same way a pick does. SHUFFLE POOL, below, says what it picks from. This session only.", track_random_run, NULL),
+    CHOICE("SHUFFLE POOL", "Which tracks RANDOM TRACK picks from: the game's own tracks only, your custom tracks only, or both together, the draw weighted by how many each side holds. CUSTOM ONLY with an empty custom folder plays the game's tracks. The game's own shuffle inside an area still picks from the game's tracks alone: the game makes those picks itself, from its own tables, and a custom file has no place in them. Kept in the settings file.", shufflepool_get, shufflepool_set, k_shuffle_pool_choices),
     BUTTON("CANCEL PENDING TRACK", "Take back a latched track pick before it plays. There is nothing to cancel once it has started; by then the game is simply playing it.", track_cancel_run, track_pending),
     INFO("TRACK STATUS", "What is playing now, and what you have staged or latched.", track_status),
     INFO("ABOUT TRACKS", "How a track pick takes effect.", track_about),
     SECTION("CUSTOM TRACKS"),
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker: pick one or more .adx files and they are copied into the custom_tracks folder. Open this menu again to play them. A file that is not ADX is left out, and the app says so.", tracks_import_run, NULL),
+    BUTTON("ADD CUSTOM TRACKS", "Closes this menu and opens the phone's file picker: pick one or more .adx files, or a zip of them. The app then asks what each song is called, and copies them into the custom_tracks folder. Open this menu again to play them. A file that is not ADX is left out, and the app says so.", tracks_import_run, NULL),
+    BUTTON("NAME CUSTOM TRACKS", "Closes this menu and lists your custom tracks, the one playing first: tap one to change its title and artist, or to hear it. The name shows here and on the Deck HUD's tape.", tracks_name_run, custom_avail),
 #endif
-    CHOICEA("PLAY A CUSTOM TRACK", "Play one of your own .adx files from the custom_tracks folder in the app folder. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment and runs until the game changes the music itself. Picking a custom track also resets the DJ mix to USE AREA MIX. This session only.", custom_get, custom_set, s_custom_names, 0, custom_avail),
+    CHOICEA("REMOVE CUSTOM TRACK", "Take one of your own .adx files back out of the custom_tracks folder. The list is the folder's tracks, the same list PLAY A CUSTOM TRACK shows. Picking one asks first, naming it; the whole folder is copied into the save-backups folder and the copy is checked before anything is deleted, then the track's file and the name file you gave it are deleted by name. The track that is latched or playing cannot be removed: pick another track, or cancel the pending pick, first. An area you assigned the track to keeps its assignment and plays the game's own music while the file is gone, and uses it again if you put the file back.", trkrm_get, trkrm_set, s_custom_names, 0, custom_avail),
+    CHOICEA("PLAY A CUSTOM TRACK", "Play one of your own .adx files from the custom_tracks folder in the app folder. Left and right stage a pick; open the list and select it to play it. It starts at the next in-play moment. A file with loop points runs until the game changes the music itself; a file without them plays through once, and then the area's own music comes back. Picking a custom track also resets the DJ mix to USE AREA MIX. This session only.", custom_get, custom_set, s_custom_names, 0, custom_avail),
     INFO("CUSTOM STATUS", "What the custom folder holds, and what you have latched.", custom_status),
     INFO("ABOUT CUSTOM TRACKS", "What a custom track is, and the rules its file has to follow.", custom_about),
     SECTION("NOW PLAYING"),
@@ -2195,10 +3008,195 @@ static const DkRow k_music_rows[] = {
     CHOICEA("HIGHWAY ZERO", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 12, NULL),
     CHOICEA("SKYSCRAPER DISTRICT", "The first music this area plays when you enter it: DEFAULT (the game's own music), one of the game's tracks or sets, or one of your custom files. Left and right stage a pick; open the list and select it to set it. Kept in the settings file.", district_get, district_set, s_district_choices, 13, NULL),
     SECTION("AUDIO"),
-    CHECKA_NS("MUTE (RESTART)", "Silence ALL of the game's audio, music and sound effects alike. It applies from the next start: flipping it now changes nothing you hear this session, and the state shown is the one the next start will use. Kept in options.txt.", sw_get, sw_set, SW_MUTE),
+    CHOICE("VOLUME", "How loud the game is, music and sound effects together: one gain at the output, from silence at 0 to full at 100. Applies at once -- the gain glides over a fraction of a second, so it never clicks. Kept in the settings file.", vol_get, vol_set, k_vol_choices),
+    CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open. FULL keeps it as it is; HALF turns it down under the menu; OFF silences it until the menu closes. Applies at once. Kept in the settings file.", duck_get, duck_set, k_duck_choices),
+    CHECK("MUTE", "Silence ALL of the game's audio, music and sound effects alike. Applies at once: the gain glides to silence, and back when you turn it off. Kept in the settings file and in options.txt, where it seeds the next start.", mute_get, mute_set),
+    CHECK("MUTE IN BACKGROUND", "On phones and computers: when the app is in the background -- another app in front, the game minimised -- the sound stops, and comes back when you return. On the Switch the game is never in the background, so the row changes nothing there. Applies at once; kept in the settings file.", mbg_get, mbg_set),
+    CHECK("HEADPHONES 3D SOUND", "For headphones: the game's 3D voices are placed around you with the Xbox's own head-related filters, so a sound circling you sounds left, then behind, then right. Off: 3D voices play as plain stereo, as they always have. The filters cost the audio thread some of its time; how much on the Switch is not measured yet. Applies at once; kept in the settings file.", hrtf_get, hrtf_set),
+    CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 is Yoyo's twin, and the game gives him Yoyo's voice bank to speak with -- then takes the bank away when he leaves after the chapter 7 garage, and Yoyo is silent for the rest of the game. On: NT 3000 speaks with his own bank, pv_yoyob.dat, which every disc carries unused, and Yoyo keeps his voice to the end. If your disc has no pv_yoyob.dat, nothing changes and the game says so in its log. Applies from the next start; kept in the settings file.", vfix_get, vfix_set),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
+/* REMOVE IMPORTED TAG: the list is the import ledger and nothing
+ * else, so a tag made in the game's own editor can never appear in
+ * it. The row only shows while its master switch (ALLOW TAG
+ * REMOVAL, above it on this page) is on. Picking one asks first
+ * (the modal names it); the confirm hands the ledger index to the
+ * engine, which runs the removal on its own thread (grfi_remove_tag,
+ * recomp_manual.c). If the game's graffiti list is open when it
+ * runs, the engine leaves the tag alone and says so in the log. */
+static int s_grfi_tag_pick;
+static int s_grfi_tag_empty = 1;
+
+static void grfi_tag_seed(void)
+{
+    int i, n = recomp_grfi_tag_count();
+    if (n > GRFI_TAG_CHOICES_MAX) n = GRFI_TAG_CHOICES_MAX;
+    for (i = 0; i < n; i++) {
+        if (!recomp_grfi_tag_label(i, s_grfi_tag_text[i],
+                                   sizeof s_grfi_tag_text[i]))
+            snprintf(s_grfi_tag_text[i], sizeof s_grfi_tag_text[i],
+                     "TAG %d", i + 1);
+        s_grfi_tag_choices[i] = s_grfi_tag_text[i];
+    }
+    s_grfi_tag_empty = (n == 0);
+    if (n == 0) {
+        snprintf(s_grfi_tag_text[0], sizeof s_grfi_tag_text[0],
+                 "NONE IMPORTED");
+        s_grfi_tag_choices[0] = s_grfi_tag_text[0];
+        n = 1;
+    }
+    s_grfi_tag_nchoices = n;
+    if (s_grfi_tag_pick >= n) s_grfi_tag_pick = 0;
+}
+
+static int grfi_tag_get(intptr_t a) { (void)a; return s_grfi_tag_pick; }
+
+static void grfi_tag_set(intptr_t a, int i)
+{
+    char body[320], name[48];
+    (void)a;
+    if (s_grfi_tag_empty || i < 0 || i >= s_grfi_tag_nchoices) return;
+    s_grfi_tag_pick = i;
+    if (!recomp_grfi_tag_label(i, name, sizeof name)) return;
+    snprintf(body, sizeof body,
+             "Take %s back out of the game's graffiti list?\n\n"
+             "Its save folder is copied into the save-backups "
+             "folder first, and the removal only runs when that "
+             "copy checks out. Then the save's files and its "
+             "folder are deleted by name, and any character slot "
+             "using it falls back to its stock tag. The picture "
+             "stays in the import folder's done/ folder, so it "
+             "can be imported again. This cannot be undone.", name);
+    modal_open(ACT_GRFI_REMOVE, (uint32_t)i, "REMOVE IMPORTED TAG",
+               body);
+}
+
+static int grfi_tag_avail(intptr_t a)
+{ (void)a; return switch_get(&k_sw[SW_GRFI_REMOVE]) &&
+                   recomp_grfi_tag_count() > 0; }
+
+/* CHANGE GRAFFITI (row 1080): a two-step pick in REMOVE IMPORTED
+ * TAG's shape. Step one lists the five sizes, each labelled with
+ * what is on it now; picking one rebuilds the list as that
+ * size's designs -- the game's own unlocked stock by number,
+ * your saved tags and your imported tags by save name -- with
+ * BACK TO SIZES at its head, and the list opens on the design
+ * now on the size, which is how this menu marks a current pick.
+ * Picking a design asks first (the modal names size and design);
+ * the confirm hands the size and the design's list index to the
+ * engine, which resolves the pick from its own snapshot and
+ * lands it at the next safe moment (grfi_change.h,
+ * recomp_manual.c). The snapshot is the engine's -- its probe
+ * walks the save slots on the engine's thread -- so the seed
+ * here only asks for it and reads labels back; if it lands after
+ * the menu opened, the size list refills when it arrives. */
+static int s_grfi_chg_stage;      /* 0: sizes, 1: one size's designs */
+static int s_grfi_chg_size;
+static int s_grfi_chg_pick;
+static int s_grfi_chg_empty = 1;
+static int s_grfi_chg_was_ready;
+
+static void grfi_chg_fill_sizes(void)
+{
+    int i;
+    s_grfi_chg_stage = 0;
+    for (i = 0; i < 5; i++) {
+        if (!recomp_grfi_change_size_label(i, s_grfi_chg_text[i],
+                                           sizeof s_grfi_chg_text[i]))
+            snprintf(s_grfi_chg_text[i], sizeof s_grfi_chg_text[i],
+                     "SIZE %d", i + 1);
+        s_grfi_chg_choices[i] = s_grfi_chg_text[i];
+    }
+    s_grfi_chg_nchoices = 5;
+    s_grfi_chg_pick = 0;
+    s_grfi_chg_empty = 0;
+}
+
+static void grfi_chg_fill_designs(void)
+{
+    int i, n = recomp_grfi_change_design_count(s_grfi_chg_size);
+    int cur;
+    if (n > GRFI_CHG_CHOICES_MAX - 1) n = GRFI_CHG_CHOICES_MAX - 1;
+    snprintf(s_grfi_chg_text[0], sizeof s_grfi_chg_text[0],
+             "BACK TO SIZES");
+    s_grfi_chg_choices[0] = s_grfi_chg_text[0];
+    for (i = 0; i < n; i++) {
+        if (!recomp_grfi_change_design_label(s_grfi_chg_size, i,
+                                             s_grfi_chg_text[i + 1],
+                                             sizeof s_grfi_chg_text[i + 1]))
+            snprintf(s_grfi_chg_text[i + 1],
+                     sizeof s_grfi_chg_text[i + 1], "DESIGN %d", i + 1);
+        s_grfi_chg_choices[i + 1] = s_grfi_chg_text[i + 1];
+    }
+    s_grfi_chg_empty = (n == 0);
+    if (n == 0) {
+        snprintf(s_grfi_chg_text[1], sizeof s_grfi_chg_text[1],
+                 "NOTHING TO PICK");
+        s_grfi_chg_choices[1] = s_grfi_chg_text[1];
+        n = 1;
+    }
+    s_grfi_chg_nchoices = n + 1;
+    s_grfi_chg_stage = 1;
+    cur = recomp_grfi_change_design_current(s_grfi_chg_size);
+    s_grfi_chg_pick = cur >= 0 ? cur + 1 : 1;
+}
+
+static void grfi_chg_seed(void)
+{
+    recomp_grfi_change_seed();
+    s_grfi_chg_was_ready = recomp_grfi_change_ready();
+    grfi_chg_fill_sizes();
+}
+
+static int grfi_chg_get(intptr_t a)
+{
+    int ready = recomp_grfi_change_ready();
+    (void)a;
+    if (s_grfi_chg_stage == 0 && ready && !s_grfi_chg_was_ready)
+        grfi_chg_fill_sizes();   /* the snapshot landed after the open */
+    s_grfi_chg_was_ready = ready;
+    return s_grfi_chg_pick;
+}
+
+static void grfi_chg_set(intptr_t a, int i)
+{
+    char body[320], design[48], size_name[16], current[48];
+    (void)a;
+    if (i < 0 || i >= s_grfi_chg_nchoices) return;
+    s_grfi_chg_pick = i;
+    if (s_grfi_chg_stage == 0) {
+        s_grfi_chg_size = i;
+        grfi_chg_fill_designs();
+        return;
+    }
+    if (i == 0) { grfi_chg_fill_sizes(); return; }   /* BACK TO SIZES */
+    if (s_grfi_chg_empty) return;
+    if (!recomp_grfi_change_design_label(s_grfi_chg_size, i - 1,
+                                         design, sizeof design))
+        return;
+    if (!recomp_grfi_change_size_name(s_grfi_chg_size,
+                                      size_name, sizeof size_name))
+        return;
+    if (!recomp_grfi_change_size_label(s_grfi_chg_size,
+                                       current, sizeof current))
+        return;
+    snprintf(body, sizeof body,
+             "Change the %s design to %s?\n\n"
+             "Now on it: %s. The pick is set at the next safe "
+             "moment in play (on foot, no spray under way) and kept "
+             "when the game saves. Your sprays show it once the game "
+             "rebuilds its graffiti pictures: when the next chapter "
+             "starts, or when you next load your save.", size_name, design,
+             current);
+    modal_open(ACT_GRFI_CHANGE,
+               (uint32_t)((s_grfi_chg_size << 16) | (i - 1)),
+               "CHANGE GRAFFITI", body);
+}
+
+static int grfi_chg_avail(intptr_t a)
+{ (void)a; return recomp_grfi_change_ready(); }
+
 /* The GRAFFITI page: ADD GRAFFITI and its own help. The page leaves
  * room for more rows of its own (a count of imported tags is the
  * obvious next one); the import plumbing is shared with ADD CUSTOM
@@ -2206,6 +3204,9 @@ static const DkRow k_music_rows[] = {
 static const DkRow k_graffiti_rows[] = {
     SECTION("GRAFFITI"),
     BUTTON("ADD GRAFFITI", "Closes this menu and opens the phone's file picker: pick one or more pictures and each becomes a graffiti tag in the size its shape is closest to, fitted inside the tag with the rest left clear. It joins the game's graffiti list the next time the game starts. A picture that cannot be read, is over 4096 pixels on a side, or is over 16 MB is left out, and the app says so.", graffiti_import_run, NULL),
+    CHECKA("ALLOW TAG REMOVAL", "The master switch for REMOVE IMPORTED TAG, below. Off, as this build ships: the list below stays hidden and no removal can run. On: REMOVE IMPORTED TAG shows your imported tags, and picking one -- after it asks, naming the tag -- copies its save into the save-backups folder, checks the copy, and only then deletes the save by name. Tags made in the game's own editor are never listed and never touched. Applies at once; kept in options.txt.", sw_get, sw_set, SW_GRFI_REMOVE),
+    CHOICEA("REMOVE IMPORTED TAG", "Take one of your imported tags back out of the game's graffiti list. The list is your imported tags only: tags made in the game's own editor never appear in it. Picking one asks first, naming it; its save is copied into the save-backups folder and verified before anything is deleted, any character slot using it falls back to its stock tag, and the picture stays in the import folder's done/ folder so it can be imported again. While the game's own graffiti list is open the removal will not run -- close it first.", grfi_tag_get, grfi_tag_set, s_grfi_tag_choices, 0, grfi_tag_avail),
+    CHOICEA("CHANGE GRAFFITI", "Change the graffiti design you spray, for one size at a time, without going back to the Garage. Pick a size, then a design you have: the game's own list, your saved tags and your imported tags. The pick is set at the next safe moment in play and kept when the game saves, but your sprays show it only once the game rebuilds its graffiti pictures: when the next chapter starts, or when you next load your save from the title. Dimmed in races, Test Runs and scenes, and while the game's own graffiti screen is open.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
     CHECK("GRAFFITI IMPORT", "The importer itself. On: pictures picked with ADD GRAFFITI, and .egt files dropped in the import folder, become tags when the game starts. Off is the kill switch: nothing is imported, and the game's own graffiti menu is left completely alone. Tags already imported stay in the game's list either way. Applies at once; kept in options.txt.", grfirow_get, grfirow_set),
     INFO("ABOUT ADD GRAFFITI", "What a tag is made from, the sizes, and where computer-made tags go.", graffiti_about),
 };
@@ -2279,7 +3280,7 @@ static int gpu_value(void)
     int live = dk_ui_gpu_slow_ms();
     const char *e;
     if (live >= 0) return live;
-    e = getenv("RECOMP_DK_GPU_SLOW_MS");
+    e = encore_env_get("RECOMP_DK_GPU_SLOW_MS");
     return e ? atoi(e) : 16;
 }
 static int gpu_custom(void)
@@ -2302,7 +3303,7 @@ static void gpu_set(intptr_t a, int i)
 { char b[16]; int v = i == 4 ? gpu_value() : k_gpu_values[i];   /* the custom entry keeps its value */
   (void)a; snprintf(b, sizeof b, "%d", v);
   dk_ui_request_gpu_slow_ms(v);
-  setenv("RECOMP_DK_GPU_SLOW_MS", b, 1); options_set("RECOMP_DK_GPU_SLOW_MS", b); }
+  encore_env_set("RECOMP_DK_GPU_SLOW_MS", b); options_set("RECOMP_DK_GPU_SLOW_MS", b); }
 /* The [hitch] log's threshold (RECOMP_DK_HITCH_MS): which frames
  * earn a line. Wired exactly as the GPU row above: the getter reads
  * the renderer's live variable once it has latched, the setter
@@ -2319,7 +3320,7 @@ static int hitch_value(void)
     int live = dk_ui_hitch_ms();
     const char *e;
     if (live > 0) return live;
-    e = getenv("RECOMP_DK_HITCH_MS");
+    e = encore_env_get("RECOMP_DK_HITCH_MS");
     return e && atoi(e) >= 17 ? atoi(e) : 50;
 }
 static int hitch_custom(void)
@@ -2342,7 +3343,7 @@ static void hitch_set(intptr_t a, int i)
 { char b[16]; int v = i == 5 ? hitch_value() : k_hitch_values[i];   /* the custom entry keeps its value */
   (void)a; snprintf(b, sizeof b, "%d", v);
   dk_ui_request_hitch_ms(v);
-  setenv("RECOMP_DK_HITCH_MS", b, 1); options_set("RECOMP_DK_HITCH_MS", b); }
+  encore_env_set("RECOMP_DK_HITCH_MS", b); options_set("RECOMP_DK_HITCH_MS", b); }
 /* How often a settled texture's contents are re-checked against the
  * game's memory (RECOMP_DK_TEX_EVERY, default every 4 frames). The
  * variable the check consults is the renderer's own, so the row is
@@ -2357,7 +3358,7 @@ static int texevery_value(void)
     int live = dk_ui_tex_every();
     const char *e;
     if (live >= 1) return live;
-    e = getenv("RECOMP_DK_TEX_EVERY");
+    e = encore_env_get("RECOMP_DK_TEX_EVERY");
     return e && atoi(e) >= 1 ? atoi(e) : 4;
 }
 static int texevery_custom(void)
@@ -2380,7 +3381,7 @@ static void texevery_set(intptr_t a, int i)
 { char b[16]; int v = i == 4 ? texevery_value() : k_texevery_values[i];   /* the custom entry keeps its value */
   (void)a; snprintf(b, sizeof b, "%d", v);
   dk_ui_request_tex_every(v);
-  setenv("RECOMP_DK_TEX_EVERY", b, 1); options_set("RECOMP_DK_TEX_EVERY", b); }
+  encore_env_set("RECOMP_DK_TEX_EVERY", b); options_set("RECOMP_DK_TEX_EVERY", b); }
 /* The texture memory heap's size (RECOMP_DK_TEX_MB, default 256):
  * how much GPU memory textures may hold before the oldest are
  * evicted. The heap is built once at start, so this row is
@@ -2393,7 +3394,7 @@ static const char *k_texmb_choices[] = { "128 MB", "256 MB", "512 MB", s_texmb_c
 static const int k_texmb_values[] = { 128, 256, 512 };
 static int texmb_value(void)
 {
-    const char *e = getenv("RECOMP_DK_TEX_MB");
+    const char *e = encore_env_get("RECOMP_DK_TEX_MB");
     int v = e ? atoi(e) : 256;
     return v >= 16 && v <= 1024 ? v : 256;
 }
@@ -2416,7 +3417,7 @@ static int texmb_get(intptr_t a)
 static void texmb_set(intptr_t a, int i)
 { char b[16]; int v = i == 3 ? texmb_value() : k_texmb_values[i];   /* the custom entry keeps its value */
   (void)a; snprintf(b, sizeof b, "%d", v);
-  setenv("RECOMP_DK_TEX_MB", b, 1); options_set("RECOMP_DK_TEX_MB", b); }
+  encore_env_set("RECOMP_DK_TEX_MB", b); options_set("RECOMP_DK_TEX_MB", b); }
 /* Depth clamping: per pixel in the rasterizer (the shipped
  * behaviour), or per vertex in the vertex shaders with
  * RECOMP_DK_ZCLAMP=vertex, as the renderer once did. A word, not a
@@ -2424,15 +3425,15 @@ static void texmb_set(intptr_t a, int i)
  * the first time a shader key is built, so the row is (RESTART). */
 static int zclamp_get(intptr_t a)
 {
-    const char *e = getenv("RECOMP_DK_ZCLAMP");
+    const char *e = encore_env_get("RECOMP_DK_ZCLAMP");
     (void)a;
     return e && !strcmp(e, "vertex");
 }
 static void zclamp_set(intptr_t a, int on)
 {
     (void)a;
-    if (on) { setenv("RECOMP_DK_ZCLAMP", "vertex", 1); options_set("RECOMP_DK_ZCLAMP", "vertex"); }
-    else { unsetenv("RECOMP_DK_ZCLAMP"); options_set("RECOMP_DK_ZCLAMP", NULL); }
+    if (on) { encore_env_set("RECOMP_DK_ZCLAMP", "vertex"); options_set("RECOMP_DK_ZCLAMP", "vertex"); }
+    else { encore_env_set("RECOMP_DK_ZCLAMP", NULL); options_set("RECOMP_DK_ZCLAMP", NULL); }
     fprintf(stderr, "[MENU] RECOMP_DK_ZCLAMP = %s, from the next start (RECOMP_DK_ZCLAMP in options.txt)\n",
             on ? "vertex" : "off");
 }
@@ -2447,25 +3448,25 @@ static void nodraw_set(intptr_t a, int on)
 {
     (void)a;
     dk_ui_request_nodraw(on);
-    if (on) { setenv("RECOMP_DK_NODRAW", "1", 1); options_set("RECOMP_DK_NODRAW", "1"); }
-    else { unsetenv("RECOMP_DK_NODRAW"); options_set("RECOMP_DK_NODRAW", NULL); }
+    if (on) { encore_env_set("RECOMP_DK_NODRAW", "1"); options_set("RECOMP_DK_NODRAW", "1"); }
+    else { encore_env_set("RECOMP_DK_NODRAW", NULL); options_set("RECOMP_DK_NODRAW", NULL); }
 }
 static int trace_get(intptr_t a) { (void)a; return dk_ui_trace(); }
 static void trace_set(intptr_t a, int on)
 {
     (void)a;
     dk_ui_request_trace(on);
-    if (on) { setenv("RECOMP_DK_TRACE", "1", 1); options_set("RECOMP_DK_TRACE", "1"); }
-    else { unsetenv("RECOMP_DK_TRACE"); options_set("RECOMP_DK_TRACE", NULL); }
+    if (on) { encore_env_set("RECOMP_DK_TRACE", "1"); options_set("RECOMP_DK_TRACE", "1"); }
+    else { encore_env_set("RECOMP_DK_TRACE", NULL); options_set("RECOMP_DK_TRACE", NULL); }
 }
 static int atprove_get(intptr_t a) { (void)a; return dk_ui_at_prove(); }
 static void atprove_set(intptr_t a, int on)
 { (void)a; dk_ui_request_at_prove(on);
-  setenv("RECOMP_DK_AT_PROVE", on ? "1" : "0", 1); options_set("RECOMP_DK_AT_PROVE", on ? "1" : "0"); }
+  encore_env_set("RECOMP_DK_AT_PROVE", on ? "1" : "0"); options_set("RECOMP_DK_AT_PROVE", on ? "1" : "0"); }
 static int ez_get(intptr_t a) { (void)a; return dk_ui_ez_test(); }
 static void ez_set(intptr_t a, int on)
 { (void)a; dk_ui_request_ez_test(on);
-  setenv("RECOMP_DK_EZ_TEST", on ? "1" : "0", 1); options_set("RECOMP_DK_EZ_TEST", on ? "1" : "0"); }
+  encore_env_set("RECOMP_DK_EZ_TEST", on ? "1" : "0"); options_set("RECOMP_DK_EZ_TEST", on ? "1" : "0"); }
 static void rebuild_run(intptr_t a)
 { (void)a; modal_open(ACT_REBUILD_PACK, 0, "REBUILD SHADER PACK",
     "Delete the compiled shader pack?\n\nThe next start recompiles every shader from the game first (the amber bar), which takes a while. This start is not affected."); }
@@ -2529,15 +3530,33 @@ static const DkRow k_dev_rows[] = {
  * 0); everything else names pages through the enum. */
 #if defined(XBOXRECOMP_ENCORE_MENU)
 /* Android: TOUCH, the on-screen controls, follows the controller's page. */
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_GRAFFITI, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_CHEATS, PG_MUSIC, PG_GRAFFITI, PG_ACHIEVE, PG_DEV, PG_INFO, PG_COUNT };
 #else
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_CHEATS, PG_MUSIC, PG_ACHIEVE, PG_DEV, PG_INFO, PG_COUNT };
 #endif
 #if defined(XBOXRECOMP_ENCORE_MENU)
 #define DK_PAGES_CONST            /* filtered once for Android, below */
 #else
 #define DK_PAGES_CONST const
 #endif
+/* The Mixtape's page. With the runtime on, the inlay card itself takes
+ * the page over (the renderer draws it full-frame); B, the card's X and
+ * the phone's Back step back to these rows, and the first one goes in
+ * again. It is dimmed until the switch has been on since the start. */
+static int s_ach_ready, s_ach_open;
+static int  ach_ready(intptr_t a) { (void)a; return __atomic_load_n(&s_ach_ready, __ATOMIC_ACQUIRE); }
+static void ach_open_run(intptr_t a) { (void)a; __atomic_store_n(&s_ach_open, 1, __ATOMIC_RELEASE); }
+void dk_menu_ach_set_ready(int on) { __atomic_store_n(&s_ach_ready, on != 0, __ATOMIC_RELEASE); }
+int  dk_menu_ach_open_take(void) { return __atomic_exchange_n(&s_ach_open, 0, __ATOMIC_ACQ_REL); }
+static const DkRow k_ach_rows[] = {
+    BUTTON("OPEN THE MIXTAPE",
+        "The forty tracks, side by side: what is recorded, and how far along the rest are. Dimmed until ACHIEVEMENTS below has been on since the game started.",
+        ach_open_run, ach_ready),
+    CHECKA_NS("ACHIEVEMENTS (RESTART)",
+        "The Mixtape: forty tracks for the streets, the moves, the paint and the encore, kept in achievements.txt beside your saves. What your save already proves is credited the first time it is read. From the next start; kept in options.txt.",
+        sw_get, sw_set, SW_ACHIEVEMENTS),
+};
+
 static DK_PAGES_CONST DkPage k_pages[PG_COUNT] = {
     [PG_DISPLAY]    = { "DISPLAY",    k_display_rows,    (int)(sizeof k_display_rows / sizeof k_display_rows[0]) },
     [PG_GRAPHICS]   = { "GRAPHICS",   k_graphics_rows,   (int)(sizeof k_graphics_rows / sizeof k_graphics_rows[0]) },
@@ -2550,6 +3569,7 @@ static DK_PAGES_CONST DkPage k_pages[PG_COUNT] = {
 #if defined(XBOXRECOMP_ENCORE_MENU)
     [PG_GRAFFITI]   = { "GRAFFITI",   k_graffiti_rows,   (int)(sizeof k_graffiti_rows / sizeof k_graffiti_rows[0]) },
 #endif
+    [PG_ACHIEVE]    = { "ACHIEVEMENTS", k_ach_rows,     (int)(sizeof k_ach_rows / sizeof k_ach_rows[0]) },
     [PG_DEV]        = { "DEVELOPER",  k_dev_rows,        (int)(sizeof k_dev_rows / sizeof k_dev_rows[0]) },
     [PG_INFO]       = { "INFO",       k_file_rows,       (int)(sizeof k_file_rows / sizeof k_file_rows[0]) },
 };
@@ -2655,7 +3675,9 @@ static void cheat_gate(void)
     if (__atomic_load_n(&s_warned, __ATOMIC_ACQUIRE)) return;
     modal_open(ACT_CHEAT_WARNING, 0, "BEFORE YOU CHEAT",
         "Cheats change the game's live state. Most are session-only and vanish when the game closes, "
-        "but map jumps can move your story progress, and the game may offer to save it that way.\n\n"
+        "but map jumps can move your story progress, and the game may offer to save it that way. "
+        "While PROTECT SAVE AFTER A JUMP is on (on by default, on the Cheats page), that save goes "
+        "to a side file instead and your real save stays as it was.\n\n"
         "Back up your save first, or use a separate save for cheat runs.");
 }
 
@@ -2684,27 +3706,43 @@ int xbox_MenuIsOpen(void)
 
 void xbox_MenuSetOpen(int on)
 {
+    nv2a_dk_menu_capture_cancel();
     if (on) {
 #if defined(XBOXRECOMP_ENCORE_MENU)
         pages_for_android();
 #endif
         maps_init();
+        padmap_load();
+        padmap_note_clear();
         __atomic_store_n(&s_music_choice, xbox_music_mix_override(), __ATOMIC_RELEASE);
         __atomic_store_n(&s_track_choice, track_get(0), __ATOMIC_RELEASE);
         custom_scan();
         district_seed();
+#if defined(XBOXRECOMP_ENCORE_MENU)
+        grfi_tag_seed();
+        grfi_chg_seed();
+#endif
         if (!__atomic_load_n(&s_tp_seeded, __ATOMIC_ACQUIRE)) tp_seed();
         /* The pad latch restarts clean, so a button held across the
          * open reads as a level, never a stale edge. */
         __atomic_store_n(&s_buttons, 0, __ATOMIC_RELEASE);
         modal_close();
         snap_focus();
+        menu_pause_set_enabled(pause_get(0));   /* D1: the hold acts on the row's stored value */
+        protect_seed();                         /* item 17: the file layer acts on the row's stored value */
+        audio_seed();                           /* D5: the gain stage acts on the stored values */
+        voice_fix_seed();                       /* D3: the boot check acts on the stored value */
+        brightness_seed();                      /* D4: the post passes act on the stored value */
+        hrtf_seed();                            /* D9: the HRTF gate acts on the stored value */
+        stick_seed();                           /* D2: the pad bridge acts on the stored values */
+        fov_seed();                             /* D8: the camera hook acts on the stored value */
         __atomic_add_fetch(&s_open_serial, 1u, __ATOMIC_ACQ_REL);
         __atomic_store_n(&s_open, 1, __ATOMIC_RELEASE);
         if (s_page == PG_CHEATS) cheat_gate();
     } else {
         __atomic_store_n(&s_open, 0, __ATOMIC_RELEASE);
         modal_close();
+        menu_pause_notify();                    /* D1: wake the held present hook at once */
     }
 }
 
@@ -2734,6 +3772,8 @@ static void reset_apply(void)
     fpsdrw_set(0, 0);       /* show_fps_drw=0 */
     gpubudget_set(0, 2);    /* 14 MS: scale_mode_read's own default */
     look_set(0, 1);         /* GRAFFITI: the default look */
+    pause_set(0, 1);        /* PAUSE GAME IN MENU: on, its default */
+    protect_set(0, 1);      /* PROTECT SAVE AFTER A JUMP: on, its default */
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* Android keeps render scale and anisotropy in the settings file
      * (gscale/ganiso), not where scale_set and aniso_set above write, and
@@ -2747,12 +3787,17 @@ static void reset_apply(void)
     for (int i = 0; i < TK_COUNT; i++)
         cfg_set(k_touch_keys[i].key, k_touch_keys[i].def);
     touch_forget();
+    /* The GRAFFITI page (row 1090): the removal master switch back to
+     * its shipped OFF, the importer back on. */
+    switch_reset(&k_sw[SW_GRFI_REMOVE], 0);
+    grfirow_set(0, 1);
 #endif
     /* Graphics */
     wide_set(0, 1);         /* STRETCH: widescreen=1, stretch=1, the shipped file's filled screen */
     wshud_set(0, 1);        /* HUD at the screen edges: on unless RECOMP_WS_HUD=0 */
     wshold_set(0, 1);       /* hold 4:3 screens: on unless RECOMP_WS_HOLD43=0 */
     wscull_set(0, 0);       /* wide culling: opt-in, off unless RECOMP_WS_CULLING=1 */
+    wsmenus_set(0, 0);      /* wide menus: opt-in, off unless RECOMP_WIDE_MENUS=1 */
     aniso_set(0, 2);        /* 4X: the shipped aniso=4 */
     pdepth_set(0, 0);       /* precise depth: the shipped precise_depth=0 */
     dxtfix_set(0, 0);       /* cut-outs as the disc has them */
@@ -2763,6 +3808,11 @@ static void reset_apply(void)
     hudstyle_set(0, 1);      /* DECK, the HUD default; CLASSIC the only other choice */
     tape_set(0, 1);          /* TAPE LABEL: TRACK */
     loc_set(0, 1);           /* SHOW LOCATION on */
+    phone_set(0, 0);         /* FLIP PHONE off */
+    cfg_set("phone_cover", 0);   /* its own SETUP page's: PEARL */
+    cfg_set("phone_charm", 0);   /* CASSETTE */
+    cfg_set("phone_sounds", 1);  /* KEY SOUNDS on */
+    cfg_set("phone_home", 0);    /* HOME: the tape */
     /* Controller */
     rcam_set_mode(1);       /* CAMERA */
     /* The fresh-install values since 1d20c66 (ease back on, hold view
@@ -2777,16 +3827,32 @@ static void reset_apply(void)
     camwalls_set(0, 0);
     layout_set(0);          /* nintendo_layout=0 */
     quick_set(0, 0);        /* quick start off */
+    padmap_reset();         /* no pad_map line: every button on its own job */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
+    cskip_set(0, 1);        /* the shipped RECOMP_CUTSCENE_SKIP=1 */
     /* Cheats */
     warn_set(0, 1);         /* cheat_warnings back on */
     /* Music: district assignments back to DEFAULT (their settings
      * lines are dropped like any other cleared setting). */
     district_clear_all();
     np_set(0, 1);           /* now_playing back on */
+    shufflepool_set(0, 0);  /* SHUFFLE POOL: GAME ONLY */
     /* Developer: game */
     if (recomp_mission_redirect_state()) recomp_mission_redirect_toggle();
-    switch_reset(&k_sw[SW_MUTE], 0);
+    /* Audio (D5): the rows' own defaults, through their setters. */
+    vol_set(0, 20);         /* VOLUME 100 */
+    duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
+    mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
+    mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
+    vfix_set(0, 1);         /* D3: FIX YOYO AND NT 3000 VOICES on */
+    bright_set(0, 6);       /* D4: BRIGHTNESS 1.00 */
+    hrtf_set(0, 0);         /* D9: HEADPHONES 3D SOUND off */
+    /* Stick feel (D2): the rows' own defaults, through their setters. */
+    dz_set(0, STICK_DZ_DEFAULT + 1);   /* STICK DEAD ZONE: the platform default, not ORIGINAL */
+    cspd_set(0, 10);        /* CAMERA STICK SPEED 100% */
+    cix_set(0, 0);          /* INVERT CAMERA X off */
+    ciy_set(0, 0);          /* INVERT CAMERA Y off */
+    fov_set(0, 15);         /* D8: FIELD OF VIEW 75 */
     /* Developer: engine (the shipped options.txt values) */
     switch_reset(&k_sw[SW_LOG], 0);
     switch_reset(&k_sw[SW_LOGDIR], 0);
@@ -2802,10 +3868,12 @@ static void reset_apply(void)
     switch_reset(&k_sw[SW_BULK], 1);
     switch_reset(&k_sw[SW_NOCALL], 0);
     switch_reset(&k_sw[SW_PBSCAN], 0);
+    switch_reset(&k_sw[SW_ACHIEVEMENTS], 0);
     switch_reset(&k_sw[SW_EAGER], 0);
     switch_reset(&k_sw[SW_ACKPRIO], 1);
     switch_reset(&k_sw[SW_FENCEMIRROR], 0);
     switch_reset(&k_sw[SW_DKSERVER], 0);
+    switch_reset(&k_sw[SW_SAVE_BACKUPS], 1);
     /* Developer: deko3d (the switches' own defaults) */
     switch_reset(&k_dk_sw[DK_THREAD], 1);
     switch_reset(&k_dk_sw[DK_CACHED], 1);
@@ -2873,6 +3941,43 @@ static void modal_confirm(void)
     case ACT_RESET_ALL:
         reset_apply();
         break;
+    case ACT_RESET_BUTTONS:
+        padmap_reset();
+        break;
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    case ACT_GRFI_REMOVE:
+        /* The engine runs it on its own thread, at its gates;
+         * the menu shuts so play (and a closed graffiti list)
+         * is what it finds. Only the Encore menu can open this
+         * modal (the row is on its GRAFFITI page), so the case
+         * is Encore-only too. The request carries the tag's
+         * ledger hash, fetched now, not the row index: the list
+         * may change before the engine takes it, and the hash
+         * still names the tag the player picked. */
+        {
+            char hash[65];
+            if (recomp_grfi_tag_hash((int)param, hash, sizeof hash))
+                recomp_grfi_remove_request(hash);
+        }
+        xbox_MenuSetOpen(0);
+        break;
+    case ACT_GRFI_CHANGE:
+        /* The engine resolves the pick from its own snapshot
+         * (the param carries the size and the design's list
+         * index) and lands it at the next safe moment; the
+         * menu shuts so play is what it finds. */
+        recomp_grfi_change_request((int)(param >> 16),
+                                   (int)(param & 0xFFFFu));
+        xbox_MenuSetOpen(0);
+        break;
+#endif
+    case ACT_TRACK_REMOVE:
+        /* The engine reads its gate on the flow thread and runs
+         * the removal on a worker thread; the menu shuts so play
+         * is what it finds. */
+        recomp_track_remove_request(s_custom_leaf[param]);
+        xbox_MenuSetOpen(0);
+        break;
     default:
         break;
     }
@@ -2935,6 +4040,10 @@ void dk_menu_set_page(int p)
     set_page(((p % PG_COUNT) + PG_COUNT) % PG_COUNT);
 }
 
+/* The achievements page's index, for the renderer: the enum is
+ * local to this file, and the card draw keys off it. */
+int dk_menu_ach_page(void) { return PG_ACHIEVE; }
+
 int dk_menu_focus_row(void) { return s_row[s_page]; }
 
 void dk_menu_set_focus_row(int row)
@@ -2950,6 +4059,7 @@ unsigned dk_menu_row_flags(const DkRow *r)
     if (r->set == music_set) f |= DK_ROW_F_MUSIC;
     if (r->set == track_set) f |= DK_ROW_F_TRACK;
     if (r->set == custom_set) f |= DK_ROW_F_CUSTOM;
+    if (r->set == trkrm_set) f |= DK_ROW_F_TRKRM;
     if (r->set == district_set) f |= DK_ROW_F_DISTRICT;
     if (r->set == map_set) f |= DK_ROW_F_MAP;
     if (r->enabled == tp_ready) f |= DK_ROW_F_TPGATE;
@@ -2964,6 +4074,8 @@ int dk_menu_track_stage(void) { return track_stage(); }
 void dk_menu_track_stage_step(const DkRow *r, int d) { track_stage_step(r, d); }
 int dk_menu_custom_stage(void) { return custom_stage(); }
 void dk_menu_custom_stage_step(const DkRow *r, int d) { custom_stage_step(r, d); }
+int dk_menu_trkrm_stage(void) { return trkrm_stage(); }
+void dk_menu_trkrm_stage_step(const DkRow *r, int d) { trkrm_stage_step(r, d); }
 int dk_menu_district_stage(const DkRow *r) { return district_stage_of(r->arg); }
 void dk_menu_district_stage_step(const DkRow *r, int d) { district_stage_step(r, d); }
 unsigned dk_menu_nowplaying_poll(char *artist, size_t an,
@@ -2982,3 +4094,120 @@ const char *dk_menu_modal_title(void) { return s_modal_title; }
 const char *dk_menu_modal_body(void) { return s_modal_body; }
 void dk_menu_modal_confirm(void) { modal_confirm(); }
 void dk_menu_modal_cancel(void) { modal_cancel(); }
+
+/* ── The Encore phone's side (dk_phone.h) ──────────────────────────────
+ * What its rows read and do, through this menu's own getters and setters,
+ * on the overlay's thread like the rows themselves. */
+static int s_phone_hud_off;             /* its HUD row: this session only */
+/* Only while the phone is on: its HUD row has no other way back, so
+ * turning FLIP PHONE off must not leave the HUD hidden. */
+int dk_menu_phone_hud_off(void) { return s_phone_hud_off && phone_get(0); }
+
+static int phone_tracks(void) { return N_TRACKS; }
+static const char *phone_track(int i) { return i >= 0 && i < N_TRACKS ? k_track_names[i] : ""; }
+static int phone_track_now(void) { return track_index_for_id(recomp_music_now_id()); }
+static void phone_track_play(int i) { track_set(0, i); }
+static void phone_scan(void);
+static void phone_track_random(void) { phone_scan(); track_random_run(0); }
+static void phone_track_next(void)
+{
+    /* the row's own next where it has one (track_next_run), and the same
+     * rule on the Switch: on from a pick still waiting, else from what plays */
+    const int pend = recomp_music_track_pending();
+    int i = pend >= 0 ? track_index_for_id((uint32_t)pend) : phone_track_now();
+    if (i < 0) { i = track_stage(); track_set(0, i < 0 ? 0 : i); return; }
+    track_set(0, (i + 1) % N_TRACKS);
+}
+/* The folder is read when the menu opens; the phone may be there first. */
+static void phone_scan(void)
+{
+    static int done;
+    if (done) return;
+    done = 1;
+    if (!dk_menu_open_serial()) { custom_scan(); district_seed(); }
+}
+static int phone_own(void) { phone_scan(); return s_custom_count; }
+static const char *phone_own_name(int i) { return i >= 0 && i < s_custom_count ? s_custom_names[i] : ""; }
+static void phone_own_play(int i) { custom_set(0, i); }
+static int phone_areas(void) { phone_scan(); return JSRF_MAP_COUNT; }
+static const char *phone_area(int i) { return i >= 0 && i < JSRF_MAP_COUNT ? k_jsrf_maps[i].name : ""; }
+static int phone_choices(void) { return s_district_nchoices; }
+static const char *phone_choice(int j) { return j >= 0 && j < s_district_nchoices ? s_district_choices[j] : ""; }
+static int phone_area_get(int i) { return district_stage_of(i); }
+static void phone_area_set(int i, int j) { if (i >= 0 && i < JSRF_MAP_COUNT) district_set(i, j); }
+static void phone_full_menu(void) { xbox_MenuSetOpen(1); }
+
+static const char *phone_sw_text(int sw)
+{
+    static const char *const k_phone_pools[] = { "GAME", "CUSTOM", "BOTH" };
+    static char vol[8];
+#define ONOFF(x) ((x) ? "ON" : "OFF")
+    switch (sw) {
+    case PH_SW_HUD:        return hudstyle_get(0) ? ONOFF(!s_phone_hud_off) : NULL;
+    case PH_SW_FPS:        return ONOFF(fps_get(0));
+    case PH_SW_FPS_MS:     return fps_get(0) ? ONOFF(fpsms_get(0)) : NULL;
+    case PH_SW_DRAWS:      return fps_get(0) ? ONOFF(fpsdrw_get(0)) : NULL;
+    case PH_SW_TAPE:       return hudstyle_get(0) ? k_tape_choices[tape_get(0)] : NULL;
+    case PH_SW_LOCATION:   return hudstyle_get(0) ? ONOFF(loc_get(0)) : NULL;
+    case PH_SW_VOLUME:     snprintf(vol, sizeof vol, "%d", vol_get(0) * 5); return vol;
+    case PH_SW_MUTE:       return ONOFF(mute_get(0));
+    case PH_SW_MENU_MUSIC: return k_duck_choices[duck_get(0)];
+    case PH_SW_COVER:      return k_phone_covers[dk_menu_phone_cover()];
+    case PH_SW_CHARM:      return k_phone_charms[dk_menu_phone_charm()];
+    case PH_SW_SOUNDS:     return ONOFF(dk_menu_phone_sounds());
+    case PH_SW_HOME:       return dk_menu_phone_home() ? "MAP" : "TAPE";
+    case PH_SW_SHUFFLE:    return k_phone_pools[shufflepool_get(0)];
+    }
+#undef ONOFF
+    return NULL;
+}
+static void phone_sw_next(int sw)
+{
+    switch (sw) {
+    case PH_SW_HUD:        s_phone_hud_off = !s_phone_hud_off; break;
+    case PH_SW_FPS:        fps_set(0, !fps_get(0)); break;
+    case PH_SW_FPS_MS:     fpsms_set(0, !fpsms_get(0)); break;
+    case PH_SW_DRAWS:      fpsdrw_set(0, !fpsdrw_get(0)); break;
+    case PH_SW_TAPE:       tape_set(0, !tape_get(0)); break;
+    case PH_SW_LOCATION:   loc_set(0, !loc_get(0)); break;
+    case PH_SW_VOLUME:     vol_set(0, vol_get(0) >= 20 ? 0 : vol_get(0) + 1); break;
+    case PH_SW_MUTE:       mute_set(0, !mute_get(0)); break;
+    case PH_SW_MENU_MUSIC: duck_set(0, (duck_get(0) + 1) % 3); break;
+    case PH_SW_COVER:      cfg_set("phone_cover", (dk_menu_phone_cover() + 1) % PH_COVERS); break;
+    case PH_SW_CHARM:      cfg_set("phone_charm", (dk_menu_phone_charm() + 1) % PH_CHARMS); break;
+    case PH_SW_SOUNDS:     cfg_set("phone_sounds", !dk_menu_phone_sounds()); break;
+    case PH_SW_HOME:       cfg_set("phone_home", !dk_menu_phone_home()); break;
+    case PH_SW_SHUFFLE:    shufflepool_set(0, (shufflepool_get(0) + 1) % 3); break;
+    }
+}
+/* A size's designs, by CHANGE GRAFFITI's own lists: the game's by number,
+ * your own by the name the game saves them under. */
+static const char *phone_grfi_name(int size, int i, int *mine)
+{
+    static char k_name[2][48];
+    static int turn;
+    char *b = k_name[turn ^= 1];
+    if (!recomp_grfi_change_design_label(size, i, b, sizeof k_name[0])) b[0] = 0;
+    *mine = b[0] && strncmp(b, "No. ", 4) != 0;
+    return b;
+}
+static void phone_grfi_open(void) { recomp_grfi_change_seed(); phone_tags_again(); }
+static const PhTag *phone_grfi_tag(int size, int i, int *state)
+{
+    PhoneTagKey k;
+    *state = PH_TAG_NONE;
+    return recomp_grfi_change_design_key(size, i, &k) ? phone_tags_get(&k, state) : NULL;
+}
+const PhHost *dk_menu_phone_host(void)
+{
+    static PhHost h = {
+        phone_tracks, phone_track, phone_track_now, phone_track_play, phone_track_next, phone_track_random,
+        phone_own, phone_own_name, phone_own_play,
+        phone_areas, phone_area, phone_choices, phone_choice, phone_area_get, phone_area_set,
+        recomp_skater_change_ready, recomp_skater_count, recomp_skater_name, recomp_skater_now, recomp_skater_pick, phone_sw_text, phone_sw_next, phone_full_menu, NULL,
+        recomp_grfi_change_can, phone_grfi_open, recomp_grfi_change_ready, recomp_grfi_change_design_count,
+        phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
+        recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get };
+    if (!h.version) h.version = recomp_version();
+    return &h;
+}

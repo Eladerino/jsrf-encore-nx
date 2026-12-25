@@ -4,21 +4,24 @@ import android.content.Context;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
+import java.io.FileReader;
+import java.io.IOException;
 
-/**
- * The settings file: key=value lines in the app's folder, the one the engine
- * reads and writes as well (JSRF_SETTINGS_FILE, port/android/jsrf_android.c;
- * nv2a_gl.c keeps "widescreen" there, the engine starts at "scale"). Only the
- * key being set is rewritten.
- */
+/** The plain settings file, written by the setup screen and read back by
+ *  the engine library at start (port/android/jsrf_android.c's cfg_get).
+ *  One "key=value" per line, ints only -- the format the desktop
+ *  launchers' settings file has always used.
+ *
+ *  Writes are safe (the D6 rework, matching port/safe_write.h on the
+ *  native side): the new contents go to a temp file unique to this
+ *  write, are flushed and synced, the previous file is kept as
+ *  <name>.bak, and the temp is renamed over the file. The old code
+ *  wrote through one shared "settings.tmp" name and, when the rename
+ *  refused to replace, deleted the real file and renamed again -- a
+ *  crash in that window lost the settings, and two writers could
+ *  share the temp. Reads fall back to the .bak when the file itself
+ *  is missing, and a leftover temp from a killed write is ignored. */
 final class Settings {
     private Settings() {}
 
@@ -26,53 +29,90 @@ final class Settings {
         return new File(c.getExternalFilesDir(null), "settings");
     }
 
-    static int get(Context c, String key, int def) {
-        for (String line : read(file(c))) {
-            if (line.startsWith(key + "=")) {
-                try {
-                    return Integer.parseInt(line.substring(key.length() + 1).trim());
-                } catch (NumberFormatException e) {
-                    return def;
+    static synchronized int get(Context c, String key, int def) {
+        return get(file(c), key, def);
+    }
+
+    static synchronized void set(Context c, String key, int value) {
+        set(file(c), key, value);
+    }
+
+    /** File-based core, kept free of Context so the host test
+     *  (tests/settings_atomic) can drive it directly. */
+    static int get(File f, String key, int def) {
+        File src = f.isFile() ? f : new File(f.getPath() + ".bak");
+        if (!src.isFile()) return def;
+        try (BufferedReader r = new BufferedReader(new FileReader(src))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                int eq = line.indexOf('=');
+                if (eq > 0 && line.substring(0, eq).equals(key)) {
+                    try {
+                        return Integer.parseInt(line.substring(eq + 1).trim());
+                    } catch (NumberFormatException e) {
+                        return def;
+                    }
                 }
             }
+        } catch (IOException e) {
+            return def;
         }
         return def;
     }
 
-    static synchronized void set(Context c, String key, int value) {
-        File f = file(c);
-        List<String> out = new ArrayList<>();
+    static void set(File f, String key, int value) {
+        StringBuilder out = new StringBuilder();
         boolean done = false;
-        for (String line : read(f)) {
-            if (line.startsWith(key + "=")) {
-                if (!done) out.add(key + "=" + value);
-                done = true;
-            } else {
-                out.add(line);
+        File src = f.isFile() ? f : new File(f.getPath() + ".bak");
+        if (src.isFile()) {
+            try (BufferedReader r = new BufferedReader(new FileReader(src))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int eq = line.indexOf('=');
+                    if (eq > 0 && line.substring(0, eq).equals(key)) {
+                        if (!done) {
+                            out.append(key).append('=').append(value).append('\n');
+                            done = true;
+                        }
+                    } else {
+                        out.append(line).append('\n');
+                    }
+                }
+            } catch (IOException e) {
+                // The file is there but could not be read whole --
+                // an open failure other than simply missing, or an
+                // error mid-read. Writing back only what was read
+                // would lose the rest of the store, so it is left
+                // exactly as it stands (Review 3).
+                return;
             }
         }
-        if (!done) out.add(key + "=" + value);
-        File tmp = new File(f.getPath() + ".tmp");
-        try (Writer w = new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8)) {
-            for (String line : out) w.write(line + "\n");
-        } catch (Exception e) {
-            return;
-        }
-        if (!tmp.renameTo(f)) {
-            f.delete();
-            tmp.renameTo(f);
-        }
-    }
+        if (!done) out.append(key).append('=').append(value).append('\n');
 
-    private static List<String> read(File f) {
-        List<String> lines = new ArrayList<>();
-        try (BufferedReader r = new BufferedReader(
-                new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = r.readLine()) != null) lines.add(line);
-        } catch (Exception e) {
-            /* no file yet: no settings */
+        File tmp = null;
+        try {
+            tmp = File.createTempFile(f.getName() + ".", ".tmp",
+                    f.getParentFile());
+            try (FileOutputStream os = new FileOutputStream(tmp)) {
+                os.write(out.toString().getBytes("UTF-8"));
+                os.flush();
+                os.getFD().sync();
+            }
+            File bak = new File(f.getPath() + ".bak");
+            if (f.isFile()) {
+                if (bak.exists() && !bak.delete()) return;
+                if (!f.renameTo(bak)) return;
+            }
+            if (!tmp.renameTo(f)) {
+                // Put the previous file back rather than lose it.
+                if (!f.exists() && bak.isFile()) bak.renameTo(f);
+                return;
+            }
+            tmp = null;   // renamed into place
+        } catch (IOException e) {
+            // The previous file (or its .bak) still stands.
+        } finally {
+            if (tmp != null) tmp.delete();
         }
-        return lines;
     }
 }

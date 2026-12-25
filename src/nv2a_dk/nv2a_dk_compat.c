@@ -1,12 +1,17 @@
 /* Compatibility with small hooks this tree exposes to its diagnostics. */
 #include "nv2a_dk.h"
+#include "../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
 
 #include <stdio.h>
 #include <stdlib.h>
 
 int xbox_video_widescreen(void)
 {
-    const char *e = getenv("RECOMP_WIDESCREEN");
+    /* Review 3: the overlay, not getenv. This is read every frame,
+     * and the menu's live widescreen choice is written to the
+     * overlay only -- the plain getenv here is why a live 4:3 /
+     * STRETCH pick stopped reaching the Switch STRETCH fill. */
+    const char *e = encore_env_get("RECOMP_WIDESCREEN");
     return e && atoi(e) != 0;
 }
 

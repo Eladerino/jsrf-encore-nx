@@ -602,6 +602,25 @@ static void test_ledger_and_cap(void)
         CHECK(strcmp(e[0].hash, h2) == 0);
     }
 
+    /* Review 3 (row 1114): a hand-edited ledger whose last line
+     * has no final newline must not glue the next added entry onto
+     * it (both entries would be lost). */
+    {
+        char path2[512];
+        FILE *f;
+        grfi_ledger_entry e[4];
+        snprintf(path2, sizeof path2, "%s/ledger2.txt", root);
+        f = fopen(path2, "wb");
+        CHECK(f != NULL);
+        fprintf(f, "%s 3 ABCDEF012345", h1);   /* no trailing newline */
+        fclose(f);
+        CHECK(grfi_ledger_add(path2, h2, 279, "012345ABCDEF") == 1);
+        CHECK(grfi_ledger_count(path2) == 2);
+        CHECK(grfi_ledger_read(path2, e, 4) == 2);
+        CHECK(strcmp(e[0].hash, h1) == 0 && e[0].slot == 3);
+        CHECK(strcmp(e[1].hash, h2) == 0 && e[1].slot == 279);
+    }
+
     CHECK(grfi_room(0, GRFI_SLOTS) == 280);
     CHECK(grfi_room(279, GRFI_SLOTS) == 1);
     CHECK(grfi_room(280, GRFI_SLOTS) == 0);

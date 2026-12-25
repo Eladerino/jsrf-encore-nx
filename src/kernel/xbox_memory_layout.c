@@ -13,6 +13,8 @@
  */
 
 #include "xbox_memory_layout.h"
+#include "../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
+#include "../../port/nv2a_get_publish.h"   /* D10: GET publish ordering (the ack thread below) */
 #include <stdlib.h>
 #include <unistd.h>
 #include "kernel.h"
@@ -45,6 +47,13 @@ static ptrdiff_t g_memory_offset = 0;  /* actual_base - XBOX_BASE_ADDRESS */
 
 /* Actual mapped RAM for this run; see the header. Default retail 64 MB. */
 size_t g_xbox_total_ram = XBOX_TOTAL_RAM;
+
+/* The page-taken bitmap's storage (xbox_memory_layout.h, row
+ * 1039): one bit per 4 KB page of the largest RAM this build knows,
+ * 4 KB of bits. Zero-initialised is the right boot state (review 3
+ * inverted the polarity: a set bit means taken away), so there is
+ * no arm step and no flag. */
+uint8_t g_xbox_page_taken[XBOX_GUEST_MAX_PAGES / 8u];
 size_t g_xbox_map_size = 0;   /* 0 = same as RAM */
 
 void xbox_SetTotalRam(size_t bytes)
@@ -141,6 +150,19 @@ static volatile LONG g_nv2a_ack_stop = 0;
  * ack loop copied up to, for walking a copy of the segment. */
 static int s_flush_ack = -1;
 static uint32_t s_pb_last_put, s_pb_snap_put;
+
+/* D10: every GET publish on a copied path goes through the publish
+ * unit (port/nv2a_get_publish.h): the copy completes first, then the
+ * commit stores GET and signals waiters under the publish lock. The
+ * unit is bound to the first GET word it is handed (the register word
+ * of the one NV2A aperture, stable for the run). */
+static Nv2aGetPublish s_get_pub;
+static int s_get_pub_ready;
+static uint32_t nv2a_publish_get(volatile uint32_t *get, uint32_t v, int copy_ok)
+{
+    if (!s_get_pub_ready) { nv2a_get_publish_init(&s_get_pub, get); s_get_pub_ready = 1; }
+    return nv2a_get_publish_commit(&s_get_pub, v, copy_ok, (uint32_t)GetTickCount());
+}
 
 /*
  * Waking the "GPU" when the title kicks it.
@@ -312,7 +334,7 @@ static DWORD WINAPI nv2a_flush_ack_thread(LPVOID param)
     volatile uint32_t *r = (volatile uint32_t *)((char *)param + 0x100410);
     unsigned spins = 0;
 #if defined(__SWITCH__)
-    { const char *e = getenv("RECOMP_NV2A_ACK_PRIO");
+    { const char *e = encore_env_get("RECOMP_NV2A_ACK_PRIO");
       if (sw_thread_raise && !(e && e[0] == '0')) sw_thread_raise("flush ack"); }
 #endif
     while (!InterlockedCompareExchange(&g_nv2a_ack_stop, 0, 0)) {
@@ -364,7 +386,7 @@ static uint64_t exec_now_us(void)
 }
 static void nv2a_flush_ack_start(void *regs)
 {
-    const char *e = getenv("RECOMP_NV2A_FLUSH_ACK");
+    const char *e = encore_env_get("RECOMP_NV2A_FLUSH_ACK");
     s_flush_ack = e ? atoi(e) : 0;
     if (s_flush_ack > 0 && !CreateThread(NULL, 0, nv2a_flush_ack_thread, regs, 0, NULL))
         s_flush_ack = 0;
@@ -717,7 +739,7 @@ static void fence_mirrors_tick(void)
      * fence "done" before the work behind it had been read -- which is what
      * let JSRF rewrite its dynamic buffers under the renderer. */
     { static int on = -1;
-      if (on < 0) { const char *e = getenv("RECOMP_FENCE_MIRROR");
+      if (on < 0) { const char *e = encore_env_get("RECOMP_FENCE_MIRROR");
                     /* Off by default whenever the executor is running: it
                      * writes the real semaphores. On for a run without it,
                      * where nothing else would ever complete a fence. */
@@ -747,7 +769,7 @@ static void fence_mirrors_tick(void)
              * so the semaphore offsets the executor logs can be matched
              * against it. Once a second. */
             { static int lg = -1; static DWORD last;
-              if (lg < 0) lg = getenv("RECOMP_PB_SEMLOG") ? 1 : 0;
+              if (lg < 0) lg = encore_env_get("RECOMP_PB_SEMLOG") ? 1 : 0;
               if (lg && GetTickCount() - last > 1000) { int k; last = GetTickCount();
                   fprintf(stderr, "  [SEM] fence block at VA 0x%08X (dev 0x%08X put 0x%08X):", get_ptr, dev, put);
                   for (k = 0; k < 24; k++) fprintf(stderr, " %08X", fence[k]);
@@ -1072,7 +1094,7 @@ static void pb_eager_poll(void)
     uint32_t p = __atomic_load_n(put, __ATOMIC_ACQUIRE);
     if (p == s_pb_take_put || !pb_eager_take(p, 0)) return;
     s_exec_poll_hits++;   /* new commands seen while the walk was watching */
-    __atomic_store_n(get, p, __ATOMIC_RELEASE);
+    nv2a_publish_get(get, p, 1);   /* D10: the copy above completed first */
 }
 
 /* JSRF_FENCE_LOG (port/recomp_manual.c): how far the ring has been copied
@@ -1089,7 +1111,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
 {
     volatile uint32_t *regs = (volatile uint32_t *)param;
     {
-        const char *e = getenv("RECOMP_PB_EAGER");
+        const char *e = encore_env_get("RECOMP_PB_EAGER");
         s_pb_eager = e && atoi(e) > 0;
         s_pb_regs = regs;
     }
@@ -1144,14 +1166,24 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                 if (p != s_pb_take_put && !pb_eager_take(p, s_pb_rng_in == s_pb_rng_out))
                     p = s_pb_take_put;
                 if (*get != p)
-                    __atomic_store_n(get, p, __ATOMIC_RELEASE);
+                    nv2a_publish_get(get, p, 1);   /* D10: only as far as the copies reached */
             } else {
                 if (s_flush_ack > 0 && s_nv2a_trace) {
-                    extern void nv2a_pb_snapshot_take(uint32_t, uint32_t);
-                    nv2a_pb_snapshot_take(s_pb_last_put, p);
-                    s_pb_snap_put = p;
-                }
-                if (*get != p) {
+                    /* D10: publish GET only once the copy of the segment
+                     * it covers has completed, through the publish unit
+                     * (its store and waiter signal under one lock). A
+                     * refused copy leaves GET and the walk's bookmark
+                     * where they were: the segment is copied again next
+                     * lap instead of being freed for reuse unwalked --
+                     * the lost make-space wake of the Dec 22 logs. */
+                    extern int nv2a_pb_snapshot_take(uint32_t, uint32_t);
+                    if (nv2a_pb_snapshot_take(s_pb_last_put, p)) {
+                        s_pb_snap_put = p;
+                        if (*get != p) nv2a_publish_get(get, p, 1);
+                    } else if (*get != p) {
+                        nv2a_publish_get(get, p, 0);
+                    }
+                } else if (*get != p) {
                     *get = p;
                 }
             }
@@ -1208,16 +1240,25 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
                     static DWORD shown;
                     static uint32_t deepest;
                     static unsigned long takes0, refused0, walks0;
+                    static unsigned forced0, pubref0;
                     if (depth > deepest) deepest = depth;
                     if (now_ms - shown >= 10000) {
+                        unsigned forced = s_get_pub_ready
+                            ? nv2a_get_publish_forced_releases(&s_get_pub) : 0;
+                        unsigned pubref = s_get_pub_ready
+                            ? nv2a_get_publish_refused_total(&s_get_pub) : 0;
                         fprintf(stderr, "  [NV2A] eager GET: %lu copies taken in %lu walks, %lu held back "
-                                "(queue or copy full), deepest line %u in the last 10 s\n",
+                                "(queue or copy full), deepest line %u in the last 10 s; "
+                                "the publish unit refused %u copies and forced %u GET release(s)\n",
                                 s_pb_eager_takes - takes0, s_pb_eager_walks - walks0,
-                                s_pb_eager_refused - refused0, deepest);
+                                s_pb_eager_refused - refused0, deepest,
+                                pubref - pubref0, forced - forced0);
                         shown = now_ms;
                         takes0 = s_pb_eager_takes;
                         refused0 = s_pb_eager_refused;
                         walks0 = s_pb_eager_walks;
+                        forced0 = forced;
+                        pubref0 = pubref;
                         deepest = 0;
                     }
                 }
@@ -1454,7 +1495,9 @@ uint32_t g_xbox_code_hi = 0;
 /* Global registers for recompiled code (via recomp_types.h) */
 /* Each guest thread's TIB. The first thread uses the one the loader built;
  * a spawned thread gets its own from xbox_AllocThreadTib(). */
+#if !defined(RECOMP_REGS_BLOCK)
 RECOMP_TLS uint32_t g_fs_base = XBOX_TIB_MAIN;
+#endif
 
 /* The shape of the TLS block the loader built, so a new thread can be
  * given one just like it: where the initialised image data starts, how
@@ -1514,6 +1557,24 @@ extern RECOMP_TLS int g_fp_top;
 RECOMP_TLS uint32_t g_eax = 0, g_ecx = 0, g_edx = 0, g_esp = 0;
 RECOMP_TLS uint32_t g_ebx = 0, g_esi = 0, g_edi = 0;
 #define RECOMP_FP_DEFINED_HERE 1
+#endif
+
+#if defined(RECOMP_REGS_BLOCK)
+/* The block half of the register file (recomp_regs_block.h): one
+ * thread-local block carrying the reset values the separate
+ * definitions below carry in the other shapes (the TIB base, the
+ * EFLAGS image, the x87/SSE control defaults). Everything else in
+ * the block starts at zero, as the separate definitions do. The
+ * registers-in-locals set (eax..edi, esp, fp_stack, fp_top) is not
+ * in the block and keeps its separate definitions above and below,
+ * in every mode. */
+RECOMP_TLS struct RecompRegs g_recomp_regs = {
+    .fs_base = XBOX_TIB_MAIN,
+    .eflags = 0x00000202u,
+    .fp_control_word = 0x037Fu,
+    .fp_cc = 0x4000,
+    .mxcsr = 0x1F80u,
+};
 #endif
 
 /* Verify the register-block layout the generated code's leaf helpers
@@ -1684,7 +1745,9 @@ void recomp_abi_violation_log(uint32_t va, uint32_t ebx0, uint32_t esi0,
 #endif
 
 /* SEH frame pointer bridge (see recomp_types.h for explanation) */
+#if !defined(RECOMP_REGS_BLOCK)
 RECOMP_TLS uint32_t g_seh_ebp = 0;
+#endif
 #ifdef RECOMP_FP_DEFINED_HERE   /* else in the REGISTER BLOCK above */
 RECOMP_TLS double g_fp_stack[8];
 #if !defined(JSRF_GUEST_REGS_IN_CPU)
@@ -1693,13 +1756,17 @@ RECOMP_TLS int g_fp_top = 0;
 #endif
 /* x87 control and status. The reset default masks every exception and
  * rounds to nearest, which is what the CRT expects before _control87. */
+#if !defined(RECOMP_REGS_BLOCK)
 RECOMP_TLS uint16_t g_fp_control_word = 0x037Fu;
 RECOMP_TLS uint32_t g_mxcsr = 0x1F80u;
 RECOMP_TLS int g_fp_cmp = 0;
 RECOMP_TLS uint16_t g_fp_cc = 0x4000;
+#endif
 
+#if !defined(RECOMP_REGS_BLOCK)
 /* Defined below, with the other guest registers. */
 extern RECOMP_TLS uint32_t g_ebp;
+#endif
 #if !defined(JSRF_GUEST_REGS_IN_CPU)
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi;
 #endif
@@ -1897,6 +1964,7 @@ void xbox_WatchdogStart(void)
         CloseHandle(h);
 }
 
+#if !defined(RECOMP_REGS_BLOCK)
 /* SSE. 128 bits of architectural state, per-thread like the rest. */
 RECOMP_TLS RecompMmx g_mm0, g_mm1, g_mm2, g_mm3;
 RECOMP_TLS RecompMmx g_mm4, g_mm5, g_mm6, g_mm7;
@@ -1917,6 +1985,7 @@ RECOMP_TLS int g_df = 0;
 /* EFLAGS: the image pushfd and popfd use (see recomp_types.h). Bit 1 is
  * always set and IF is on, as in any guest thread the kernel schedules. */
 RECOMP_TLS uint32_t g_eflags = 0x00000202u;
+#endif
 
 /* ICALL trace ring buffer */
 volatile uint32_t g_icall_trace[16] = {0};
@@ -2573,7 +2642,7 @@ BOOL xbox_MemoryLayoutInit(const void *xbe_data, size_t xbe_size)
         /* The pushbuffer survey rides on the same poll, so either
          * variable arms it. */
         s_nv2a_trace = getenv("RECOMP_NV2A_TRACE") != NULL
-                    || getenv("RECOMP_PB_SCAN") != NULL
+                    || encore_env_get("RECOMP_PB_SCAN") != NULL
                     || getenv("RECOMP_PB_EXEC") != NULL;
         if (g_nv2a_memory) {
             fprintf(stderr, "  NV2A register aperture: %u MB at Xbox VA "
@@ -3702,6 +3771,17 @@ uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment)
     EnterCriticalSection(&g_heap_lock);
     va = heap_alloc(size, alignment);
     LeaveCriticalSection(&g_heap_lock);
+    /* Review 3 (c0f18a8 #2): the allocator has just memset the
+     * block it hands out, so its pages are readable -- say so in
+     * the bitmap, repairing any bit a wrong clear left behind (a
+     * partial-page clear errs wide, and a neighbour's pages go
+     * with it). This also runs on threads without the guest lock
+     * (TIB allocation, the timer and USB threads), which is why
+     * the mark itself uses atomic byte operations. */
+    if (va) {
+        uint32_t blk = xbox_HeapBlockSize(va);
+        if (blk) xbox_guest_pages_mark(va, blk, 1);
+    }
     return va;
 }
 

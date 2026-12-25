@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory(prefix="npw-watch-") as directory:
                "tests/npw_watch/test_main.c",
                "src/kernel/kernel_path.c", "src/kernel/kernel_mods.c",
                "src/kernel/kernel_file.c", "src/platform/win32_compat.c",
+               "src/platform/encore_env.c",
                "-o", exe, "-lm", "-lpthread"]
     subprocess.run(command, cwd=root, check=True)
     tree = work / "tree"

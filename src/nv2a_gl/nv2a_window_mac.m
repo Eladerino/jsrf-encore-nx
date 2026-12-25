@@ -33,6 +33,7 @@
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl.h>
 #include <pthread.h>
+#include "../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -217,7 +218,7 @@ static void nv_window_colour_space(void)
 - (CALayer *)makeBackingLayer
 {
     CAMetalLayer *l = [CAMetalLayer layer];
-    const char *v = getenv("RECOMP_VSYNC");
+    const char *v = encore_env_get("RECOMP_VSYNC");
     l.device = MTLCreateSystemDefaultDevice();
     l.pixelFormat = MTLPixelFormatBGRA8Unorm;
     l.framebufferOnly = YES;
@@ -481,7 +482,7 @@ int nv_window_pref_scale(void)
     /* An explicit RECOMP_GL_SCALE in the environment wins: someone who set it
      * on a command line means it, and should not be overruled by a menu they
      * cannot see. */
-    const char *e = getenv("RECOMP_GL_SCALE");
+    const char *e = encore_env_get("RECOMP_GL_SCALE");
     if (e && *e) return scale_clamp(atoi(e));
     @autoreleasepool {
         NSInteger v = [[NSUserDefaults standardUserDefaults] integerForKey:@"glScale"];
@@ -1115,7 +1116,7 @@ int nv_window_prepare(int width, int height, const char *title)
         { extern int nv2a_widescreen(void);
           extern float nv2a_wide_aspect(void);
           extern void nv2a_set_picture(int pic, float screen, int apply);
-          if (!getenv("RECOMP_WIDESCREEN") && !getenv("RECOMP_WIDE_ASPECT"))
+          if (!encore_env_get("RECOMP_WIDESCREEN") && !getenv("RECOMP_WIDE_ASPECT"))
               nv2a_set_picture(nv_window_pref_picture(), nv_window_screen_aspect(), 0);
           if (nv2a_widescreen() && (long)height * 4 == (long)width * 3)
               width = (int)((float)height * nv2a_wide_aspect() + 0.5f); }

@@ -9,9 +9,11 @@
  * reader loads its table once per session by design.
  *
  * What must hold (the spec's game-side list):
- *   - a mapped title publishes, artist empty, and wins over a name
- *     file beside the track; a name file still wins over the plain
- *     file-name fallback;
+ *   - a mapped title publishes, artist empty; a name file beside the
+ *     track (what the phone's naming step writes) wins over it, and is
+ *     read again at every start, so a new name needs no restart;
+ *   - titles.txt and README.txt are never the name files of a
+ *     titles.adx or a readme.adx;
  *   - no entry, no table, a bad version line, a key before the
  *     first section, a garbage line, or a table over 256 KB all
  *     publish the full leaf verbatim -- .adx and underscores on;
@@ -189,10 +191,24 @@ int main(int argc, char **argv)
         put_titles("jsrf-titles 1\n[track]\nfile=named.adx\ntitle=Dictionary Title\n");
         put("named.txt", "Sidecar Title\nSidecar Artist\n");
         fire("named.adx");
-        expect("|Dictionary Title");   /* the dictionary wins */
+        expect("Sidecar Artist|Sidecar Title");   /* the name file wins */
+        put("named.txt", "Renamed\n");
+        fire("named.adx");
+        expect("|Renamed");          /* read again, no restart */
+        put("named.txt", "\n");
+        fire("named.adx");
+        expect("|Dictionary Title");   /* an empty one names nothing */
         put("plain.txt", "Plain Title\nPlain Artist\n");
         fire("plain.adx");
         expect("Plain Artist|Plain Title");   /* a name file beats the fallback */
+    } else if (!strcmp(tc, "folder_files")) {
+        put_titles("jsrf-titles 1\n[track]\nfile=other.adx\ntitle=Other\n");
+        put("README.txt", "Custom tracks for JSRF Encore\n");
+        put("readme.txt", "Custom tracks for JSRF Encore\n");
+        fire("titles.adx");
+        expect("|titles.adx");
+        fire("Readme.adx");
+        expect("|Readme.adx");
     } else if (!strcmp(tc, "crlf")) {
         put_titles("jsrf-titles 1\r\n\r\n[track]\r\n"
                    "file=mix_song.adx\r\ntitle=CRLF Title\r\n");

@@ -23,6 +23,7 @@ with tempfile.TemporaryDirectory(prefix="w32-sync-") as directory:
     exe = str(pathlib.Path(directory) / "test.exe")
     base = cc + ["-std=gnu11", "-g", "-Wall", "-Isrc", "-Isrc/platform",
                  "tests/w32_sync/test_main.c", "src/platform/win32_compat.c",
+                 "src/platform/encore_env.c",
                  "-o", exe, "-lm", "-lpthread"]
     asan = ["-fsanitize=address", "-fno-omit-frame-pointer"]
     if "-fsanitize" in " ".join(cc) or subprocess.run(

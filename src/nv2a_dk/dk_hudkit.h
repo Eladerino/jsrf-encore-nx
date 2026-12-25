@@ -8,7 +8,10 @@
  * for progress) with every shape and glyph drawn here from scratch: no
  * shape, glyph or texture comes from the game or from another project.
  * Where the game's own font is wanted later it is loaded at run time from
- * the player's disc, and this lettering stays as the fallback.
+ * the player's disc, and this lettering stays as the fallback. The one
+ * exception is the graffiti counter's marker, which stands for a thing
+ * in the game: it is read at run time from the player's copy (below),
+ * never shipped, and the kit's own plain ring is its fallback.
  *
  * Plain C with no deko3d or ImGui dependency, so the same code draws the
  * HUD in game (nv2a_dk_menu_imgui.cpp) and the host mockup
@@ -93,6 +96,8 @@ typedef struct {
     char  group;            /* thousands separator: ',' '.' or ' ' */
     char  rider[24];        /* the active rider's name for the Deck style's label; empty shows SIDE B */
     char  tape[128];        /* the track playing, for the Deck's label in place of the rider; empty keeps the rider */
+    int   show_notice;      /* the protected-save notice is up (item 17) */
+    char  notice[96];       /* its text; the kit draws A-Z, 0-9 and a little punctuation */
     const HkDeckAnim *anim; /* the Deck style's motion; NULL draws it still */
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;
@@ -122,15 +127,174 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h);
 #define HK_FX_GLOW     8u   /* boosting: pink glow round the deck, reels blur */
 int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h);
 
+/* A name or label on masking tape in ink (the owner's pick over the black
+ * leaning strip, Dec 24, 2026): area names, the mission line, menu
+ * section heads, the frame counter, BACK and START. pointer adds a thin
+ * cyan marker line along the tape's lower edge. Returns the tape's width. */
+float hk_tape_label(HkBuf *b, const char *t, float x, float y, float size, float u, int seed, float ang,
+                    int pointer);
+
+/* ---- The graffiti counter's marker ---------------------------------------
+ * The Deck tags tile draws the game's own graffiti marker (the turning
+ * ring with the arrow-like G above each spot), read at run time from the
+ * player's copy: its shape is never in this code. The marker models are
+ * Misc file items 6 to 10, one per tag size; the game's own Misc load
+ * (the ReadMisc wrapper in port/recomp_manual.c) hands each item's node
+ * tree to hk_marker_load_guest while the file is still in memory, and
+ * the kit keeps one validated copy per item. The tile draws the first
+ * item that passes, in order. hk_marker_load takes the marker model's
+ * meshes, already in host memory (the host tests' road in). Either road
+ * validates the shape (finite, a round outline, 21..2000 triangles),
+ * drops the model's thin axis (found from its own bounds, so the marker
+ * is seen flat from the front), fits the ring's outer radius to 1 and
+ * caches the triangles host-side. Any failure leaves that item empty
+ * and the tile draws the kit's own plain ring instead. hk_marker_reset
+ * runs at the head of every Misc load: the copies are per Misc load,
+ * not per area (Misc is global; it is not reloaded on an area change).
+ * The real items are two boxes that carry the marker as a picture, so
+ * their outline fails; the wrapper then reads the item's part texture
+ * through hk_marker_load_picture (below) and the picture's mask becomes
+ * the item's copy instead. */
+typedef struct {
+    const float *verts;      /* vertex positions: 3 floats at the head of
+                                each vertex, `stride` floats per vertex */
+    int stride;
+    uint32_t vcount;
+    const uint16_t *indices; /* NULL: the vertices are in draw order */
+    uint32_t icount;         /* index count, or vcount in draw order */
+    int type;                /* the model buffer's own type (+0x18):
+                                0 a triangle list, 1 a triangle strip */
+} HkMarkerMesh;
+
+int hk_marker_load(const HkMarkerMesh *meshes, int nmesh);
+
+/* What one item's read found, for the [MARKER] line and the host tests:
+ * counts only, never vertex data. fail is a static string when the load
+ * fell back, NULL when the item is cached. */
+typedef struct {
+    int nodes;         /* nodes walked (the guest road) */
+    int meshes;        /* meshes taken: triangle lists and strips */
+    int tris;          /* triangles kept */
+    int tris_list;     /* ... of them from triangle lists */
+    int tris_strip;    /* ... of them from triangle strips */
+    int tris_skipped;  /* triangles in meshes of the third kind, skipped */
+    float ext[3];      /* the combined outline's extents */
+    int thin;          /* the axis dropped as the model's depth */
+    float round_pct;   /* the outline's roundness: 100 times the smaller
+                          of its two kept extents over the larger */
+    uint32_t hash;     /* a hash of the quantised projected outline:
+                          equal hashes are the same shape */
+    const char *fail;
+} HkMarkerStats;
+
+/* A guest-memory read: copies n bytes from guest address addr into dst,
+ * returns 0 on success. Every pointer and count the walk meets is checked
+ * before it is trusted, so a bad read only costs the fallback. */
+typedef int (*HkMarkerRead)(void *ctx, uint32_t addr, void *dst, uint32_t n);
+
+/* Walk one Misc item's node tree in guest memory: model is the item's
+ * first node, item is its Misc number (6 to 10) and says which copy this
+ * fills. Places each mesh at its own node's point (+0x20; not a matrix,
+ * see dk_hudkit.c) and takes every
+ * mesh's triangles in the mesh's own vertex stride. One [MARKER] line
+ * is logged per item per Misc load. Returns 1 when the item validated
+ * and is cached. stats, when given, takes the same counts the line
+ * carries. */
+int hk_marker_load_guest(HkMarkerRead read, void *ctx, uint32_t model,
+                         int item, HkMarkerStats *stats);
+
+/* What one picture read found, for its [MARKER] line and the host
+ * tests: sizes and counts only, never texels. */
+typedef struct {
+    uint32_t key;      /* the texture record's key */
+    uint32_t side;     /* the texture's side in texels */
+    uint32_t flags;    /* its description's flags (format, compression) */
+    int used_alpha;    /* 1: the mask is the alpha channel; 0: luminance */
+    int coverage_pct;  /* the mask's share of the texture */
+    int grid;          /* the cells a side the mask was cut to */
+    int rects;         /* rectangles the mask became */
+    int tris;
+    uint32_t hash;     /* a hash of the cut mask: equal is the same shape */
+    const char *fail;
+} HkMarkerPicStats;
+
+/* The marker as a picture: record is the guest address of the texture
+ * record (key, description at +0x10, texels at +0x20) for one of the
+ * item's part texture keys, read while the Misc file is in memory. Its
+ * first level becomes a mask (alpha, or luminance where it has none),
+ * then rectangles, then the item's cached triangles, fitted so the
+ * mask's larger side spans the marker's diameter. One [MARKER] line per
+ * call. Returns 1 when the item is cached; 0 leaves it empty. */
+int hk_marker_load_picture(HkMarkerRead read, void *ctx, uint32_t record,
+                           int item, HkMarkerPicStats *stats);
+
+void hk_marker_reset(void);  /* forget the marker (a new Misc load reloads it) */
+int hk_marker_ok(void);      /* 1 when a validated marker is published */
+/* The published marker's triangles (x, y in -1..1, y up) and their
+ * count, 0 when none is published: for the host tests. */
+int hk_marker_tris(const float (**tris)[3][2]);
+
 /* Move the Deck's motion on by dt seconds from what s shows now: the reels
  * turn with speed, a heal sprays on, a hit jolts the deck, a filled lamp
  * flashes and BOOST! pops in. Call once a frame before hk_draw_deck, with
  * s->anim pointing at a. */
 void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt);
 
+/* The cutscene skip's prompt, bottom right of a w x h frame, in the Deck's
+ * dress: a small plate with the button as a cap (key: "+"), what it does
+ * (verb, the kit's capitals), and with bar set a track the hold sprays
+ * along, fill 0..1. alpha 0..1 fades the whole of it; at 0 nothing is
+ * drawn. Returns the vertices written. */
+int hk_draw_skip(HkBuf *b, const char *key, const char *verb, float fill, int bar, float alpha,
+                 float w, float h);
+
 /* A sheet of the kit's lettering and icons at large size, for judging the
  * shapes (the host mockup only; nothing in game calls it). */
 int hk_draw_specimen(HkBuf *b, float w, float h);
+
+/* ---- The drawing primitives, exported for the achievements card -----
+ * port/ach_card.c draws the inlay card with this kit. The primitives
+ * used to be static here, with the card including dk_hudkit.c to reach
+ * them; Brandon approved exporting them instead (Handoffs row 955), so
+ * the card links against the kit's own object. The colour words and
+ * the RGBA packer move here with them: the card spells its plates in
+ * the kit's colours.
+ *
+ * Shared-state note: text() and text_width() read the kit's lean and
+ * track state. That state is only ever changed inside the Refined
+ * entry points, which restore it (lean, track 0) before returning,
+ * and drawing is sequential on one thread, so a caller between frames
+ * always sees the resting state. */
+#define RGBA(r, g, b, a) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | (uint32_t)(a) << 24)
+#define C_INK      RGBA(12, 12, 18, 255)
+#define C_SHADOW   RGBA(0, 0, 0, 110)
+#define C_EMPTY    RGBA(58, 60, 70, 235)
+#define C_DIM      RGBA(96, 98, 108, 255)
+#define C_WHITE    RGBA(248, 248, 242, 255)
+#define C_YEL_T    RGBA(255, 230, 70, 255)
+#define C_YEL_B    RGBA(246, 172, 0, 255)
+#define C_PLATE    RGBA(18, 18, 26, 238)
+#define C_WINDOW   RGBA(10, 10, 15, 255)
+#define C_RIM      RGBA(44, 45, 56, 255)
+#define C_PRIMER   RGBA(46, 47, 58, 255)
+#define C_LAMP     RGBA(30, 31, 40, 255)
+#define C_SOFT     RGBA(200, 200, 208, 255)
+
+uint32_t mix(uint32_t a, uint32_t c, float t);
+void hk_quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb);
+void rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb);
+void round_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint32_t c);
+void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb);
+void stroke(HkBuf *b, float x0, float y0, float x1, float y1, float t, uint32_t c);
+/* Encore's one paint drip, growing out of the edge at (x, y); see dk_hudkit.c. */
+void hk_drip(HkBuf *b, float x, float y, float len, float w, float g, uint32_t ct, uint32_t cb);
+void joint(HkBuf *b, float x, float y, float t, uint32_t c);
+void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur);
+void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float bot, float xe, float u, int seed, uint32_t ct, uint32_t cb, int mist);
+float text(HkBuf *b, const char *s, float x, float y, float size, uint32_t c);
+float text_width(const char *s, float size);
+float label(HkBuf *b, const char *s, float x, float y, float size, uint32_t c);
+void rotate_since(HkBuf *b, int n0, float cx, float cy, float ang);
 
 #ifdef __cplusplus
 }

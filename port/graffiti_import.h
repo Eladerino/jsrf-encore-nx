@@ -47,6 +47,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "safe_write.h"   /* D6 rework: the ledger's safe writes and .bak reads */
+
 /* ---- the five sizes ------------------------------------------------ */
 
 #define GRFI_KIND_COUNT 5
@@ -689,6 +691,9 @@ static int grfi_write_whole(const char *path, const uint8_t *data, size_t len)
     FILE *f = fopen(path, "wb");
     if (!f) return 0;
     if (len && fwrite(data, 1, len, f) != len) { fclose(f); return 0; }
+    /* D6 rework: flushed and synced before the close, so a repaired
+     * save or its backup copy is on the device, not only in a buffer. */
+    if (!safe_flush_file(f)) { fclose(f); return 0; }
     return fclose(f) == 0;
 }
 
@@ -899,7 +904,7 @@ static int grfi_ledger_find(const char *path, const char *hash_hex,
     int found = 0, count = 0;
     if (count_out) *count_out = 0;
     if (!path) return 0;
-    f = fopen(path, "r");
+    f = safe_fopen_read_text(path);   /* D6 rework: a lost ledger reads its .bak */
     if (!f) return 0;
     while (fgets(line, sizeof line, f)) {
         char hex[65];
@@ -931,13 +936,43 @@ static int grfi_ledger_count(const char *path)
 static int grfi_ledger_add(const char *path, const char *hash_hex, int slot,
                            const char *folder)
 {
+    /* D6 rework: the ledger is rewritten whole through
+     * safe_write_bytes (the old append could leave a torn last line
+     * if power went mid-append): the existing bytes are read through
+     * the .bak-aware reader, the new line is appended in memory, and
+     * the whole file lands atomically with the old one kept as .bak. */
     FILE *f;
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    char line[256];
+    int ll;
     if (!path || !hash_hex) return 0;
     if (grfi_ledger_contains(path, hash_hex)) return 1;
-    f = fopen(path, "a");
-    if (!f) return 0;
-    fprintf(f, "%s %d %s\n", hash_hex, slot, folder ? folder : "");
-    if (fclose(f) != 0) return 0;
+    f = safe_fopen_read_text(path);
+    if (f) {
+        char chunk[1024];
+        size_t nr;
+        while ((nr = fread(chunk, 1, sizeof chunk, f)) > 0) {
+            if (len + nr + 1 > cap) {
+                size_t ncap = (len + nr + 1) * 2 + 256;
+                char *nb = (char *)realloc(buf, ncap);
+                if (!nb) { free(buf); fclose(f); return 0; }
+                buf = nb;
+                cap = ncap;
+            }
+            memcpy(buf + len, chunk, nr);
+            len += nr;
+        }
+        if (ferror(f)) { free(buf); fclose(f); return 0; }   /* a read that failed partway must not be rebuilt over (Review 3) */
+        fclose(f);
+    }
+    else if (safe_store_unreadable(path)) return 0;   /* there but unreadable: keep it as it stands (Review 3) */
+    ll = snprintf(line, sizeof line, "%s %d %s\n", hash_hex, slot,
+                  folder ? folder : "");
+    if (ll < 0 || (size_t)ll >= sizeof line) { free(buf); return 0; }
+    if (!safe_buf_append_line(&buf, &len, &cap, line, (size_t)ll)) { free(buf); return 0; }
+    if (!safe_write_bytes(path, buf ? buf : "", len)) { free(buf); return 0; }
+    free(buf);
     return grfi_ledger_contains(path, hash_hex);
 }
 
@@ -955,7 +990,7 @@ static int grfi_ledger_read(const char *path, grfi_ledger_entry *out, int max)
     char line[256];
     int n = 0;
     if (!path || !out || max <= 0) return 0;
-    f = fopen(path, "r");
+    f = safe_fopen_read_text(path);   /* D6 rework: .bak fallback, as above */
     if (!f) return 0;
     while (n < max && fgets(line, sizeof line, f)) {
         char hex[65], folder[64];
@@ -973,31 +1008,42 @@ static int grfi_ledger_read(const char *path, grfi_ledger_entry *out, int max)
     return n;
 }
 
-/* Drop one entry by hash: the file is rewritten without it (via a
- * temp file renamed over the ledger, so a failure mid-rewrite
- * leaves the ledger as it was). Returns 1 when the entry is gone
- * afterwards (including when it was never there), 0 on failure. */
+/* Drop one entry by hash: the file is rewritten without it,
+ * whole, through safe_write_bytes (D6 rework: temp + flush + .bak
+ * + rename, so a failure or crash mid-rewrite leaves the ledger as
+ * it was). Returns 1 when the entry is gone afterwards (including
+ * when it was never there), 0 on failure. */
 static int grfi_ledger_remove(const char *path, const char *hash_hex)
 {
-    FILE *f, *t;
-    char tmp[1024], line[256];
+    FILE *f;
+    char line[256];
+    char *buf = NULL;
+    size_t len = 0, cap = 0;
+    int ok;
     if (!path || !hash_hex) return 0;
     if (!grfi_ledger_contains(path, hash_hex)) return 1;
-    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
-        return 0;
-    f = fopen(path, "r");
+    f = safe_fopen_read_text(path);
     if (!f) return 0;
-    t = fopen(tmp, "w");
-    if (!t) { fclose(f); return 0; }
     while (fgets(line, sizeof line, f)) {
         char hex[65];
+        size_t pl;
         if (sscanf(line, "%64s", hex) == 1 && strcmp(hex, hash_hex) == 0)
             continue;
-        fputs(line, t);
+        pl = strlen(line);
+        if (len + pl + 1 > cap) {
+            size_t ncap = (len + pl + 1) * 2 + 256;
+            char *nb = (char *)realloc(buf, ncap);
+            if (!nb) { free(buf); fclose(f); return 0; }
+            buf = nb;
+            cap = ncap;
+        }
+        memcpy(buf + len, line, pl);
+        len += pl;
     }
     fclose(f);
-    if (fclose(t) != 0) { remove(tmp); return 0; }
-    if (rename(tmp, path) != 0) { remove(tmp); return 0; }
+    ok = safe_write_bytes(path, buf ? buf : "", len);
+    free(buf);
+    if (!ok) return 0;
     return !grfi_ledger_contains(path, hash_hex);
 }
 
@@ -1109,13 +1155,16 @@ static void grfi_buffers_release(const struct grfi_alloc_ops *ops,
 
 /* Take a half-made save away again. path is the save's folder as the create
  * returned it ("U:\85BE4CFBC301\"), with or without the file name after it.
- * Its two files go, then the folder, each named in full through del.
+ * Its three files go, then the folder, each named in full through del.
+ * The third file matters (Review 3): a save folder holds save.dat,
+ * SaveMeta.xbx and SaveImage.xbx, and a delete that left SaveImage.xbx
+ * behind left the folder undeletable and every retry refused.
  *
  * Not the game's own XDeleteSaveGame: that walks the folder and opens each
  * entry by bare name against the folder's handle, which the kernel layer does
  * not follow, so the names land in the game's folder and the player's game
  * files are what goes. Anything that is not one folder on U: is refused.
- * Returns how many of the three went. */
+ * Returns how many of the four went. */
 static int grfi_partial_remove(const char *path, int (*del)(const char *xbox_path))
 {
     char folder[96], full[128];
@@ -1133,9 +1182,349 @@ static int grfi_partial_remove(const char *path, int (*del)(const char *xbox_pat
     gone += del(full) != 0;
     snprintf(full, sizeof full, "U:\\%s\\SaveMeta.xbx", folder);
     gone += del(full) != 0;
+    snprintf(full, sizeof full, "U:\\%s\\SaveImage.xbx", folder);
+    gone += del(full) != 0;
     snprintf(full, sizeof full, "U:\\%s", folder);
     gone += del(full) != 0;
     return gone;
 }
+
+/* ---- removing an imported tag (REMOVE IMPORTED TAG, the S3 redo) -----
+ * The game itself has no delete for graffiti saves (checked against
+ * the matched decomp: XDeleteSaveGame's only caller is the save
+ * writer cleaning up its own failed write), so the overlay offers
+ * the removal. The first wired version (0.2.22) deleted through
+ * XDeleteSaveGame anyway; its folder walk escaped through dot
+ * handles, took game files, and the next boot's re-register cleanup
+ * took the player's saves (Handoffs row 968 is the post-mortem and
+ * the plan this redo follows). So, in order:
+ *
+ *   1. the gate: only while the tag builder/importer is idle, no
+ *      list scan is in flight and the graffiti screen is not live
+ *      (the wiring reads all three), and the row's master switch
+ *      is on;
+ *   2. verify: the folder comes from the ledger entry, and the
+ *      Name= value inside that folder's SaveMeta.xbx must match
+ *      the tag's GRAFFITInnn (the game's own title for the slot,
+ *      below) -- a mismatch refuses, before anything is copied
+ *      or deleted;
+ *   3. backup first: the whole UDATA title folder is copied into
+ *      save-backups/<stamp>-remove and every copied file verified
+ *      against its source; a failed or unverifiable copy refuses
+ *      the removal outright;
+ *   4. in-use clearing: the character-slot grids the texture-cache
+ *      builder (func_0002DBE0) walks -- 2 pages x 4 rows x 5
+ *      columns -- where a cell is custom (func_0003A870) and holds
+ *      this save (func_0003A820), restore the stock slot
+ *      (data_001EE470[row][column], through func_0003A7F0) and clear
+ *      the custom flag (func_0003A840) -- the exact sequence
+ *      func_0002DBE0 runs when a custom save fails to load;
+ *   5. a dry-run log line naming the full paths and their sizes,
+ *      before anything is deleted;
+ *   6. the delete itself, in grfi_partial_remove's shape: each path
+ *      in full through the kernel delete (which fix B confines to
+ *      the save folders and logs, one [FILE] line per path) --
+ *      U:\<folder>\save.dat, U:\<folder>\SaveMeta.xbx,
+ *      U:\<folder>\SaveImage.xbx, then U:\<folder>. Never
+ *      XDeleteSaveGame, never a bare name against a folder handle;
+ *   7. the ledger entry drops LAST, and only when the delete
+ *      landed: any failed step leaves the entry in place, so a
+ *      half-removed tag stays listed and can be retried. The
+ *      clearing in step 4 is idempotent, so a retry is safe.
+ *
+ * The sequence here is pure and host-tested behind an ops table,
+ * like the buffer contract above; the wiring supplies the guest
+ * and host sides. The done/ copy of the container is never
+ * touched: the importer scans only the import folder itself, so
+ * the leftover file cannot re-import on its own. */
+
+static const char *const grfi_kind_label[GRFI_KIND_COUNT] = {
+    "SS", "S", "M", "L", "XL"
+};
+
+/* The game's own save title for a slot: func_0002D480 writes
+ * "GRAFFITI" and the three digits of slot + 1. */
+static void grfi_tag_name(int slot, char *buf, size_t n)
+{
+    snprintf(buf, n, "GRAFFITI%03d", slot + 1);
+}
+
+/* Which size class a save.dat of this many bytes is, by the
+ * writer's own block sizes; -1 when it matches none. */
+static int grfi_kind_of_file_size(uint32_t file_size,
+                                  const grfi_block_sizes *sizes)
+{
+    int k;
+    for (k = 0; k < GRFI_KIND_COUNT; k++)
+        if (grfi_file_size(&sizes[k]) == file_size) return k;
+    return -1;
+}
+
+/* A ledger folder is one path component and nothing else: no
+ * separators, no colon, not a dot handle, not leading-dot. The
+ * 0.2.22 walk escaped through exactly those, so they are refused
+ * here, before any path is built from the name. */
+static int grfi_remove_folder_ok(const char *folder)
+{
+    size_t i, n;
+    if (!folder) return 0;
+    n = strlen(folder);
+    if (n == 0 || n >= 64) return 0;
+    if (folder[0] == '.') return 0;
+    for (i = 0; i < n; i++) {
+        char c = folder[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'))
+            return 0;
+    }
+    if (strcmp(folder, ".") == 0 || strcmp(folder, "..") == 0) return 0;
+    return 1;
+}
+
+/* The name a SaveMeta.xbx carries. The file is a key file: the
+ * game's writer stores the title on a "Name=" line -- a real
+ * SaveMeta.xbx is FF FE BOM and UTF-16LE text whose first line
+ * reads "Name=GRAFFITI001". The name is that line's value. The
+ * first shipped verify compared the whole first line against the
+ * bare title, so it refused every real tag (Review 3). A file
+ * with no Name= line -- a bare name on the first line, the shape
+ * the earliest saves and the fixtures use -- still reads as that
+ * name. The bytes are read two ways: plain, or UTF-16LE
+ * (printable ASCII with a zero high byte, with or without its
+ * BOM) decoded down; decoding stops at the first character that
+ * is not text, and whatever name was decoded must still match
+ * the expected title exactly before anything is deleted.
+ * Trailing blanks are trimmed. Returns 1 and writes a
+ * NUL-terminated name when one was found, else 0. */
+static int grfi_savemeta_name(const uint8_t *data, size_t len,
+                              char *out, size_t cap)
+{
+    char text[1024];
+    size_t i = 0, n = 0, m = 0;
+    int utf16 = 0;
+    const char *p, *pick = NULL;
+    size_t pick_len = 0;
+    if (!data || !out || cap < 2) return 0;
+    if (len >= 2 && data[0] == 0xFF && data[1] == 0xFE) {
+        utf16 = 1;
+        i = 2;
+    } else if (len >= 4 && data[1] == 0 && data[3] == 0 &&
+               data[0] >= 0x20 && data[0] < 0x7F &&
+               data[2] >= 0x20 && data[2] < 0x7F) {
+        utf16 = 1;
+    }
+    for (;;) {
+        uint32_t ch;
+        if (utf16) {
+            if (i + 2 > len) break;
+            ch = (uint32_t)data[i] | ((uint32_t)data[i + 1] << 8);
+            i += 2;
+        } else {
+            if (i >= len) break;
+            ch = data[i++];
+        }
+        if (ch == 0) break;
+        if (ch != '\r' && ch != '\n' && (ch < 0x20 || ch >= 0x7F))
+            break;              /* not text: the text part is over */
+        if (n + 1 < sizeof text) text[n++] = (char)ch;
+    }
+    text[n] = 0;
+    /* Line by line: the first line is the fallback; a Name= line
+     * anywhere wins over it. */
+    p = text;
+    while (*p) {
+        const char *eol = p;
+        size_t ll;
+        while (*eol && *eol != '\r' && *eol != '\n') eol++;
+        ll = (size_t)(eol - p);
+        if (!pick) { pick = p; pick_len = ll; }
+        if (ll > 5 && strncmp(p, "Name=", 5) == 0) {
+            pick = p + 5;
+            pick_len = ll - 5;
+            break;
+        }
+        p = eol;
+        while (*p == '\r' || *p == '\n') p++;
+    }
+    if (!pick) return 0;
+    while (pick_len > 0 && pick[pick_len - 1] == ' ') pick_len--;
+    if (pick_len == 0 || pick_len + 1 >= cap || pick_len + 1 >= 128)
+        return 0;
+    for (m = 0; m < pick_len; m++) out[m] = pick[m];
+    out[m] = 0;
+    return 1;
+}
+
+struct grfi_remove_ops {
+    int  (*gate)(void *ctx);          /* 1 = safe to run now */
+    int  (*slot_custom)(void *ctx, int page, int row, int column);
+    int  (*slot_value)(void *ctx, int page, int row, int column);
+    void (*slot_restore)(void *ctx, int page, int row, int column,
+                         int stock);
+    void (*slot_clear)(void *ctx, int page, int row, int column);
+    /* The Name= value inside folder's SaveMeta.xbx is want_name. */
+    int  (*verify_target)(void *ctx, const char *folder,
+                          const char *want_name);
+    /* folder (and the whole title folder around it) copied into
+     * save-backups/<stamp>-remove and verified. 1 = safe to go. */
+    int  (*backup)(void *ctx, const char *folder);
+    /* Size of one full Xbox path in bytes, -1 when absent. */
+    long (*file_size)(void *ctx, const char *xbox_path);
+    /* The full-path deletes; 1 = the folder and every file it
+     * held are gone afterwards (the wiring checks by existence,
+     * not by a delete count: a file that was never there is not
+     * a failure). */
+    int  (*delete_save)(void *ctx, const char *folder);
+    /* How many entries folder holds besides save.dat, SaveMeta.xbx
+     * and SaveImage.xbx; -1 when it cannot be listed. Anything but
+     * 0 refuses the removal before a byte is touched: the delete
+     * only knows those three, so an extra file would stop the
+     * folder going after the save was already deleted, leaving
+     * half a tag. */
+    int  (*unknown_files)(void *ctx, const char *folder);
+    void (*log)(void *ctx, const char *line);   /* one [GRFI] line */
+    void *ctx;
+};
+
+/* Remove one imported tag: slot is the tag's ledger slot, folder
+ * its ledger folder, hash_hex its ledger key, stock the game's
+ * stock slot table (data_001EE470, [row][column]). Returns 1 when
+ * the tag is out (save deleted, ledger entry dropped), 0 when a
+ * check or step failed (nothing was deleted; the ledger entry is
+ * kept, so the tag stays listed and the removal can be retried),
+ * and -1 when the gate refused and nothing ran at all. */
+static int grfi_remove_tag(const struct grfi_remove_ops *ops,
+                           const int stock[4][5], int slot,
+                           const char *folder,
+                           const char *ledger_path, const char *hash_hex)
+{
+    int page, row, column, cleared = 0;
+    char line[640], want[16], p_dat[160], p_meta[160], p_img[160],
+         p_dir[160];
+    long s_dat, s_meta, s_img;
+
+    if (!ops->gate(ops->ctx)) return -1;
+    grfi_tag_name(slot, want, sizeof want);
+    if (!grfi_remove_folder_ok(folder)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused: the ledger folder "
+                 "\"%s\" is not one plain folder name",
+                 want, folder ? folder : "(null)");
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    if (!ops->verify_target(ops->ctx, folder, want)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused: the SaveMeta name in "
+                 "%s does not match; nothing was deleted",
+                 want, folder);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    {
+        int extra = ops->unknown_files(ops->ctx, folder);
+        if (extra != 0) {
+            if (extra < 0)
+                snprintf(line, sizeof line,
+                         "[GRFI] remove: %s refused: the folder %s "
+                         "could not be listed; nothing was deleted",
+                         want, folder);
+            else
+                snprintf(line, sizeof line,
+                         "[GRFI] remove: %s refused: the folder %s "
+                         "holds %d file(s) besides the save's own; "
+                         "nothing was deleted",
+                         want, folder, extra);
+            ops->log(ops->ctx, line);
+            return 0;
+        }
+    }
+    if (!ops->backup(ops->ctx, folder)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused: the backup copy into "
+                 "save-backups failed or would not verify; "
+                 "nothing was deleted", want);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    snprintf(p_dat, sizeof p_dat, "U:\\%s\\save.dat", folder);
+    snprintf(p_meta, sizeof p_meta, "U:\\%s\\SaveMeta.xbx", folder);
+    snprintf(p_img, sizeof p_img, "U:\\%s\\SaveImage.xbx", folder);
+    snprintf(p_dir, sizeof p_dir, "U:\\%s", folder);
+    s_dat = ops->file_size(ops->ctx, p_dat);
+    s_meta = ops->file_size(ops->ctx, p_meta);
+    s_img = ops->file_size(ops->ctx, p_img);
+    if (s_dat < 0 || s_meta < 0) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s refused at the dry run: %s is "
+                 "not there to delete; nothing was deleted",
+                 want, s_dat < 0 ? p_dat : p_meta);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    /* The slots go back to stock only once the dry run has found
+     * the save there to delete, so a refusal changes nothing. */
+    for (page = 0; page < 2; page++)
+        for (row = 0; row < 4; row++)
+            for (column = 0; column < 5; column++) {
+                if (!ops->slot_custom(ops->ctx, page, row, column))
+                    continue;
+                if (ops->slot_value(ops->ctx, page, row, column) !=
+                    slot)
+                    continue;
+                ops->slot_restore(ops->ctx, page, row, column,
+                                  stock[row][column]);
+                ops->slot_clear(ops->ctx, page, row, column);
+                cleared++;
+            }
+    if (s_img >= 0)
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: dry run: %s (%ld bytes), %s (%ld "
+                 "bytes), %s (%ld bytes), %s (the folder) -- "
+                 "deleting now",
+                 p_dat, s_dat, p_meta, s_meta, p_img, s_img, p_dir);
+    else
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: dry run: %s (%ld bytes), %s (%ld "
+                 "bytes), %s (the folder) -- deleting now",
+                 p_dat, s_dat, p_meta, s_meta, p_dir);
+    ops->log(ops->ctx, line);
+    if (!ops->delete_save(ops->ctx, folder)) {
+        long a_dat = ops->file_size(ops->ctx, p_dat);
+        long a_meta = ops->file_size(ops->ctx, p_meta);
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s would not fully delete; the "
+                 "tag stays in the list", want);
+        ops->log(ops->ctx, line);
+        /* Row 1020: the state the failed delete left, so a retry
+         * (or a person reading the log) can see what is still to
+         * go: each file still there or gone, the slots already
+         * restored, the ledger entry kept. */
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s after the failed delete: %s "
+                 "%s, %s %s; %d slot(s) were restored to stock "
+                 "and the ledger entry is kept",
+                 want, p_dat,
+                 a_dat >= 0 ? "is still there" : "is gone",
+                 p_meta,
+                 a_meta >= 0 ? "is still there" : "is gone",
+                 cleared);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    if (!grfi_ledger_remove(ledger_path, hash_hex)) {
+        snprintf(line, sizeof line,
+                 "[GRFI] remove: %s deleted but its ledger entry "
+                 "would not drop; it stays listed", want);
+        ops->log(ops->ctx, line);
+        return 0;
+    }
+    snprintf(line, sizeof line,
+             "[GRFI] remove: %s removed (%d slot(s) restored to "
+             "stock); its save is in save-backups", want, cleared);
+    ops->log(ops->ctx, line);
+    return 1;
+}
+
 
 #endif /* GRAFFITI_IMPORT_H */

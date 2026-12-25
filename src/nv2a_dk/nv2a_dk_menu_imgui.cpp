@@ -42,7 +42,26 @@
 #include "nv2a_dk_menu.h"
 #include "nv2a_dk_menu_skin.h"
 #include "nv2a_dk_menu_state.h"
+#include "dk_phone.h"
+#include "dk_phone_imgui.h"
 #include "dk_hudkit.h"
+#include "dk_button_icons.h"
+#include "ach_card.h"   /* the achievements inlay card (port/ach_card.c) */
+
+/* The achievements runtime's menu-side reads (port/ach_runtime.c),
+ * weak like the HUD readers further down: a build without the
+ * port's half draws no card and no banner. Declared here, ahead of
+ * the anonymous namespace, because the card machinery sits inside
+ * it while the other weak readers are declared after it. The soul
+ * reader is declared here too for the banner's wait-out; its later
+ * declaration below is the same function. */
+extern "C" {
+__attribute__((weak)) const ach_state *xbox_ach_get_state(void);
+__attribute__((weak)) int xbox_ach_banner(int *track, int *summary_count);
+__attribute__((weak)) void xbox_ach_banner_done(void);
+__attribute__((weak)) const char *xbox_ach_paused_reason(void);
+__attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
+}
 
 #if defined(XBOXRECOMP_DK_MENU)
 
@@ -138,6 +157,22 @@ int g_restore_age = 0;   // frames the pending restore has gone unmet
 int g_first_enabled = -1;  // this frame's first enabled row (restore fallback)
 bool g_reopen = false;   // the frame stream resumed after a gap: the menu was shut
 ImVec2 g_panel_min, g_panel_max;  // the menu window's rect, this frame (touch: tap outside closes)
+
+/* ---- The achievements inlay card: renderer state --------------------
+ * The card (port/ach_card.c) draws into its own vertex buffers; this
+ * file flushes them and sets the lettering. The runtime side
+ * (port/ach_runtime.c) is weak-linked like the HUD readers below:
+ * a build without the port's half draws no card and no banner. */
+static bool  s_ach_dismissed = false;  // B stepped back to the page's row
+static int   s_ach_sel = 0;            // the selected track, 0..39 (its side shows)
+static int   s_ban_phase = 0;          // 0 idle, 1 slide in, 2 hold, 3 out
+static float s_ban_t = 0.0f;
+static int   s_ban_idx = -1;           // track index, or -2 for the summary
+static int   s_ban_count = 0;
+static float s_ban_reel = 0.0f;
+static void ach_card_frame(int fb_w, int fb_h);
+static bool ach_card_up(int page);
+static const ach_state *ach_live(void);
 int g_choice_row = -1;   // the row whose choice popup is open or opening
 bool g_choice_fresh = false;
 ImVec2 g_choice_anchor;
@@ -149,6 +184,47 @@ int g_jump_row = -1;     // GRAFFITI: the section ZL/ZR stepped to, scrolled to 
 int g_reveal_row = -1;   // a page entry owes this row a scroll into full view
 float g_choice_row_y0 = 0.0f;  // the choice row's top, so a list can open above it
 float g_body_y0 = 0.0f, g_body_y1 = 0.0f;  // the rows/help body, screen y: a choice list stays inside it
+
+int g_bind_slot = 0;     // a BUTTONS row's picked place: its first or second button
+ImTextureData *g_icons = nullptr;
+
+/* The button pictures (dk_button_icons.h): coverage in the alpha of plain
+ * white, so one texture takes any colour the row wants. They are ours to
+ * ship, unlike the footer's tiles, so they show with the skin off too.
+ * Android's pads aren't Nintendo's: there the names are written out. */
+constexpr int kIconStep = DK_ICON_CELL + 2;  // a clear gap, so filtering can't pick up a neighbour
+void icons_init()
+{
+#if !defined(ANDROID)
+    ImTextureData *td = IM_NEW(ImTextureData)();
+    td->Create(ImTextureFormat_RGBA32, DK_ICON_COUNT * kIconStep, DK_ICON_CELL);
+    memset(td->Pixels, 255, size_t(td->Width) * size_t(td->Height) * 4);
+    for (int i = 0; i < td->Width * td->Height; i++) td->Pixels[i * 4 + 3] = 0;
+    for (int n = 0; n < DK_ICON_COUNT; n++)
+        for (int i = 0; i < DK_ICON_CELL * DK_ICON_CELL; i++) {
+            const int v = k_button_icons[n][i / 2] >> (i & 1 ? 0 : 4) & 15;
+            td->Pixels[((i / DK_ICON_CELL) * td->Width + n * kIconStep + i % DK_ICON_CELL) * 4 + 3] = (unsigned char)(v * 17);
+        }
+    td->SetStatus(ImTextureStatus_WantCreate);
+    ImGui::RegisterUserTexture(td);
+    g_icons = td;
+#endif
+}
+/* Button src (a PAD_SRC_*) centred on c in a box size tall. */
+void draw_button(ImDrawList *dl, int src, ImVec2 c, float size, ImU32 col)
+{
+    if (src < 1 || src > DK_ICON_COUNT) return;
+    if (!g_icons) {
+        const char *nm = dk_menu_bind_name(src);
+        const ImVec2 ts = ImGui::CalcTextSize(nm);
+        dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), col, nm);
+        return;
+    }
+    const float x = float((src - 1) * kIconStep), w = float(DK_ICON_COUNT * kIconStep);
+    dl->AddImage(g_icons->GetTexRef(), ImVec2(c.x - size * 0.5f, c.y - size * 0.5f),
+                 ImVec2(c.x + size * 0.5f, c.y + size * 0.5f),
+                 ImVec2(x / w, 0.0f), ImVec2((x + float(DK_ICON_CELL)) / w, 1.0f), col);
+}
 
 /* GSP_CHOICE_BOX_BEGIN: where a choice list goes, pure so the host
  * test can extract it. Below its row when it fits there, above the
@@ -298,6 +374,7 @@ bool init()
      * player's copy): optional by construction -- if it cannot
      * load, the menu below renders exactly as it always has. */
     dk_menu_skin_init();
+    icons_init();
     /* Skin live: the window field takes the game's dark teal
      * (kPanelTeal) in place of the shipped blue-black. Skin off:
      * the style is never touched, so the menu renders exactly
@@ -344,6 +421,10 @@ void feed_input(ImGuiIO &io, uint32_t buttons)
                 if (g_choice_row >= 0 || dk_menu_modal_action() != DK_ACT_NONE) {
                     io.AddKeyEvent(m.key, true);
                     cancel_fed = true;
+                } else if (ach_card_up(dk_menu_page())) {
+                    /* The achievements card is up: B steps back to its
+                     * page, as the card's X and the phone's Back do. */
+                    s_ach_dismissed = true;
                 }
             } else if (cancel_fed) {
                 io.AddKeyEvent(m.key, false);
@@ -705,6 +786,56 @@ float hk_strip(ImDrawList *dl, float x, float y, float w, float h, float u)
     return x + 5.0f * m * u;
 }
 
+/* A strip of masking tape with torn ends, the Deck HUD's name label
+ * (dk_hudkit.c's masking_tape, Dec 24, 2026), for GRAFFITI's section
+ * heads in place of the slanted black strip. The tear comes from a
+ * fixed hash of the seed, so a head keeps its tear from frame to
+ * frame. Returns where the text starts. */
+static float tape_rand(int i, int seed)
+{
+    uint32_t x = (uint32_t)i * 2654435761u ^ (uint32_t)seed * 2246822519u;
+    x ^= x >> 15; x *= 2246822519u; x ^= x >> 13; x *= 3266489917u; x ^= x >> 16;
+    return float(x & 0xFFFFFF) / 16777215.0f;
+}
+
+float hk_tape(ImDrawList *dl, float x, float y, float w, float h, float u, int seed)
+{
+    const int teeth = 5;
+    const ImU32 top = IM_COL32(240, 232, 206, 246), bot = IM_COL32(222, 210, 178, 246);
+    const ImU32 grain = IM_COL32(200, 186, 150, 120), shadow = IM_COL32(0, 0, 0, 70);
+    float lx[6], rx[6], ys[6];
+    for (int i = 0; i <= teeth; i++) {
+        ys[i] = y + h * float(i) / teeth;
+        lx[i] = x + (tape_rand(i, seed) - 0.5f) * 3.2f * u;
+        rx[i] = x + w + (tape_rand(i, seed + 5) - 0.5f) * 3.2f * u;
+    }
+    for (int i = 0; i < teeth; i++) {
+        ImVec2 q[4] = { ImVec2(lx[i] + 1.6f * u, ys[i] + 1.8f * u), ImVec2(rx[i] + 1.6f * u, ys[i] + 1.8f * u),
+                        ImVec2(rx[i + 1] + 1.6f * u, ys[i + 1] + 1.8f * u), ImVec2(lx[i + 1] + 1.6f * u, ys[i + 1] + 1.8f * u) };
+        dl->AddConvexPolyFilled(q, 4, shadow);
+    }
+    for (int i = 0; i < teeth; i++) {
+        const float f0 = float(i) / teeth, f1 = float(i + 1) / teeth;
+        const ImVec4 a = ImGui::ColorConvertU32ToFloat4(top), b = ImGui::ColorConvertU32ToFloat4(bot);
+        auto at = [&](float f) {
+            return ImGui::ColorConvertFloat4ToU32(ImVec4(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
+                                                         a.z + (b.z - a.z) * f, a.w + (b.w - a.w) * f));
+        };
+        const ImU32 c0 = at(f0), c1 = at(f1);
+        const ImVec2 uv = dl->_Data->TexUvWhitePixel;
+        const ImVec2 q[4] = { ImVec2(lx[i], ys[i]), ImVec2(rx[i], ys[i]), ImVec2(rx[i + 1], ys[i + 1]), ImVec2(lx[i + 1], ys[i + 1]) };
+        dl->PrimReserve(6, 4);
+        const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+        dl->PrimWriteIdx(base); dl->PrimWriteIdx((ImDrawIdx)(base + 1)); dl->PrimWriteIdx((ImDrawIdx)(base + 2));
+        dl->PrimWriteIdx(base); dl->PrimWriteIdx((ImDrawIdx)(base + 2)); dl->PrimWriteIdx((ImDrawIdx)(base + 3));
+        dl->PrimWriteVtx(q[0], uv, c0); dl->PrimWriteVtx(q[1], uv, c0);
+        dl->PrimWriteVtx(q[2], uv, c1); dl->PrimWriteVtx(q[3], uv, c1);
+    }
+    dl->AddRectFilled(ImVec2(x + 2 * u, y + h * 0.30f), ImVec2(x + w - 2 * u, y + h * 0.30f + 0.5f * u), grain);
+    dl->AddRectFilled(ImVec2(x + 2 * u, y + h * 0.74f), ImVec2(x + w - 2 * u, y + h * 0.74f + 0.5f * u), grain);
+    return x + 8.0f * u;
+}
+
 /* The Remade HUD's spray can, the one beside its can counter
  * (dk_hudkit.c's can_icon), drawn the same way from shapes at size s
  * (s = 1 is the HUD's 14 x 24 can): an ink keyline, the yellow body
@@ -806,10 +937,58 @@ void spray_stroke(ImDrawList *dl, ImVec2 p0, ImVec2 p1, ImVec4 ca, const ImVec4 
     }
 }
 
+/* Encore's one paint drip, the ImGui twin of dk_hudkit.c's hk_drip
+ * (Dec 24, 2026): it grows out of the edge at (x, y) instead of being
+ * stuck under it. Wide where it leaves the paint, curving in at a
+ * shoulder; a neck that thins as it falls; a round bead at the foot.
+ * The colour runs ct to cb down its length. g grows it all round, for
+ * the ink keyline. Same profile as the kit's, so the HUD and the menu
+ * drip alike. */
+void hk_drip_im(ImDrawList *dl, float x, float y, float len, float w, float g, ImU32 ct, ImU32 cb)
+{
+    enum { N = 14 };
+    const float r = 0.66f * w, ry = 0.76f * w;
+    const float y0 = y - 0.45f * w, yb = y + len - ry;
+    const ImVec4 a = ImGui::ColorConvertU32ToFloat4(ct), z = ImGui::ColorConvertU32ToFloat4(cb);
+    if (len < 1.2f * w) {
+        dl->AddEllipseFilled(ImVec2(x, y + 0.25f * w), ImVec2(0.80f * w + g, 0.62f * w + g), u32(mix(a, z, 0.5f)));
+        return;
+    }
+    float hx[N + 1], hy[N + 1];
+    for (int i = 0; i <= N; i++) {
+        const float t = float(i) / N;
+        float half;
+        hy[i] = y0 + (yb - y0) * t;
+        if (t < 0.22f) {
+            const float q = 1.0f - t / 0.22f;
+            half = w * (0.48f + 1.05f * q * q);
+        } else {
+            const float q = (t - 0.22f) / 0.78f;
+            half = w * (0.48f - 0.22f * q + 0.36f * q * q * q);
+        }
+        hx[i] = half + g;
+    }
+    hy[0] -= g;
+    const ImVec2 uv = dl->_Data->TexUvWhitePixel;
+    dl->PrimReserve(N * 6, N * 4);
+    for (int i = 0; i < N; i++) {
+        const ImU32 c0 = u32(mix(a, z, float(i) / N)), c1 = u32(mix(a, z, float(i + 1) / N));
+        const ImDrawIdx base = (ImDrawIdx)dl->_VtxCurrentIdx;
+        dl->PrimWriteVtx(ImVec2(x - hx[i], hy[i]), uv, c0);
+        dl->PrimWriteVtx(ImVec2(x + hx[i], hy[i]), uv, c0);
+        dl->PrimWriteVtx(ImVec2(x + hx[i + 1], hy[i + 1]), uv, c1);
+        dl->PrimWriteVtx(ImVec2(x - hx[i + 1], hy[i + 1]), uv, c1);
+        dl->PrimWriteIdx(base); dl->PrimWriteIdx((ImDrawIdx)(base + 1)); dl->PrimWriteIdx((ImDrawIdx)(base + 2));
+        dl->PrimWriteIdx(base); dl->PrimWriteIdx((ImDrawIdx)(base + 2)); dl->PrimWriteIdx((ImDrawIdx)(base + 3));
+    }
+    dl->AddEllipseFilled(ImVec2(x, yb), ImVec2(r + g, ry + g), u32(mix(a, z, 0.92f)));
+}
+
 /* Runs where the paint pooled: n of them off a stroke's bottom edge
- * y between x0 and x1, each its own length, each ending in a bead.
- * g grows every run and bead, so the same call with the same seed
- * draws the ink keyline under the paint (dk_hudkit.c's drip). */
+ * y between x0 and x1, each its own length, each Encore's drip (above).
+ * g grows every run, so the same call with the same seed draws the ink
+ * keyline under the paint. The paint at each run's top is the stroke's
+ * own colour there, and it deepens toward cb as it falls. */
 void spray_drips(ImDrawList *dl, float x0, float x1, float y, ImVec4 ca, const ImVec4 *cm, ImVec4 cb,
                  unsigned seed, int n, float len0, float len1, float dw, float g = 0.0f)
 {
@@ -818,9 +997,10 @@ void spray_drips(ImDrawList *dl, float x0, float x1, float y, ImVec4 ca, const I
     for (int k = 0; k < n; k++) {
         const float t = (float(k) + 0.25f + 0.5f * rnd.next()) / float(n);
         const float x = x0 + w * t, len = len0 + (len1 - len0) * rnd.next();
-        const ImU32 c = u32(stroke_col(ca, cm, cb, t));
-        dl->AddRectFilled(ImVec2(x - g, y - 2.0f), ImVec2(x + dw + g, y + len), c, dw * 0.5f + g);
-        dl->AddCircleFilled(ImVec2(x + dw * 0.5f, y + len), dw * 0.9f + g, c, 12);
+        const ImVec4 c = stroke_col(ca, cm, cb, t);
+        /* a little wider and longer than the old runs, so the shoulder
+         * and the bead still read at the menu's small sizes */
+        hk_drip_im(dl, x + dw * 0.5f, y, len * 1.2f + 2.0f * dw, dw * 1.35f, g, u32(c), u32(mix(c, cb, 0.55f)));
     }
 }
 
@@ -909,6 +1089,13 @@ void build_menu(int fb_w, int fb_h)
         g_jump_row = -1;
     }
     const DkPage &pg = pages[page];
+    dk_menu_ach_set_ready(ach_live() != nullptr);
+    if (dk_menu_ach_open_take()) s_ach_dismissed = false;  // the page's OPEN row
+    if (page != dk_menu_ach_page()) {
+        s_ach_dismissed = false;
+        if (s_ban_phase == 0) ach_card_release();
+    }
+    if (ach_card_up(page)) { ach_card_frame(fb_w, fb_h); return; }
     const DkRow *rows = pg.rows;
     const bool graffiti = dk_menu_look() == 1;  /* MENU LOOK, once a frame */
 
@@ -1669,9 +1856,8 @@ void build_menu(int fb_w, int fb_h)
                 const float hs = 15.0f * u, sh = (compact ? 20.0f : 22.0f) * u;
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 const float lw = letter_w(r->label, hs, u);
-                const float tx = hk_strip(dl, p.x, p.y, 5.0f * (sh / u / 18.0f) * u + lw + 12.0f * u,
-                                          sh, u);
-                letter(dl, ImVec2(tx, p.y + (sh - hs) * 0.5f), r->label, hs, u32(kHkWhite), u);
+                const float tx = hk_tape(dl, p.x + 2.0f * u, p.y, lw + 18.0f * u, sh, u, 31 + i);
+                letter(dl, ImVec2(tx, p.y + (sh - hs) * 0.5f), r->label, hs, u32(kHkInk), u);
                 ImGui::Dummy(ImVec2(0.0f, sh + (compact ? 4.0f : 9.0f) * u));
                 ImGui::PopID();
                 continue;
@@ -1878,6 +2064,13 @@ void build_menu(int fb_w, int fb_h)
                             dk_menu_custom_stage_step(r, -1);
                         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true))
                             dk_menu_custom_stage_step(r, +1);
+                    } else if (flags & DK_ROW_F_TRKRM) {
+                        /* The remove pick likewise: staged here,
+                         * asked about only when the list confirms. */
+                        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, true))
+                            dk_menu_trkrm_stage_step(r, -1);
+                        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true))
+                            dk_menu_trkrm_stage_step(r, +1);
                     } else if (flags & DK_ROW_F_DISTRICT) {
                         /* District picks likewise: staged here, set
                          * only when the list confirms them. */
@@ -1891,6 +2084,62 @@ void build_menu(int fb_w, int fb_h)
                         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true))
                             r->set(r->arg, (cur + 1) % nc);
                     }
+                }
+                break;
+            }
+            case DK_R_BIND: {
+                draw_band(i, fh);
+                ImVec2 rp = ImGui::GetCursorScreenPos();
+                const float rw = ImGui::GetContentRegionAvail().x;
+                const bool activated = ImGui::InvisibleButton("##row", ImVec2(rw, fh),
+                                                              ImGuiButtonFlags_EnableNav);
+                note_focus(i, en);
+                if (ImGui::IsItemFocused()) {
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, false)) g_bind_slot = 0;
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, false)) g_bind_slot = 1;
+                }
+                /* Two value tiles in the choice chip's own dress, one a
+                 * button, all one width so they stand in columns. */
+                float tile = 44.0f * u;
+                const float chh = fh - 2.0f * u, gap = 6.0f * u;
+                if (!g_icons)
+                    for (int k = 1; k <= DK_ICON_COUNT; k++) {
+                        const float w = ImGui::CalcTextSize(dk_menu_bind_name(k)).x + 16.0f * u;
+                        if (w > tile) tile = w;
+                    }
+                const float rin = dk_menu_skin_ok() ? 6.0f * u : 0.0f;
+                const float x0 = rp.x + rw - rin - 2.0f * tile - gap;
+                dl->PushClipRect(rp, ImVec2(x0 - 8.0f * u, rp.y + fh), true);
+                dl->AddText(ImVec2(rp.x + (i == g_focus_row ? focus_dx : 0.0f),
+                                   rp.y + (fh - ImGui::GetTextLineHeight()) * 0.5f),
+                            u32(en ? row_text : kDisabled), r->label);
+                dl->PopClipRect();
+                for (int k = 0; k < 2; k++) {
+                    const ImVec2 c0(x0 + float(k) * (tile + gap), rp.y + 1.0f * u), c1(c0.x + tile, c0.y + chh);
+                    const ImVec2 mid((c0.x + c1.x) * 0.5f, (c0.y + c1.y) * 0.5f);
+                    const bool picked = i == g_focus_row && k == g_bind_slot;
+                    if (graffiti) {
+                        ImVec2 t[6];
+                        const int n = hk_cut(t, c0.x, c0.y, tile - 3.0f * u, chh, 3.0f * u, 4.0f * u);
+                        dl->AddConvexPolyFilled(t, n, u32(kHkInk));
+                        dl->AddPolyline(t, n, u32(picked ? kHkCyanT : en ? kHkEmpty : kDisEdge),
+                                        (picked ? 2.6f : 1.4f) * u, ImDrawFlags_Closed);
+                    } else {
+                        dl->AddRectFilled(c0, c1, u32(kChipFace), 3.0f * u);
+                        dl->AddRect(c0, c1, u32(picked ? kOrange : en ? kChipEdge : kDisEdge), 3.0f * u,
+                                    picked ? 2.0f * u : 1.0f, 0);
+                    }
+                    if (const int src = dk_menu_bind_src(r->arg, k))
+                        draw_button(dl, src, mid, chh, u32(en ? row_value : kDisabled));
+                    else   /* no second button: a dash, quieter than a value */
+                        dl->AddLine(ImVec2(mid.x - 5.0f * u, mid.y), ImVec2(mid.x + 5.0f * u, mid.y),
+                                    u32(kOffWord), 2.0f * u);
+                }
+                if (activated && en) {
+                    /* A finger lands on the box it means. */
+                    if (touch && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                        g_bind_slot = ImGui::GetIO().MouseClickedPos[0].x >= x0 + tile + gap * 0.5f ? 1 : 0;
+                    dk_menu_bind_start(r, g_bind_slot);
                 }
                 break;
             }
@@ -2520,6 +2769,7 @@ void build_menu(int fb_w, int fb_h)
             int cur = flags & DK_ROW_F_MUSIC ? dk_menu_music_stage()
                     : flags & DK_ROW_F_TRACK ? dk_menu_track_stage()
                     : flags & DK_ROW_F_CUSTOM ? dk_menu_custom_stage()
+                    : flags & DK_ROW_F_TRKRM ? dk_menu_trkrm_stage()
                     : flags & DK_ROW_F_DISTRICT ? dk_menu_district_stage(r)
                     : r->get(r->arg);
             for (int j = 0; j < nc; j++) {
@@ -2622,61 +2872,90 @@ void build_menu(int fb_w, int fb_h)
                 ImGui::Dummy(ImVec2(0.0f, 8.0f * u));
                 ImGui::TextWrapped("%s", dk_menu_modal_body());
                 ImGui::Dummy(ImVec2(0.0f, 12.0f * u));
-                /* The key letters only where a pad is in to press them;
-                 * a finger just taps the words. */
-                const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
-                const char *ok = action == DK_ACT_CHEAT_WARNING ? (keys ? "A  I UNDERSTAND" : "I UNDERSTAND")
-                                                                : (keys ? "A  CONFIRM" : "CONFIRM");
-                const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "B  GO BACK" : "GO BACK")
-                                                                : (keys ? "B  CANCEL" : "CANCEL");
-                bool close = false;
-                const ImVec4 okf = graffiti ? kHkYelT : kOrange;
-                ImGui::PushStyleColor(ImGuiCol_Button, okf);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okf);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, okf);
-                ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkInk : kInk);
-                if (ImGui::Button(ok, ImVec2(ImGui::CalcTextSize(ok).x + 20.0f * u, 34.0f * u))) {
-                    dk_menu_modal_confirm();
-                    close = true;
-                }
-                const ImGuiID ok_id = ImGui::GetItemID();
-                const bool ok_focused = ImGui::IsItemFocused();
-                if (g_modal_fresh) {
-                    ImGui::SetItemDefaultFocus();
+                if (action == DK_ACT_BIND) {
+                    /* No buttons to land on: every button is an answer
+                     * here, A and B included. The core shuts the prompt
+                     * on a press, on Minus, or when the time is up. */
+#if defined(ANDROID)
+                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "VIEW CANCELS. CLOSING IN %d", dk_menu_bind_left());
+#else
+                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "- CANCELS. CLOSING IN %d", dk_menu_bind_left());
+#endif
+                    if (touch) {
+                        ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);  /* the pad's presses are all answers */
+                        ImGui::PushStyleColor(ImGuiCol_Button, graffiti ? kHkInk : kChipFace);
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, graffiti ? kHkEmpty : kActFace);
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, graffiti ? kHkInk : kChipFace);
+                        ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkWhite : kMagenta);
+                        if (ImGui::Button("CANCEL", ImVec2(ImGui::CalcTextSize("CANCEL").x + 20.0f * u, 34.0f * u)))
+                            nv2a_dk_menu_capture_cancel();
+                        ImGui::PopStyleColor(4);
+                        ImGui::PopItemFlag();
+                    }
+                    if (dk_menu_bind_poll()) {
+                        ImGui::CloseCurrentPopup();
+                        g_modal_shown = DK_ACT_NONE;
+                        g_restore_row = g_focus_row;
+                        g_restore_age = 0;
+                    }
                     g_modal_fresh = false;
-                }
-                ImGui::PopStyleColor(4);
-                float no_w = ImGui::CalcTextSize(no).x + 20.0f * u;
-                ImGui::SameLine(0.0f, 0.0f);
-                ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - no_w);
-                ImGui::PushStyleColor(ImGuiCol_Button, graffiti ? kHkInk : kChipFace);
-                ImGui::PushStyleColor(ImGuiCol_ButtonHovered, graffiti ? kHkEmpty : kActFace);
-                ImGui::PushStyleColor(ImGuiCol_ButtonActive, graffiti ? kHkInk : kChipFace);
-                ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkWhite : kMagenta);
-                if (ImGui::Button(no, ImVec2(no_w, 34.0f * u))) {
-                    dk_menu_modal_cancel();
-                    close = true;
-                }
-                const bool no_focused = ImGui::IsItemFocused();
-                ImGui::PopStyleColor(4);
-                if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
-                    dk_menu_modal_cancel();
-                    close = true;
-                }
-                /* The dialog is modal for the pad, not just in name:
-                 * while it is up, the pad's focus lives on its own
-                 * buttons. If neither holds it (the nav init went
-                 * elsewhere, or focus was moved behind the dialog),
-                 * put it on the confirm button outright, the same
-                 * SetFocusID the rows' restore uses -- inside the
-                 * dialog's own window, so nothing behind it can be
-                 * navigated or activated until it closes. Self-
-                 * limiting: once a button holds focus this stops. */
-                if (!close && !ok_focused && !no_focused && ok_id != 0)
-                    ImGui::SetFocusID(ok_id, ImGui::GetCurrentWindow());
-                if (close) {
-                    ImGui::CloseCurrentPopup();
-                    g_modal_shown = DK_ACT_NONE;
+                } else {
+                    /* The key letters only where a pad is in to press them;
+                     * a finger just taps the words. */
+                    const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
+                    const char *ok = action == DK_ACT_CHEAT_WARNING ? (keys ? "A  I UNDERSTAND" : "I UNDERSTAND")
+                                                                    : (keys ? "A  CONFIRM" : "CONFIRM");
+                    const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "B  GO BACK" : "GO BACK")
+                                                                    : (keys ? "B  CANCEL" : "CANCEL");
+                    bool close = false;
+                    const ImVec4 okf = graffiti ? kHkYelT : kOrange;
+                    ImGui::PushStyleColor(ImGuiCol_Button, okf);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, okf);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, okf);
+                    ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkInk : kInk);
+                    if (ImGui::Button(ok, ImVec2(ImGui::CalcTextSize(ok).x + 20.0f * u, 34.0f * u))) {
+                        dk_menu_modal_confirm();
+                        close = true;
+                    }
+                    const ImGuiID ok_id = ImGui::GetItemID();
+                    const bool ok_focused = ImGui::IsItemFocused();
+                    if (g_modal_fresh) {
+                        ImGui::SetItemDefaultFocus();
+                        g_modal_fresh = false;
+                    }
+                    ImGui::PopStyleColor(4);
+                    float no_w = ImGui::CalcTextSize(no).x + 20.0f * u;
+                    ImGui::SameLine(0.0f, 0.0f);
+                    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - no_w);
+                    ImGui::PushStyleColor(ImGuiCol_Button, graffiti ? kHkInk : kChipFace);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, graffiti ? kHkEmpty : kActFace);
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, graffiti ? kHkInk : kChipFace);
+                    ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkWhite : kMagenta);
+                    if (ImGui::Button(no, ImVec2(no_w, 34.0f * u))) {
+                        dk_menu_modal_cancel();
+                        close = true;
+                    }
+                    const bool no_focused = ImGui::IsItemFocused();
+                    ImGui::PopStyleColor(4);
+                    if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+                        dk_menu_modal_cancel();
+                        close = true;
+                    }
+                    /* The dialog is modal for the pad, not just in name:
+                     * while it is up, the pad's focus lives on its own
+                     * buttons. If neither holds it (the nav init went
+                     * elsewhere, or focus was moved behind the dialog),
+                     * put it on the confirm button outright, the same
+                     * SetFocusID the rows' restore uses -- inside the
+                     * dialog's own window, so nothing behind it can be
+                     * navigated or activated until it closes. Self-
+                     * limiting: once a button holds focus this stops. */
+                    if (!close && !ok_focused && !no_focused && ok_id != 0)
+                        ImGui::SetFocusID(ok_id, ImGui::GetCurrentWindow());
+                    if (close) {
+                        ImGui::CloseCurrentPopup();
+                        g_modal_shown = DK_ACT_NONE;
+                    }
                 }
                 ImGui::PopFont();
                 ImGui::EndPopup();
@@ -2698,6 +2977,247 @@ void build_menu(int fb_w, int fb_h)
         }
     }
 }
+
+/* ---- The achievements inlay card: drawing ---------------------------
+ * ach_card.c builds the geometry with dk_hudkit into its OWN buffers
+ * (page cap 100,352 verts, banner cap 16,384; never the shared
+ * HK_MAX_VERTS buffer) and collects the lettering as ach_sans lines
+ * in 1280x720 card space; the flush and the lettering are all that
+ * happen here. The scale handed to the card is the frame height over
+ * 720, the reference's own rule (1.5 at 1920x1080). */
+/* The banner's own lettering (1 to 5 lines); the page keeps its own. */
+static ach_sans s_ach_sans[16];
+#define ACH_SANS_N ((int)(sizeof s_ach_sans / sizeof s_ach_sans[0]))
+
+static const ach_state *ach_live(void)
+{
+    if (!xbox_ach_get_state) return nullptr;
+    return xbox_ach_get_state();
+}
+
+static bool ach_card_up(int page)
+{
+    return page == dk_menu_ach_page() && !s_ach_dismissed && ach_live();
+}
+
+/* In runs: ImGui's indices are 16 bits unless the build says otherwise,
+ * and the page alone can pass 65,536 vertices. PrimReserve starts a new
+ * vertex offset between runs, never inside one. (Android's GL ES backend
+ * has no vertex offsets, so that build sets 32-bit indices instead:
+ * src/nv2a_dk/gl/CMakeLists.txt.) */
+static void ach_flush(ImDrawList *dl, const HkBuf *b)
+{
+    const int run = 49152;  /* a whole number of triangles */
+    if (!b || b->n <= 0) return;
+    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    for (int at = 0; at < b->n; at += run) {
+        const int n = b->n - at < run ? b->n - at : run;
+        dl->PrimReserve(n, n);
+        for (int i = at; i < at + n; i++) {
+            dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+            dl->PrimWriteVtx(ImVec2(b->v[i].x, b->v[i].y), uv, b->v[i].col);
+        }
+    }
+}
+
+/* One collected line of lettering, set in the menu font. Card space
+ * is scaled by K; y is a baseline (the menu font's own convention:
+ * the top sits 0.82 of the size above it, as letter() reckons).
+ * widest shrinks a line to fit; a description wraps at its widest
+ * and steps down until its widest line clears the stamp, the spec's
+ * rule C3 reckoned in this font (the widest wrapped line stands in
+ * for the second line, the only wider one there can be). */
+static void ach_sans_draw(ImDrawList *dl, const ach_sans *lines, int n, float K)
+{
+    ImFont *f = ImGui::GetFont();
+    for (int i = 0; i < n; i++) {
+        const ach_sans &e = lines[i];
+        if (!e.text[0]) continue;
+        float size = e.size * K;
+        if (size < 4.0f) continue;
+        unsigned r = 0, g = 0, bl = 0;
+        if (sscanf(e.col, "#%02x%02x%02x", &r, &g, &bl) != 3) continue;
+        const ImU32 col = IM_COL32(r, g, bl, 255);
+        float x = e.x * K;
+        if (e.is_desc) {
+            const float wrap = e.widest * K;
+            for (int it = 0; it < 24 && size > 6.0f; it++) {
+                const ImVec2 m = f->CalcTextSizeA(size, FLT_MAX, wrap, e.text);
+                if (m.y <= size * 1.6f || m.x <= 242.0f * K) break;
+                size -= 0.5f * K;
+            }
+            const float w = f->CalcTextSizeA(size, FLT_MAX, wrap, e.text).x;
+            if (e.align == 'm') x -= w * 0.5f;
+            else if (e.align == 'e') x -= w;
+            dl->AddText(f, size, ImVec2(x, e.y * K - size * 0.82f), col,
+                        e.text, nullptr, wrap);
+        } else if (e.line > 0.0f) {
+            /* Wrapped at its widest, a set way from line to line. */
+            const char *t = e.text, *end = t + strlen(t);
+            for (float y = e.y; t < end; y += e.line) {
+                const char *cut = f->CalcWordWrapPosition(size, t, end, e.widest * K);
+                if (cut == t) cut++;  /* one letter at least */
+                dl->AddText(f, size, ImVec2(x, y * K - size * 0.82f), col, t, cut);
+                for (t = cut; t < end && *t == ' ';) t++;
+            }
+        } else {
+            float w = f->CalcTextSizeA(size, FLT_MAX, 0.0f, e.text).x;
+            while (e.widest > 0.0f && w > e.widest * K && size > 6.0f) {
+                size -= 0.5f * K;
+                w = f->CalcTextSizeA(size, FLT_MAX, 0.0f, e.text).x;
+            }
+            if (e.align == 'm') x -= w * 0.5f;
+            else if (e.align == 'e') x -= w;
+            dl->AddText(f, size, ImVec2(x, e.y * K - size * 0.82f), col, e.text);
+        }
+    }
+}
+
+/* Another side, d on from this one, keeping the row. */
+static void ach_turn(int d, int sides)
+{
+    s_ach_sel = (s_ach_sel + d * 10 * sides + 40) % 40;
+}
+
+/* The page, full-frame over the menu's own scrim (the card draws its
+ * dim first). Two layouts (ach_card.h): a touch screen gets the
+ * phone's, one side at a time, and everything else the inlay card.
+ *
+ * Pad: up/down step the tracks, a trigger turns the tape over (the
+ * card) or goes to the side before or after (the phone); the bumpers
+ * stay the menu's page step, and B steps back to the page's rows
+ * (feed_input). Touch: a tap picks a track or a side, a swipe across
+ * goes to the next side, and the X steps back like B (the owner, Dec
+ * 23, 2026: "an X on the achievements should bring you back to the
+ * overlay menu"). The zones come from the drawing itself. */
+static void ach_card_frame(int fb_w, int fb_h)
+{
+    static bool pressed;  /* this press began on the card */
+    const ach_state *st = ach_live();
+    if (!st) return;
+    const bool touch = touch_overlay();
+    const bool idle = dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0;
+    /* The card is the whole screen: feed_pointer must not read a tap on
+     * it as one outside the menu's side panel, which shuts the menu. */
+    g_panel_min = ImVec2(0.0f, 0.0f);
+    g_panel_max = ImVec2(float(fb_w), float(fb_h));
+    if (idle) {
+        const int span = touch ? 10 : 20, lo = s_ach_sel / span * span;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadUp, true) && s_ach_sel > lo) s_ach_sel--;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, true) && s_ach_sel < lo + span - 1) s_ach_sel++;
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false)) ach_turn(-1, touch ? 1 : 2);
+        if (ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false)) ach_turn(1, touch ? 1 : 2);
+    }
+    ach_page_in in = {};
+    in.layout = touch ? ACH_LAYOUT_PHONE : ACH_LAYOUT_CARD;
+    in.pad = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
+    in.paused = xbox_ach_paused_reason ? xbox_ach_paused_reason() : nullptr;
+    in.fw = float(fb_w);
+    in.fh = float(fb_h);
+    in.sel = s_ach_sel;
+    ach_page_out out;
+    ach_card_draw_page(st, &in, &out);
+    /* Before it is shown, so a tap's answer is on screen this frame. */
+    if (touch && ImGui::IsMouseClicked(0)) pressed = true;
+    if (touch && ImGui::IsMouseReleased(0)) {
+        const bool mine = pressed && idle;
+        pressed = false;
+        const ImVec2 a = ImGui::GetIO().MouseClickedPos[0], b = ImGui::GetIO().MousePos;
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        if (!mine || !ImGui::IsMousePosValid(&b)) {
+            /* a press from before the card, or a lost one */
+        } else if (std::fabs(dx) > 70.0f * out.scale && std::fabs(dx) > 2.0f * std::fabs(dy)) {
+            ach_turn(dx < 0.0f ? 1 : -1, 1);
+        } else {
+            const int z = ach_card_zone_at(&out, a.x, a.y);
+            if (z == ACH_Z_NONE || z != ach_card_zone_at(&out, b.x, b.y)) {
+                /* nothing there, or the finger slid off it */
+            } else if (z == ACH_Z_CLOSE) {
+                s_ach_dismissed = true;
+            } else if (z >= ACH_Z_SIDE) {
+                s_ach_sel = (z - ACH_Z_SIDE) * 10 + s_ach_sel % 10;
+            } else {
+                s_ach_sel = z - ACH_Z_ROW;
+            }
+        }
+        if (in.sel != s_ach_sel) {
+            in.sel = s_ach_sel;
+            ach_card_draw_page(st, &in, &out);
+        }
+    }
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    ach_flush(dl, ach_card_page_buffer());
+    ach_sans_draw(dl, out.sans, out.sans_n, out.scale);
+}
+
+/* The banner queue's gate for the overlay frame: pops the head banner
+ * when idle (the runtime hands it over once; it stays the current
+ * banner until banner_done). */
+static bool ach_banner_gate(void)
+{
+    if (s_ban_phase != 0) return true;
+    if (!xbox_ach_banner) return false;
+    int t = -1, c = 0;
+    if (!xbox_ach_banner(&t, &c)) return false;
+    s_ban_idx = t;   /* a track index, or -2 for the old-save summary */
+    s_ban_count = c;
+    s_ban_phase = 1;
+    s_ban_t = 0.0f;
+    return true;
+}
+
+/* The banner over gameplay: slide in, hold, slide out (the spec's
+ * proposed timings), the reel turning while it is up. It never draws
+ * while the menu is up: the menu frame, not this one, runs those
+ * presents. It also waits out the soul popup, per the build note. */
+static void ach_banner_draw(int fb_w, int fb_h, float dt)
+{
+    if (!ach_banner_gate()) return;
+    int soul_show = 0, soul_num = 0;
+    float soul_out = 0.0f;
+    if (xbox_hud_read_soul) {
+        xbox_hud_read_soul(&soul_show, &soul_num, &soul_out);
+        if (soul_show) return;
+    }
+    const ach_state *st = ach_live();
+    if (!st) {
+        s_ban_phase = 0;
+        if (xbox_ach_banner_done) xbox_ach_banner_done();
+        return;
+    }
+    s_ban_t += dt;
+    s_ban_reel += dt * 1.2f;
+    const float slide = 0.25f, hold = 4.0f;
+    float x;
+    if (s_ban_phase == 1) {
+        float t = s_ban_t / slide;
+        if (t >= 1.0f) { t = 1.0f; s_ban_phase = 2; s_ban_t = 0.0f; }
+        const float e = t * t * (3.0f - 2.0f * t);
+        x = -478.0f + (28.0f + 478.0f) * e;
+    } else if (s_ban_phase == 2) {
+        x = 28.0f;
+        if (s_ban_t >= hold) { s_ban_phase = 3; s_ban_t = 0.0f; }
+    } else {
+        float t = s_ban_t / slide;
+        if (t >= 1.0f) {
+            s_ban_phase = 0;
+            s_ban_t = 0.0f;
+            if (xbox_ach_banner_done) xbox_ach_banner_done();
+            ach_card_release();
+            return;
+        }
+        const float e = t * t * (3.0f - 2.0f * t);
+        x = 28.0f - (28.0f + 478.0f) * e;
+    }
+    const float K = fb_h / 720.0f;
+    int sn = 0;
+    ach_card_draw_banner(st, s_ban_idx, s_ban_count, x, s_ban_reel, K,
+                         s_ach_sans, ACH_SANS_N, &sn);
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    ach_flush(dl, ach_card_banner_buffer());
+    ach_sans_draw(dl, s_ach_sans, sn, K);
+}
+
 
 }  // namespace
 
@@ -2775,8 +3295,10 @@ __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
 __attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
+__attribute__((weak)) int xbox_save_protect_notice(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
+__attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
 }
 
 static int hud_pending(void)
@@ -2834,7 +3356,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     HkBuf b = { verts, 0, HK_MAX_VERTS, 0 };
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
-    if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()))
+    if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()) || dk_menu_phone_hud_off())
         return;
     memset(&s, 0, sizeof s);
     xbox_hud_read(show, &s.health, &s.cans, &s.cans_cap, &s.speed, &s.boosting);
@@ -2865,13 +3387,15 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     if (xbox_hud_read_tags)
         xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total, &s.tags_left, &s.tags_pulse);   /* under the deck */
-    if (style == 3 && xbox_hud_area && dk_menu_hud_location())
+    if (style == 3 && xbox_hud_area && dk_menu_hud_location() && !dk_phone_on_label())
         s.show_area = xbox_hud_area(s.area, sizeof s.area);           /* bottom left */
+    if (xbox_save_protect_notice)
+        s.show_notice = xbox_save_protect_notice(s.notice, sizeof s.notice);   /* item 17: the protected-save notice, any style */
     if (xbox_hud_read_race)
         xbox_hud_read_race(&s.show_timer, &s.timer_s, &s.show_race, &s.race_pos, &s.lap, &s.laps);
     s.group = ',';
     if (style == 3 && xbox_hud_rider)
-        xbox_hud_rider(s.rider, sizeof s.rider);     /* "" until options name it: SIDE B */
+        xbox_hud_rider(s.rider, sizeof s.rider);     /* the skater being played, "" (SIDE B) until options name it */
     if (style == 3 && dk_menu_tape_track()) {
         /* The last song the kernel named stays on the tape until the
          * next one: the kernel names a song when it starts, not while
@@ -2907,6 +3431,43 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     for (i = 0; i < b.n; i++) {
         dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
         dl->PrimWriteVtx(ImVec2(b.v[i].x, b.v[i].y), uv, b.v[i].col);
+    }
+}
+
+/* ---- The cutscene skip's prompt ---------------------------------------------
+ * Hold + during a cutscene to skip it (port/recomp_manual.c, which says
+ * when and how full the hold is): the kit's plate at the bottom right of
+ * the game's picture, on the foreground list, over anything else drawn.
+ * Drawn whatever the HUD style, since it is not part of the HUD. A
+ * cutscene seen before gets the tap's wording and no bar: the game's own
+ * skip already ends it on a press. */
+static int skip_pending(void)
+{
+    float fill = 0.0f;
+    int seen = 0;
+    return xbox_cutscene_prompt && xbox_cutscene_prompt(&fill, &seen) > 0.0f;
+}
+
+static void skip_prompt_draw(int fb_w, int fb_h)
+{
+    static HkVert verts[6144];
+    HkBuf b = { verts, 0, (int)(sizeof verts / sizeof verts[0]), 0 };
+    float fill = 0.0f, alpha;
+    int seen = 0, pic[4], i;
+    if (!xbox_cutscene_prompt || !((alpha = xbox_cutscene_prompt(&fill, &seen)) > 0.0f))
+        return;
+    dk_ui_pic_rect(pic);
+    if (pic[2] <= 0 || pic[3] <= 0) { pic[0] = pic[1] = 0; pic[2] = fb_w; pic[3] = fb_h; }
+    hk_draw_skip(&b, "+", seen ? "PRESS TO SKIP" : "HOLD TO SKIP", fill, !seen, alpha,
+                 float(pic[2]), float(pic[3]));
+    if (!b.n)
+        return;
+    ImDrawList *dl = ImGui::GetForegroundDrawList();
+    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    dl->PrimReserve(b.n, b.n);
+    for (i = 0; i < b.n; i++) {
+        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+        dl->PrimWriteVtx(ImVec2(b.v[i].x + float(pic[0]), b.v[i].y + float(pic[1])), uv, b.v[i].col);
     }
 }
 
@@ -2946,7 +3507,9 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
     feed_pointer(io);
     if (g_back_pending) {
         g_back_pending = false;
-        if (g_choice_row >= 0 || dk_menu_modal_action() != DK_ACT_NONE) {
+        if (dk_menu_modal_action() == DK_ACT_BIND) {
+            nv2a_dk_menu_capture_cancel();   /* B is an answer there, not a cancel */
+        } else if (g_choice_row >= 0 || dk_menu_modal_action() != DK_ACT_NONE) {
             /* The pad's B, fed as ImGui's own cancel: the choice list
              * shuts through its nav-cancel path (focus back on its
              * row, nothing committed) and the dialog through its
@@ -2954,6 +3517,10 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
              * the press and the release over two frames. */
             io.AddKeyEvent(ImGuiKey_GamepadFaceRight, true);
             io.AddKeyEvent(ImGuiKey_GamepadFaceRight, false);
+        } else if (ach_card_up(dk_menu_page())) {
+            /* The card is up: B steps back to the page's switch row,
+             * not out of the menu. */
+            s_ach_dismissed = true;
         } else {
             xbox_MenuSetOpen(0);
         }
@@ -2974,11 +3541,14 @@ void dk_imgui_menu_back(void)
 void dk_imgui_overlay_frame(int fb_w, int fb_h)
 {
     if (g_broken || !g_init) return;
-    /* Self-gate before any frame begins: a live HUD or corner text
-     * is the only reason to run one. */
+    /* Self-gate before any frame begins: a live HUD, corner text or
+     * the cutscene skip's prompt is the only reason to run one. */
+    const int phone = dk_phone_tick();      /* the flip phone, once a present whatever else shows */
     {
         char abuf[96];
-        if (!hud_pending()
+        int hud_hidden = dk_menu_hud_hidden();   /* item 39: White hides the HUD */
+        if (!phone && (!hud_pending() || hud_hidden) && !skip_pending()
+         && (!ach_banner_gate() || hud_hidden)
          && !(dk_ui_corner_text && dk_ui_corner_text(abuf, sizeof abuf))) return;
     }
     ImGuiIO &io = ImGui::GetIO();
@@ -2997,17 +3567,46 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
         s_last_t = now;
     }
     ImGui::NewFrame();
-    hud_style_draw(fb_w, fb_h, io.DeltaTime);
+    if (phone) {
+        int r[4];
+        dk_ui_pic_rect(r);
+        if (r[2] <= 0 || r[3] <= 0) { r[0] = r[1] = 0; r[2] = fb_w; r[3] = fb_h; }
+        dk_phone_draw(ImGui::GetBackgroundDrawList(),   /* under the HUD */
+                      DkPhonePlace{ float(r[0]), float(r[1]), float(r[2]), float(r[3]), dk_phone_controls() * float(fb_w) },
+                      fb_w, fb_h);
+    }
+    if (!dk_menu_hud_hidden()) hud_style_draw(fb_w, fb_h, io.DeltaTime);
+    skip_prompt_draw(fb_w, fb_h);
+    if (!dk_menu_hud_hidden()) ach_banner_draw(fb_w, fb_h, io.DeltaTime);
     {
         char cbuf[96];
         if (dk_ui_corner_text && dk_ui_corner_text(cbuf, sizeof cbuf)) {
+            /* The frame rate counter (ENCORE-LOOK: "kit lettering on a
+             * small strip"): the HUD's black label strip -- leaning, no
+             * keyline -- with the line lettered in capitals on it, in
+             * place of the plain text this used to be. */
             int r[4] = { 0, 0, fb_w, fb_h };
             dk_ui_pic_rect(r);
+            char ubuf[96];
+            size_t un = strlen(cbuf);
+            if (un >= sizeof ubuf) un = sizeof ubuf - 1;
+            for (size_t k = 0; k < un; k++)
+                ubuf[k] = (cbuf[k] >= 'a' && cbuf[k] <= 'z') ? char(cbuf[k] - 'a' + 'A') : cbuf[k];
+            ubuf[un] = 0;
             ImDrawList *dl = ImGui::GetForegroundDrawList();
             float sz = ImGui::GetFontSize() * (fb_h > 900 ? 1.25f : 1.0f);
-            ImVec2 at(float(r[0]) + sz * 0.6f, float(r[1]) + sz * 0.4f);
-            dl->AddText(ImGui::GetFont(), sz, ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 200), cbuf);
-            dl->AddText(ImGui::GetFont(), sz, at, IM_COL32(255, 255, 255, 235), cbuf);
+            ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(sz, 1e9f, 0.0f, ubuf);
+            float lean = sz * 0.30f, padx = sz * 0.55f, pady = sz * 0.20f;
+            ImVec2 a(float(r[0]) + sz * 0.6f, float(r[1]) + sz * 0.4f);
+            ImVec2 p1(a.x + lean, a.y), p2(a.x + lean + ts.x + padx * 2.0f, a.y);
+            ImVec2 p3(a.x + ts.x + padx * 2.0f, a.y + ts.y + pady * 2.0f), p4(a.x, p3.y);
+            /* On masking tape, lettered in ink (Dec 24, 2026, the
+             * owner's option), in place of the leaning black strip. */
+            (void)p1; (void)p2; (void)p3; (void)p4;
+            const float uu = sz / 14.0f;
+            hk_tape(dl, a.x, a.y, ts.x + padx * 2.0f, ts.y + pady * 2.0f, uu, 77);
+            dl->AddText(ImGui::GetFont(), sz, ImVec2(a.x + padx, a.y + pady),
+                        IM_COL32(12, 12, 18, 255), ubuf);
         }
     }
     ImGui::Render();

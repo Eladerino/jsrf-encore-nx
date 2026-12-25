@@ -17,6 +17,7 @@ implementation = core[core.index("static void mixer_init(void)\n{"):]
 source = """
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "platform/xbox_winnt.h"
 #include "apu/apu.h"
@@ -33,6 +34,8 @@ with tempfile.TemporaryDirectory(prefix="audio-mixer-") as directory:
     command = ["gcc", "-std=c11", "-Isrc", "-x", "c", "-",
                "src/audio/dsound_device.c", "-o", exe]
     if sys.platform != "win32":
-        command += ["src/platform/win32_compat.c", "-lm", "-lpthread"]
+        # win32_compat.c reads the env overlay's debug switch (item 15)
+        command += ["src/platform/win32_compat.c", "src/platform/encore_env.c",
+                    "-lm", "-lpthread"]
     subprocess.run(command, cwd=root, input=source, text=True, check=True)
     subprocess.run([exe], check=True, timeout=10)

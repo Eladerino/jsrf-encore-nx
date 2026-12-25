@@ -32,6 +32,7 @@
  */
 
 #include <stddef.h>
+#include "../src/platform/encore_env.h" /* item 15: freeze + export on restart */
 #include <stdint.h>
 #include <signal.h>
 #if defined(_WIN32)
@@ -68,6 +69,7 @@
 #include "win32_compat.h"
 #include "recomp_icall_feedback.h"
 #include "xbe_check.h"
+#include "safe_write.h"   /* D6 rework: boot-time .bak restore */
 #include "ios/xiso.h"
 #include "apu.h"
 #include <stdio.h>
@@ -127,7 +129,9 @@ int recomp_dispatch_init(void);
 extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 extern RECOMP_TLS uint32_t g_ebx, g_esi, g_edi;
 #endif
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint32_t g_seh_ebp;
+#endif
 /* x87 and SSE state. Global for the same reason the volatile GPRs are: one
  * guest routine can lift to several C functions, so a value written in one
  * body is read in the next. Defined in xbox_memory_layout.c like the rest of
@@ -136,10 +140,12 @@ extern RECOMP_TLS double g_fp_stack[8];
 #if !defined(JSRF_GUEST_REGS_IN_CPU)
 extern RECOMP_TLS int g_fp_top;
 #endif
+#if !defined(RECOMP_REGS_BLOCK)
 extern RECOMP_TLS uint16_t g_fp_control_word;
 extern RECOMP_TLS int g_fp_cmp;
 extern RECOMP_TLS RecompXmm g_xmm0, g_xmm1, g_xmm2, g_xmm3;
 extern RECOMP_TLS RecompXmm g_xmm4, g_xmm5, g_xmm6, g_xmm7;
+#endif
 extern ptrdiff_t g_xbox_mem_offset;
 
 /* ── XBE Constants ─────────────────────────────────────────── */
@@ -186,6 +192,16 @@ void recomp_restart_self(void)
     return;
 #endif
     if (!g_argv || !g_argv[0]) return;
+    /* Item 15: the relaunched process inherits this environment, so
+     * the overlay's live values are copied into it first. Writing the
+     * real environment here, with the guest and renderer threads
+     * running, is safe after the Review 3 reader audit: no engine
+     * code reads a menu-owned key with plain getenv any more (every
+     * post-startup reader goes through the overlay's atomic table),
+     * and the only plain getenv calls left on those keys are the
+     * launchers' pre-freeze startup reads, which never run again.
+     * This export is the one sanctioned environ write. */
+    encore_env_export_all();
     fflush(stdout); fflush(stderr);
     /* The relaunched process inherits this environment, and an explicit
      * RECOMP_GL_SCALE wins over the stored choice -- so the copy made at
@@ -1000,13 +1016,36 @@ static int host_main(void)
              * (the renderer reads RECOMP_GL_SCALE). The window used to
              * follow it as well, so a frame would be presented one-to-one --
              * see below for why it no longer does. */
+            /* D6 rework, row 900 (b), moved before the first read
+             * on Review 3 (row 1114): restore a missing settings
+             * file, the options.txt beside it and the graffiti
+             * ledger from their .bak files, before
+             * nv_window_pref_scale reads anything. */
+            { const char *sf = getenv("JSRF_SETTINGS_FILE");
+              if (sf && *sf) {
+                  char opt[1100], led[1100];
+                  const char *slash = strrchr(sf, '/');
+                  const char *le = getenv("JSRF_GRAFFITI_LEDGER");
+                  safe_restore_missing(sf);
+                  if (slash && (size_t)(slash - sf) + 13 < sizeof opt) {
+                      memcpy(opt, sf, (size_t)(slash - sf));
+                      strcpy(opt + (slash - sf), "/options.txt");
+                      safe_restore_missing(opt);
+                  }
+                  if (le && *le) safe_restore_missing(le);
+                  else if (slash && (size_t)(slash - sf) + 22 < sizeof led) {
+                      memcpy(led, sf, (size_t)(slash - sf));
+                      strcpy(led + (slash - sf), "/graffiti_ledger.txt");
+                      safe_restore_missing(led);
+                  }
+              } }
             extern int nv_window_pref_scale(void) __attribute__((weak));
             int scale = nv_window_pref_scale ? nv_window_pref_scale() : 2;
             char buf[8];
-            const char *pre = getenv("RECOMP_GL_SCALE");
+            const char *pre = encore_env_get("RECOMP_GL_SCALE");
             if (!pre || !*pre) g_scale_env_ours = 1;
             snprintf(buf, sizeof buf, "%d", scale);
-            setenv("RECOMP_GL_SCALE", buf, 1);   /* before the renderer starts */
+            encore_env_set("RECOMP_GL_SCALE", buf);   /* before the renderer starts: the overlay, not a post-freeze setenv (Review 3) */
             /* ...but not in size any more. The window opened at 640x480
              * times the scale in POINTS, which on a Retina screen is twice
              * that in pixels: 1x gave a postage stamp and 4x a 2560x1920
@@ -1033,6 +1072,7 @@ static int host_main(void)
         pthread_attr_t guest_attr;
         pthread_attr_init(&guest_attr);
         pthread_attr_setstacksize(&guest_attr, 8u << 20);
+        encore_env_freeze();   /* item 15: startup is over, before the guest/renderer threads */
         int guest_rc = pthread_create(&guest, &guest_attr, guest_thread_main, NULL);
         pthread_attr_destroy(&guest_attr);
         if (guest_rc == 0) {
@@ -1049,6 +1089,7 @@ static int host_main(void)
     }
 #endif
 
+    encore_env_freeze();   /* item 15: headless path -- startup is over, before the guest runs */
     { extern void xbox_guest_lock_acquire(void); xbox_guest_lock_acquire(); }
 #if defined(JSRF_GUEST_REGS_IN_CPU)
     jsrf_guest_regs_call(jsrf_xbe_entry_adapter, NULL);

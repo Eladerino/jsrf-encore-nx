@@ -21,6 +21,7 @@ with tempfile.TemporaryDirectory(prefix="menu-pick-notify-") as directory:
                "tests/menu_pick_notify/test_main.c",
                "src/kernel/kernel_path.c", "src/kernel/kernel_mods.c",
                "src/kernel/kernel_file.c", "src/platform/win32_compat.c",
+               "src/platform/encore_env.c",
                "-o", exe, "-lm", "-lpthread"]
     subprocess.run(command, cwd=root, check=True)
     (work / "tree").mkdir()

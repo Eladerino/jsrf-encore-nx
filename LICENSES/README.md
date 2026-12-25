@@ -12,7 +12,7 @@ own licences (see the top-level NOTICE).
     https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt
 
 It applies to the files listed under "LGPL-2.1-or-later" in the top-level
-NOTICE — the MCPX APU sources and `src/nv2a/nv2a_regs.h`, extracted from xemu
+NOTICE: the MCPX APU sources and the NV2A register files, extracted from xemu
 and remaining the copyright of espes, Jannik Vogel and Matt Borgerson.
 
 Shipping the verbatim text alongside those files is an LGPL requirement, not
@@ -55,3 +55,13 @@ It applies to `port/sse_p3.h`, taken from that project (see NOTICE).
 `OFL-SedgwickAveDisplay.txt` is the SIL Open Font License, Version 1.1,
 for Sedgwick Ave Display (Copyright 2017 The Sedgwick Ave Project
 Authors), used in the JSRF Encore banner and `.nro` icon lettering.
+
+`OFL-MPLUS1p.txt` is the SIL Open Font License, Version 1.1, for M PLUS
+1p (Copyright 2016 The M+ Project Authors). It covers
+`tools/phone_art/font/`, eleven kana of its Bold weight, which are on the
+keys in the Encore phone's pictures.
+
+`CC0-Kenney-Input-Prompts.txt` is the licence file that comes with
+Kenney's Input Prompts (www.kenney.nl), Creative Commons Zero. It covers
+the button pictures in `tools/button_icons/` and the header made from
+them, `src/nv2a_dk/dk_button_icons.h`.

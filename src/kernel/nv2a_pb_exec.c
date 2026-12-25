@@ -25,6 +25,7 @@
  * <prefix>NNN.bmp, so the result can be looked at without a display.
  */
 #include <math.h>
+#include "../platform/encore_env.h" /* item 15: readers go through the overlay (Review 3) */
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -1550,6 +1551,13 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
         nv2a_gl_ws_tag(param & 0xFFu);
         return;
     }
+    /* The widescreen menus mark (port/widescreen_menus.h, nv2a_wide.h):
+     * its own tag beside the boost tag's, written the same way, taken the
+     * same way. The renderer reads the whole value. */
+    if (subch == 0 && method == 0x0100 && (param & 0xFFFF0000u) == 0x574D0000u) {
+        nv2a_gl_ws_mark(param);
+        return;
+    }
     if (method == 0x0100 && param) {
         extern void xbox_nv2a_software_method(uint32_t subch, uint32_t param);
         g_swm_count[param < 16 ? param : 16]++;
@@ -1557,7 +1565,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
     if (subch == 0 && (method == 0x1D6C || method == 0x1D70 || method == 0x01A4)) {
         static int lg = -1;
-        if (lg < 0) lg = getenv("RECOMP_PB_SEMLOG") ? 1 : 0;
+        if (lg < 0) lg = encore_env_get("RECOMP_PB_SEMLOG") ? 1 : 0;
         /* SEMLOG logs changes and firsts, never a flat first-N: the boot
          * channel pulses a single offset dozens of times before the first
          * area loads, and run 32's flat sixty-call budget died there, so

@@ -145,7 +145,7 @@ static void state_for(HkState *s, const char *scene)
     s->show_score = 1;  s->score = 118520;
     s->show_combo = 1;  s->combo_base = 150; s->combo_mult = 4; s->combo_accum = 1250; s->combo_total = 1850; s->combo_fade = 1.0f; s->show_tricks = 1; s->tricks = 7;
     s->show_tags = 1;   s->tags_done = 5; s->tags_total = 16;
-    s->show_area = 1;   strcpy(s->area, "SHIBUYA TERMINAL");
+    s->show_area = 1;   strcpy(s->area, "CANAL YARD");          /* made up */
     strcpy(s->rider, "NOVA");     /* made up, not one of the game's riders */
     if (!strcmp(scene, "boost")) {
         s->health = 0.18f; s->health_trail = 0.36f;
@@ -308,7 +308,23 @@ int main(int argc, char **argv)
         free(img);
         return r;
     }
-    if (!strcmp(scene, "specimen")) {
+    if (!strcmp(scene, "tape-sheet")) {
+        /* The masking tape on every piece that takes it (Dec 24, 2026):
+         * the mission line over the area name bottom left, the frame
+         * counter top left, a menu section head, and BACK and START. */
+        const float u = (float)H / 480.0f;
+        backdrop(0);
+        state_for(&s, "play");
+        s.show_score = s.show_combo = s.show_tricks = s.show_name = 0;
+        s.show_area = 0;
+        hk_draw_deck(&b, &s, (float)W, (float)H);
+        hk_tape_label(&b, "TAG THREE WALLS BY THE CANAL!", 19 * u, H - 64 * u, 9 * u, u, 37, -0.02f, 1);
+        hk_tape_label(&b, "CANAL YARD", 19 * u, H - 38 * u, 9 * u, u, 31, -0.03f, 0);
+        hk_tape_label(&b, "60 FPS", 8 * u, 6 * u, 7 * u, u, 77, 0, 0);
+        hk_tape_label(&b, "FRAME", W * 0.42f, H * 0.38f, 11 * u, u, 41, 0, 0);
+        hk_tape_label(&b, "BACK", W * 0.40f, H * 0.52f, 9 * u, u, 43, -0.02f, 0);
+        hk_tape_label(&b, "START", W * 0.52f, H * 0.52f, 9 * u, u, 45, 0.02f, 0);
+    } else if (!strcmp(scene, "specimen")) {
         b.cap = 8 * HK_MAX_VERTS;
         backdrop(1);
         hk_draw_specimen(&b, (float)W, (float)H);
