@@ -300,10 +300,10 @@ static void cassette_(float x, float y, float w, float f)
         float q[8] = {(x + w * .24f) * K, (y + h - 17) * K, (x + w * .76f) * K,
                       (y + h - 17) * K, (x + w * .82f) * K, (y + h) * K,
                       (x + w * .18f) * K, (y + h) * K};
-        quad(cb, q, C_INK, C_INK);
+        hk_quad(cb, q, C_INK, C_INK);
         q[0] += 2 * K; q[1] += 2 * K; q[2] -= 2 * K; q[3] += 2 * K;
         q[4] -= 2.5f * K; q[6] += 2.5f * K;
-        quad(cb, q, RGBA(30, 30, 40, 255), RGBA(24, 24, 32, 255));
+        hk_quad(cb, q, RGBA(30, 30, 40, 255), RGBA(24, 24, 32, 255));
     }
 }
 static void keycap(const char *s, float x, float y)
@@ -345,7 +345,7 @@ static void row(const Tr *t, float x, float y, float w, int sel)
 static void scrim(float fw, float fh)
 {
     float g[8] = {0, 0, fw, 0, fw, fh, 0, fh};
-    quad(cb, g, RGBA(8, 8, 12, 150), RGBA(8, 8, 12, 150));
+    hk_quad(cb, g, RGBA(8, 8, 12, 150), RGBA(8, 8, 12, 150));
 }
 /* the page's plate, lit at the top like the menu's window */
 static void body(float x0, float y0, float x1, float y1)
@@ -452,9 +452,9 @@ static void cut_tab(float x, float y, float w, float h, float c, uint32_t t, uin
         float m[8] = {X0, Y0 + c, X1, Y0 + c, X1, Y1 - c, X0, Y1 - c};
         float z[8] = {X0, Y1 - c, X1, Y1 - c, X1, Y1, X0 + c, Y1};
         for (i = 0; i < 8; i++) { a[i] *= K; m[i] *= K; z[i] *= K; }
-        quad(cb, a, ct, mt);
-        quad(cb, m, mt, mb);
-        quad(cb, z, mb, cbo);
+        hk_quad(cb, a, ct, mt);
+        hk_quad(cb, m, mt, mb);
+        hk_quad(cb, z, mb, cbo);
     }
 }
 static void bar(float x0, float y0, float x1, float y1, float t, uint32_t c)

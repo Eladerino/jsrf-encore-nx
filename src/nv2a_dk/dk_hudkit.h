@@ -281,7 +281,7 @@ int hk_draw_specimen(HkBuf *b, float w, float h);
 #define C_SOFT     RGBA(200, 200, 208, 255)
 
 uint32_t mix(uint32_t a, uint32_t c, float t);
-void quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb);
+void hk_quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb);
 void rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb);
 void round_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint32_t c);
 void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb);

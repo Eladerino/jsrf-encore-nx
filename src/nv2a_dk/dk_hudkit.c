@@ -45,7 +45,7 @@ static void tri(HkBuf *b, float x0, float y0, uint32_t c0, float x1, float y1, u
 
 /* Corners clockwise from top left; the top pair takes ct, the bottom cb,
  * which is the whole cel shade: a lit top running to a shaded bottom. */
-void quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb)
+void hk_quad(HkBuf *b, const float p[8], uint32_t ct, uint32_t cb)
 {
     tri(b, p[0], p[1], ct, p[2], p[3], ct, p[4], p[5], cb);
     tri(b, p[0], p[1], ct, p[4], p[5], cb, p[6], p[7], cb);
@@ -89,9 +89,9 @@ static void plate(HkBuf *b, float x, float y, float w, float h, float lean, floa
     para(p, x, y, w, h, lean);
     para_grow(g, p, k, lean / h);
     offset(s, g, k * 1.4f, k * 1.4f);
-    quad(b, s, C_SHADOW, C_SHADOW);
-    quad(b, g, C_INK, C_INK);
-    quad(b, p, ct, cb);
+    hk_quad(b, s, C_SHADOW, C_SHADOW);
+    hk_quad(b, g, C_INK, C_INK);
+    hk_quad(b, p, ct, cb);
 }
 
 /* The black strip every label sits on, drawn as a shape. It carried
@@ -103,8 +103,8 @@ static void strip(HkBuf *b, float x, float y, float w, float h, float u)
     float p[8], s[8];
     para(p, x, y, w, h, h * 0.30f);
     offset(s, p, 1.6f * u, 1.6f * u);
-    quad(b, s, C_SHADOW, C_SHADOW);
-    quad(b, p, C_STRIP, C_STRIP);
+    hk_quad(b, s, C_SHADOW, C_SHADOW);
+    hk_quad(b, p, C_STRIP, C_STRIP);
 }
 
 void disc(HkBuf *b, float cx, float cy, float rx, float ry, uint32_t ct, uint32_t cb)
@@ -189,7 +189,7 @@ void stroke(HkBuf *b, float x0, float y0, float x1, float y1, float t, uint32_t 
     nx = -dy / l * t * 0.5f; ny = dx / l * t * 0.5f;
     p[0] = x0 + nx; p[1] = y0 + ny; p[2] = x1 + nx; p[3] = y1 + ny;
     p[4] = x1 - nx; p[5] = y1 - ny; p[6] = x0 - nx; p[7] = y0 - ny;
-    quad(b, p, c, c);
+    hk_quad(b, p, c, c);
 }
 
 void joint(HkBuf *b, float x, float y, float t, uint32_t c)
@@ -405,13 +405,13 @@ static void can_glyph(HkBuf *b, float x, float y, float s, uint32_t paint)
     const float cx = x + s * 0.47f, bw = s * 0.38f, top = y + s * 0.36f, bot = y + s * 0.86f;
     float p[8];
     para(p, cx - bw / 2, top, bw, bot - top, s * 0.06f);
-    quad(b, p, C_INK, C_INK);
+    hk_quad(b, p, C_INK, C_INK);
     disc(b, cx - bw / 2 + bw / 2 + s * 0.04f, top, bw / 2, s * 0.08f, C_INK, C_INK);
     para(p, cx - s * 0.06f, top - s * 0.17f, s * 0.13f, s * 0.12f, s * 0.02f);
-    quad(b, p, C_INK, C_INK);
+    hk_quad(b, p, C_INK, C_INK);
     /* A band of the tile's own paint across the body: the label. */
     para(p, cx - bw / 2 + s * 0.035f, top + s * 0.20f, bw - s * 0.07f, s * 0.09f, s * 0.012f);
-    quad(b, p, paint, paint);
+    hk_quad(b, p, paint, paint);
     disc(b, cx + s * 0.17f, top - s * 0.18f, s * 0.035f, s * 0.035f, C_INK, C_INK);
     disc(b, cx + s * 0.27f, top - s * 0.23f, s * 0.03f, s * 0.03f, C_INK, C_INK);
     disc(b, cx + s * 0.26f, top - s * 0.11f, s * 0.025f, s * 0.025f, C_INK, C_INK);
@@ -429,12 +429,12 @@ static void tag_glyph(HkBuf *b, float x, float y, float s, uint32_t bg)
     disc(b, cx - s * 0.03f, y + s * 0.74f, s * 0.19f, s * 0.05f, bg, bg);
     /* The arrow: a stem and a head, ink-grown then white. */
     para(p, cx - s * 0.08f - k, y + s * 0.12f - k, s * 0.16f + 2 * k, s * 0.26f + k, s * 0.04f);
-    quad(b, p, C_INK, C_INK);
+    hk_quad(b, p, C_INK, C_INK);
     tri(b, cx - s * 0.26f - k * 1.6f, y + s * 0.34f - k * 0.6f, C_INK,
         cx + s * 0.26f + k * 1.6f, y + s * 0.34f - k * 0.6f, C_INK,
         cx - s * 0.02f, y + s * 0.64f + k * 1.4f, C_INK);
     para(p, cx - s * 0.08f, y + s * 0.12f, s * 0.16f, s * 0.26f, s * 0.04f);
-    quad(b, p, C_WHITE, C_WHITE);
+    hk_quad(b, p, C_WHITE, C_WHITE);
     tri(b, cx - s * 0.26f, y + s * 0.34f, C_WHITE, cx + s * 0.26f, y + s * 0.34f, C_WHITE,
         cx - s * 0.02f, y + s * 0.64f, C_WHITE);
 }
@@ -446,16 +446,16 @@ static void chevron(HkBuf *b, float x, float y, float h, float u, uint32_t ct, u
     float p[8];
     p[0] = x - k; p[1] = y - k; p[2] = x + th + k; p[3] = y - k;
     p[4] = x + wd + th + k * 1.4f; p[5] = y + h / 2; p[6] = x + wd - k; p[7] = y + h / 2;
-    quad(b, p, C_INK, C_INK);
+    hk_quad(b, p, C_INK, C_INK);
     p[0] = x + wd - k; p[1] = y + h / 2; p[2] = x + wd + th + k * 1.4f; p[3] = y + h / 2;
     p[4] = x + th + k; p[5] = y + h + k; p[6] = x - k; p[7] = y + h + k;
-    quad(b, p, C_INK, C_INK);
+    hk_quad(b, p, C_INK, C_INK);
     p[0] = x; p[1] = y; p[2] = x + th; p[3] = y;
     p[4] = x + wd + th; p[5] = y + h / 2; p[6] = x + wd; p[7] = y + h / 2;
-    quad(b, p, ct, cb);
+    hk_quad(b, p, ct, cb);
     p[0] = x + wd; p[1] = y + h / 2; p[2] = x + wd + th; p[3] = y + h / 2;
     p[4] = x + th; p[5] = y + h; p[6] = x; p[7] = y + h;
-    quad(b, p, cb, cb);
+    hk_quad(b, p, cb, cb);
 }
 
 /* ---- the pieces ---------------------------------------------------------- */
@@ -489,17 +489,17 @@ static void health_bar(HkBuf *b, const HkState *s, float w, float u)
     para(p, x, y, bw, bh, lean);
     para_grow(g, p, k, lean / bh);
     offset(sh, g, k * 1.4f, k * 1.4f);
-    quad(b, sh, C_SHADOW, C_SHADOW);
-    quad(b, g, C_INK, C_INK);
+    hk_quad(b, sh, C_SHADOW, C_SHADOW);
+    hk_quad(b, g, C_INK, C_INK);
     for (i = 0; i < SEGS; i++) {
         float q[8];
         para(q, x + i * sw + 0.7f * u, y + 0.2f * u, sw - 1.4f * u, bh - 0.4f * u, lean);
         if (i < lit)
-            quad(b, q, low ? C_RED_T : C_YEL_T, low ? C_RED_B : C_YEL_B);
+            hk_quad(b, q, low ? C_RED_T : C_YEL_T, low ? C_RED_B : C_YEL_B);
         else if (i < white)
-            quad(b, q, C_WHITE, C_WHITE);
+            hk_quad(b, q, C_WHITE, C_WHITE);
         else
-            quad(b, q, C_EMPTY, C_EMPTY);
+            hk_quad(b, q, C_EMPTY, C_EMPTY);
     }
 }
 
@@ -571,12 +571,12 @@ static void speed_meter(HkBuf *b, const HkState *s, float w, float h, float u)
         para(p, x0 + i * (bw + gap), base - bh, bw, bh, lean * bh / maxh);
         para_grow(g, p, 1.6f * u, lean / maxh);
         offset(sh, g, 1.6f * u, 1.6f * u);
-        quad(b, sh, C_SHADOW, C_SHADOW);
-        quad(b, g, C_INK, C_INK);
+        hk_quad(b, sh, C_SHADOW, C_SHADOW);
+        hk_quad(b, g, C_INK, C_INK);
         if (i < lit)
-            quad(b, p, s->boosting ? C_PINK_T : C_CYAN_T, s->boosting ? C_PINK_B : C_CYAN_B);
+            hk_quad(b, p, s->boosting ? C_PINK_T : C_CYAN_T, s->boosting ? C_PINK_B : C_CYAN_B);
         else
-            quad(b, p, C_EMPTY, C_EMPTY);
+            hk_quad(b, p, C_EMPTY, C_EMPTY);
     }
 }
 
@@ -695,7 +695,7 @@ static void race_block(HkBuf *b, const HkState *s, float u)
     for (i = 0; i < laps && i < 9; i++) {
         float p[8];
         para(p, x + 2 * u + i * 16 * u, sy + lh + 13 * u, 13 * u, 4 * u, 2 * u);
-        quad(b, p, i < s->lap ? C_CYAN_T : C_EMPTY, i < s->lap ? C_CYAN_B : C_EMPTY);
+        hk_quad(b, p, i < s->lap ? C_CYAN_T : C_EMPTY, i < s->lap ? C_CYAN_B : C_EMPTY);
     }
 }
 
@@ -735,7 +735,7 @@ static void drip_shape(HkBuf *b, float x, float y, float s, float g, uint32_t c)
     float p[8];
     int i;
     para(p, x + 0.20f * s - g, y + 0.17f * s - g, 0.66f * s + 2 * g, 0.24f * s + 2 * g, 0.05f * s);
-    quad(b, p, c, c);
+    hk_quad(b, p, c, c);
     for (i = 0; i < 3; i++)
         hk_drip(b, x + d[i][0] * s, y + 0.39f * s, (0.06f + d[i][1]) * s, d[i][2] * s, g, c, c);
 }
@@ -764,7 +764,7 @@ static void tags_block(HkBuf *b, const HkState *s, float h, float u)
     for (i = 0; i < n; i++) {
         float q[8];
         para(q, tx + 1 * u + i * pitch, y + 21 * u, pw, 3.6f * u, 1.4f * u);
-        quad(b, q, i < s->tags_done ? C_CYAN_T : C_EMPTY, i < s->tags_done ? C_CYAN_B : C_EMPTY);
+        hk_quad(b, q, i < s->tags_done ? C_CYAN_T : C_EMPTY, i < s->tags_done ? C_CYAN_B : C_EMPTY);
     }
 }
 
@@ -851,7 +851,7 @@ uint32_t mix(uint32_t a, uint32_t c, float t)
 void rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb)
 {
     float p[8] = { x0, y0, x1, y0, x1, y1, x0, y1 };
-    quad(b, p, ct, cb);
+    hk_quad(b, p, ct, cb);
 }
 
 /* A rectangle with its shadow and keyline, then the paint in three bands:
@@ -948,7 +948,7 @@ static void spray_glyph(HkBuf *b, float x, float y, float s)
     p[2] = cx + ax * l - nx * w; p[3] = cy + ay * l - ny * w;
     p[4] = cx + ax * l + nx * w; p[5] = cy + ay * l + ny * w;
     p[6] = cx - ax * l + nx * w; p[7] = cy - ay * l + ny * w;
-    quad(b, p, C_INK, C_INK);
+    hk_quad(b, p, C_INK, C_INK);
     line(b, cx + ax * l, cy + ay * l, cx + ax * l * 1.40f, cy + ay * l * 1.40f, s * 0.11f, C_INK);
     /* A light band around the body. */
     line(b, cx - nx * w * 0.8f + ax * l * 0.1f, cy - ny * w * 0.8f + ay * l * 0.1f,
@@ -1225,7 +1225,7 @@ void spray_fill(HkBuf *b, float x0, float x1, float ta, float tb, float bot, flo
         float bt = bot + jb * 2 * amp;
         if (i) {
             float q[8] = { px, pt, x, t, x, bt, px, pb };
-            quad(b, q, ct, cb);
+            hk_quad(b, q, ct, cb);
         }
         px = x; pt = t; pb = bt;
     }
@@ -1743,8 +1743,8 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
     float sp = s->speed < 0 ? 0 : s->speed > 1 ? 1 : s->speed, xe = x0 + (x1 - x0) * sp;
     float p[8] = { x0 - k, ta - k, x1 + k, tb - k, x1 + k, bot + k, x0 - k, bot + k }, sh[8];
     offset(sh, p, 1.6f * u, 1.6f * u);
-    quad(b, sh, C_SHADOW, C_SHADOW);
-    quad(b, p, RGBA(14, 14, 20, 235), RGBA(14, 14, 20, 235));
+    hk_quad(b, sh, C_SHADOW, C_SHADOW);
+    hk_quad(b, p, RGBA(14, 14, 20, 235), RGBA(14, 14, 20, 235));
     spray_fill(b, x0 + 0.6f * u, x1 - 0.6f * u, ta + 0.6f * u, tb + 0.6f * u, bot - 0.6f * u, x1 - 0.6f * u, u, 21, C_PRIMER, C_PRIMER, 0);
     {
         const int n0 = b->n;
@@ -2860,12 +2860,12 @@ static void masking_tape(HkBuf *b, float x, float y, float w, float h, float u, 
     for (i = 0; i < teeth; i++) {
         float q[8] = { lx[i] + 1.6f * u, ys[i] + 1.8f * u, rx[i] + 1.6f * u, ys[i] + 1.8f * u,
                        rx[i + 1] + 1.6f * u, ys[i + 1] + 1.8f * u, lx[i + 1] + 1.6f * u, ys[i + 1] + 1.8f * u };
-        quad(b, q, RGBA(0, 0, 0, 70), RGBA(0, 0, 0, 70));
+        hk_quad(b, q, RGBA(0, 0, 0, 70), RGBA(0, 0, 0, 70));
     }
     for (i = 0; i < teeth; i++) {
         float q[8] = { lx[i], ys[i], rx[i], ys[i], rx[i + 1], ys[i + 1], lx[i + 1], ys[i + 1] };
         float f0 = (float)i / teeth, f1 = (float)(i + 1) / teeth;
-        quad(b, q, mix(C_TAPE_T, C_TAPE_B, f0), mix(C_TAPE_T, C_TAPE_B, f1));
+        hk_quad(b, q, mix(C_TAPE_T, C_TAPE_B, f0), mix(C_TAPE_T, C_TAPE_B, f1));
     }
     /* the tape's own grain: two faint lines along it */
     rect(b, x + 2 * u, y + h * 0.30f, x + w - 2 * u, y + h * 0.30f + 0.5f * u, RGBA(200, 186, 150, 120), RGBA(200, 186, 150, 120));
