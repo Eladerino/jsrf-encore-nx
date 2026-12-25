@@ -84,6 +84,9 @@ so expect bugs in later areas. Open issues and the testing setup are in the
 - **Quick Start** *(new in v0.6.9)*. An option on the Controller page, off by
   default: Start or A hurries the graffiti warning before the title instead
   of waiting it out (from the next start).
+- **Rumble** *(new in v0.6.9)*. The controller vibrates when the game asks,
+  for as long as it asks (up to 10 seconds), as the Xbox pad did. The
+  Controller page's RUMBLE row turns it off.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. Each new song is named on screen: by a banner in v0.6.0, on the

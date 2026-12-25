@@ -594,6 +594,35 @@ static void padmap_reset(void)
     padmap_store();
 }
 
+/* Rumble on/off, the Controller page's RUMBLE row. The input layer
+ * (src/input/xinput_device.c) asks for this on every poll and keeps the
+ * motors still while it is off; turned back on, a rumble the game asked
+ * for that has not run out comes back. RECOMP_RUMBLE (rumble= in
+ * options.txt) stands over the settings file, as the layout's does.
+ * Default on, the game's behaviour. The game thread reads it and the menu
+ * writes it on the renderer thread, so it crosses as an atomic. */
+static volatile int s_rumble = -1;
+
+int nv_window_pref_rumble(void)
+{
+    int v = __atomic_load_n(&s_rumble, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char *e = getenv("RECOMP_RUMBLE");
+        v = e ? atoi(e) != 0 : cfg_get("rumble", 1) != 0;
+        __atomic_store_n(&s_rumble, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+
+static void rumble_set_pref(int on)
+{
+    on = on ? 1 : 0;
+    __atomic_store_n(&s_rumble, on, __ATOMIC_RELEASE);
+    cfg_set("rumble", on);
+    options_set_int("rumble", on);   /* the env stands over the file */
+    setenv("RECOMP_RUMBLE", on ? "1" : "0", 1);
+}
+
 static void layout_set(int on)
 {
     s_layout = on ? 1 : 0;
@@ -1300,6 +1329,8 @@ static void walltest_set(intptr_t a, int on)
 static int rcam_on(intptr_t a) { (void)a; return nv_window_pref_rstick_camera() != 0; }
 static int  layout_get(intptr_t a) { (void)a; return nv_window_pref_nintendo_layout(); }
 static void layout_set_row(intptr_t a, int on) { (void)a; layout_set(on); }
+static int  rumble_get(intptr_t a) { (void)a; return nv_window_pref_rumble(); }
+static void rumble_set(intptr_t a, int on) { (void)a; rumble_set_pref(on); }
 static int  sw_get(intptr_t a) { return switch_get(&k_sw[a]); }
 static void sw_set(intptr_t a, int on) { (void)on; switch_flip(&k_sw[a]); }
 /* The graffiti camera: the game's spot camera request (+0xE3C, mode
@@ -1598,6 +1629,7 @@ static const DkRow k_controller_rows[] = {
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
+    CHECK("RUMBLE", "The controller vibrates when the game asks it to, as the Xbox pad did: when your skater is hit, and when the game's own Vibration option is turned on. Off keeps the controller still. Applies at once; kept in the settings file and options.txt.", rumble_get, rumble_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
     SECTION("BUTTONS"),
     BIND("JUMP / OK (XBOX A)", PAD_ACT_JUMP),
@@ -3824,6 +3856,7 @@ static void reset_apply(void)
     layout_set(0);          /* nintendo_layout=0 */
     quick_set(0, 0);        /* quick start off */
     padmap_reset();         /* no pad_map line: every button on its own job */
+    rumble_set_pref(1);     /* rumble=1, the game's behaviour */
     switch_reset(&k_sw[SW_STICKBOTH], 0);
     cskip_set(0, 1);        /* the shipped RECOMP_CUTSCENE_SKIP=1 */
     /* Cheats */

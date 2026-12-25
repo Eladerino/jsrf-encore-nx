@@ -658,6 +658,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "cs_lean",      "RECOMP_CS_LEAN",      0 },
     { "icall_kfirst", "RECOMP_ICALL_KFIRST", 0 },
     { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
+    { "rumble",       "RECOMP_RUMBLE",       0 },
 #if defined(JSRF_DEKO3D)
     { "show_fps",     "RECOMP_DK_FPS",       0 },
     { "show_fps_ms",  "RECOMP_DK_FPS_MS",    0 },

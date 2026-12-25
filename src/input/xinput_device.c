@@ -574,6 +574,102 @@ static SDL_GameController *g_pads[XBOX_MAX_CONTROLLERS];
 static BOOL  g_controller_connected[XBOX_MAX_CONTROLLERS];
 static DWORD g_packet[XBOX_MAX_CONTROLLERS];
 
+/* ---- rumble: hold what the game asked for until it asks again -------
+ *
+ * The game asks for rumble in two places only, when the skater is hit and
+ * when its own Vibration option is turned on, and its pad poll sends the
+ * motor speeds only when they change (ReJet, by Rossybergg, traced both).
+ * An Xbox pad holds a speed until it is told another. SDL wants a
+ * duration instead, and this used to give it one second on every call, on
+ * the belief that the game re-sent its vibration continuously; it does
+ * not, so any rumble longer than a second stopped early. Now the motors are
+ * told to run until the game's next change, under a safety cap
+ * (RECOMP_RUMBLE_CAP_MS, default 10 s, SDL's limit 65 s) so a rumble the
+ * game never stops cannot run on. They are kept still while the in-game
+ * menu is open or the RUMBLE row is off, and what is left of the game's
+ * request comes back when that ends.
+ *
+ * The decision is kept apart from SDL (rumble_due) so it can be tested on
+ * its own (tests/rumble_hold). */
+typedef struct {
+    uint16_t want_lo, want_hi;   /* the game's latest request */
+    uint32_t want_at;            /* when it came, in ms */
+    uint16_t sent_lo, sent_hi;   /* what the motors were last told */
+    int      sent_valid;         /* 0: tell them again whatever it was */
+} RumbleHold;
+
+/* What the motors should be told at `now`, given whether rumble is allowed
+ * (the row on and the menu shut) and the cap. Returns 1 if a send is due,
+ * with the speeds and how long they should last; 0 if the motors are
+ * already doing the right thing. */
+static int rumble_due(RumbleHold *r, int allowed, uint32_t now, uint32_t cap_ms,
+                      uint16_t *lo, uint16_t *hi, uint32_t *dur_ms)
+{
+    uint32_t age = now - r->want_at;
+    int live = allowed && (r->want_lo || r->want_hi) && age < cap_ms;
+    uint16_t l = live ? r->want_lo : 0, h = live ? r->want_hi : 0;
+    if (r->sent_valid && l == r->sent_lo && h == r->sent_hi) return 0;
+    r->sent_lo = l; r->sent_hi = h; r->sent_valid = 1;
+    *lo = l; *hi = h;
+    *dur_ms = live ? cap_ms - age : 0;   /* only what is left of the cap */
+    return 1;
+}
+
+/* The game's call: a new request, and the motors told again even if the
+ * speeds are the same, since the cap starts over from here. */
+static void rumble_request(RumbleHold *r, uint16_t lo, uint16_t hi, uint32_t now)
+{
+    r->want_lo = lo; r->want_hi = hi; r->want_at = now;
+    r->sent_valid = 0;
+}
+/* ---- end of rumble_due ---- */
+
+static RumbleHold g_rumble[XBOX_MAX_CONTROLLERS];
+
+/* The Controller page's RUMBLE row (nv2a_dk_menu.c). Weak, so a build
+ * without that menu reads RECOMP_RUMBLE alone: absent or not 0 is on. */
+__attribute__((weak)) int nv_window_pref_rumble(void);
+__attribute__((weak)) int nv_window_pref_rumble(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("RECOMP_RUMBLE"); on = !(e && atoi(e) == 0); }
+    return on;
+}
+
+static uint32_t rumble_cap_ms(void)
+{
+    static long cap = -1;
+    if (cap < 0) {
+        const char *e = getenv("RECOMP_RUMBLE_CAP_MS");
+        cap = e ? atol(e) : 10000;
+        if (cap < 1) cap = 1;
+        if (cap > 65535) cap = 65535;   /* SDL's longest rumble */
+    }
+    return (uint32_t)cap;
+}
+
+static int rumble_allowed(void)
+{
+    if (!nv_window_pref_rumble()) return 0;
+#if defined(XBOXRECOMP_MENU) || defined(XBOXRECOMP_DK_MENU)
+    { extern int xbox_MenuIsOpen(void);
+      if (xbox_MenuIsOpen() > 0) return 0; }
+#endif
+    return 1;
+}
+
+/* Bring a port's motors in line with its request; cheap when they are. */
+static void rumble_tick(DWORD port)
+{
+    uint16_t lo, hi;
+    uint32_t dur;
+    SDL_GameController *c = g_pads[port];
+    if (!c) return;
+    if (rumble_due(&g_rumble[port], rumble_allowed(), SDL_GetTicks(),
+                   rumble_cap_ms(), &lo, &hi, &dur))
+        SDL_GameControllerRumble(c, lo, hi, dur);
+}
+
 /* Open the attached game controllers into free slots, in the order SDL lists
  * them, and let go of any that went away -- so a pad plugged in (or paired)
  * after the game started is picked up. */
@@ -605,6 +701,9 @@ static void open_controllers(void)
             fprintf(stderr, "[PAD] controller %d gone\n", slot);
             SDL_GameControllerClose(g_pads[slot]);
             g_pads[slot] = NULL;
+            /* A pad that takes this slot next starts still and is told
+             * whatever is then current. */
+            g_rumble[slot].sent_valid = 0;
         }
     for (i = 0; i < SDL_NumJoysticks(); i++) {
         SDL_JoystickID id;
@@ -842,6 +941,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     memset(analog, 0, sizeof analog);
     memset(axes, 0, sizeof axes);
     stick_raw_poll_begin((int)dwPort);
+    /* Before the menu's early returns: the game keeps polling while the
+     * menu is open, and these polls are what stop and restart its rumble. */
+    rumble_tick(dwPort);
 
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
     if (dwPort == 0) {
@@ -987,12 +1089,11 @@ DWORD xbox_InputSetState(DWORD dwPort, const XBOX_VIBRATION *pVibration)
     SDL_GameController *c;
     if (dwPort >= XBOX_MAX_CONTROLLERS || !pVibration)
         return ERROR_DEVICE_NOT_CONNECTED;
+    rumble_request(&g_rumble[dwPort], pVibration->wLeftMotorSpeed,
+                   pVibration->wRightMotorSpeed, SDL_GetTicks());
     c = g_pads[dwPort];
     if (!c) return g_controller_connected[dwPort] ? ERROR_SUCCESS : ERROR_DEVICE_NOT_CONNECTED;
-    /* SDL rumble needs a duration; refresh for ~1s on each call (the game
-     * polls vibration continuously). */
-    SDL_GameControllerRumble(c, pVibration->wLeftMotorSpeed,
-                             pVibration->wRightMotorSpeed, 1000);
+    rumble_tick(dwPort);
     return ERROR_SUCCESS;
 }
 
