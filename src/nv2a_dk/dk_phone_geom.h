@@ -1,11 +1,10 @@
 /* dk_phone_geom.h -- where things sit on each of the Encore phone's drawings.
  *
- * Made from the model the drawings came from (Drive, "Encore phone
- * 2026-12-24 (Claude)": src/export.py); change it there. One unit is one
- * phone pixel, 1/360 of the picture's height. hinge is the hinge axis' height
- * from the picture's top; everything else is from that axis. A corner is x,
- * y and its perspective weight, in the order top left, top right, bottom
- * right, bottom left; a display that faces away has none. */
+ * Made with the drawings by tools/phone_art/make_packs.py; change it there.
+ * One unit is one phone pixel, 1/360 of the picture's height. hinge is the
+ * hinge axis' height from the picture's top; everything else is from that
+ * axis. A corner is x, y and its perspective weight, in the order top left,
+ * top right, bottom right, bottom left; a display that faces away has none. */
 #ifndef DK_PHONE_GEOM_H
 #define DK_PHONE_GEOM_H
 
