@@ -17,10 +17,10 @@ The next Encore version after 0.6.0. It takes in everything gathered for
 out on its own.
 
 What has been tried: Android test builds of 0.7.0 ran on one phone on
-25 December 2026, and the player's checks passed in the last of them. Lines
-marked *new since* came after that build and have not been run anywhere but
-in tests on a computer. Nothing here has run on a Switch: the code was only
-compile checked for it.
+25 December 2026, and the player's checks passed in the last of them. The
+one line marked *new since* came after that build and has not been run on a
+phone, only in tests on a computer. Nothing here has run on a Switch: the
+code was only compile checked for it.
 
 - **Music page.** One shorter page: songs first, one block of help in place
   of five, and the same rows. The Graffiti page's help is shorter too, and
@@ -30,25 +30,26 @@ compile checked for it.
   LOOK ONLY or OFF. WHEN YOU LET GO is BACK AS YOU SKATE, where the view
   trails in behind you as you move, or STAYS PUT. CAMERA FEEL is ORIGINAL
   or CLOSE, nearer and lower. Settings from older builds carry over.
-  *New since:* CAMERA FEEL is on the Touch page as well.
+  CAMERA FEEL is on the Touch page as well.
 - **BOOST: HOLD**, off by default. The boost runs for as long as you hold
   the button, a can at a time at the original's rate, from a single can up.
   CLASSIC, ten cans for one set boost, stays the default. With HOLD the Deck
   HUD shows your cans as one level, and the Classic HUD's count goes down.
-- **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick
-  landed on a rail. *New since:* it can also be, or be instead, for each
-  trick chained in the air, and a can earned this way plays the game's can
-  sound and flashes the count on the Deck HUD.
+- **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick on a
+  rail, for each one chained in the air, or for both. A can earned this way
+  plays the game's can sound and flashes the count on the Deck HUD.
+  *New since:* the trick you land on a rail with earns one too. The game's
+  own count leaves it out, so a short rail, with no time for a second trick,
+  paid nothing.
 - **AIR STEERING and AIR DASH**, off by default. In the original a whole
   jump bends by about 30 degrees. AIR DASH is a press of boost in the air:
   a push the way you hold the stick, once a jump, at no cost in cans, with a
   short burst of the boost's own flames, blur and sound. With HOLD, a button
   kept down turns into a boost when you land. The test builds had both on
-  one row, AIR CONTROL, and that setting carries over. *New since:* AIR
-  STEERING has steps, from ORIGINAL to 6X (it was 3X), and the dash has its
-  own switch, lasts longer, eases out, and goes on while you hold the
-  button.
-- **BOOST STEERING.** *New since*, off by default. At full boost speed the
+  one row, AIR CONTROL, and that setting carries over. AIR STEERING
+  has steps, from ORIGINAL to 6X, and the dash has its own switch, eases
+  out, and goes on while you hold the button.
+- **BOOST STEERING**, off by default. At full boost speed the
   original turns you about a fifth as sharply as ordinary skating. The same
   steps as AIR STEERING; 5X is about the same as skating.
 - **All of these leave versus games, recorded runs and computer skaters as
@@ -64,8 +65,8 @@ compile checked for it.
   earlier test builds froze there; the last one did not in a long session.
 - **For whoever builds it.** The build stops when the generated game code
   was made without its yield points (`--back-edge-yield`), which had Load
-  Game hang in one test build. *New since:* the freeze report runs on a
-  thread of its own.
+  Game hang in one test build. The freeze report runs on a thread
+  of its own.
 
 ## Gathered for 0.6.9, now part of 0.7.0
 

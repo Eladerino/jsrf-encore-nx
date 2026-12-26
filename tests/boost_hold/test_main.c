@@ -67,6 +67,9 @@ static void fresh(int cans)
     run(0, 2);
 }
 
+#define STATE  (*U(WHO + 0xE50))
+#define GRINDS (*U(WHO + 0x10CC))
+
 int main(void)
 {
     int n;
@@ -140,7 +143,38 @@ int main(void)
       EQ(xbox_hud_trick_cans() - c0, 5);
       fresh(30); grind = 3; *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 30); EQ(can_sounds, 5); }
     fresh(30); grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 30);
-    EQ(boost_trick_cans(0, 3, 28, 30), 2); EQ(boost_trick_cans(0, 500, 5, 30), 0); EQ(boost_trick_cans(3, 0, 5, 30), 0);
+    EQ(boost_trick_cans(3, 28, 30), 2); EQ(boost_trick_cans(500, 5, 30), 0); EQ(boost_trick_cans(0, 5, 30), 0);
+    EQ(boost_tricks_since(1, 3), 2); EQ(boost_tricks_since(2, 2), 0); EQ(boost_tricks_since(3, 0), 0);
+    /* The trick a rail is landed with, which the game's count leaves out.
+     * State 1 skating, 2 in the air, 3 on a rail; the count goes back to 0
+     * at each landing, as the game sets it. */
+    { can_sounds = 0;
+      fresh(5); grind = 1; STATE = 2; run(0, 30); EQ(CANS, 5);
+      STATE = 3; run(0, 1); EQ(CANS, 6); run(0, 200); EQ(CANS, 6); EQ(can_sounds, 1);       /* once, however long the rail */
+      GRINDS = 1; run(0, 30); EQ(CANS, 7); GRINDS = 2; run(0, 30); EQ(CANS, 8);              /* and each one after it */
+      GRINDS = 0; run(0, 60); EQ(CANS, 8); GRINDS = 1; run(0, 5); EQ(CANS, 9);               /* a miss is nothing */
+      /* three short rails, no time for a second trick on any */
+      fresh(5); grind = 1;
+      for (n = 0; n < 3; n++) { STATE = 2; run(0, 25); STATE = 3; GRINDS = 0; run(0, 8); }
+      EQ(CANS, 8);
+      /* a rail in pieces, and one lost for a moment, are one rail */
+      fresh(5); grind = 1; STATE = 2; run(0, 25); STATE = 3; run(0, 20); GRINDS = 1; run(0, 10); EQ(CANS, 7);
+      GRINDS = 0; run(0, 20); EQ(CANS, 7); STATE = 2; run(0, 11); STATE = 3; run(0, 20); EQ(CANS, 7);
+      STATE = 2; run(0, 12); STATE = 3; run(0, 1); EQ(CANS, 8);
+      /* a new rail and its next trick between two looks: neither is lost, nor paid twice */
+      fresh(5); grind = 1; STATE = 2; run(0, 25); STATE = 3; GRINDS = 1; run(0, 1); EQ(CANS, 7); run(0, 50); EQ(CANS, 7);
+      fresh(5); grind = 1; GRINDS = 3; STATE = 3; run(0, 9); n = CANS; GRINDS = 1; run(0, 9); EQ(CANS, n + 1);
+      /* already on the rail when first seen, or when the switch is turned on */
+      fresh(5); grind = 1; STATE = 3; boost_hold_frame(CAM, WHO); hold = 0; boost_hold_frame(CAM, WHO); hold = 1; n = CANS; run(0, 40); EQ(CANS, n);
+      /* off, in the air only, in CLASSIC, a full rack */
+      fresh(5); grind = 0; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 5);
+      fresh(5); grind = 2; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 5);
+      fresh(5); grind = 1; hold = 0; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 5);
+      fresh(30); grind = 1; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 30);
+      /* BOTH: an air trick chained, then the rail under it: a can each */
+      fresh(5); grind = 3; STATE = 2; run(0, 25); *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 6); STATE = 3; run(0, 9); EQ(CANS, 7);
+      /* a wall ride, a half pipe and skating are no rail */
+      fresh(5); grind = 1; for (n = 0; n < 23; n++) if (n != 3) { STATE = (unsigned)n; run(0, 15); } EQ(CANS, 5); }
 
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;

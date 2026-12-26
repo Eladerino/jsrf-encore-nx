@@ -12031,7 +12031,7 @@ __attribute__((weak)) int nv_window_pref_trick_cans(void) { return 0; }
 #define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
 #define BUTTON_DASH       2u
 #define BUTTON_DASH_NEW   0x20000u  /* pressed this frame */
-#define CHR_STATE         0xE50u    /* 2 in the air */
+#define CHR_STATE         0xE50u    /* 2 in the air, 3 on a rail or a pole */
 #define CAM_BLUR_FRAME    0x1ACu
 #define DRV_FIRST_ID      0xCu      /* the four player managers' ids */
 #define ACT_MGR           0x22FCE0u /* what holds every object by its id (as for the HUD, below) */
@@ -12123,7 +12123,7 @@ unsigned xbox_hud_trick_cans(void) { return s_trick_cans; }
 
 static void boost_hold_frame(uint32_t cam, uint32_t who)
 {
-    static uint32_t tricks_of, tricks[2];
+    static uint32_t tricks_of, tricks[2], off_rail;
     static int said;
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const int on = nv_window_pref_boost_hold();
@@ -12132,6 +12132,7 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
         /* another camera's skater, or turned off: a boost under way runs
          * out on what is left of its timer */
         if (!on || s_boost_hold.who == who) s_boost_hold.who = 0;
+        if (!on || tricks_of == who) tricks_of = 0;     /* the next look starts afresh */
         return;
     }
     cans = (int32_t *)(m + who + CHR_CANS);
@@ -12152,21 +12153,25 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
     }
     {
         const int from = on ? nv_window_pref_trick_cans() : 0;
+        uint32_t landed;
         int k;
+        if (tricks_of != who) off_rail = 0;     /* already on a rail: it is not one just come to */
+        landed = boost_grind_landed(&off_rail, *(const uint32_t *)(m + who + CHR_STATE) == 3u);
         for (k = 0; k < 2; k++) {
             const uint32_t now = *(const uint32_t *)(m + who + (k ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS));
             if ((from >> k & 1) && tricks_of == who) {
                 const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
-                const int got = boost_trick_cans(tricks[k], now, *cans, cap);
+                const int got = boost_trick_cans(boost_tricks_since(tricks[k], now) + (k ? 0u : landed),
+                                                 *cans, cap);
                 if (got) {
                     static int told;
                     *cans += got;
                     s_trick_cans++;
                     air_sound_call(0x000A2350u, who, 0, NULL);
-                    if (told < 8) {
+                    if (told < 40) {
                         told++;
-                        fprintf(stderr, "[BOOSTHOLD] %s trick %u: %d can(s), now %d/%d\n",
-                                k ? "air" : "grind", now, got, *cans, cap);
+                        fprintf(stderr, "[BOOSTHOLD] %s trick %u%s: %d can(s), now %d/%d\n",
+                                k ? "air" : "grind", now, !k && landed ? ", rail landed" : "", got, *cans, cap);
                     }
                 }
             }
