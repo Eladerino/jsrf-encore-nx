@@ -96,6 +96,7 @@ typedef void (*recomp_func_t)(void);
 #include "shuffle_seed.h"         /* item 39: the game's rand, reseeded from the clock */
 #include "music_buttons.h"        /* item 39: Black/White in play -- next track, HUD hide */
 #include "custom_handback.h"    /* the custom track's hand-back: the area's music returns at its end */
+#include "cutscene_music.h"     /* the music a cutscene stopped comes back when the scene ends */
 static void ach_probe_tick(void);
 static void ach_probe_spot(uint32_t id);
 static void ach_probe_spray(uint32_t player);
@@ -3954,6 +3955,105 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
                 handback_drop_name(s_handback.drop));
     }
 }
+/* ---- the cutscene watcher: the music a cutscene stopped returns --------
+ *
+ * Issue #80's first item: a cutscene stops the music through the
+ * game's own stop path, and when the scene ends back into the
+ * same area nothing re-fires what was playing -- the channel
+ * sits silent until the game's next own music change. The
+ * machine is cutscene_music.h; this is its host side: remember
+ * what is sounding while in play, watch a cutscene over it, and
+ * carry out the one re-fire when the scene ends into a silence
+ * that lasts the grace. A plain pick re-fires through PlayBGM
+ * with the mix it played with, as the song-before step fires
+ * one; a custom pick goes through the custom latch, which fires
+ * it in the next flow step and arms the hand-back afresh. The
+ * two machines never fire over each other: the hand-back fires
+ * only on a natural end (PLAYEND), which a cutscene's forced
+ * stop never reaches, and its stand-down on that stop stands. */
+int xbox_cutscene_live(void);
+static struct cutscene_music s_cutscene_music;
+static char s_cutscene_leaf[96];   /* the remembered pick's leaf, when it is a custom file */
+
+static const char *cutscene_music_drop_name(int drop)
+{
+    switch (drop) {
+    case CUTSCENE_MUSIC_DROP_GAME_RESUMED: return "the game resumed on its own";
+    case CUTSCENE_MUSIC_DROP_MISSION:      return "the mission moved on";
+    case CUTSCENE_MUSIC_DROP_LATE:         return "play did not come back in time";
+    case CUTSCENE_MUSIC_DROP_PICK_FIRED:   return "a pick fired in the same step";
+    default:                               return "no reason recorded";
+    }
+}
+
+static void music_cutscene_step(uint32_t flow, double state_at, double now)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    struct cutscene_music_facts f;
+    uint32_t state, mission, sm = s_bgm_sndmgr, fire_id = 0;
+    enum cutscene_music_action act;
+    if (s_flow_music_fired && s_cutscene_music.watching) {
+        /* A pick or an assignment fired a game track in this same
+         * step: the player's choice wins, so the watcher stands
+         * down, as the hand-back does. */
+        cutscene_music_drop(&s_cutscene_music, CUTSCENE_MUSIC_DROP_PICK_FIRED);
+        fprintf(stderr, "[CUTMUSIC] t=%.2f: a pick fired this step; the watcher stands down\n", now);
+        return;
+    }
+    state = *(uint32_t *)(m + flow + 0x5Cu);
+    mission = *(uint32_t *)(m + flow + 0x58u);
+    memset(&f, 0, sizeof f);
+    f.scene_live = xbox_cutscene_live();
+    f.in_play = (state == 15u || state == 31u) && mission != 0x5Au && now - state_at >= 1.0;
+    f.id9c = 0xFFFFFFFFu;
+    f.adx0 = f.adx1 = -1;
+    if (sm && xbox_guest_span(sm, 0x120u)) {
+        f.id9c = *(uint32_t *)(m + sm + 0x9Cu);
+        { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
+          if (h && xbox_guest_span(h, 2u)) f.adx0 = *(int8_t *)(m + h + 1); }
+        { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
+          if (h && xbox_guest_span(h, 2u)) f.adx1 = *(int8_t *)(m + h + 1); }
+    }
+    if (f.id9c != 0xFFFFFFFFu) {
+        if (f.id9c == CUSTOM_HANDBACK_CARRIER) {
+            char path[640];
+            if (xbox_custom_track_on_carrier(path, sizeof path)) {
+                const char *slash = strrchr(path, '/');
+                f.cur_custom = 1;
+                snprintf(s_cutscene_leaf, sizeof s_cutscene_leaf, "%.95s",
+                         slash ? slash + 1 : path);
+            }
+        }
+        if (!f.cur_custom && xbox_now_playing_id_replaced(f.id9c))
+            f.cur_mix = xbox_music_mix_override();
+    }
+    f.mission = mission;
+    f.now = now;
+    act = cutscene_music_step(&s_cutscene_music, &f, &fire_id);
+    if (act == CUTSCENE_MUSIC_ACT_FIRE) {
+        if (s_cutscene_music.pick_custom) {
+            fprintf(stderr, "[CUTMUSIC] t=%.2f the cutscene took '%s'; it starts again\n",
+                    now, s_cutscene_leaf);
+            if (xbox_music_mix_override() > 0) xbox_music_mix_select(0);   /* as any custom pick does */
+            recomp_custom_track_request(s_cutscene_leaf);                    /* fires in the next flow step */
+        } else {
+            int mix = xbox_music_mix_override();
+            int with = s_cutscene_music.pick_mix > 0 ? s_cutscene_music.pick_mix : 0;
+            if (mix != with) xbox_music_mix_select(with);
+            { uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
+              fprintf(stderr, "[CUTMUSIC] t=%.2f the cutscene took id %u; PlayBGM(%u, 0, 1) brings it back\n",
+                      now, fire_id, fire_id);
+              { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+                fprintf(stderr, "[CUTMUSIC] PlayBGM(%u) returned %08X\n", fire_id, r); } }
+            if (mix != with) xbox_music_mix_select(mix);
+            s_flow_music_fired = 1;
+            xbox_now_playing_notify_id(fire_id);
+        }
+    } else if (act == CUTSCENE_MUSIC_ACT_DROP) {
+        fprintf(stderr, "[CUTMUSIC] t=%.2f no return (%s)\n",
+                now, cutscene_music_drop_name(s_cutscene_music.drop));
+    }
+}
 /* ---- the custom-track consumer: fire a latched pick on its carrier ---
  *
  * The same gate as the track consumer, read the same way. The fire is
@@ -4341,6 +4441,9 @@ void sub_00051FC0(void)
         /* The custom hand-back: a non-looping custom that ended
          * gives the area its own music back. */
         music_handback_step(flow, map_state_at, now);
+        /* The cutscene watcher: a scene that stopped the music
+         * gives the pick back when it ends into silence. */
+        music_cutscene_step(flow, map_state_at, now);
         /* The game's shuffle, reseeded from the clock on entry. */
         shuffle_reseed_step(flow);
         /* Black and White in play: next track, HUD hide (item 39). */
