@@ -107,6 +107,8 @@ typedef struct {
     int   show_notice;      /* the protected-save notice is up (item 17) */
     char  notice[96];       /* its text; the kit draws A-Z, 0-9 and a little punctuation */
     const HkDeckAnim *anim; /* the Deck style's motion; NULL draws it still */
+    float phone_x0, phone_x1;   /* the run the flip phone stands on along the bottom, in this frame's pixels; 0, 0 with it shut */
+    float tags_aside, speed_aside;  /* how far left the Deck's tags and speed band have stepped for it (hk_deck_aside, eased) */
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;
 
@@ -134,6 +136,13 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h);
 #define HK_FX_STREAKS  4u   /* boosting: flecks of paint spatter up and back off the tip */
 #define HK_FX_GLOW     8u   /* boosting: pink glow round the deck, reels blur */
 int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h);
+
+/* Where the flip phone stands (phone_x0, phone_x1), the Deck keeps clear of
+ * it. The area's name and the mission's line are drawn only where it leaves
+ * them whole. The tags and the speed band are asked for here: how far left
+ * each is to go to stand beside it, 0 when it is not in the way or there is
+ * no room short of the middle, and then they lie over its edge. */
+void hk_deck_aside(const HkState *s, float w, float h, float *tags, float *speed);
 
 /* A name or label on masking tape in ink (the owner's pick over the black
  * leaning strip, Dec 24, 2026): area names, the mission line, menu

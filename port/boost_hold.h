@@ -82,36 +82,18 @@ end:
     return 0;
 }
 
-/* CANS FROM TRICKS: the game counts the tricks timed on to each other in a
- * grind, and in the same way the ones chained in a jump. It goes back to 0
- * on a miss, a new rail or a new jump, so a lower count is what has been
- * landed since that. */
-static inline uint32_t boost_tricks_since(uint32_t was, uint32_t now)
+/* CANS FROM TRICKS: the game scores each trick as it is done, with its kind:
+ * 1 for the one a rail is landed with or a fast jump starts with, which
+ * comes by itself, and 2 and 3 for the two trick buttons, on a rail or in
+ * the air. A can for each of those, up to the cap. from is the row: 1 on
+ * rails, 2 in the air, 3 both. */
+static inline int boost_trick_pays(int from, int air, uint32_t kind)
 {
-    return now < was ? now : now - was;
+    return (from >> (air ? 1 : 0) & 1) && (kind == 2 || kind == 3);
 }
-
-/* The trick a skater comes down on a rail with is the first of every grind:
- * the game names it and scores it, but leaves it out of that count, and on
- * a short rail there is time for no other. One for each rail come to from
- * off the rails, once: a rail made of several pieces, or one lost and
- * caught again in less than this many looks, is the same rail. off is how
- * long the skater has been off the rails. */
-#define GRIND_NEW_RAIL 12u
-static inline uint32_t boost_grind_landed(uint32_t *off, int grinding)
+static inline int boost_trick_can(int32_t cans, int32_t cap)
 {
-    const uint32_t was = *off;
-    if (grinding) *off = 0;
-    else if (was < GRIND_NEW_RAIL) *off = was + 1;
-    return grinding && was >= GRIND_NEW_RAIL;
-}
-
-/* A can for each trick landed since the last look, up to the cap. More than
- * a look has room for is another skater or a new area, not tricks. */
-static inline int boost_trick_cans(uint32_t got, int32_t cans, int32_t cap)
-{
-    if (got == 0 || got > 4 || cans < 0 || cans >= cap) return 0;
-    return (int32_t)got < cap - cans ? (int)got : (int)(cap - cans);
+    return cans >= 0 && cans < cap;
 }
 
 /* The spare frame count the camera fades its boost blur by: it fades the

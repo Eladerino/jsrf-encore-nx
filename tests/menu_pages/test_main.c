@@ -15,6 +15,18 @@ const char *recomp_graffiti_import_dir(void) { return "/storage/emulated/0/Andro
 int xbox_music_mix_override(void) { return 0; }
 void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf(out, n, "%s", leaf ? leaf : ""); }
 
+static int g_mix[4];
+void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
+
+/* What the audio setter pushed live, caught: the core declares it
+ * weak, so this stands in for the APU. */
+static int g_vol_push, g_vol_pushes;
+void encore_audio_set_volume(int pct) { g_vol_push = pct; g_vol_pushes++; }
+
+/* The same catch for the stick bridge's camera-speed setter. */
+static int g_cspd_push, g_cspd_pushes;
+void encore_stick_set_cam_speed(int pct) { g_cspd_push = pct; g_cspd_pushes++; }
+
 static int fails, checks;
 #define CHECK(x) do { checks++; if (!(x)) { fails++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 
@@ -138,10 +150,64 @@ int main(int argc, char **argv)
       k_pages[c].rows[row[0]].set(0, 0); CHECK(nv_window_pref_air_steer() == 100);
       CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
       remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
+    /* The four levels: after VOLUME, 100 until moved, kept, and sent on. */
+    { static const char *const name[4] = { "MUSIC VOLUME", "EFFECTS VOLUME", "CHARACTER VOLUME", "NPC VOLUME" };
+      static const char *const key[4] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int at = row_find(music, "VOLUME");
+      CHECK(at > 0);
+      remove(path);
+      for (int k = 0; k < 4; k++) {
+          const DkRow *r = &k_pages[music].rows[at + 1 + k];
+          CHECK(!strcmp(r->label, name[k]) && r->arg == k && r->nchoices == 21);
+          CHECK(r->get(k) == 20);
+          for (int i = 0; i <= 20; i++) {
+              r->set(k, i); CHECK(g_mix[k] == i * 5); s_mix_cache[k] = -1; g_mix[k] = -1;
+              CHECK(r->get(k) == i && cfg_get(key[k], -1) == i * 5 && atoi(k_vol_choices[i]) == i * 5);
+          }
+          r->set(k, 99); CHECK(r->get(k) == 20); r->set(k, -4); CHECK(r->get(k) == 0);
+          r->set(k, 5 * (k + 1));
+      }
+      CHECK(cfg_get("vol_music", 0) == 25 && cfg_get("vol_effects", 0) == 50 && cfg_get("vol_character", 0) == 75 && cfg_get("vol_npc", 0) == 100 && cfg_get("vol_voice", -1) == -1 && cfg_get("volume", 100) == 100);
+      { FILE *f = fopen(path, "w"); fputs("vol_music=900\nvol_effects=-20\nvol_voice=33\n", f); fclose(f); }
+      s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = s_mix_cache[3] = -1;
+      audio_seed();                             /* the menu opening: a value typed in by hand holds as it is, and the old VOICE key seeds both rows that took its place */
+      CHECK(g_mix[0] == 100 && g_mix[1] == 0 && g_mix[2] == 33 && g_mix[3] == 33 && mix_get(2) == 7 && mix_get(3) == 7);
+      remove(path); s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = s_mix_cache[3] = -1; }
+    /* VOLUME itself: a set must push the value it set, live, in the
+     * same step. The store was never the question (the vc251 mute:
+     * cfg_set clears s_vol_cache on its way through, and the push
+     * read the cache after it -- -1, which the APU clamps to 0). */
+    { const int at = row_find(music, "VOLUME");
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const DkRow *v = &k_pages[music].rows[at];
+      CHECK(at > 0 && v->set == vol_set);
+      remove(path); s_vol_cache = -1; g_vol_push = -1; g_vol_pushes = 0;
+      v->set(0, 12);
+      CHECK(g_vol_pushes == 1 && g_vol_push == 60);
+      CHECK(v->get(0) == 12 && cfg_get("volume", -1) == 60);
+      v->set(0, 20); CHECK(g_vol_push == 100);
+      v->set(0, 0);  CHECK(g_vol_push == 0 && g_vol_pushes == 3);
+      remove(path); s_vol_cache = -1; }
+    /* CAMERA SPEED is the same shape: cfg_set clears s_cspd_cache on
+     * its way through, and the push read the cache after it -- -1,
+     * which the bridge clamps to its 50 minimum until the next seed. */
+    { const int c = page_find("CONTROLLER"), at = row_find(c, "CAMERA SPEED");
+      const DkRow *r = &k_pages[c].rows[at];
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      CHECK(at >= 0 && r->set == cspd_set);
+      remove(path); s_cspd_cache = -1; g_cspd_push = -1; g_cspd_pushes = 0;
+      r->set(0, 10);
+      CHECK(g_cspd_pushes == 1 && g_cspd_push == 100);
+      CHECK(r->get(0) == 10 && cfg_get("cam_speed", -1) == 100);
+      r->set(0, 0);  CHECK(g_cspd_push == 50);
+      r->set(0, 30); CHECK(g_cspd_push == 200 && g_cspd_pushes == 3);
+      remove(path); s_cspd_cache = -1; }
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    /* TOUCH shows the same six, the same value behind each. */
-    { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN" };
-      for (int i = 0; i < 6; i++) {
+    /* TOUCH shows the same eight, the same value behind each. */
+    { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",
+        "KEEP OUT OF WALLS (EXPERIMENTAL)", "GRAFFITI CAMERA" };
+      for (int i = 0; i < 8; i++) {
           const int a = row_find(PG_CONTROLLER, both[i]), t = row_find(PG_TOUCH, both[i]);
           CHECK(a >= 0 && t >= 0 && k_pages[PG_CONTROLLER].rows[a].set == k_pages[PG_TOUCH].rows[t].set
                 && k_pages[PG_CONTROLLER].rows[a].get == k_pages[PG_TOUCH].rows[t].get);

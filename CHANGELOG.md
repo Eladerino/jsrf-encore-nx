@@ -10,6 +10,47 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
+## After 0.7.0 - in development
+
+Not in any build yet: tested on a computer only.
+
+- **Change graffiti, on the spot.** A design picked on the phone's GRAFFITI
+  page or with CHANGE GRAFFITI is on the walls at once: the game's designs
+  and your own, saved or imported, in all five sizes. No save and reload,
+  and it holds through a Test Run and back. The game keeps one picture for
+  each size, so the tags of that size you've already sprayed change with it,
+  as they did after a reload. It no longer waits for you to be on your feet
+  with every button up; only a wall being sprayed is finished first.
+- **Volume mixer.** MUSIC VOLUME, EFFECTS VOLUME and VOICE VOLUME, under
+  VOLUME on the Music page, each from 0 to 100 and all at 100 to begin with.
+  VOICE VOLUME is for everyone who speaks or shouts: the people in the
+  street, the skaters, the police and the rival gangs, DJ K and the story
+  scenes. The game keeps no voice level of its own, so the enemies' shouts
+  are told from their noises by what the game asks each sound for. A
+  cutscene's effects are on EFFECTS VOLUME, your own songs on MUSIC VOLUME,
+  and the Phone's keys only on VOLUME. At 100 the sound is the game's own,
+  and the levels work on top of the two in its Options.
+- **Mods folder on the phone.** The phone's graffiti pictures and maps come
+  from a pack in `mods/` when there is one, as the game's own do.
+- **Put the phone where you like.** PLACE, in SETUP on the phone, slides it
+  to anywhere across the screen: Left and Right move it, faster while held,
+  Up puts it back and Down is done. By touch, drag it. The spot is kept, one
+  for a controller and one with the touch controls up, and until you move it
+  the phone comes up where it always has. It stands on the bottom edge
+  wherever it is. The Deck HUD makes way: labels it would cover step out,
+  and at the right the tag counter and the speed band move beside it. The
+  Classic HUD's pieces are the game's own and stay put, and a touch button
+  the phone lies under still works as the button.
+- **CANS FROM TRICKS** pays for every trick done during a grind or chained
+  in midair, in every area. It takes the game's own score for each trick in
+  place of a count that some missions clear. Landing on a rail pays nothing.
+- **Graffiti souls from No. 100 up** get Encore's own GET No. popup in the
+  Deck HUD, as the lower numbers do. Encore only took numbers up to 99, so
+  the game's notice showed for the rest: 34 of the game's 105 souls. The
+  log now has a line for every soul caught, saying whose notice it got.
+- **Touch page.** KEEP OUT OF WALLS and GRAFFITI CAMERA are there too, the
+  same values as on the Controller page.
+
 ## 0.7.0 - in development, not released
 
 The next Encore version after 0.6.0. It takes in everything gathered for

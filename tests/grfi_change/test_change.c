@@ -165,9 +165,8 @@ static grfi_change_env good_env(void)
     e.guest_ready = 1;
     e.accessors_linked = 1;
     e.in_play = 1;
-    e.on_foot = 1;
-    e.pad_up = 1;
     e.obj7_idle = 1;
+    e.design_read = 1;
     return e;
 }
 
@@ -192,19 +191,17 @@ static void test_gates(void)
     CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_INPLAY);
     e = good_env(); e.race_or_scene = 1;
     CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_RACE);
-    e = good_env(); e.on_foot = 0;
-    CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_ONFOOT);
-    e = good_env(); e.pad_up = 0;
-    CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_PADUP);
     e = good_env(); e.spray_active = 1;
     CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_SPRAY);
     e = good_env(); e.obj7_idle = 0;
     CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_OBJ7);
+    e = good_env(); e.design_read = 0;
+    CHECK(grfi_change_gates_missing(&e) == GRFI_GATE_READ);
 
     /* Several closed gates report together. */
-    e = good_env(); e.pad_up = 0; e.spray_active = 1; e.obj7_idle = 0;
+    e = good_env(); e.design_read = 0; e.spray_active = 1; e.obj7_idle = 0;
     CHECK(grfi_change_gates_missing(&e) ==
-          (GRFI_GATE_PADUP | GRFI_GATE_SPRAY | GRFI_GATE_OBJ7));
+          (GRFI_GATE_READ | GRFI_GATE_SPRAY | GRFI_GATE_OBJ7));
     CHECK(grfi_change_gates_missing(NULL) != 0);
 }
 
@@ -225,17 +222,24 @@ static void test_request(void)
      * then lapse whole once past it. */
     grfi_change_req_arm(&r, 1, p, 10.0);
     CHECK(r.active == 1 && r.cls == 1 && r.pick.value == 41);
-    CHECK(grfi_change_req_step(&r, 11.0, GRFI_GATE_SPRAY) == GRFI_STEP_WAIT);
+    CHECK(grfi_change_req_step(&r, 11.0, GRFI_GATE_OBJ7) == GRFI_STEP_WAIT);
     CHECK(r.active == 1);
-    CHECK(grfi_change_req_step(&r, 13.0, GRFI_GATE_SPRAY) == GRFI_STEP_WAIT);
-    CHECK(grfi_change_req_step(&r, 13.01, GRFI_GATE_SPRAY) == GRFI_STEP_LAPSE);
+    CHECK(grfi_change_req_step(&r, 13.0, GRFI_GATE_OBJ7) == GRFI_STEP_WAIT);
+    CHECK(grfi_change_req_step(&r, 13.01, GRFI_GATE_OBJ7 | GRFI_GATE_SPRAY) == GRFI_STEP_LAPSE);
     CHECK(r.active == 0);
     /* A lapsed request stays lapsed, even if the moment clears. */
     CHECK(grfi_change_req_step(&r, 14.0, 0) == GRFI_STEP_WAIT);
 
+    /* A wall being sprayed, or a slow drive, alone: up to 20 seconds. */
+    grfi_change_req_arm(&r, 1, p, 50.0);
+    CHECK(grfi_change_req_step(&r, 69.0, GRFI_GATE_SPRAY | GRFI_GATE_READ) == GRFI_STEP_WAIT);
+    CHECK(grfi_change_req_step(&r, 70.0, 0) == GRFI_STEP_LAND);
+    grfi_change_req_arm(&r, 1, p, 50.0);
+    CHECK(grfi_change_req_step(&r, 70.01, GRFI_GATE_SPRAY) == GRFI_STEP_LAPSE);
+
     /* A safe moment inside the box lands, even at the deadline. */
     grfi_change_req_arm(&r, 1, p, 20.0);
-    CHECK(grfi_change_req_step(&r, 21.5, GRFI_GATE_PADUP) == GRFI_STEP_WAIT);
+    CHECK(grfi_change_req_step(&r, 21.5, GRFI_GATE_SPRAY) == GRFI_STEP_WAIT);
     CHECK(grfi_change_req_step(&r, 23.0, 0) == GRFI_STEP_LAND);
     CHECK(r.active == 0);
 

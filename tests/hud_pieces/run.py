@@ -5,6 +5,10 @@ soul_rules: the soul popup's number is taken only when the game's own
 count agrees; its fade reads as 0..1 in whichever form the field holds,
 and a word that is no fade reads as fully shown; ours shows from the
 first confirmed frame until the fade ends, through a moment unseen.
+Its numbers run past 99.
+soul_log: the log gets one line for each soul caught, one more if the
+popup changes hands, and never a flood, with the reason when the notice
+stays the game's own.
 soul_draw: GET No. N is drawn large in the middle, fades out with the
 popup and pops in from small when it first shows.
 item_rules: the game's item slot is left to Deck only with no pickup
@@ -42,6 +46,7 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 
 cases = {
     "soul_rules": ["soul_rules: confirm, fade and show rules hold"],
+    "soul_log": ["soul_log: a line for each soul caught, and no more"],
     "soul_draw": ["soul_draw:", "faded alpha"],
     "item_rules": ["item_rules: slot and boost-ready rules hold"],
     "item_draw": ["item_draw: deck"],

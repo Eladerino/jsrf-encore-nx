@@ -8,6 +8,9 @@
  * agrees with it; its fade reads as 0..1 whichever form the field takes,
  * and anything that is not a fade reads as fully shown; ours shows from
  * the first confirmed frame until the fade ends, through a moment unseen.
+ * Its numbers run past 99.
+ * soul_log: a line in the log for each soul caught, one more if the popup
+ * changes hands, never a flood, and the reason when it stays the game's.
  * soul_draw: GET No. N sits large in the middle of the frame, fades out
  * with soul_out and pops in from small when it first shows.
  * item_rules: the game's item slot is left to Deck only with no pickup
@@ -97,6 +100,14 @@ static void soul_rules(void)
     if (hud_soul_confirmed(34, 3, -1)) fail("soul_rules: taken with no count");
     if (hud_soul_confirmed(0, 3, -1)) fail("soul_rules: number 0 taken");
     if (hud_soul_confirmed(34, 0x41200000u, 33)) fail("soul_rules: a state that is no state taken");
+    /* the numbers run past 99: every one the game can keep, and no more */
+    {
+        uint32_t n;
+        for (n = 1; n <= 256; n++)
+            if (!hud_soul_confirmed(n, 3, (int32_t)n - 1)) fail("soul_rules: a soul's number not taken");
+    }
+    if (hud_soul_confirmed(257, 3, 256)) fail("soul_rules: number 257 taken");
+    if (hud_soul_confirmed(119, 3, 117)) fail("soul_rules: 119 taken with another soul's count");
     /* the fade, whichever form it takes; NaN and huge floats read as shown */
     if (!near(hud_soul_alpha(255), 1.0f) || !near(hud_soul_alpha(0), 0.0f)
         || !near(hud_soul_alpha(51), 0.2f))
@@ -119,6 +130,51 @@ static void soul_rules(void)
     if (hud_soul_shown(1, HUD_SOUL_DONE, 0.0)) fail("soul_rules: shown once done");
     if (hud_soul_shown(0, 3, 0.0)) fail("soul_rules: shown unconfirmed");
     printf("soul_rules: confirm, fade and show rules hold\n");
+}
+
+/* The log's line for each soul caught (hud_soul_say, hud_soul_why). */
+static void soul_log(void)
+{
+    HudSoulSaid h;
+    double t = 100;
+    int i, n;
+    memset(&h, 0, sizeof h);
+    /* one line for a popup, however many frames it draws */
+    for (i = n = 0; i < 180; i++) n += hud_soul_say(&h, 0x1000, 119, 3, 1, t += 1 / 60.0);
+    if (n != 1) fail("soul_log: not one line for one popup");
+    /* its fade says nothing more; done, the same popup can be said again */
+    if (hud_soul_say(&h, 0x1000, 119, HUD_SOUL_FADING, 1, t)) fail("soul_log: a line for the fade");
+    if (hud_soul_say(&h, 0x1000, 119, HUD_SOUL_DONE, 0, t)) fail("soul_log: a line once done");
+    if (!hud_soul_say(&h, 0x1000, 119, 3, 1, t)) fail("soul_log: caught again, no line");
+    /* the next number at the same place, and the same one long after */
+    if (!hud_soul_say(&h, 0x1000, 120, 3, 0, t)) fail("soul_log: the next soul got no line");
+    if (!hud_soul_say(&h, 0x1000, 120, 3, 0, t + 60)) fail("soul_log: a minute on, no line");
+    /* the game's first and then ours: both are said */
+    if (!hud_soul_say(&h, 0x1000, 120, 3, 1, t + 60.1)) fail("soul_log: changed hands, no line");
+    /* two popups taking turns: one line each */
+    memset(&h, 0, sizeof h);
+    for (i = n = 0; i < 100; i++)
+        n += hud_soul_say(&h, 0x1000, 7, 3, 0, t) + hud_soul_say(&h, 0x2000, 8, 3, 1, t);
+    if (n != 2) fail("soul_log: two popups, not two lines");
+    /* one that can't make up its mind is held to a few */
+    memset(&h, 0, sizeof h);
+    for (i = n = 0; i < 1000; i++) n += hud_soul_say(&h, 0x1000, 7, 3, i & 1, t);
+    if (n != HUD_SOUL_LINES) fail("soul_log: a flicker filled the log");
+    /* more popups than there is room for still says each one */
+    memset(&h, 0, sizeof h);
+    for (i = n = 0; i < 9; i++) n += hud_soul_say(&h, 0x1000u + 0x100u * i, 7, 3, 1, t + i);
+    if (n != 9) fail("soul_log: a popup past the fourth got no line");
+    if (hud_soul_say(&h, 0x1000, 0, 3, 0, t) || hud_soul_say(&h, 0, 7, 3, 0, t))
+        fail("soul_log: a line for no soul");
+    /* the reasons */
+    if (!strstr(hud_soul_why(119, 3, 118, 0, 1), "Classic")
+        || !strstr(hud_soul_why(119, 3, 118, 1, 0), "second player")
+        || !strstr(hud_soul_why(300, 3, 299, 1, 1), "not a soul")
+        || !strstr(hud_soul_why(119, 9, 118, 1, 1), "not a state")
+        || !strstr(hud_soul_why(119, 3, -1, 1, 1), "wasn't there")
+        || !strstr(hud_soul_why(119, 3, 100, 1, 1), "another soul"))
+        fail("soul_log: a wrong reason");
+    printf("soul_log: a line for each soul caught, and no more\n");
 }
 
 static void soul_draw(void)
@@ -148,6 +204,16 @@ static void soul_draw(void)
     draw(&b, &s);
     if (!(box_of(&b).x1 - box_of(&b).x0 < settled.x1 - settled.x0))
         fail("soul_draw: one digit as wide as two");
+    /* three digits: wider again, still centred and on a 4:3 frame */
+    {
+        Box three;
+        soul_state(&s, 119);
+        if (!draw(&b, &s)) fail("soul_draw: 119 drew nothing");
+        three = box_of(&b);
+        if (!(three.x1 - three.x0 > settled.x1 - settled.x0)) fail("soul_draw: 119 no wider than 34");
+        if (three.x0 < 0 || three.x1 > 640.0f) fail("soul_draw: 119 runs off the frame");
+        if (fabsf((three.x0 + three.x1) / 2 - 320.0f) > 4.0f) fail("soul_draw: 119 not centred");
+    }
     /* the pop: just shown, it starts small */
     soul_state(&s, 34);
     memset(&an, 0, sizeof an);
@@ -591,6 +657,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
     if (!strcmp(argv[1], "soul_rules")) soul_rules();
+    else if (!strcmp(argv[1], "soul_log")) soul_log();
     else if (!strcmp(argv[1], "soul_draw")) soul_draw();
     else if (!strcmp(argv[1], "item_rules")) item_rules();
     else if (!strcmp(argv[1], "item_draw")) item_draw();

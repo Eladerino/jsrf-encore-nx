@@ -7,7 +7,7 @@
 #include <string.h>
 
 enum { PHS_SHUT, PHS_PEEK, PHS_OPENING, PHS_OPEN, PHS_SHUTTING, PHS_SNAP };
-enum { S_STANDBY, S_MENU, S_MUSIC, S_TRACKS, S_OWN, S_AREAS, S_CHOICES, S_HUD, S_SETUP, S_SIZES, S_DESIGNS, S_MAP, S_SKATERS };
+enum { S_STANDBY, S_MENU, S_MUSIC, S_TRACKS, S_OWN, S_AREAS, S_CHOICES, S_HUD, S_SETUP, S_SIZES, S_DESIGNS, S_MAP, S_SKATERS, S_PLACE, S_LEVEL };
 static const char *const k_size[PH_SIZES] = { "SS", "S", "M", "L", "XL" };
 
 /* A run of drawings and how many steps each is held. */
@@ -27,6 +27,7 @@ static const Run k_snap[] = { { PH_D_SHUT1, 2 }, { PH_D_SHUT5, 2 }, { -1, 0 } };
 #define BACK_T  180     /* after a Down on the tape, another goes one song back */
 #define HOLD_T  15      /* before Up or Down repeats, then every */
 #define REPEAT_T 6
+#define NUDGE   3       /* PLACE: phone pixels a press moves it */
 #define SAY_T   240     /* how a change of graffiti ended, in the status bar's place */
 
 static const Run *run_of(int state)
@@ -74,7 +75,8 @@ int ph_last_app(const Phone *p) { return p->sel[S_MENU]; }
 
 /* ---- the rows ------------------------------------------------------------------ */
 
-enum { R_NEXT, R_RANDOM, R_TRACKS, R_OWN, R_AREAS, R_FULL, R_SW = 100 };
+enum { R_NEXT, R_RANDOM, R_TRACKS, R_OWN, R_AREAS, R_FULL, R_PLACE, R_SHUFFLE, R_SW = 100 };
+#define ROWS_MAX 16     /* a page's rows, whole: PH_ROWS is only how many show at once */
 
 static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s) : NULL; }
 
@@ -82,19 +84,24 @@ static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s
 static int page_rows(const PhHost *h, int s, int *id)
 {
     static const int hud[] = { PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION };
-    static const int set[] = { PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_COVER, PH_SW_CHARM };
+    static const int set[] = { PH_SW_VOLUME, PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC,
+                               PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_COVER, PH_SW_CHARM };
     int n = 0, i;
     if (s == S_MUSIC) {
         if (h->track_next) id[n++] = R_NEXT;
         if (h->track_random) id[n++] = R_RANDOM;
         if (sw(h, PH_SW_SHUFFLE)) id[n++] = R_SW + PH_SW_SHUFFLE;
+        if (h->track_shuffle) id[n++] = R_SHUFFLE;
         if (h->tracks) id[n++] = R_TRACKS;
         if (h->own) id[n++] = R_OWN;
         if (h->areas) id[n++] = R_AREAS;
     } else if (s == S_HUD) {
         for (i = 0; i < 6; i++) if (sw(h, hud[i])) id[n++] = R_SW + hud[i];
     } else if (s == S_SETUP) {
-        for (i = 0; i < 7; i++) if (sw(h, set[i])) id[n++] = R_SW + set[i];
+        for (i = 0; i < (int)(sizeof set / sizeof set[0]); i++) {
+            if (sw(h, set[i])) id[n++] = R_SW + set[i];
+            if (set[i] == PH_SW_HOME && h->place && h->place() >= 0) id[n++] = R_PLACE;
+        }
         if (h->full_menu) id[n++] = R_FULL;
     }
     return n;
@@ -102,7 +109,7 @@ static int page_rows(const PhHost *h, int s, int *id)
 
 static int count(const Phone *p, const PhHost *h, int s)
 {
-    int id[PH_ROWS];
+    int id[ROWS_MAX];
     switch (s) {
     case S_MENU:    return PH_APPS;
     case S_TRACKS:  return h->tracks ? h->tracks() : 0;
@@ -113,6 +120,7 @@ static int count(const Phone *p, const PhHost *h, int s)
     case S_DESIGNS: return h->grfi_count ? h->grfi_count(p->size) : 0;
     case S_MAP: return 1;
     case S_SKATERS: return h->skaters ? h->skaters() : 0;
+    case S_LEVEL:   return h->sw_values ? h->sw_values(p->level_sw) : 0;
     default:        return page_rows(h, s, id);
     }
 }
@@ -129,7 +137,7 @@ static unsigned menu_dim(const PhHost *h)
     return d;
 }
 
-static int shown(int s) { return s == S_MUSIC ? 6 : s == S_SIZES ? PH_SIZES : s == S_DESIGNS ? PH_DESIGNS : s == S_SKATERS ? 8 : PH_ROWS; }
+static int shown(int s) { return s == S_MUSIC ? 6 : s == S_SIZES ? PH_SIZES : s == S_DESIGNS ? PH_DESIGNS : s == S_SKATERS || s == S_SETUP ? 8 : PH_ROWS; }
 static int grfi_ready(const PhHost *h) { return h->grfi_can && h->grfi_can() && h->grfi_ready(); }
 
 /* Keep the pick in the list and on the screen. */
@@ -154,7 +162,7 @@ static int can_change(const Phone *p, const PhHost *h)
 /* What Right would do on this screen, for its caption; "" is nothing. */
 static const char *caption(const Phone *p, const PhHost *h, int s)
 {
-    int id[PH_ROWS], n;
+    int id[ROWS_MAX], n;
     switch (s) {
     case S_TRACKS: case S_OWN: return count(p, h, s) ? "PLAY" : "";
     case S_AREAS:   return "CHANGE";
@@ -163,13 +171,14 @@ static const char *caption(const Phone *p, const PhHost *h, int s)
     case S_DESIGNS: return can_pick(p, h) ? "SET" : "";
     case S_MAP:     return maps(h) != PH_MAPS_READY ? "" : p->map_close ? "WHOLE" : "CLOSER";
     case S_SKATERS: return can_change(p, h) ? "CHANGE" : "";
+    case S_LEVEL:   return "SET";
     }
     n = page_rows(h, s, id);
     if (p->sel[s] >= n) return "";
     switch (id[p->sel[s]]) {
-    case R_NEXT: case R_RANDOM: return "PLAY";
-    case R_TRACKS: case R_OWN: case R_AREAS: case R_FULL: return "OPEN";
-    default: return "CHANGE";
+    case R_NEXT: case R_RANDOM: case R_SHUFFLE: return "PLAY";
+    case R_TRACKS: case R_OWN: case R_AREAS: case R_FULL: case R_PLACE: return "OPEN";
+    default: return id[p->sel[s]] >= R_SW && h->sw_values && h->sw_values(id[p->sel[s]] - R_SW) > 0 ? "OPEN" : "CHANGE";
     }
 }
 
@@ -188,11 +197,12 @@ static const PhTag *picture(const PhHost *h, int size, int i, int *state)
 /* What GRAFFITI has to say for itself, if anything. */
 static const char *grfi_say(const Phone *p, const PhHost *h)
 {
-    if (p->grfi == PH_GRFI_DONE) return "Save and reload to see it";     /* the game makes its tag pictures as it loads */
+    if (p->grfi == PH_GRFI_DONE) return "It's on the walls now";
+    if (p->grfi == PH_GRFI_LOAD) return "Save and reload to see it";     /* kept, but the live pictures weren't to be had */
     if (p->grfi == PH_GRFI_LATE) return "No safe moment. Try again.";
     if (p->grfi == PH_GRFI_GONE) return "That one isn't there now.";
     if (!h->grfi_can()) return "Not right now";
-    if (p->grfi == PH_GRFI_WAIT) return p->grfi_t > 45 ? "Once you're on your feet" : "Setting it";
+    if (p->grfi == PH_GRFI_WAIT) return p->grfi_t > 45 ? "Once you stop spraying" : "Setting it";
     return h->grfi_ready() ? "" : "Reading your designs";
 }
 
@@ -203,8 +213,9 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     static const char *const dow[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
     static const char *const sw_name[PH_SW_COUNT] = { "HUD", "FRAME RATE", "FRAME TIME", "DRAWS", "TAPE LABEL", "LOCATION",
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
-                                                      "KEY SOUNDS", "SHUFFLE", "HOME" };
-    char clock[16], day[16], text[PH_ROWS][80], foot[32], title[12], note[24];
+                                                      "KEY SOUNDS", "SHUFFLE", "HOME",
+                                                      "MUSIC", "EFFECTS", "CHARACTER", "NPC" };
+    char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
     double grow = p->grow_t < GROW_T ? .35 : p->grow_t < GROW_T * 2 ? .8 : 1;
@@ -247,6 +258,13 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         a.map = h->map ? h->map() : NULL; a.marks = marks(p, h);
         a.close = p->map_close; a.frames = p->row_t; a.keys = keys;
         ph_lcd_map(out, &a);
+        return;
+    }
+    if (s == S_PLACE) {
+        PhPlacePage a = { 0 };
+        a.clock = clock; a.at = h->place ? h->place() : 0; a.touch = p->by_touch;
+        a.keys.left = p->key == PH_LEFT && p->key_t > 0; a.keys.right = p->key == PH_RIGHT && p->key_t > 0;
+        ph_lcd_place(out, &a);
         return;
     }
     if (s == S_SIZES) {
@@ -303,9 +321,32 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         ph_lcd_designs(out, &a);
         return;
     }
+    if (s == S_LEVEL) {
+        PhList a = { 0 };
+        const int n = count(p, h, s), v = shown(s), cur = h->sw_at ? h->sw_at(p->level_sw) : -1;
+        int at;
+        char head[24];
+        settle(p, h, s);
+        a.clock = clock; a.keys = keys; a.grow = grow; a.flash = flash; a.frames = p->row_t;
+        a.right = caption(p, h, s);
+        a.sel = p->sel[s] - p->top[s];
+        a.more_up = p->top[s] > 0;
+        a.more_down = p->top[s] + v < n;
+        snprintf(head, sizeof head, "%s", sw_name[p->level_sw]);
+        a.title = head;
+        for (i = 0; i < v && (at = p->top[s] + i) < n; i++) {
+            const char *val = h->sw_value ? h->sw_value(p->level_sw, at) : "";
+            ph_text(text[i], sizeof text[i], val ? val : "", 0);
+            a.row[i] = text[i];
+            a.val[i] = at == cur ? "NOW" : "";
+        }
+        a.rows = i;
+        ph_lcd_list(out, &a);
+        return;
+    }
     {
         PhList a = { 0 };
-        int n = count(p, h, s), id[PH_ROWS], v = shown(s), at;
+        int n = count(p, h, s), id[ROWS_MAX], v = shown(s), at;
         settle(p, h, s);
         a.clock = clock; a.keys = keys; a.grow = grow; a.flash = flash; a.frames = p->row_t;
         a.right = caption(p, h, s);
@@ -324,14 +365,15 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
             else if (s == S_SKATERS) { name = h->skater(at); val = h->skater_now() == at ? "NOW" : ""; }
             else if (id[at] >= R_SW) { name = sw_name[id[at] - R_SW]; val = sw(h, id[at] - R_SW); }
             else {
-                static const char *const nm[] = { "NEXT TRACK", "RANDOM TRACK", "PLAY A TRACK", "CUSTOM TRACKS", "DISTRICTS", "FULL MENU" };
+                static const char *const nm[] = { "NEXT TRACK", "RANDOM TRACK", "PLAY A TRACK", "CUSTOM TRACKS", "DISTRICTS", "FULL MENU", "PLACE", "SHUFFLE" };
                 name = nm[id[at]];
                 val = id[at] >= R_TRACKS ? ">" : "";
             }
             ph_text(text[i], sizeof text[i], name ? name : "", 0);
             a.row[i] = text[i];
             if (val && ph_text_width(val) > 58) val = "SET";
-            a.val[i] = val ? val : "";
+            ph_text(vtext[i], sizeof vtext[i], val ? val : "", 0);    /* a copy, like the name: a host's text can be one shared buffer, and the rows are drawn together */
+            a.val[i] = vtext[i];
         }
         a.rows = i;
         if (!n) {
@@ -379,20 +421,23 @@ static void enter(Phone *p, const PhHost *h, const PhInfo *in, int s)
     p->screen[++p->depth] = s;
     settle(p, h, s);
     push_to(p, h, in, 0);
+    if (s == S_LEVEL) { p->push_t = -1; p->dirty = 1; }   /* the value column cuts in: a slide on every open and set read as a glitch */
 }
 
 static void back(Phone *p, const PhHost *h, const PhInfo *in)
 {
     if (!p->depth) { go(p, PHS_SHUTTING); return; }
     p->from = p->lcd;
+    int was_level = here(p) == S_LEVEL;
     p->depth--;
     push_to(p, h, in, 1);
+    if (was_level) { p->push_t = -1; p->dirty = 1; }      /* and cuts back out, the same */
 }
 
 /* Right, once the row has flashed. */
 static void act(Phone *p, const PhHost *h, const PhInfo *in)
 {
-    int s = here(p), at = p->sel[s], id[PH_ROWS], n;
+    int s = here(p), at = p->sel[s], id[ROWS_MAX], n;
     switch (s) {
     case S_STANDBY: enter(p, h, in, S_MENU); return;
     case S_MENU:
@@ -430,20 +475,32 @@ static void act(Phone *p, const PhHost *h, const PhInfo *in)
         enter(p, h, in, S_CHOICES);
         return;
     case S_CHOICES: h->area_set(p->area, at); back(p, h, in); return;
+    case S_LEVEL:   if (h->sw_set) h->sw_set(p->level_sw, at); back(p, h, in); return;
     }
     n = page_rows(h, s, id);
     if (at >= n) return;
     switch (id[at]) {
     case R_NEXT:   h->track_next(); return;
     case R_RANDOM: h->track_random(); return;
+    case R_SHUFFLE: h->track_shuffle(); return;
     case R_TRACKS:
         if (h->track_now && h->track_now() >= 0) p->sel[S_TRACKS] = h->track_now(), p->top[S_TRACKS] = p->sel[S_TRACKS] - 4;
         enter(p, h, in, S_TRACKS);
         return;
     case R_OWN:    enter(p, h, in, S_OWN); return;
     case R_AREAS:  enter(p, h, in, S_AREAS); return;
+    case R_PLACE:  enter(p, h, in, S_PLACE); return;
     case R_FULL:   go(p, PHS_SNAP); h->full_menu(); return;
-    default:       if (h->sw_next) h->sw_next(id[at] - R_SW); return;
+    default:
+        if (id[at] >= R_SW && h->sw_values && h->sw_values(id[at] - R_SW) > 0) {
+            p->level_sw = id[at] - R_SW;         /* a column of its values, to pick from */
+            p->sel[S_LEVEL] = h->sw_at ? h->sw_at(p->level_sw) : 0;
+            p->top[S_LEVEL] = p->sel[S_LEVEL] - 4;
+            enter(p, h, in, S_LEVEL);
+            return;
+        }
+        if (h->sw_next) h->sw_next(id[at] - R_SW);
+        return;
     }
 }
 
@@ -492,13 +549,28 @@ static void move(Phone *p, const PhHost *h, int d)
     }
     if (s == S_STANDBY) { first(p, h, d); return; }
     if (s == S_MAP || n < 1) return;
-    p->sel[s] = (was + d + n) % n;              /* round the ends */
+    if (s == S_LEVEL) {                         /* a column of values stops at its ends: round would put 0 one step past 100 */
+        p->sel[s] = was + d < 0 ? 0 : was + d >= n ? n - 1 : was + d;
+    } else p->sel[s] = (was + d + n) % n;       /* round the ends */
     settle(p, h, s);
     if (p->sel[s] != was) { p->grow_t = 0; p->row_t = 0; p->tones |= 1u << PH_TONE_MOVE; }
 }
 
-static void key(Phone *p, const PhHost *h, int k)
+/* PLACE: Left and Right move the phone, so Down is what goes back. */
+static void place_key(Phone *p, const PhHost *h, const PhInfo *in, int k)
 {
+    p->key = k;
+    p->key_t = PRESS_T;
+    p->dirty = 1;
+    if (k == PH_DOWN) { p->tones |= 1u << PH_TONE_IN; back(p, h, in); return; }
+    if (k == PH_UP) p->settle |= PH_PLACE_RESET;
+    else p->slide += k == PH_LEFT ? -NUDGE : NUDGE;
+    p->tones |= 1u << PH_TONE_MOVE;
+}
+
+static void key(Phone *p, const PhHost *h, const PhInfo *in, int k)
+{
+    if (here(p) == S_PLACE) { place_key(p, h, in, k); return; }
     if (k == PH_UP || k == PH_DOWN) {
         move(p, h, k == PH_UP ? -1 : 1);
         p->key = k;
@@ -524,12 +596,17 @@ static void tap(Phone *p, const PhHost *h, float x, float y)
 {
     int s = here(p), row = -1, v;
     if (y > -10) {                              /* the keys */
-        if (x > -28 && x < 28 && y > 10 && y < 64) put(p, y < 30 ? PH_UP : y > 44 ? PH_DOWN : PH_RIGHT);
+        if (x > -28 && x < 28 && y > 10 && y < 64) put(p, y < 30 ? PH_UP : y > 44 || s == S_PLACE ? PH_DOWN : PH_RIGHT);
         else if (y < 64) put(p, x < 0 ? PH_LEFT : PH_RIGHT);
         return;
     }
     if (p->state != PHS_OPEN || p->push_t >= 0 || p->press_t > 0 || x < -76 || x > 76 || y < -198) return;
     y += 198;                                   /* down the screen */
+    if (s == S_PLACE) {
+        if (y >= 160) put(p, x < 0 ? PH_LEFT : PH_RIGHT);
+        else if (y >= PH_PLACE_ROWS) put(p, y < PH_PLACE_ROWS + 15 ? PH_UP : PH_DOWN);
+        return;
+    }
     if (y >= 160 && s == S_STANDBY && x > -30 && x < 30) { put(p, x < 0 ? PH_UP : PH_DOWN); return; }   /* their signs */
     if (y >= 160 || s == S_STANDBY || s == S_MAP) { put(p, y >= 160 && x < 0 ? PH_LEFT : PH_RIGHT); return; }
     if (s == S_MENU) {
@@ -557,6 +634,7 @@ void ph_touch(Phone *p, const PhHost *h, float x, float y, int what)
     if (what == PH_TOUCH_DOWN) {
         p->touch = 1; p->touch_moved = 0;
         p->touch_x = x; p->touch_y = y;
+        p->by_touch = 1;
         return;
     }
     if (!p->touch) return;
@@ -564,6 +642,13 @@ void ph_touch(Phone *p, const PhHost *h, float x, float y, int what)
         const float dx = x - p->touch_x;
         float dy = y - p->touch_y;
         int i;
+        if (here(p) == S_PLACE && p->state == PHS_OPEN) {
+            /* It moves under the finger, which so comes back to where it was on it. */
+            if (!p->touch_moved && fabsf(dx) < 4 && fabsf(dy) < 12) return;
+            p->touch_moved = 2;
+            p->slide += dx;
+            return;
+        }
         if (p->touch_moved != 2 && fabsf(dy) >= row && fabsf(dy) > fabsf(dx)) {
             for (i = 0; i < (here(p) == S_STANDBY ? 1 : 4) && fabsf(dy) >= row; i++) {       /* a fast one goes several rows */
                 put(p, dy < 0 ? PH_UP : PH_DOWN);
@@ -632,7 +717,7 @@ static void one_step(Phone *p, const PhHost *h, const PhInfo *in)
             p->grfi = r;
             p->grfi_t = SAY_T;
             p->dirty = 1;
-            if (r == PH_GRFI_DONE) h->grfi_fresh();
+            if (r == PH_GRFI_DONE || r == PH_GRFI_LOAD) h->grfi_fresh();
         } else if (p->grfi_t < SAY_T) p->grfi_t++;
     } else if (p->grfi_t > 0 && --p->grfi_t == 0) { p->grfi = PH_GRFI_NONE; p->dirty = 1; }
 
@@ -652,9 +737,16 @@ static void one_step(Phone *p, const PhHost *h, const PhInfo *in)
             int k = p->queue[0];
             memmove(p->queue, p->queue + 1, sizeof p->queue - 1);
             p->queued--;
-            key(p, h, k);
-        } else if ((p->held == PH_UP || p->held == PH_DOWN) && here(p) != S_STANDBY) {     /* there, a press each */
-            if (++p->hold >= HOLD_T && (p->hold - HOLD_T) % REPEAT_T == 0) key(p, h, (int)p->held);
+            key(p, h, in, k);
+        } else if (here(p) == S_PLACE && (p->held == PH_LEFT || p->held == PH_RIGHT)) {
+            if (++p->hold >= HOLD_T) {          /* on its way, and faster the longer */
+                const float v = 1 + (p->hold - HOLD_T) / 20.0f;
+                p->slide += (p->held == PH_LEFT ? -1 : 1) * (v > 4 ? 4 : v);
+                p->key = (int)p->held;
+                p->key_t = 2;
+            }
+        } else if ((p->held == PH_UP || p->held == PH_DOWN) && here(p) != S_STANDBY && here(p) != S_PLACE) {     /* there, a press each */
+            if (++p->hold >= HOLD_T && (p->hold - HOLD_T) % REPEAT_T == 0) key(p, h, in, (int)p->held);
         } else p->hold = 0;
         if (p->key_t > 0) p->key_t--;
     }
@@ -712,6 +804,7 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
     p->held = in->held & 15u;
     for (i = 0; i < in->presses; i++) {
         int k = in->press[i];
+        p->by_touch = 0;
         if (!in->on || !in->in_play) break;
         if (p->state == PHS_SHUT || p->state == PHS_PEEK) {
             if (k == PH_UP && !in->hit) go(p, PHS_OPENING);
@@ -739,6 +832,13 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
      * on fifteen times a second; a press shows at once. */
     p->f.tones = p->tones;
     p->tones = 0;
+    /* PLACE: gone from by any road, it is kept where it is. */
+    i = p->state == PHS_OPEN && here(p) == S_PLACE;
+    p->f.slide = i ? p->slide : 0;
+    p->f.settle = p->settle | (p->placing && !i ? PH_PLACE_KEEP : 0);
+    p->slide = 0;
+    p->settle = 0;
+    p->placing = i;
     p->f.screen = p->f.outer = 0;
     if (p->f.drawing < 0) return &p->f;
     {

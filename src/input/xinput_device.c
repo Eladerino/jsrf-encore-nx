@@ -784,6 +784,9 @@ extern int xbox_MenuIsOpen(void);
  * there a pad's Back or Select opens the same menu the gear does. */
 #if (defined(__SWITCH__) || defined(XBOXRECOMP_ENCORE_MENU)) && defined(XBOXRECOMP_MENU)
 extern void xbox_MenuSetOpen(int on);
+/* 1 while a cutscene is live (its task updated within the last
+ * 250 ms): the phone's fence, in port/recomp_manual.c. */
+extern int xbox_cutscene_live(void);
 #if defined(XBOXRECOMP_ENCORE_MENU) && !defined(__SWITCH__)
 /* Android: the pad is polled on the game's thread, and the menu's
  * state belongs to the thread that draws it, so the toggle is handed
@@ -807,6 +810,21 @@ extern void encore_menu_request_toggle(void);
 static pthread_mutex_t s_menu_poll_mu = PTHREAD_MUTEX_INITIALIZER;
 static void menu_poll_lock(void)   { pthread_mutex_lock(&s_menu_poll_mu); }
 static void menu_poll_unlock(void) { pthread_mutex_unlock(&s_menu_poll_mu); }
+
+/* The toggle, fenced (issue #80): a toggle that would open the
+ * menu while a cutscene is live is refused -- opened over a
+ * scene, the menu rendered invisibly and its pause hold could
+ * engage against the scene's updates. The phone has had this
+ * fence all along (xbox_phone_in_play's cutscene test); the
+ * menu never got one. Closing the menu is never refused. */
+static void menu_toggle_fenced(void)
+{
+    if (xbox_MenuIsOpen() == 0 && xbox_cutscene_live()) {
+        fprintf(stderr, "[MENU] toggle refused: a cutscene is live\n");
+        return;
+    }
+    MENU_TOGGLE();
+}
 
 /* The menu's button, watched on player one's polls: Minus, which SDL
  * calls Back. A tap toggles the menu, a half-second hold toggles it
@@ -835,14 +853,14 @@ static void menu_button_tick(SDL_GameController *c)
 #endif
         if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)
          && SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER)) {
-            MENU_TOGGLE();
+            menu_toggle_fenced();
             fired = 1;
         }
     } else if (down && !fired && now - down_at >= 500) {
-        MENU_TOGGLE();
+        menu_toggle_fenced();
         fired = 1;
     } else if (!down && was_down && !fired) {
-        MENU_TOGGLE();
+        menu_toggle_fenced();
     }
     was_down = down;
 }

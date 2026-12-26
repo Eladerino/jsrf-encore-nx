@@ -58,6 +58,7 @@ enum {
     DK_ROW_F_TPGATE = 1u << 2,  /* enabled() is the teleport-ready query, shared by its rows */
     DK_ROW_F_NEXTSTART = 1u << 6,  /* takes hold from the next start; on a SECTION it covers its rows */
     DK_ROW_F_TRKRM  = 1u << 7,  /* the Music page's remove-track row: staged like CUSTOM, its own stage */
+    DK_ROW_F_NOWRAP = 1u << 8,  /* left/right stop at the ends instead of wrapping (the volume rows) */
 };
 
 const DkPage *dk_menu_pages(int *count);

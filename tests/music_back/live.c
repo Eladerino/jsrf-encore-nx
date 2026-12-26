@@ -9,6 +9,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "custom_handback.h"
+#include "cutscene_music.h"
 
 static int fails;
 #define CHECK(x) do { if (!(x)) { fails++; printf("line %d: %s (heard \"%s\", %d plays)\n", __LINE__, #x, heard, plays); } } while (0)
@@ -33,6 +34,7 @@ void xbox_music_mix_select(int s) { mix = s; }
 void xbox_now_playing_notify_id(uint32_t id) { (void)id; }
 void xbox_now_playing_notify_custom(const char *p) { (void)p; }
 void xbox_custom_track_label(const char *p, char *a, size_t an, char *t, size_t tn) { (void)p; if (an) a[0] = 0; if (tn) t[0] = 0; }
+int  xbox_cutscene_live(void) { return 0; }   /* no cutscene in the stand-in's world */
 int  xbox_now_playing_id_replaced(uint32_t id) { return id == replaced || (id == 0x3C && on_custom); }
 int  xbox_custom_track_on_carrier(char *o, size_t n) { if (on_custom) snprintf(o, n, "%s", carrier); return on_custom; }
 

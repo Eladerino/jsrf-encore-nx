@@ -28,7 +28,8 @@ enum { PH_COVER_PEARL, PH_COVER_DECK, PH_COVER_SPRAY, PH_COVER_CYAN, PH_COVERS }
 /* Switches the HUD and SETUP rows turn over. */
 enum {
     PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION,
-    PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_COVER, PH_SW_CHARM, PH_SW_SOUNDS, PH_SW_SHUFFLE, PH_SW_HOME, PH_SW_COUNT
+    PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_COVER, PH_SW_CHARM, PH_SW_SOUNDS, PH_SW_SHUFFLE, PH_SW_HOME,
+    PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC, PH_SW_COUNT
 };
 
 /* The world outside. Any function may be missing: its row shows grey. */
@@ -78,10 +79,23 @@ typedef struct {
     int  (*zoom)(void);                         /* the map's there, kept: -1 all of it, 0, 1 close in */
     void (*zoom_set)(int z);
     int  (*garage)(void);                       /* the Garage: there Roboy's menu is what changes skaters */
+    float (*place)(void);                       /* PLACE: how far across it stands, 0 to 1; below 0, it can't be moved */
+    void (*track_shuffle)(void);                /* a shuffle pick now, over the SHUFFLE row's pool */
+    /* A switch with a column of values (the volumes): Right on its row
+     * opens the column, Up and Down step through it, Left goes back and
+     * Right sets. sw_values is how many values; 0, the switch just turns
+     * over through sw_next as the rest do. */
+    int  (*sw_values)(int sw);
+    const char *(*sw_value)(int sw, int i);     /* a value's text, by its place */
+    int  (*sw_at)(int sw);                      /* the place of the value it is on */
+    void (*sw_set)(int sw, int i);              /* put it on the value at a place */
 } PhHost;
 
 enum { PH_MAPS_NONE, PH_MAPS_READING, PH_MAPS_READY };
-enum { PH_GRFI_NONE, PH_GRFI_WAIT, PH_GRFI_DONE, PH_GRFI_LATE, PH_GRFI_GONE };
+enum { PH_GRFI_NONE, PH_GRFI_WAIT, PH_GRFI_DONE, PH_GRFI_LATE, PH_GRFI_GONE, PH_GRFI_LOAD };
+
+/* What PhFrame.settle asks for. */
+enum { PH_PLACE_RESET = 1, PH_PLACE_KEEP = 2 };
 
 /* What this frame knows. */
 typedef struct {
@@ -106,6 +120,8 @@ typedef struct {
     int  screen, outer;                         /* which display to show */
     unsigned screen_serial, outer_serial;       /* change when its picture does */
     unsigned tones;                             /* the sounds to start now, one bit each (port/phone_tone.h's order) */
+    float slide;                                /* PLACE: how far to move it across now, in phone pixels, right positive */
+    int  settle;                                /* and PH_PLACE_*: put it back where it starts, keep where it is */
 } PhFrame;
 
 /* The menu core's side (nv2a_dk_menu.c): what the rows do, the setting, the cover
@@ -116,6 +132,12 @@ int dk_menu_phone_cover(void);
 int dk_menu_phone_charm(void);
 int dk_menu_phone_sounds(void);                 /* its KEY SOUNDS row */
 int dk_menu_phone_home(void);                   /* its HOME row: 0 the tape, 1 the map */
+/* Where the player put it with PLACE, as a part of the way across the picture,
+ * or below 0 where they never did. Android's touch controls being up is a
+ * place of its own (touch). A set moves it at once; keep writes it down. */
+float dk_menu_phone_place(int touch);
+void dk_menu_phone_place_set(int touch, float part);
+void dk_menu_phone_place_keep(void);
 int dk_menu_phone_hud_off(void);                /* its HUD row is off, for this session */
 
 #define PH_DEPTH 6
@@ -126,6 +148,7 @@ typedef struct {
     int  screen[PH_DEPTH], depth;               /* the screens gone into; screen[0] is standby */
     int  sel[16], top[16];                      /* the picked row and the first shown, by screen */
     int  area;                                  /* the area whose soundtrack is being picked */
+    int  level_sw;                              /* the switch whose column of values is open */
     int  size, want;                            /* GRAFFITI: the size, and the design being set on it */
     int  grfi, grfi_t;                          /* how that stands: PH_GRFI_*, and steps left to say how it ended */
     int  yours_y;                               /* where the line over the player's own is; past the end for none */
@@ -152,6 +175,9 @@ typedef struct {
     float acc;
     int  touch, touch_moved;                    /* a finger on it: down, and gone past a tap */
     float touch_x, touch_y;                     /* where it was last counted from */
+    int  by_touch;                              /* a finger was the last thing used on it */
+    float slide;                                /* PLACE's, since the last frame */
+    int  settle, placing;
     int  dirty;
     unsigned tones;                             /* asked for since the last frame */
     char track[96], track_low[96], area_name[64], area_small[64], goal[200];
@@ -170,7 +196,7 @@ void ph_shut(Phone *p);                         /* from any screen, the ordinary
  * hinge axis of the open phone. A swipe is the D-pad: along the screen, down
  * or up a row for each row's height it goes; across, in or back. A tap picks
  * the row under it, and goes in on the picked one; the captions and the keys
- * do what they say. */
+ * do what they say. On PLACE's page a finger anywhere on it drags it along. */
 enum { PH_TOUCH_DOWN, PH_TOUCH_MOVE, PH_TOUCH_UP, PH_TOUCH_CANCEL };
 void ph_touch(Phone *p, const PhHost *h, float x, float y, int what);
 

@@ -40,18 +40,26 @@ int main(int argc, char **argv)
         CHECK(!strcmp(h->sw_text(PH_SW_COVER), "SPRAY") && !strcmp(h->sw_text(PH_SW_CHARM), "NONE"));
         CHECK(!dk_menu_phone_sounds() && !strcmp(h->sw_text(PH_SW_SHUFFLE), "BOTH"));
         CHECK(dk_menu_phone_home() == 1 && !strcmp(h->sw_text(PH_SW_HOME), "MAP"));
+        CHECK(dk_menu_phone_place(0) == .625f && dk_menu_phone_place(1) == 1);
         CHECK(!dk_menu_phone_hud_off());                /* that row is for the session */
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 1);   /* with the phone on, the row works */
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 0);
     } else if (argc > 1 && !strcmp(argv[1], "odd")) {   /* numbers from no version of ours */
         CHECK(dk_menu_phone_cover() == PH_COVER_PEARL && dk_menu_phone_charm() == PH_CHARM_CASSETTE);
         CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME") && !dk_menu_phone_home());
+        CHECK(dk_menu_phone_place(0) == -1 && dk_menu_phone_place(1) == -1);
     } else {
         /* KEY SOUNDS on, SHUFFLE on the game's own; both turn over and are kept. */
         CHECK(dk_menu_phone_sounds() == 1 && !strcmp(h->sw_text(PH_SW_SOUNDS), "ON") && !strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME"));
         h->sw_next(PH_SW_SOUNDS); h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "CUSTOM"));
         h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "BOTH"));
         CHECK(dk_menu_phone_sounds() == 0 && file_has("phone_sounds=0") == 1 && file_has("shuffle_pool=2") == 1);
+        /* PLACE: never moved until it is; then one place for each way of holding on, written down when asked. */
+        CHECK(dk_menu_phone_place(0) == -1 && dk_menu_phone_place(1) == -1);
+        dk_menu_phone_place_keep(); CHECK(!file_has("phone_place=-1"));
+        dk_menu_phone_place_set(0, .625f); dk_menu_phone_place_set(1, 7);
+        CHECK(dk_menu_phone_place(0) == .625f && dk_menu_phone_place(1) == 1 && !file_has("phone_place=625"));
+        dk_menu_phone_place_keep(); CHECK(file_has("phone_place=625") == 1 && file_has("phone_place_touch=1000") == 1 && file_has("volume=3") == 1);
         /* HOME is the tape until it is picked otherwise. */
         CHECK(!dk_menu_phone_home() && !strcmp(h->sw_text(PH_SW_HOME), "TAPE"));
         h->sw_next(PH_SW_HOME); CHECK(dk_menu_phone_home() == 1 && file_has("phone_home=1") == 1);

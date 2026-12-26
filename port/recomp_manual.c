@@ -81,6 +81,7 @@ typedef void (*recomp_func_t)(void);
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
 #include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
 #include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
+#include "volume_mixer.h"           /* MUSIC, EFFECTS and VOICE VOLUME: the levels */
 #include "voice_stop_wait.h"     /* G1/G2 (row 988): the DirectSound stop-pending wait */
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
@@ -95,6 +96,7 @@ typedef void (*recomp_func_t)(void);
 #include "shuffle_seed.h"         /* item 39: the game's rand, reseeded from the clock */
 #include "music_buttons.h"        /* item 39: Black/White in play -- next track, HUD hide */
 #include "custom_handback.h"    /* the custom track's hand-back: the area's music returns at its end */
+#include "cutscene_music.h"     /* the music a cutscene stopped comes back when the scene ends */
 static void ach_probe_tick(void);
 static void ach_probe_spot(uint32_t id);
 static void ach_probe_spray(uint32_t player);
@@ -3117,6 +3119,11 @@ extern uint32_t nv2a_gl_flips(void);
 static unsigned s_boost_frames;
 unsigned xbox_boost_frames(void);
 unsigned xbox_boost_frames(void) { return s_boost_frames; }
+/* How many boosts have begun, for the true-wide boost window: the
+ * renderer arms a boost's first frame from this count (dk_ws_43.h). */
+static unsigned s_boost_starts;
+unsigned xbox_boost_starts(void);
+unsigned xbox_boost_starts(void) { return s_boost_starts; }
 static void test_hooks_step(uint8_t *ch)
 {
     static int cans_state = -1; static double cans_t; static int cans_n;
@@ -3145,7 +3152,7 @@ static void test_hooks_step(uint8_t *ch)
     timer = cw[0xE60 / 4];
     if (timer) s_boost_frames++;
     if (timer != last_timer && (timer == 0 || last_timer == 0)) {
-        if (timer) { boosts++; t0 = pad_now(); flip0 = nv2a_gl_flips(); }
+        if (timer) { boosts++; s_boost_starts++; t0 = pad_now(); flip0 = nv2a_gl_flips(); }
         if (timer)
             fprintf(stderr, "[BOOST] t=%.2f flip %u boost %d starts: timer %u cans %d\n",
                     pad_now(), nv2a_gl_flips(), boosts, timer, (int)cw[0xFA0 / 4]);
@@ -3953,6 +3960,105 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
                 handback_drop_name(s_handback.drop));
     }
 }
+/* ---- the cutscene watcher: the music a cutscene stopped returns --------
+ *
+ * Issue #80's first item: a cutscene stops the music through the
+ * game's own stop path, and when the scene ends back into the
+ * same area nothing re-fires what was playing -- the channel
+ * sits silent until the game's next own music change. The
+ * machine is cutscene_music.h; this is its host side: remember
+ * what is sounding while in play, watch a cutscene over it, and
+ * carry out the one re-fire when the scene ends into a silence
+ * that lasts the grace. A plain pick re-fires through PlayBGM
+ * with the mix it played with, as the song-before step fires
+ * one; a custom pick goes through the custom latch, which fires
+ * it in the next flow step and arms the hand-back afresh. The
+ * two machines never fire over each other: the hand-back fires
+ * only on a natural end (PLAYEND), which a cutscene's forced
+ * stop never reaches, and its stand-down on that stop stands. */
+int xbox_cutscene_live(void);
+static struct cutscene_music s_cutscene_music;
+static char s_cutscene_leaf[96];   /* the remembered pick's leaf, when it is a custom file */
+
+static const char *cutscene_music_drop_name(int drop)
+{
+    switch (drop) {
+    case CUTSCENE_MUSIC_DROP_GAME_RESUMED: return "the game resumed on its own";
+    case CUTSCENE_MUSIC_DROP_MISSION:      return "the mission moved on";
+    case CUTSCENE_MUSIC_DROP_LATE:         return "play did not come back in time";
+    case CUTSCENE_MUSIC_DROP_PICK_FIRED:   return "a pick fired in the same step";
+    default:                               return "no reason recorded";
+    }
+}
+
+static void music_cutscene_step(uint32_t flow, double state_at, double now)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    struct cutscene_music_facts f;
+    uint32_t state, mission, sm = s_bgm_sndmgr, fire_id = 0;
+    enum cutscene_music_action act;
+    if (s_flow_music_fired && s_cutscene_music.watching) {
+        /* A pick or an assignment fired a game track in this same
+         * step: the player's choice wins, so the watcher stands
+         * down, as the hand-back does. */
+        cutscene_music_drop(&s_cutscene_music, CUTSCENE_MUSIC_DROP_PICK_FIRED);
+        fprintf(stderr, "[CUTMUSIC] t=%.2f: a pick fired this step; the watcher stands down\n", now);
+        return;
+    }
+    state = *(uint32_t *)(m + flow + 0x5Cu);
+    mission = *(uint32_t *)(m + flow + 0x58u);
+    memset(&f, 0, sizeof f);
+    f.scene_live = xbox_cutscene_live();
+    f.in_play = (state == 15u || state == 31u) && mission != 0x5Au && now - state_at >= 1.0;
+    f.id9c = 0xFFFFFFFFu;
+    f.adx0 = f.adx1 = -1;
+    if (sm && xbox_guest_span(sm, 0x120u)) {
+        f.id9c = *(uint32_t *)(m + sm + 0x9Cu);
+        { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
+          if (h && xbox_guest_span(h, 2u)) f.adx0 = *(int8_t *)(m + h + 1); }
+        { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
+          if (h && xbox_guest_span(h, 2u)) f.adx1 = *(int8_t *)(m + h + 1); }
+    }
+    if (f.id9c != 0xFFFFFFFFu) {
+        if (f.id9c == CUSTOM_HANDBACK_CARRIER) {
+            char path[640];
+            if (xbox_custom_track_on_carrier(path, sizeof path)) {
+                const char *slash = strrchr(path, '/');
+                f.cur_custom = 1;
+                snprintf(s_cutscene_leaf, sizeof s_cutscene_leaf, "%.95s",
+                         slash ? slash + 1 : path);
+            }
+        }
+        if (!f.cur_custom && xbox_now_playing_id_replaced(f.id9c))
+            f.cur_mix = xbox_music_mix_override();
+    }
+    f.mission = mission;
+    f.now = now;
+    act = cutscene_music_step(&s_cutscene_music, &f, &fire_id);
+    if (act == CUTSCENE_MUSIC_ACT_FIRE) {
+        if (s_cutscene_music.pick_custom) {
+            fprintf(stderr, "[CUTMUSIC] t=%.2f the cutscene took '%s'; it starts again\n",
+                    now, s_cutscene_leaf);
+            if (xbox_music_mix_override() > 0) xbox_music_mix_select(0);   /* as any custom pick does */
+            recomp_custom_track_request(s_cutscene_leaf);                    /* fires in the next flow step */
+        } else {
+            int mix = xbox_music_mix_override();
+            int with = s_cutscene_music.pick_mix > 0 ? s_cutscene_music.pick_mix : 0;
+            if (mix != with) xbox_music_mix_select(with);
+            { uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
+              fprintf(stderr, "[CUTMUSIC] t=%.2f the cutscene took id %u; PlayBGM(%u, 0, 1) brings it back\n",
+                      now, fire_id, fire_id);
+              { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+                fprintf(stderr, "[CUTMUSIC] PlayBGM(%u) returned %08X\n", fire_id, r); } }
+            if (mix != with) xbox_music_mix_select(mix);
+            s_flow_music_fired = 1;
+            xbox_now_playing_notify_id(fire_id);
+        }
+    } else if (act == CUTSCENE_MUSIC_ACT_DROP) {
+        fprintf(stderr, "[CUTMUSIC] t=%.2f no return (%s)\n",
+                now, cutscene_music_drop_name(s_cutscene_music.drop));
+    }
+}
 /* ---- the custom-track consumer: fire a latched pick on its carrier ---
  *
  * The same gate as the track consumer, read the same way. The fire is
@@ -4340,6 +4446,9 @@ void sub_00051FC0(void)
         /* The custom hand-back: a non-looping custom that ended
          * gives the area its own music back. */
         music_handback_step(flow, map_state_at, now);
+        /* The cutscene watcher: a scene that stopped the music
+         * gives the pick back when it ends into silence. */
+        music_cutscene_step(flow, map_state_at, now);
         /* The game's shuffle, reseeded from the clock on entry. */
         shuffle_reseed_step(flow);
         /* Black and White in play: next track, HUD hide (item 39). */
@@ -5011,6 +5120,7 @@ int encore_voice_fix_enabled(void)
 extern int xbox_translate_path(const char *, wchar_t *, unsigned int);
 #else
 extern int xbox_translate_path(const char *, char *, unsigned int);
+extern int xbox_mods_lookup(const char *host_path, char *out, size_t out_n);
 #endif
 static int voice_fix_file_present(void)
 {
@@ -5041,9 +5151,11 @@ uint8_t *phone_file_part(const char *guest_path, size_t at, size_t len, size_t *
     if (!xbox_translate_path(guest_path, host, 1024)) return NULL;
     f = _wfopen(host, L"rb");
 #else
-    char host[1024];
+    char host[1024], pack[1024];
     if (!xbox_translate_path(guest_path, host, 1024)) return NULL;
-    f = fopen(host, "rb");
+    /* A pack in the mods folder stands in for a game file here too, as it
+     * does when the game opens it (kernel_mods.c). */
+    f = fopen(xbox_mods_lookup(host, pack, sizeof pack) ? pack : host, "rb");
 #endif
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) == 0 && (end = ftell(f)) > 0 && (size_t)end > at && fseek(f, (long)at, SEEK_SET) == 0) {
@@ -6460,16 +6572,18 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * for the imported marks.
  *
  * The landing is the stock screen's two accessor writes for
- * (page 0, row 0, the size's column), and nothing else (review 4).
- * The stock exit's object 7 action 25 is left to the game: it
+ * (page 0, row 0, the size's column), and then the design itself
+ * into the sheet the walls are drawn from (grfi_live.h). The stock
+ * exit's object 7 action 25 is left to the game (review 4): it
  * mallocs two 1 MB blocks unchecked and its callers all run it
- * behind the loading screen, and the live tag sheet is re-read only
- * after the game frees it (a chapter's first mission, whose step 8
- * runs the same rebuild from these cells, or the title). Only the
- * graffiti screen and that builder read the cells, so writing them
- * mid-play is inert until then. Object 7's busy field (+0x44 on
- * Object_000265A0, the running action at +0x48) stays a gate, so
- * the cells never move under a rebuild that is reading them.
+ * behind the loading screen, and the live sheet is re-read only
+ * after the game frees it. The sheet is a texture the game keeps
+ * for as long as it is in play and never writes again, so its
+ * bytes are simply changed where they are: nothing is allocated,
+ * freed or moved, on the thread that would do the freeing. Object
+ * 7's busy field (+0x44 on Object_000265A0, the running action at
+ * +0x48) stays a gate, so the cells never move under a rebuild that
+ * is reading them.
  *
  * The menu's lists come from a snapshot taken on this thread at
  * the menu's ask (the probe walks all 280 slots, as the boot
@@ -6481,11 +6595,19 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * headers. No thumbnails: the game's pictures ride action 0x18,
  * which this feature does not touch. */
 #include "grfi_change.h"
+#include "grfi_live.h"
+#include "nv2a_rewritten.h"
 
 
 #define GRFI_OBJ7_ID     7u          /* the async loader, object 7 */
 #define GRFI_OBJ7_BUSY   0x44u       /* Object_000265A0's busy field */
 #define GRFI_OBJ7_ACTION 0x48u       /* the running action, if any */
+#define GRFI_OBJ7_SHEETS_IN 0x18B0u  /* the tag sheets are loaded */
+#define GRFI_OBJ7_SHEETS_VS 0x18B4u  /* ... and are the versus pair */
+#define GRFI_SHEET_KEY   0x102u      /* the first sheet's texture key; the second's is next */
+#define GRFI_TEXKEYS_VA  (0x00252790u + 0x14u)  /* the keys' 256 buckets: {key, uses, handle, back, next} */
+#define GRFI_TEXTAB_VA   0x00264F68u /* handles to D3D textures; how many at +8 */
+#define GRFI_CONTIG_BASE 0x80000000u /* XBOX_CONTIG_BASE (kernel.h): where D3D's own memory is seen */
 
 /* Set a cell's source flag (sub_0003A840 with a value: S3's
  * grfi_slot_clear_guest is the flag-0 case). The value write is
@@ -6821,33 +6943,43 @@ int recomp_grfi_change_design_current(int cls)
                             s_grfi_change_menu.current[cls]);
 }
 
-/* Where a design in a size's list has its picture, for the phone
- * (phone_tags.h). 0: no such design, or a save we can't place it in. */
-int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
-int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k)
+/* Where a design has its picture (phone_tags.h), and how long the save it is
+ * in must be. 0: a save we can't place it in. */
+static int grfi_change_key(const grfi_change_snap *snap, grfi_pick p, int cls, PhoneTagKey *k, uint32_t *whole)
 {
     grfi_block_sizes s;
     grfi_offsets o;
     const uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)cls;
     int i;
-    grfi_change_lists();
     memset(k, 0, sizeof *k);
-    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready ||
-        idx < 0 || idx >= s_grfi_change_list_n[cls]) return 0;
+    *whole = 0;
     k->size = cls;
-    k->value = s_grfi_change_list[cls][idx].value;
-    k->custom = s_grfi_change_list[cls][idx].custom;
+    k->value = p.value;
+    k->custom = p.custom;
     if (!k->custom) return 1;
-    for (i = 0; i < s_grfi_change_menu.nsaved; i++)
-        if (s_grfi_change_menu.saved[i].slot == k->value) break;
-    if (i == s_grfi_change_menu.nsaved || !xbox_guest_span(base, 16u)) return 0;
-    memcpy(k->folder, s_grfi_change_menu.folder[i], sizeof s_grfi_change_menu.folder[i]);
+    for (i = 0; i < snap->nsaved; i++)
+        if (snap->saved[i].slot == k->value) break;
+    if (i == snap->nsaved || !xbox_guest_span(base, 16u)) return 0;
+    memcpy(k->folder, snap->folder[i], sizeof snap->folder[i]);
     s.a = MEM32(base); s.b = MEM32(base + 4); s.c = MEM32(base + 8); s.pixels = MEM32(base + 12);
     if (s.a > (4u << 20) || s.b > (4u << 20) || s.c > (4u << 20) ||
         s.pixels < grfi_dxt3_size(cls) || s.pixels > (4u << 20)) return 0;
     grfi_offsets_of(&s, &o);
     k->at = o.pixels;
+    *whole = grfi_file_size(&s);
     return k->folder[0] != 0;
+}
+
+/* The same for a design in a size's list, for the phone. 0: no such design. */
+int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
+int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k)
+{
+    uint32_t whole;
+    grfi_change_lists();
+    memset(k, 0, sizeof *k);
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready ||
+        idx < 0 || idx >= s_grfi_change_list_n[cls]) return 0;
+    return grfi_change_key(&s_grfi_change_menu, s_grfi_change_list[cls][idx], cls, k, &whole);
 }
 
 /* ---- the request and its step ------------------------------------ */
@@ -6862,7 +6994,8 @@ static uint32_t s_grfi_change_post;
 static volatile int s_grfi_change_said;
 
 /* The last request's end: 0 none was made, 1 still waiting for its moment,
- * 2 set, 3 no safe moment came, 4 the design wasn't there any more. */
+ * 2 set and on the walls, 3 no safe moment came, 4 the design wasn't there
+ * any more, 5 set, and the walls show it once the game next loads. */
 int recomp_grfi_change_result(void);
 int recomp_grfi_change_result(void) { return __atomic_load_n(&s_grfi_change_said, __ATOMIC_ACQUIRE); }
 
@@ -6900,7 +7033,6 @@ void recomp_grfi_change_request(int cls, int idx)
 #define GRFIC_DRV_MODE     0x8B4u    /* 0: the pad moves the skater */
 #define GRFIC_DRV_SKATER   0x8D4u
 #define GRFIC_PORT_ACTIVE  0x00251F20u
-#define GRFIC_CHR_MOVE     0xE50u
 #define GRFIC_CHR_SPRAY    0xE3Cu    /* the graffiti camera, asked for */
 #define GRFIC_VAR_PAUSE_KIND 0x1B3u
 #define GRFIC_VAR_COUNTDOWN  0x1B4u
@@ -6927,28 +7059,67 @@ static int grfi_change_scene(uint32_t *gm_out, uint32_t *player_out)
     return 1;
 }
 
-/* Re-prove a pick at the landing moment, against fresh reads:
- * a stock design still unlocked, a saved design still there
- * and still of its size. The caller holds s_grfi_running. */
+/* Re-prove a pick at the landing moment: a stock design still unlocked. One
+ * of the player's own was proven by the read that brought its picture. The
+ * caller holds s_grfi_running. */
 static int grfi_change_revalidate(grfi_pick pick, int cls)
 {
-    if (pick.custom) {
-        char folder[64];
-        if (!s_grfi_bufs.scratch && !grfi_buffers_up(1)) return 0;
-        if (!grfi_save_probe(pick.value, 3)) return 0;
-        grfi_folder_of_path(folder, sizeof folder);
-        return grfi_saved_kind_guest(folder) == cls;
-    }
+    uint32_t bits[8];
+    int i;
+    if (pick.custom) return 1;
     if (!xbox_guest_span(GRFI_SLOTOBJ_VA, 0x7100u)) return 0;
-    {
-        uint32_t bits[8];
-        int i;
-        for (i = 0; i < 8; i++)
-            bits[i] = MEM32(GRFI_SLOTOBJ_VA + 0xF8u + (uint32_t)i * 4u);
-        return grfi_change_stock_unlocked(bits, cls,
-                                          pick.value -
-                                          cls * GRFI_CHANGE_PER_CLASS);
+    for (i = 0; i < 8; i++)
+        bits[i] = MEM32(GRFI_SLOTOBJ_VA + 0xF8u + (uint32_t)i * 4u);
+    return grfi_change_stock_unlocked(bits, cls, pick.value - cls * GRFI_CHANGE_PER_CLASS);
+}
+
+/* ---- the sheets the walls are drawn from -------------------------- */
+
+/* Where a live sheet's bytes are, or 0 and why not. By the game's own road
+ * to a texture: its key's bucket, the handle, the D3D texture, its data. */
+static uint32_t grfi_live_sheet(int sheet, const char **why)
+{
+    const uint32_t key = GRFI_SHEET_KEY + (uint32_t)sheet, o = grfi_obj7_ptr();
+    uint32_t node, tab, tex, va;
+    int n;
+    *why = "the game has no graffiti sheets loaded";
+    if (!o || !xbox_guest_readable(o, GRFI_OBJ7_SHEETS_VS + 4u) || !MEM32(o + GRFI_OBJ7_SHEETS_IN)) return 0;
+    *why = "the sheets loaded are the versus ones";
+    if (MEM32(o + GRFI_OBJ7_SHEETS_VS)) return 0;
+    *why = "the sheet's texture wasn't found";
+    node = MEM32(GRFI_TEXKEYS_VA + (key & 0xFFu) * 4u);
+    for (n = 0; ; n++, node = MEM32(node + 0x10u)) {
+        if (n == 0x400 || !xbox_guest_readable(node, 0x18u)) return 0;
+        if (MEM32(node) == key) break;
     }
+    tab = MEM32(GRFI_TEXTAB_VA);
+    if (MEM32(node + 8u) >= MEM32(GRFI_TEXTAB_VA + 8u) || MEM32(node + 8u) > 0xFFFFu) return 0;
+    tab += MEM32(node + 8u) * 4u;
+    if (!xbox_guest_readable(tab, 4u)) return 0;
+    tex = MEM32(tab);
+    if (!xbox_guest_readable(tex, 0x14u)) return 0;
+    *why = "the sheet's texture isn't the kind we know";
+    va = GRFI_CONTIG_BASE + (MEM32(tex + 4u) & 0x0FFFFFFFu);
+    if (!grfi_sheet_format(MEM32(tex + 0xCu)) || xbox_ContiguousBlockSize(va) < GRFI_SHEET_BYTES) return 0;
+    return va;
+}
+
+/* The design just read, onto the walls. 1: the next frames show it. */
+static int grfi_live_show(int cls)
+{
+    const uint8_t *canvas = grfi_live_canvas();
+    const char *why = "the design wasn't read";
+    grfi_place p;
+    uint32_t va;
+    if (!canvas || !grfi_place_of(cls, &p) || !(va = grfi_live_sheet(p.sheet, &why))) {
+        fprintf(stderr, "[GRFI] live: not on the walls yet: %s\n", why);
+        return 0;
+    }
+    va += p.y * GRFI_SHEET_PITCH;
+    grfi_place_put(&p, (uint8_t *)g_xbox_mem_offset + va, canvas);
+    nv2a_rewritten_post(va, p.h * GRFI_SHEET_PITCH);
+    fprintf(stderr, "[GRFI] live: %s put into sheet %d at %08X\n", grfi_kind_label[cls], p.sheet, va);
+    return 1;
 }
 
 static void grfi_change_step(uint32_t flow, double now, int pad_down)
@@ -6958,6 +7129,8 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
     int in_play = 0, race = 0, screen_open = 0, scene_ok;
     static uint32_t s_watch_area;
     static int s_watch_spray, s_watch_jtx_at_area;
+    static int s_asked;                 /* the waiting pick's design is being read, or was */
+    (void)pad_down;
 
     /* A confirmed pick from the menu: arm the request here. */
     {
@@ -6967,6 +7140,7 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
             p.value = (int)(w & 0xFFFFu);
             p.custom = (w & 0x40000000u) ? 1 : 0;
             grfi_change_req_arm(&s_grfi_change_req, (int)((w >> 27) & 7u), p, now);
+            s_asked = 0;
             __atomic_store_n(&s_grfi_change_live, 1, __ATOMIC_RELEASE);
         }
     }
@@ -6994,14 +7168,26 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
     env.screen_open = screen_open;
     env.in_play = in_play;
     env.race_or_scene = race;
-    env.on_foot = 0;
-    env.pad_up = pad_down == 0;
-    env.spray_active = 0;
+    env.spray_active = scene_ok && MEM32(player + GRFIC_CHR_SPRAY) != 0;
     env.obj7_idle = grfi_obj7_idle();
-    if (scene_ok) {
-        uint32_t move = MEM32(player + GRFIC_CHR_MOVE);
-        env.on_foot = (move >= 1u && move <= 7u) || move == 12u;
-        env.spray_active = MEM32(player + GRFIC_CHR_SPRAY) != 0;
+
+    /* Out of play the game may read its cache drive: the last change's
+     * write there ends first. */
+    if (!in_play) grfi_live_settle();
+
+    /* The waiting pick's design, read on a thread of its own. */
+    if (__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) {
+        if (!s_asked) {
+            const grfi_change_req *r = &s_grfi_change_req;
+            PhoneTagKey k;
+            uint32_t whole;
+            if (!grfi_change_key(&s_grfi_change_snap, r->pick, r->cls, &k, &whole)) {
+                k.folder[0] = 0;        /* no such save: the reader says so */
+                k.at = 0;
+            }
+            s_asked = grfi_live_ask(&k, whole);
+        }
+        env.design_read = s_asked && grfi_live_state() != GRFI_LIVE_BUSY;
     }
     missing = grfi_change_gates_missing(&env);
 
@@ -7089,19 +7275,23 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
         if (act == GRFI_STEP_LAPSE) {
             __atomic_store_n(&s_grfi_change_live, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&s_grfi_change_said, 3, __ATOMIC_RELEASE);
+            if (grfi_live_state() != GRFI_LIVE_BUSY) grfi_live_drop();
             fprintf(stderr, "[GRFI] change: no safe moment came: "
                             "not changed (gates missing %03X)\n", missing);
         } else if (act == GRFI_STEP_LAND) {
             grfi_change_req *r = &s_grfi_change_req;
             __atomic_store_n(&s_grfi_change_live, 0, __ATOMIC_RELEASE);
-            if (!grfi_change_revalidate(r->pick, r->cls)) {
+            if (!grfi_live_canvas() || !grfi_change_revalidate(r->pick, r->cls)) {
                 __atomic_store_n(&s_grfi_change_said, 4, __ATOMIC_RELEASE);
                 fprintf(stderr, "[GRFI] change: the pick is no "
-                                "longer there to take; nothing "
-                                "was changed\n");
+                                "longer there to take (%s); nothing "
+                                "was changed\n",
+                        grfi_live_canvas() ? "it isn't unlocked" : grfi_live_why());
+                grfi_live_drop();
             } else {
                 grfi_pick from;
                 char from_desc[48], to_tail[48];
+                int shown;
                 from.value = grfi_slot_value_guest(NULL, 0, 0, r->cls);
                 from.custom = grfi_slot_custom_guest(NULL, 0, 0, r->cls);
                 grfi_slot_restore_guest(NULL, 0, 0, r->cls, r->pick.value);
@@ -7109,15 +7299,12 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
                 /* Review 4: no rebuild here. Object 7's action 25 mallocs
                  * two 1 MB blocks with no failure check and writes the
                  * tag sheets; every stock caller runs it behind the
-                 * loading screen, the chapter path right after freeing
-                 * all resources. Mid-play it risks a failed allocation,
-                 * and it would not show anyway: the live sheet
-                 * (MARKDEFAULT) is read again only after the game frees
-                 * it -- the first mission of a chapter (digits 0x60),
-                 * whose step 8 also runs action 25 with argument 2, the
-                 * same branch as the stock screen's 4, or the title with
-                 * FREEMARK. Those rebuilds read these cells, so the
-                 * cells are all this needs to write. */
+                 * loading screen. The game's own loads make the sheets
+                 * from these cells; until then the design goes into the
+                 * live one, and into its file on the cache drive, which
+                 * a return from a Test Run reads again as it is. */
+                shown = grfi_live_show(r->cls);
+                grfi_live_keep();
                 grfi_change_req_landed(r, 1);
                 if (s_grfi_change_snap.ready) {
                     static grfi_change_snap snap;
@@ -7125,13 +7312,14 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
                     grfi_change_read_now(&snap);
                     grfi_change_publish(&snap);
                 }
-                __atomic_store_n(&s_grfi_change_said, 2, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_grfi_change_said, shown ? 2 : 5, __ATOMIC_RELEASE);
                 grfi_change_pick_describe(from, r->cls,
                                           from_desc, sizeof from_desc);
                 grfi_change_pick_tail(r->pick, r->cls,
                                       to_tail, sizeof to_tail);
-                fprintf(stderr, "[GRFI] change: %s -> %s; it shows once the game next rebuilds its graffiti (the next chapter, or loading the save)\n",
-                        from_desc, to_tail);
+                fprintf(stderr, "[GRFI] change: %s -> %s; %s\n", from_desc, to_tail,
+                        shown ? "on the walls now"
+                              : "it shows once the game next rebuilds its graffiti (the next chapter, or loading the save)");
             }
         }
         }
@@ -7179,6 +7367,88 @@ static int voice_log_on(void)
     return on;
 }
 static uint32_t s_sndmgr;   /* the sound manager (task 5), seen by its update */
+
+/* ---- MUSIC, EFFECTS, CHARACTER and NPC VOLUME (port/volume_mixer.h) -------
+ *
+ * sub_00168850(device, bank, item, low, high), stdcall, sets the volume of a
+ * bank's sound; the game calls it as it starts one (0x1191D0) and nowhere
+ * else. Item is the sound's number and one; high is the volume, low stays at
+ * -10000. sub_0013A980(stream, volume), cdecl, is ADXT_SetOutVol, which the
+ * manager's update calls for its four streams every frame. Both keep the
+ * number they are given, so it is lowered on the stack before they see it and
+ * no other volume is ever set, not even for a moment. */
+static volatile int s_mix_level[MIX_LEVELS] = { -1, -1, -1, -1 };   /* -1: not read yet */
+static volatile int s_mix_change;       /* counts the changes */
+static MixSounds s_mix;                 /* the game's own thread's alone, as all below */
+static uint32_t s_mix_device, s_mix_streams;
+static int s_mix_done, s_mix_at = -1;
+
+void recomp_mix_set(int level, int percent);
+void recomp_mix_set(int level, int percent)
+{
+    if (level < 0 || level >= MIX_LEVELS) return;
+    percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    if (__atomic_exchange_n(&s_mix_level[level], percent, __ATOMIC_ACQ_REL) != percent)
+        __atomic_fetch_add(&s_mix_change, 1, __ATOMIC_ACQ_REL);
+}
+static int mix_percent(int level)
+{
+    static const char *const key[MIX_LEVELS] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
+    int v = __atomic_load_n(&s_mix_level[level], __ATOMIC_ACQUIRE), unread = -1;
+    if (v >= 0) return v;
+    /* CHARACTER and NPC took VOICE's place: a file that only has the old
+     * key reads as it did until one of the new rows is moved. */
+    v = lazy_cfg_int(NULL, key[level], level >= MIX_CHARACTER ? lazy_cfg_int(NULL, "vol_voice", 100) : 100);
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    /* a row moved meanwhile has the last word */
+    return __atomic_compare_exchange_n(&s_mix_level[level], &unread, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? v : unread;
+}
+extern void sub_00168850_gen(void);
+void sub_00168850(void)
+{
+    const uint32_t bank = GARG(2), sound = GARG(3) - 1;
+    const int asked = (int32_t)GARG(5), level = mix_bank_level(bank, sound), percent = mix_percent(level);
+    s_mix_device = GARG(1);
+    /* While a level is down, each sound's first start is named, so one that is
+     * on the wrong level can be found from a log. */
+    if (mix_remember(&s_mix, bank, sound, asked) && percent < 100)
+        fprintf(stderr, "[MIX] t=%.1f bank %u sound %u: %s at %d%%\n", pad_now(), bank, sound,
+                level == MIX_MUSIC ? "music" : level == MIX_CHARACTER ? "character" : level == MIX_NPC ? "npc" : "effects", percent);
+    if (percent < 100) GARG(5) = (uint32_t)mix_bank_volume(asked, percent);
+    sub_00168850_gen();
+}
+extern void sub_0013A980_gen(void);
+void sub_0013A980(void)
+{
+    if (s_mix_streams) {
+        const uint8_t *mgr = (const uint8_t *)g_xbox_mem_offset + s_mix_streams;
+        int i;
+        for (i = 0; i < 4; i++)
+            if (*(const uint32_t *)(mgr + 0x68 + 4 * i) == GARG(1)) {
+                const int percent = mix_percent(mix_stream_level(i, *(const uint32_t *)(mgr + 0xCC) != 0,
+                                                                 *(const uint32_t *)(mgr + 0xC4) != 0));
+                if (percent < 100) GARG(2) = (uint32_t)mix_stream_volume((int32_t)GARG(2), percent);
+                break;
+            }
+    }
+    sub_0013A980_gen();
+}
+/* After a change: every sound that has been started gets its volume again, a
+ * few a frame. One that has ended, or whose bank has gone, takes no harm. */
+static void mix_resend(void)
+{
+    const int change = __atomic_load_n(&s_mix_change, __ATOMIC_ACQUIRE);
+    uint32_t bank, sound;
+    int n, volume;
+    if (change != s_mix_done) { s_mix_done = change; s_mix_at = 0; }
+    if (s_mix_at < 0 || !s_mix_device) return;
+    for (n = 0; n < 32; n++) {
+        if (!mix_next(&s_mix, &s_mix_at, &bank, &sound, &volume)) { s_mix_at = -1; return; }
+        { const uint32_t a[5] = { s_mix_device, bank, sound + 1, (uint32_t)-10000, (uint32_t)volume };
+          guest_call_cdecl(sub_00168850, 0x00168850u, 5, a); }
+    }
+}
+
 extern void sub_00116E30_gen(void);
 void sub_00116E30(void)
 {
@@ -7191,7 +7461,10 @@ void sub_00116E30(void)
     uint32_t o = g_ecx;
     int k;
     s_game_frames++;
+    s_mix_streams = xbox_guest_readable(o, 0xD0u) ? o : 0;
     sub_00116E30_gen();
+    s_mix_streams = 0;
+    mix_resend();
     bgm_watch(o);
     npw_watch(o);
     grfi_boot_check();
@@ -8485,21 +8758,31 @@ float xbox_cutscene_prompt(float *fill, int *seen)
 
 /* 1 while the Encore phone may be up: in play (phone_gate_step), with none of
  * the game's own list menus up and no cutscene running. Any thread. */
+/* 1 while a cutscene is live: its task updated within the last
+ * 250 ms, the freshness test the phone is fenced with below. Any
+ * thread. The settings menu's toggle asks it too (issue #80: a
+ * menu opened over a cutscene rendered invisibly, and its pause
+ * hold could engage against the scene's updates). */
+int xbox_cutscene_live(void)
+{
+    const uint32_t scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
+    return scene && (int32_t)((uint32_t)(jsrf_now() * 1000.0) - scene) < 250;
+}
+
 int xbox_phone_in_play(void)
 {
     const uint32_t at = __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
-    const uint32_t now = (uint32_t)(jsrf_now() * 1000.0), scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
+    const uint32_t now = (uint32_t)(jsrf_now() * 1000.0);
     if (!at || (int32_t)(now - at) > 250) return 0;
-    if (scene && (int32_t)(now - scene) < 250) return 0;
+    if (xbox_cutscene_live()) return 0;
     return !xbox_guest_list_menu_open();
 }
 
 /* Why not, for the log: 1 not in play, 2 a cutscene, 3 one of the game's list menus; 0 in play. */
 int xbox_phone_out_why(void)
 {
-    const uint32_t scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
     if (xbox_phone_in_play()) return 0;
-    if (scene && (int32_t)((uint32_t)(jsrf_now() * 1000.0) - scene) < 250) return 2;
+    if (xbox_cutscene_live()) return 2;
     return xbox_guest_list_menu_open() ? 3 : 1;
 }
 
@@ -12031,12 +12314,12 @@ __attribute__((weak)) int nv_window_pref_trick_cans(void) { return 0; }
 #define CHR_CANS          0xFA0u
 #define CHR_CANS_CAP      0xFA4u
 #define CHR_ITEM          0xFB4u    /* below 0: no pickup held */
-#define CHR_GRIND_TRICKS  0x10CCu
-#define CHR_AIR_TRICKS    0x10D0u   /* each trick chained on to another in one jump */
+#define CHR_GRIND_TRICKS  0x10CCu   /* tricks in this grind; a mission's script can set it back to 0 */
+#define CHR_AIR_TRICKS    0x10D0u   /* and in this jump, the same */
 #define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
 #define BUTTON_DASH       2u
 #define BUTTON_DASH_NEW   0x20000u  /* pressed this frame */
-#define CHR_STATE         0xE50u    /* 2 in the air, 3 on a rail or a pole */
+#define CHR_STATE         0xE50u    /* 2 in the air */
 #define CAM_BLUR_FRAME    0x1ACu
 #define DRV_FIRST_ID      0xCu      /* the four player managers' ids */
 #define ACT_MGR           0x22FCE0u /* what holds every object by its id (as for the HUD, below) */
@@ -12126,9 +12409,45 @@ static volatile unsigned s_trick_cans;
 unsigned xbox_hud_trick_cans(void);
 unsigned xbox_hud_trick_cans(void) { return s_trick_cans; }
 
+/* The game's own score for a trick: sub_0009BFE0(kind) on a rail or a pole,
+ * sub_0009C130(kind) in the air and over a half pipe, once for each. The
+ * cans are paid here and not from the game's counts of them: those are its
+ * missions' counters (CHR_GRIND_TRICKS), which a mission can clear at any
+ * time, and in Shibuya Terminal no trick was ever seen in them. */
+static uint32_t s_cans_of;      /* whose cans were last looked at, and how many: */
+static int32_t s_cans_last;     /* what is more than that was picked up */
+static void trick_scored(int air, void (*gen)(void))
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx, kind = xbox_guest_span(g_esp, 8u) ? *(const uint32_t *)(m + g_esp + 4u) : 0;
+    static int told;
+    int32_t *cans, had, cap;
+    gen();
+    if (!nv_window_pref_boost_hold() || !boost_trick_pays(nv_window_pref_trick_cans(), air, kind)
+        || !boost_hold_skater(m, who)) return;
+    cans = (int32_t *)(m + who + CHR_CANS);
+    cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
+    had = *cans;
+    if (boost_trick_can(had, cap)) {
+        ++*cans;
+        if (s_cans_of == who) s_cans_last++;
+        s_trick_cans++;
+        air_sound_call(0x000A2350u, who, 0, NULL);
+    }
+    if (told < 60) {
+        told++;
+        fprintf(stderr, "[BOOSTHOLD] %s trick, kind %u: cans %d -> %d of %d, the mission's count %u\n",
+                air ? "air" : "grind", kind, had, *cans, cap,
+                *(const uint32_t *)(m + who + (air ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS)));
+    }
+}
+extern void sub_0009BFE0_gen(void);
+void sub_0009BFE0(void) { trick_scored(0, sub_0009BFE0_gen); }
+extern void sub_0009C130_gen(void);
+void sub_0009C130(void) { trick_scored(1, sub_0009C130_gen); }
+
 static void boost_hold_frame(uint32_t cam, uint32_t who)
 {
-    static uint32_t tricks_of, tricks[2], off_rail;
     static int said;
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const int on = nv_window_pref_boost_hold();
@@ -12137,7 +12456,7 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
         /* another camera's skater, or turned off: a boost under way runs
          * out on what is left of its timer */
         if (!on || s_boost_hold.who == who) s_boost_hold.who = 0;
-        if (!on || tricks_of == who) tricks_of = 0;     /* the next look starts afresh */
+        if (!on || s_cans_of == who) s_cans_of = 0;
         return;
     }
     cans = (int32_t *)(m + who + CHR_CANS);
@@ -12156,34 +12475,16 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
                     ran, *cans, was, held);
         }
     }
-    {
-        const int from = on ? nv_window_pref_trick_cans() : 0;
-        uint32_t landed;
-        int k;
-        if (tricks_of != who) off_rail = 0;     /* already on a rail: it is not one just come to */
-        landed = boost_grind_landed(&off_rail, *(const uint32_t *)(m + who + CHR_STATE) == 3u);
-        for (k = 0; k < 2; k++) {
-            const uint32_t now = *(const uint32_t *)(m + who + (k ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS));
-            if ((from >> k & 1) && tricks_of == who) {
-                const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
-                const int got = boost_trick_cans(boost_tricks_since(tricks[k], now) + (k ? 0u : landed),
-                                                 *cans, cap);
-                if (got) {
-                    static int told;
-                    *cans += got;
-                    s_trick_cans++;
-                    air_sound_call(0x000A2350u, who, 0, NULL);
-                    if (told < 40) {
-                        told++;
-                        fprintf(stderr, "[BOOSTHOLD] %s trick %u%s: %d can(s), now %d/%d\n",
-                                k ? "air" : "grind", now, !k && landed ? ", rail landed" : "", got, *cans, cap);
-                    }
-                }
-            }
-            tricks[k] = now;
+    /* a can picked up, on a line of its own, so a log tells it from a trick's */
+    if (s_cans_of == who && *cans > s_cans_last && nv_window_pref_trick_cans()) {
+        static int told;
+        if (told < 60) {
+            told++;
+            fprintf(stderr, "[BOOSTHOLD] picked up: cans %d -> %d\n", s_cans_last, *cans);
         }
-        tricks_of = who;
     }
+    s_cans_of = who;
+    s_cans_last = *cans;
 }
 
 /* ---- AIR STEERING, AIR DASH, BOOST STEERING ----------------------------------
@@ -15128,10 +15429,11 @@ static void hud_soul_log(uint32_t node, uint32_t no, uint32_t state, uint32_t fa
 static void hud_soul_caught(void)
 {
     static uint32_t held_node, held_no, shown_node;
+    static HudSoulSaid said;
     uint32_t node = g_ecx, arg, no, state, fade, ses, bits = 0;
     double now = jsrf_now();
     int32_t found = -1;
-    int ok;
+    int ok, ours;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_SOUL); return; }
     arg = MEM32(g_esp + 4u);
     if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
@@ -15170,7 +15472,18 @@ static void hud_soul_caught(void)
         __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
     }
     if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
-    if ((hud_skip_style() != 0 || recomp_hud_hidden()) && ok && state < HUD_SOUL_DONE) {
+    ours = (hud_skip_style() != 0 || recomp_hud_hidden()) && ok && state < HUD_SOUL_DONE;
+    /* Always on: one line for each soul caught, so a log says whose notice
+     * it got and why without the HUD log. */
+    if (hud_soul_say(&said, node, no, state, ours, now))
+        fprintf(stderr, "[SOUL] t=%.1f No. %u caught: %s%s (state %u, the game's count %d + 1, "
+                "style %d)\n", now, no,
+                !ours ? "the game's own notice, " : recomp_hud_hidden() ? "no notice, " : "Encore's popup",
+                !ours ? hud_soul_why(no, state, found, hud_skip_style() != 0 || recomp_hud_hidden(),
+                                     now >= s_snap.multi_until)
+                      : recomp_hud_hidden() ? "the HUD is hidden" : "",
+                state, found, xbox_hud_style());
+    if (ours) {
         s_cnt_soul_skip++;
         hud_census_soul(node, arg, 1, no, state, fade, ses, found, ok, "skip");
         g_esp += 8; return;   /* ret 4 */

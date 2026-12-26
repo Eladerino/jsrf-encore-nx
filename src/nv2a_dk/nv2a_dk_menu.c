@@ -62,6 +62,7 @@ extern void recomp_skater_pick(int i);
 extern int  recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
 extern int  phone_map_state(void);              /* port/phone_map.h */
 extern int  phone_map_garage(void);
+__attribute__((weak)) extern float dk_phone_place_now(void);   /* dk_phone_imgui.cpp */
 extern const PhMap *phone_map_get(void);
 extern int  phone_map_marks_get(PhMarks *k);
 extern void recomp_cheat_infinite_cans_toggle(void);
@@ -1322,6 +1323,22 @@ int dk_menu_hud_mission(void) { return mis_get(0) && hudstyle_get(0) != 0; }
 static const char *const k_phone_covers[PH_COVERS] = { "PEARL", "DECK", "SPRAY", "CYAN" };
 static const char *const k_phone_charms[PH_CHARMS] = { "CASSETTE", "SPRAY CAN", "WHEEL", "RICE BALL", "NONE" };
 static int  phone_get(intptr_t a) { (void)a; if (s_phone_cache < 0) s_phone_cache = cfg_get("phone", 0) != 0; return s_phone_cache; }
+static float s_pplace[2] = { -2, -2 };          /* -2: not read yet */
+static int s_pplace_moved;                      /* bit n: s_pplace[n] isn't written down yet */
+static const char *const k_pplace_key[2] = { "phone_place", "phone_place_touch" };   /* thousandths; -1: never moved */
+float dk_menu_phone_place(int touch)
+{
+    const int t = touch != 0;
+    if (s_pplace[t] < -1.5f) { const int v = cfg_get(k_pplace_key[t], -1); s_pplace[t] = v < 0 || v > 1000 ? -1 : v / 1000.0f; }
+    return s_pplace[t];
+}
+void dk_menu_phone_place_set(int touch, float part)
+{ s_pplace[touch != 0] = part < 0 ? -1 : part > 1 ? 1 : part; s_pplace_moved |= 1 << (touch != 0); }
+void dk_menu_phone_place_keep(void)
+{
+    for (int t = 0; t < 2; t++) if (s_pplace_moved >> t & 1) cfg_set(k_pplace_key[t], s_pplace[t] < 0 ? -1 : (int)(s_pplace[t] * 1000 + 0.5f));
+    s_pplace_moved = 0;
+}
 static void phone_set(intptr_t a, int on) { (void)a; cfg_set("phone", !!on); }
 int dk_menu_phone_on(void) { return phone_get(0); }
 int dk_menu_phone_cover(void)
@@ -1376,7 +1393,7 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. SKATER is the name of the skater you are playing as, and follows a change of skater. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW MISSION", "The DECK HUD keeps the mission's line up above it: what the game last asked you to do.", mis_get, mis_set),
-    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
+    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. PLACE there slides the phone to anywhere across the screen. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
 };
 
 /* Controller */
@@ -1497,7 +1514,7 @@ static int  cspd_value(void) { if (s_cspd_cache < 0) s_cspd_cache = cfg_get("cam
 static int  cspd_get(intptr_t a) { (void)a; return (cspd_value() - 50) / 5; }
 static void cspd_set(intptr_t a, int i)
 { (void)a; if (i < 0) i = 0; if (i > 30) i = 30; s_cspd_cache = 50 + 5 * i; cfg_set("cam_speed", s_cspd_cache);
-  if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(s_cspd_cache); }
+  if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(50 + 5 * i); }
 static int  cix_value(void) { if (s_cix_cache < 0) s_cix_cache = cfg_get("cam_invert_x", 0) != 0; return s_cix_cache; }
 static int  ciy_value(void) { if (s_ciy_cache < 0) s_ciy_cache = cfg_get("cam_invert_y", 0) != 0; return s_ciy_cache; }
 static void cinv_push(void) { if (encore_stick_set_cam_invert) encore_stick_set_cam_invert(cix_value(), ciy_value()); }
@@ -1703,13 +1720,13 @@ static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xb
     { "INVERT LEFT AND RIGHT", R_CHECK, CAM_TIP("Push right to look left.", \
         "Push or swipe right to look left. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, cix_get, cix_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }, \
     { "INVERT UP AND DOWN", R_CHECK, CAM_TIP("Push up to look down.", \
-        "Push or swipe up to look down. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, ciy_get, ciy_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }
+        "Push or swipe up to look down. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, ciy_get, ciy_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }, \
+    CHECK("KEEP OUT OF WALLS (EXPERIMENTAL)", "Moves the camera when a wall would cut into the picture, your own turns included. Matters most in widescreen.", camwalls_get, camwalls_set), \
+    CHECK("GRAFFITI CAMERA", "Cut to the spot while you spray, as on the Xbox. Off, the view stays with you.", grafcam_get, grafcam_set)
 
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CAMERA_SHARED_ROWS,
-    CHECK("KEEP OUT OF WALLS (EXPERIMENTAL)", "Moves the camera when a wall would cut into the picture, your own turns included. Matters most in widescreen.", camwalls_get, camwalls_set),
-    CHECK("GRAFFITI CAMERA", "Cut to the spot while you spray, as on the Xbox. Off, the view stays with you.", grafcam_get, grafcam_set),
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
@@ -2881,11 +2898,9 @@ static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_g
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
 /* ── Audio (D5) ────────────────────────────────────────────────────
- * The SOUND section of the Music page. The pre-check the
- * plan asked for -- does the game's own Options screen already have
- * music and effects levels? -- is inconclusive from this tree: no
- * code, doc or comment here names guest-side levels, so all three
- * rows are built as planned. VOLUME, MUSIC WHILE MENU OPEN and MUTE
+ * The SOUND section of the Music page. The game's own Options
+ * screen has a music and an effects level, kept in the save; what
+ * is set here comes on top. VOLUME, MUSIC WHILE MENU OPEN and MUTE
  * IN BACKGROUND live in the settings file and are pushed live into
  * the APU's gain stage (apu_core.c) by their setters; MUTE keeps its
  * options.txt line as the next start's seed, but is a live gain of 0
@@ -2900,7 +2915,21 @@ static int  vol_value(void) { if (s_vol_cache < 0) s_vol_cache = cfg_get("volume
 static int  vol_get(intptr_t a) { (void)a; return (vol_value() + 2) / 5; }
 static void vol_set(intptr_t a, int i)
 { (void)a; if (i < 0) i = 0; if (i > 20) i = 20; s_vol_cache = i * 5; cfg_set("volume", s_vol_cache);
-  if (encore_audio_set_volume) encore_audio_set_volume(s_vol_cache); }
+  if (encore_audio_set_volume) encore_audio_set_volume(i * 5); }
+/* MUSIC, EFFECTS, CHARACTER and NPC VOLUME (port/volume_mixer.h):
+ * the row's argument is the level (0 to 3, in the header's order).
+ * They lower the volumes the game sets, in port/recomp_manual.c,
+ * before the sound is made. The two voice rows took VOICE's place;
+ * a settings file that only has the old key seeds both until one of
+ * them is moved. */
+__attribute__((weak)) void recomp_mix_set(int level, int percent);
+static int s_mix_cache[4] = { -1, -1, -1, -1 };
+static const char *const k_mix_keys[4] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
+static int  mix_value(intptr_t a) { int v = s_mix_cache[a]; if (v < 0) { v = cfg_get(k_mix_keys[a], a >= 2 ? cfg_get("vol_voice", 100) : 100); s_mix_cache[a] = v = v < 0 ? 0 : v > 100 ? 100 : v; } return v; }
+static int  mix_get(intptr_t a) { return (mix_value(a) + 2) / 5; }
+static void mix_set(intptr_t a, int i)
+{ if (i < 0) i = 0; if (i > 20) i = 20; s_mix_cache[a] = i * 5; cfg_set(k_mix_keys[a], i * 5);
+  if (recomp_mix_set) recomp_mix_set((int)a, i * 5); }
 static const char *k_duck_choices[] = { "FULL", "HALF", "OFF" };
 static int  duck_get(intptr_t a) { (void)a; if (s_duck_cache < 0) s_duck_cache = cfg_get("menu_duck", 1); return s_duck_cache < 0 ? 0 : s_duck_cache > 2 ? 2 : s_duck_cache; }
 static void duck_set(intptr_t a, int i)
@@ -2926,6 +2955,7 @@ static void audio_seed(void)
     if (encore_audio_set_duck) encore_audio_set_duck(duck_get(0));
     if (encore_audio_set_mute_background) encore_audio_set_mute_background(mbg_get(0));
     if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
+    if (recomp_mix_set) for (int i = 0; i < 4; i++) recomp_mix_set(i, mix_value(i));
 }
 /* ── Yoyo and NT 3000 voices (D3) ──────────────────────────────────
  * One row in the SOUND section of the Music page. On
@@ -3073,9 +3103,13 @@ static const DkRow k_music_rows[] = {
     CHOICEA("REMOVE CUSTOM TRACK", "Delete one of your songs. It asks first, and backs up the folder before it deletes. A song that is playing or waiting can't be removed.", trkrm_get, trkrm_set, s_custom_names, 0, custom_avail),
     INFO("CUSTOM STATUS", "How many of your songs are ready, and any files that were left out.", custom_folder),
     SECTION("SOUND"),
-    CHOICE("VOLUME", "How loud the game is, music and effects together.", vol_get, vol_set, k_vol_choices),
+    CHOICE("VOLUME", "How loud the game is, all of it together.", vol_get, vol_set, k_vol_choices),
+    CHOICEA("MUSIC VOLUME", "The game's songs, DJ mixes, jingles and your own songs.", mix_get, mix_set, k_vol_choices, 0, NULL),
+    CHOICEA("EFFECTS VOLUME", "Skates, spray, steps, crashes, the menus' sounds and the street's.", mix_get, mix_set, k_vol_choices, 1, NULL),
+    CHOICEA("CHARACTER VOLUME", "The skaters' own voices, DJ K, and the speech in the story scenes and talk boxes.", mix_get, mix_set, k_vol_choices, 2, NULL),
+    CHOICEA("NPC VOLUME", "Everyone else who shouts: the people in the street, the police and the enemies.", mix_get, mix_set, k_vol_choices, 3, NULL),
     CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open.", duck_get, duck_set, k_duck_choices),
-    CHECK("MUTE", "Silence all music and effects.", mute_get, mute_set),
+    CHECK("MUTE", "Silence everything.", mute_get, mute_set),
     CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front. It changes nothing on the Switch.", mbg_get, mbg_set),
     CHECK("HEADPHONES 3D SOUND", "For headphones: places the game's 3D voices around you, behind you too. Off, they play in plain stereo. It uses some extra processor time.", hrtf_get, hrtf_set),
     CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 borrows Yoyo's voice, and Yoyo goes silent after chapter 7. On, both keep their voices. From the next start.", vfix_get, vfix_set),
@@ -3274,11 +3308,9 @@ static void grfi_chg_set(intptr_t a, int i)
         return;
     snprintf(body, sizeof body,
              "Change the %s design to %s?\n\n"
-             "Now on it: %s. The pick is set at the next safe "
-             "moment in play (on foot, no spray under way) and kept "
-             "when the game saves. Your sprays show it once the game "
-             "rebuilds its graffiti pictures: when the next chapter "
-             "starts, or when you next load your save.", size_name, design,
+             "Now on it: %s. The new one goes on the walls as you get "
+             "back to play, on the tags of that size you've already "
+             "sprayed too, and is kept when the game saves.", size_name, design,
              current);
     modal_open(ACT_GRFI_CHANGE,
                (uint32_t)((s_grfi_chg_size << 16) | (i - 1)),
@@ -3294,7 +3326,7 @@ static int grfi_chg_avail(intptr_t a)
  * TRACKS, nothing else is. */
 static const DkRow k_graffiti_rows[] = {
     SECTION("DESIGN"),
-    CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. Your sprays show it from the next chapter, or once you load your save again. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
+    CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. It goes on the walls as you get back to play, on your tags of that size you've already sprayed too. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
     SECTION("IMPORT"),
     BUTTON("ADD GRAFFITI", "Pick pictures on your phone to turn into tags. They join the game's list the next time it starts.", graffiti_import_run, NULL),
     CHECK("GRAFFITI IMPORT", "On: your pictures and .egt files become tags when the game starts. Off: nothing is brought in, and tags you already have stay.", grfirow_get, grfirow_set),
@@ -3910,6 +3942,9 @@ static void reset_apply(void)
     cfg_set("phone_sounds", 1);  /* KEY SOUNDS on */
     cfg_set("phone_home", 0);    /* HOME: the tape */
     cfg_set("phone_zoom", 1);    /* its map round you */
+    dk_menu_phone_place_set(0, -1);     /* PLACE: where it starts, and so with the touch controls up */
+    dk_menu_phone_place_set(1, -1);
+    dk_menu_phone_place_keep();
     /* Controller */
     feel_set(0, 0);         /* CAMERA FEEL: ORIGINAL */
     boost_set(0, 0);        /* BOOST: CLASSIC */
@@ -3939,6 +3974,7 @@ static void reset_apply(void)
     if (recomp_mission_redirect_state()) recomp_mission_redirect_toggle();
     /* Audio (D5): the rows' own defaults, through their setters. */
     vol_set(0, 20);         /* VOLUME 100 */
+    for (int i = 0; i < 4; i++) mix_set(i, 20);     /* MUSIC, EFFECTS, CHARACTER and NPC VOLUME 100 */
     duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
     mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
@@ -4159,6 +4195,7 @@ unsigned dk_menu_row_flags(const DkRow *r)
     if (r->set == trkrm_set) f |= DK_ROW_F_TRKRM;
     if (r->set == district_set) f |= DK_ROW_F_DISTRICT;
     if (r->set == map_set) f |= DK_ROW_F_MAP;
+    if (r->set == vol_set || r->set == mix_set) f |= DK_ROW_F_NOWRAP;
     if (r->enabled == tp_ready) f |= DK_ROW_F_TPGATE;
     return f;
 }
@@ -4257,6 +4294,10 @@ static const char *phone_sw_text(int sw)
     case PH_SW_SOUNDS:     return ONOFF(dk_menu_phone_sounds());
     case PH_SW_HOME:       return dk_menu_phone_home() ? "MAP" : "TAPE";
     case PH_SW_SHUFFLE:    return k_phone_pools[shufflepool_get(0)];
+    case PH_SW_MUSIC:      snprintf(vol, sizeof vol, "%d", mix_value(0)); return vol;
+    case PH_SW_EFFECTS:    snprintf(vol, sizeof vol, "%d", mix_value(1)); return vol;
+    case PH_SW_CHARACTER:  snprintf(vol, sizeof vol, "%d", mix_value(2)); return vol;
+    case PH_SW_NPC:        snprintf(vol, sizeof vol, "%d", mix_value(3)); return vol;
     }
 #undef ONOFF
     return NULL;
@@ -4270,7 +4311,7 @@ static void phone_sw_next(int sw)
     case PH_SW_DRAWS:      fpsdrw_set(0, !fpsdrw_get(0)); break;
     case PH_SW_TAPE:       tape_set(0, !tape_get(0)); break;
     case PH_SW_LOCATION:   loc_set(0, !loc_get(0)); break;
-    case PH_SW_VOLUME:     vol_set(0, vol_get(0) >= 20 ? 0 : vol_get(0) + 1); break;
+    case PH_SW_VOLUME:     vol_set(0, vol_get(0) >= 20 ? 20 : vol_get(0) + 1); break;   /* stops at 100, as the overlay row does */
     case PH_SW_MUTE:       mute_set(0, !mute_get(0)); break;
     case PH_SW_MENU_MUSIC: duck_set(0, (duck_get(0) + 1) % 3); break;
     case PH_SW_COVER:      cfg_set("phone_cover", (dk_menu_phone_cover() + 1) % PH_COVERS); break;
@@ -4278,7 +4319,45 @@ static void phone_sw_next(int sw)
     case PH_SW_SOUNDS:     cfg_set("phone_sounds", !dk_menu_phone_sounds()); break;
     case PH_SW_HOME:       cfg_set("phone_home", !dk_menu_phone_home()); break;
     case PH_SW_SHUFFLE:    shufflepool_set(0, (shufflepool_get(0) + 1) % 3); break;
+    case PH_SW_MUSIC:      mix_set(0, mix_get(0) >= 20 ? 20 : mix_get(0) + 1); break;   /* the column is the road; this is only its fallback */
+    case PH_SW_EFFECTS:    mix_set(1, mix_get(1) >= 20 ? 20 : mix_get(1) + 1); break;
+    case PH_SW_CHARACTER:  mix_set(2, mix_get(2) >= 20 ? 20 : mix_get(2) + 1); break;
+    case PH_SW_NPC:        mix_set(3, mix_get(3) >= 20 ? 20 : mix_get(3) + 1); break;
     }
+}
+/* The column of values a volume row opens on the phone: Right opens it,
+ * Up and Down step through it, Left goes back, Right sets. The values are
+ * VOLUME's own, 0 to 100 by 5, and the setters are the rows' own, so the
+ * phone and the overlay keep one value between them. */
+static int phone_level_of(int sw)
+{
+    switch (sw) {
+    case PH_SW_MUSIC: return 0;
+    case PH_SW_EFFECTS: return 1;
+    case PH_SW_CHARACTER: return 2;
+    case PH_SW_NPC: return 3;
+    }
+    return -1;
+}
+static int phone_sw_values(int sw)
+{
+    return sw == PH_SW_VOLUME || phone_level_of(sw) >= 0 ? 21 : 0;
+}
+static const char *phone_sw_value(int sw, int i)
+{
+    (void)sw;
+    return i >= 0 && i < 21 ? k_vol_choices[i] : "";
+}
+static int phone_sw_at(int sw)
+{
+    const int lv = phone_level_of(sw);
+    return lv >= 0 ? mix_get(lv) : vol_get(0);
+}
+static void phone_sw_set(int sw, int i)
+{
+    const int lv = phone_level_of(sw);
+    if (lv >= 0) mix_set(lv, i);
+    else if (sw == PH_SW_VOLUME) vol_set(0, i);
 }
 /* A size's designs, by CHANGE GRAFFITI's own lists: the game's by number,
  * your own by the name the game saves them under. */
@@ -4308,7 +4387,9 @@ const PhHost *dk_menu_phone_host(void)
         recomp_grfi_change_can, phone_grfi_open, recomp_grfi_change_ready, recomp_grfi_change_design_count,
         phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
         recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get,
-        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage };
+        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage, dk_phone_place_now,
+        phone_track_random,     /* SHUFFLE: the pool draw itself, under its own name */
+        phone_sw_values, phone_sw_value, phone_sw_at, phone_sw_set };
     if (!h.version) h.version = recomp_version();
     return &h;
 }

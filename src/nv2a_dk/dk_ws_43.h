@@ -12,11 +12,18 @@
  * is the boost's: the graffiti editor draws its canvas into targets of the
  * same sizes (ReJet, by Rossybergg, met the same clash), and a squeezed
  * canvas is a wrong canvas. The editor never runs during a boost, so a
- * target counts as the boost's only while the haze paste has been seen
- * within the last DK_WS_BOOST_FRAMES frames. A boost's first frame renders
- * its targets before its haze, so that one frame of targets stays
- * unsqueezed: one frame of misplaced haze is the price of never touching
- * the canvas.
+ * target counts as the boost's only while a boost is live, and a boost
+ * is live two ways: the haze paste was seen within the last
+ * DK_WS_BOOST_FRAMES frames, or the boost's start was seen within the
+ * last DK_WS_BOOST_ARM_FRAMES frames. The start is the port's own
+ * watch of the game's boost timer (xbox_boost_starts, in
+ * recomp_manual.c): it lands when a boost begins, before that boost's
+ * first frame is drawn, so the first frame's targets -- rendered
+ * before its haze -- count as the boost's too. Before the arm, that
+ * one frame stayed unsqueezed and showed as a split second of 4:3 at
+ * boost start (issue #81). The arm cannot reach the canvas either: it
+ * is set only by a boost actually beginning, it lasts a handful of
+ * frames, and the editor never runs while a boost is live.
  *
  * The pastes back follow the targets. A boost's blur copy (stage 0, a
  * 512x512 target, mode 1) stays full width because its target already
@@ -59,6 +66,22 @@ static inline int dk_ws_haze_sig(int screen, int rt1, uint32_t w1, uint32_t h1, 
 static inline int dk_ws_boost_live(uint32_t now, uint32_t last, int seen)
 {
     return seen && now - last <= DK_WS_BOOST_FRAMES;
+}
+
+/* Frames after a boost's start during which a target counts as the
+ * boost's on the start's word alone, until the first haze paste
+ * lands and the rule above takes over. Long enough to cover the
+ * boost's first frame and the renderer noticing the start; a boost
+ * runs far longer, and the graffiti editor never runs during one,
+ * so the arm cannot reach the canvas. */
+#define DK_WS_BOOST_ARM_FRAMES 6u
+
+/* A boost is armed: its start was seen (seen != 0) at frame arm, at
+ * most DK_WS_BOOST_ARM_FRAMES before now. Unsigned, like the haze
+ * rule, so a wrapped frame counter still compares. */
+static inline int dk_ws_boost_armed(uint32_t now, uint32_t arm, int seen)
+{
+    return seen && now - arm <= DK_WS_BOOST_ARM_FRAMES;
 }
 
 /* The boost target a w x h surface is (128 or 512), or 0. fx_full is

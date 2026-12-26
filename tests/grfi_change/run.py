@@ -29,14 +29,17 @@ with tempfile.TemporaryDirectory(prefix="grfi-change-") as directory:
 src = (root / "port" / "recomp_manual.c").read_text(encoding="utf-8")
 feat = src[src.index("/* ---- CHANGE GRAFFITI (row 1080)"):]
 feat = feat[:feat.index("/* The graffiti list's start functions")]
-# 1. The landing writes the cell and starts no object 7 action mid-play
-#    (action 25 mallocs 2 MB unchecked; the stock callers run it behind
-#    the loading screen, and the live sheet is re-read only then).
+# 1. The landing writes the cell, then the live sheet itself, and starts no
+#    object 7 action mid-play (action 25 mallocs 2 MB unchecked; the stock
+#    callers run it behind the loading screen).
 if "sub_000256A0, 0x000256A0u" in feat or "grfi_obj7_start" in feat:
     raise SystemExit("wiring: CHANGE GRAFFITI starts an object 7 action mid-play")
 if "grfi_slot_restore_guest(NULL, 0, 0, r->cls, r->pick.value);" not in feat \
         or "grfi_slot_setflag_guest(NULL, 0, 0, r->cls, r->pick.custom);" not in feat:
     raise SystemExit("wiring: the landing no longer writes the player's cell")
+if not (feat.index("grfi_slot_setflag_guest(NULL, 0, 0, r->cls") < feat.index("shown = grfi_live_show(r->cls);")
+        < feat.index("grfi_live_keep();")):
+    raise SystemExit("wiring: the landing is not cell, live sheet, cache drive, in that order")
 # 2. The menu thread hands a pick over in one atomic word; only the flow
 #    thread arms the request.
 req = feat[feat.index("void recomp_grfi_change_request(int cls, int idx)\n{"):]
@@ -53,4 +56,4 @@ if "s_grfi_change_snap" in menu:
     raise SystemExit("wiring: a menu getter reads the flow thread's snapshot")
 if feat.count("__atomic_fetch_add(&s_grfi_change_seq, 1") != 2:
     raise SystemExit("wiring: the snapshot publish is not inside the sequence lock")
-print("wiring: cell-only landing, one-word handoff, menu copy under the sequence lock")
+print("wiring: cell and live sheet landing, one-word handoff, menu copy under the sequence lock")

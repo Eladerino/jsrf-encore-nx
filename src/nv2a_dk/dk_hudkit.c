@@ -1770,12 +1770,15 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
     }
 }
 
+#define SPEED_W 143.0f                         /* the speed band's length, in u */
+#define TAGS_REST (6 + 18 + 8 + 10 + 46 + 9)    /* and the tags plate's, but for its count */
+
 /* Speed, bottom right: a band of sprayed paint that widens to the right,
  * over a dark primer coat that shows its full length; cyan, pink with
  * speed lines while a boost runs. */
 static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
 {
-    const float x1 = w - EDGE * u, x0 = x1 - 143 * u, bot = h - 19 * u, full = 16 * u, k = 2 * u;
+    const float x1 = w - EDGE * u - s->speed_aside, x0 = x1 - SPEED_W * u, bot = h - 19 * u, full = 16 * u, k = 2 * u;
     const float ta = bot - full * 0.25f, tb = bot - full;
     float sp = s->speed < 0 ? 0 : s->speed > 1 ? 1 : s->speed, xe = x0 + (x1 - x0) * sp;
     float p[8] = { x0 - k, ta - k, x1 + k, tb - k, x1 + k, bot + k, x0 - k, bot + k }, sh[8];
@@ -2793,18 +2796,23 @@ static void tags_marker(HkBuf *b, float x, float top, float ts)
  * owner's call (Dec 21): the fraction is the tile's face -- the LEFT
  * headline that stood beside it is not drawn. LEFT still gates whether
  * the tile shows (hud_left); it is not drawn on it. */
+static float deck_tags_pair(const HkState *s, char *pair, size_t n, float ds)
+{
+    snprintf(pair, n, "%d/%d", s->tags_done < 0 ? 0 : s->tags_done,
+             s->tags_total < 0 ? 0 : s->tags_total);
+    return text_width(pair, ds);
+}
+
 static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
 {
     char pair[24];
-    const float R = w - EDGE * u, y0 = (9 + 73 + 7) * u, ph = 25 * u, ts = 18 * u;
+    const float R = w - EDGE * u - s->tags_aside, y0 = (9 + 73 + 7) * u, ph = 25 * u, ts = 18 * u;
     const float ds = 14 * u, bw = 46 * u, bh = 5 * u, mid = y0 + ph / 2;
     const int all = s->tags_total > 0 && s->tags_done >= s->tags_total;
     float fw, L, x, ty, f;
     int n0;
-    snprintf(pair, sizeof pair, "%d/%d", s->tags_done < 0 ? 0 : s->tags_done,
-             s->tags_total < 0 ? 0 : s->tags_total);
-    fw = text_width(pair, ds);
-    L = R - (6 * u + ts + 8 * u + fw + 10 * u + bw + 9 * u);
+    fw = deck_tags_pair(s, pair, sizeof pair, ds);
+    L = R - (TAGS_REST * u + fw);
     round_rect(b, L + 1.4f * u, y0 + 1.4f * u, R + 4.6f * u, y0 + ph + 4.6f * u, 7.6f * u, C_SHADOW);
     round_rect(b, L - 1.6f * u, y0 - 1.6f * u, R + 1.6f * u, y0 + ph + 1.6f * u, 7.6f * u, C_INK);
     round_rect(b, L, y0, R, y0 + ph, 6 * u, C_PLATE);
@@ -2911,11 +2919,29 @@ static void masking_tape(HkBuf *b, float x, float y, float w, float h, float u, 
 
 /* The area's name, bottom left, written on a strip of masking tape
  * stuck on a little crooked. */
+/* The flip phone stands on some of x0 to x1. */
+static int under_phone(const HkState *s, float x0, float x1)
+{
+    return s->phone_x1 > s->phone_x0 && x0 < s->phone_x1 && x1 > s->phone_x0;
+}
+
+void hk_deck_aside(const HkState *s, float w, float h, float *tags, float *speed)
+{
+    const float u = h / 480.0f, R = w - EDGE * u, to = s->phone_x0 - 5 * u;
+    char pair[24];
+    const float wide[2] = { TAGS_REST * u + deck_tags_pair(s, pair, sizeof pair, 14 * u), SPEED_W * u };
+    float *const out[2] = { tags, speed };
+    int i;
+    for (i = 0; i < 2; i++)
+        *out[i] = under_phone(s, R - wide[i], R) && to - wide[i] > w * 0.5f ? R - to : 0;
+}
+
 static void deck_area(HkBuf *b, const HkState *s, float h, float u)
 {
     const float lh = 9 * u, th = 17 * u, y = h - 38 * u, x = EDGE * u;
     const float lw = text_width(s->area, lh);
     const int n0 = b->n;
+    if (under_phone(s, x - 3 * u, x + lw + 19 * u)) return;
     masking_tape(b, x - 3 * u, y, lw + 22 * u, th, u, 31);
     label(b, s->area, x + 8 * u, y + (th - lh) / 2, lh, C_INK);
     rotate_since(b, n0, x + lw / 2, y + th / 2, -0.03f);
@@ -2955,6 +2981,8 @@ static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
         const float th = size + 8 * u, gap = 1.5f * u;
         float y = h - (named ? 41 : 21) * u - n * (th + gap);
         int k;
+        for (k = 0; k < n; k++)
+            if (under_phone(s, x, x + k * 5 * u + text_width(row[k], size) + 16 * u)) return;
         for (k = 0; k < n; k++, y += th + gap)
             hk_tape_label(b, row[k], x + k * 5 * u, y, size, u, 43 + 6 * k, k ? 0.008f : -0.012f, k == n - 1);
     }

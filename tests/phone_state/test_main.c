@@ -16,6 +16,13 @@ static int track_now(void) { return now_track; }
 static void track_play(int i) { now_track = i; }
 static void track_next(void) { nexts++; }
 static void track_random(void) { randoms++; }
+static int shuffles;
+static void track_shuffle(void) { shuffles++; }
+static int mix_at[4], mix_sets[4], vol_sets;
+static int sw_values(int s) { return s == PH_SW_VOLUME || (s >= PH_SW_MUSIC && s <= PH_SW_NPC) ? 21 : 0; }
+static const char *sw_value(int s, int i) { static char b[8]; (void)s; snprintf(b, sizeof b, "%d", i * 5); return b; }
+static int sw_at(int s) { return s == PH_SW_VOLUME ? vol / 5 : mix_at[s - PH_SW_MUSIC]; }
+static void sw_set(int s, int i) { if (s == PH_SW_VOLUME) { vol = i * 5; vol_sets++; } else { mix_at[s - PH_SW_MUSIC] = i; mix_sets[s - PH_SW_MUSIC]++; } }
 static int own_n;
 static int own(void) { return own_n; }
 static const char *own_name(int i) { static char b[16]; snprintf(b, sizeof b, "Mine %d", i); return b; }
@@ -37,7 +44,7 @@ static int map_asked, marks_ok;
 static int map_state(void) { return map_is; }
 static const PhMap *map_get(void) { map_asked++; return map_is == PH_MAPS_READY ? the_map : NULL; }
 static int map_marks(PhMarks *k) { if (!marks_ok) return 0; memset(k, 0, sizeof *k); k->here = 1; k->spots = 2; k->souls = 1; k->spot[1][0] = 300; k->soul[0][2] = -400; return 1; }
-static const char *sw_text(int s) { static char b[8]; if (s == PH_SW_VOLUME) { snprintf(b, sizeof b, "%d", vol); return b; } if (s == PH_SW_HOME) return home ? "MAP" : "TAPE"; return "ON"; }
+static const char *sw_text(int s) { static char b[8]; if (s == PH_SW_VOLUME) { snprintf(b, sizeof b, "%d", vol); return b; } if (s >= PH_SW_MUSIC && s <= PH_SW_NPC) { snprintf(b, sizeof b, "%d", mix_at[s - PH_SW_MUSIC] * 5); return b; } if (s == PH_SW_HOME) return home ? "MAP" : "TAPE"; return "ON"; }
 static void sw_next(int s) { sw_hits[s]++; if (s == PH_SW_VOLUME) vol = (vol + 5) % 105; if (s == PH_SW_HOME) home = !home; }
 static void full(void) { fulls++; }
 
@@ -69,10 +76,12 @@ static const PhTag *grfi_tag(int s, int i, int *state)
 
 static int in_garage;
 static int garage(void) { return in_garage; }
+static float stands = .3f;
+static float place(void) { return stands; }
 static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
     areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
     grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks,
-    track_restart, track_back, zoom_now, zoom_set, garage };
+    track_restart, track_back, zoom_now, zoom_set, garage, place, track_shuffle, sw_values, sw_value, sw_at, sw_set };
 static const PhHost bare = { 0 };
 static const PhHost *H = &host;
 
@@ -90,7 +99,7 @@ static void reset(void)
     can = 0; read_ok = 1; designs = 12; res = 0; opened = fresh = 0; set_size = set_to = -1;
     on_it[0] = 1; on_it[1] = 2; on_it[2] = 6; on_it[3] = -1; on_it[4] = -1; tag_state = PH_TAG_READY; tag_asked = 0;
     me = 2; met = 12; picked = -1; skaters = home = 0; map_is = PH_MAPS_NONE; map_asked = 0; marks_ok = 1;
-    nexts = restarts = backs = zoomed = 0;
+    nexts = restarts = backs = zoomed = shuffles = vol_sets = 0; memset(mix_at, 0, sizeof mix_at); memset(mix_sets, 0, sizeof mix_sets);
     H = &host; ready = 1; own_n = 3; vol = 80; now_track = -1;
     f = ph_step(&p, H, &in, 1 / 60.f);
 }
@@ -156,6 +165,7 @@ static void t_nav(void)
     tap(PH_RIGHT); CHECK(nexts == 1);
     tap(PH_DOWN); tap(PH_RIGHT); CHECK(randoms == 1);
     tap(PH_DOWN); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_SHUFFLE] == 1 && p.depth == 2);
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(shuffles == 1 && p.depth == 2);      /* the setting's own action, under it */
     tap(PH_DOWN); now_track = 20; tap(PH_RIGHT); CHECK(p.depth == 3);
     tap(PH_DOWN); tap(PH_RIGHT); CHECK(now_track == 21);
     tap(PH_LEFT); CHECK(p.depth == 2);
@@ -230,7 +240,7 @@ static void t_map(void)
     map_is = PH_MAPS_NONE; tap(PH_RIGHT); CHECK(p.depth == 1);
     map_is = PH_MAPS_READY; tap(PH_RIGHT); CHECK(p.depth == 2 && !p.map_close);          /* the whole of it again */
     tap(PH_LEFT); while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
-    tap(PH_RIGHT); { int i; for (i = 0; i < 4; i++) tap(PH_DOWN); } tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HOME] == 1 && !home);
+    tap(PH_RIGHT); { int i; for (i = 0; i < 8; i++) tap(PH_DOWN); } tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HOME] == 1 && !home);
 }
 
 static void finger(float x0, float y0, float x1, float y1);
@@ -256,6 +266,8 @@ static void t_grfi(void)
     set_to = -9; tap(PH_RIGHT); CHECK(p.depth == 3); tap(PH_DOWN); tap(PH_RIGHT); CHECK(set_to == -9 && p.depth == 3); set_to = 7;
     res = PH_GRFI_DONE; run(20); CHECK(fresh == 1 && on_it[2] == 7 && p.grfi == PH_GRFI_DONE);
     run(300); CHECK(p.grfi == PH_GRFI_NONE); tap(PH_DOWN); tap(PH_RIGHT); CHECK(set_to == 8 || set_to == 9);
+    /* kept, but the live sheets weren't to be had: a change all the same */
+    reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_RIGHT); res = PH_GRFI_LOAD; run(20); CHECK(fresh == 1 && p.grfi == PH_GRFI_LOAD);
     /* no moment came, or it was gone: it says so for a while, and it can be tried again */
     for (i = PH_GRFI_LATE; i <= PH_GRFI_GONE; i++) {
         reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_RIGHT);
@@ -290,23 +302,133 @@ static void t_grfi(void)
     reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); finger(x, -198 + 60, x, -198 + 60); CHECK(p.depth == 2 && set_to == 2);
 }
 
+/* SETUP's level rows, each with its own number: the host's texts come
+ * out of one shared buffer, as the game's do, and the page is drawn in one
+ * go, so a row that kept only the pointer would end up wearing the last
+ * row's number. Change NPC alone and only NPC's row may change. */
+static void t_setup_values(void)
+{
+    static PhLcd base, after;
+    int y, moved = 0, kept = 1;
+    reset();
+    vol = 80; mix_at[0] = 20; mix_at[1] = 17; mix_at[2] = 1; mix_at[3] = 6;    /* 100, 85, 5, 30 under VOLUME's 80 */
+    open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 2);
+    p.clock_t = 0; p.reel = 0; p.row_t = 0; p.dirty = 1; run(8); base = p.lcd;
+    mix_at[3] = 11;                                                            /* NPC alone: 30 to 55 */
+    p.clock_t = 0; p.reel = 0; p.row_t = 0; p.dirty = 1; run(8); after = p.lcd;
+    CHECK(memcmp(&base, &after, sizeof base));                                 /* the page moved */
+    for (y = 33 + 4 * 14; y < 33 + 5 * 14; y++) if (memcmp(base.px[y], after.px[y], sizeof base.px[y])) moved = 1;
+    CHECK(moved);                                                              /* on NPC's row */
+    for (y = 33; y < 33 + 4 * 14; y++) if (memcmp(base.px[y], after.px[y], sizeof base.px[y])) kept = 0;
+    CHECK(kept);                                                               /* and on no other level row */
+}
+
+/* The value column stops at its ends: up from the top stays at the top
+ * and down from 100 stays at 100, instead of going round to the other end
+ * (a step past 100 used to land on 0). */
+static void t_column_ends(void)
+{
+    int i;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 16);   /* VOLUME's column, on 80 */
+    for (i = 0; i < 25; i++) tap(PH_UP);
+    CHECK(p.sel[p.screen[3]] == 0);
+    for (i = 0; i < 25; i++) tap(PH_DOWN);
+    CHECK(p.sel[p.screen[3]] == 20);
+    tap(PH_LEFT); CHECK(p.depth == 2 && vol == 80 && !vol_sets);                     /* out again, nothing set */
+}
+
+/* Into the value column and back out of it there is no slide: on the step
+ * the column opens, and on the step it shuts, no push is under way. Other
+ * hops keep theirs. */
+static void press_until(int k, int depth)
+{
+    unsigned char b = (unsigned char)k;
+    int i;
+    in.press = &b; in.presses = 1; in.held = (unsigned)k;
+    for (i = 0; i < 40 && p.depth != depth; i++) { f = ph_step(&p, H, &in, 1 / 60.f); in.presses = 0; }
+    in.held = 0;
+}
+static void t_level_cut(void)
+{
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    press_until(PH_RIGHT, 2); CHECK(p.depth == 2 && p.push_t >= 0);   /* into SETUP: the slide, as ever */
+    press_until(PH_RIGHT, 3); CHECK(p.depth == 3 && p.push_t < 0);    /* into the column: a cut */
+    run(4);
+    press_until(PH_LEFT, 2); CHECK(p.depth == 2 && p.push_t < 0);     /* back out of it: a cut */
+}
+
 static void t_switches(void)
 {
     int i;
     reset(); open_it(); tap(PH_RIGHT);
     while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
     tap(PH_RIGHT); CHECK(p.depth == 2);
-    tap(PH_RIGHT); CHECK(vol == 85);
-    for (i = 0; i < 7; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 16);   /* VOLUME opens its column, on the value it has */
+    tap(PH_DOWN); CHECK(p.sel[p.screen[3]] == 17);
+    tap(PH_RIGHT); CHECK(p.depth == 2 && vol == 85 && vol_sets == 1); /* Right sets it, and back */
+    tap(PH_RIGHT); tap(PH_DOWN); tap(PH_LEFT); CHECK(p.depth == 2 && vol == 85 && vol_sets == 1);  /* Left goes back, setting nothing */
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 0);  /* a mixer's column, from its own value */
+    tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 2 && mix_at[0] == 2 && mix_sets[0] == 1);
+    for (i = 0; i < 11; i++) tap(PH_DOWN);
+    CHECK(p.top[p.screen[2]] == 5);             /* FULL MENU is a row past what shows over the version */
     tap(PH_RIGHT); run(6); CHECK(fulls == 1 && f->drawing == -1);
     open_it(); tap(PH_RIGHT); tap(PH_UP); tap(PH_RIGHT); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HUD] == 1);
+}
+
+/* PLACE: Left and Right move it, Up puts it back, Down is the way out; and
+ * however it is left, it is told to keep where it is, once. */
+static float slid;
+static int settled, keeps;
+static void run_place(int n) { while (n-- > 0) { run(1); slid += f->slide; settled |= f->settle & PH_PLACE_RESET; keeps += !!(f->settle & PH_PLACE_KEEP); } }
+static void press_place(int k) { unsigned char c = (unsigned char)k; in.press = &c; in.presses = 1; run_place(1); in.presses = 0; run_place(12); }
+static void place_page(void)
+{
+    int i;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); for (i = 0; i < 9; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 3);
+    slid = 0; settled = keeps = 0;
+}
+static void t_place(void)
+{
+    const float list = -198 + PH_PLACE_ROWS;
+    int i;
+    place_page();
+    press_place(PH_RIGHT); CHECK(slid == 3 && p.depth == 3); press_place(PH_LEFT); press_place(PH_LEFT); CHECK(slid == -3 && !settled && !keeps);
+    press_place(PH_UP); CHECK(settled == PH_PLACE_RESET && slid == -3 && p.depth == 3);
+    /* held, it goes on and faster; Down held goes back once and no further */
+    in.held = PH_RIGHT; press_place(PH_RIGHT); run_place(30); CHECK(slid > 15); { const float was = slid; run_place(60); CHECK(slid - was > 200 && slid - was <= 240); } in.held = 0; run_place(2);
+    { const float was = slid; run_place(20); CHECK(slid == was); }
+    press_place(PH_DOWN); CHECK(p.depth == 2 && keeps == 1 && ph_is_up(&p)); run_place(30); CHECK(keeps == 1 && p.sel[p.screen[2]] == 9);
+    /* hit, sprayed or shut while on it */
+    for (i = 0; i < 2; i++) { place_page(); press_place(PH_RIGHT); if (i) ph_shut(&p); else in.hit = 1; run_place(30); in.hit = 0; CHECK(!ph_is_up(&p) && keeps == 1); }
+    /* a finger: dragged by how far it has come from where it took hold, a small wobble is still a tap */
+    place_page();
+    ph_touch(&p, &host, 10, -100, PH_TOUCH_DOWN); ph_touch(&p, &host, 12, -98, PH_TOUCH_MOVE); run_place(1); CHECK(slid == 0);
+    ph_touch(&p, &host, 30, -98, PH_TOUCH_MOVE); run_place(1); CHECK(slid == 20);
+    ph_touch(&p, &host, 10, -60, PH_TOUCH_MOVE); run_place(1); CHECK(slid == 20);       /* it came along */
+    ph_touch(&p, &host, 5, -60, PH_TOUCH_MOVE); ph_touch(&p, &host, 5, -60, PH_TOUCH_UP); run_place(20); CHECK(slid == 15 && p.depth == 3 && !settled);
+    place_page(); ph_touch(&p, &host, 0, list + 7, PH_TOUCH_DOWN); ph_touch(&p, &host, 0, list + 7, PH_TOUCH_UP); run_place(12); CHECK(settled && p.depth == 3);       /* RESET */
+    ph_touch(&p, &host, 40, -30, PH_TOUCH_DOWN); ph_touch(&p, &host, 40, -30, PH_TOUCH_UP); run_place(12); CHECK(slid == 3);        /* MOVE, right */
+    ph_touch(&p, &host, 0, list + 22, PH_TOUCH_DOWN); ph_touch(&p, &host, 0, list + 22, PH_TOUCH_UP); run_place(12); CHECK(p.depth == 2 && keeps == 1);      /* DONE */
+    /* nothing asks for a move anywhere else, and with no way to move it there is no row */
+    reset(); open_it(); slid = 0; for (i = 0; i < 4; i++) press_place(i & 1 ? PH_LEFT : PH_RIGHT); CHECK(slid == 0 && !f->settle);
+    stands = -1; reset(); open_it(); tap(PH_RIGHT); while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); for (i = 0; i < 9; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 2 && sw_hits[PH_SW_COVER] == 1); stands = .3f;
 }
 
 static void t_hold(void)
 {
     unsigned char d = PH_DOWN;
     int was;
-    reset(); open_it(); tap(PH_RIGHT); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT);
+    reset(); open_it(); tap(PH_RIGHT); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT);
     was = p.sel[3];
     in.press = &d; in.presses = 1; in.held = PH_DOWN; run(1); in.presses = 0; run(12);
     CHECK(p.sel[3] == was + 1);
@@ -492,7 +614,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_column_ends(); t_level_cut(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

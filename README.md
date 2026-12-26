@@ -128,13 +128,13 @@ Testing state, stated plainly:
 
 ### Phone, music and extras
 
-- **Encore Phone.** A 2002 flip phone in the bottom left corner, off by
-  default (Graphics page). Up on the D-pad opens it and the game carries
+- **Encore Phone.** A 2002 flip phone in the bottom left corner, or
+  wherever you slide it across the screen, off by default (Graphics page). Up on the D-pad opens it and the game carries
   on. It plays songs, sets and your own tracks with shuffle, shows the
   area's map with you, the souls and the spots left, changes skater
   without the game's change screen, and picks the graffiti design for
   each size from pictures of them. Four covers and four charms. On
-  Android it stands beside the on-screen stick and works by touch. In
+  Android it starts beside the on-screen stick and works by touch. In
   the Garage it shows the Garage's own map, and says to ask Roboy for a
   change of skater.
 - **Achievements.** Forty tracks on a mixtape, kept in a file beside
@@ -143,8 +143,9 @@ Testing state, stated plainly:
 - **Graffiti, yours included.** Change graffiti from the phone or the
   menu: the game's designs you have unlocked and your own saved ones.
   Import your own designs into `mods/graffiti-import/`; the game signs
-  them itself, and a pick shows once the game next loads its graffiti
-  (save and reload, or the next chapter). The graffiti counter's tile
+  them itself. A pick goes straight onto the walls, on the tags of that
+  size you've already sprayed too (after 0.7.0; in 0.7.0 it shows once
+  the game next loads its graffiti). The graffiti counter's tile
   shows the marker's own shape, read from its picture, with the count of
   spots done against the total.
 - **Music, yours included.** Play any track or whole DJ mix, set a
@@ -152,6 +153,9 @@ Testing state, stated plainly:
   the `custom_tracks` folder. Each new song is named on the Deck HUD's
   tape. On Android you can pick `.adx` files or a zip, name each song,
   and take songs back out again.
+- **Volume mixer** (after 0.7.0). Music, effects and voices each have a
+  volume of their own, so the shouting in the street can go down and the
+  music can stay up.
 - **Mods folder.** Packs in `mods/` beside the game folder stand in for
   the game's own files, read-only, so graffiti and song packs need no
   change to your game folder. See [docs/mods.md](docs/mods.md).
@@ -555,7 +559,8 @@ No code from these projects is in Encore.
 - **[Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp)** by 2Jet2Set and
   **[jsrf-decomp](https://github.com/andrewnakas/jsrf-decomp)** by
   andrewnakas, two decompilations of the game, for how some of its data is
-  laid out, including what changing skater anywhere needs.
+  laid out, including what changing skater anywhere and the volume mixer
+  need.
 - **[FrightWorks](https://github.com/FrightWorks/FrightWorks-no100f)** by
   Loneranger419 and its contributors, for the way pressing a button sets it
   on the Controller page.
