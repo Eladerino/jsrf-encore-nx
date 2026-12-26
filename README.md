@@ -143,8 +143,9 @@ Testing state, stated plainly:
 - **Graffiti, yours included.** Change graffiti from the phone or the
   menu: the game's designs you have unlocked and your own saved ones.
   Import your own designs into `mods/graffiti-import/`; the game signs
-  them itself, and a pick shows once the game next loads its graffiti
-  (save and reload, or the next chapter). The graffiti counter's tile
+  them itself. A pick goes straight onto the walls, on the tags of that
+  size you've already sprayed too (after 0.7.0; in 0.7.0 it shows once
+  the game next loads its graffiti). The graffiti counter's tile
   shows the marker's own shape, read from its picture, with the count of
   spots done against the total.
 - **Music, yours included.** Play any track or whole DJ mix, set a

@@ -14,6 +14,15 @@ page.
 
 Not in any build yet: tested on a computer only.
 
+- **Change graffiti, on the spot.** A design picked on the phone's GRAFFITI
+  page or with CHANGE GRAFFITI is on the walls at once: the game's designs
+  and your own, saved or imported, in all five sizes. No save and reload,
+  and it holds through a Test Run and back. The game keeps one picture for
+  each size, so the tags of that size you've already sprayed change with it,
+  as they did after a reload. It no longer waits for you to be on your feet
+  with every button up; only a wall being sprayed is finished first.
+- **Mods folder on the phone.** The phone's graffiti pictures and maps come
+  from a pack in `mods/` when there is one, as the game's own do.
 - **CANS FROM TRICKS** pays for every trick done during a grind or chained
   in midair, in every area. It takes the game's own score for each trick in
   place of a count that some missions clear. Landing on a rail pays nothing.

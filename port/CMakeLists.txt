@@ -451,6 +451,7 @@ if(ANDROID)
         skater_swap.c
         phone_map.c
         phone_tags.c
+        grfi_live.c
         android/jsrf_android.c
         ios/xiso.c
         ${JSRF_GEN_SOURCES}
@@ -470,6 +471,7 @@ else()
         skater_swap.c
         phone_map.c
         phone_tags.c
+        grfi_live.c
         ios/xiso.c
         ${JSRF_GEN_SOURCES}
     )

@@ -19,10 +19,11 @@
  * (group * 28 + item, group being the size class; func_0003A2B0
  * tests bit group * 28 + item of the unlock set at save +0xF8),
  * flag 1 names a saved design by its slot (the builder loads the
- * GRAFFITI<slot+1> save instead). The wiring writes the cell only
- * (review 4): the tag sheet is rebuilt from the cells by the game's
- * own loads (object 7 action 25, behind the loading screen), so the
- * sprays show a change from the next chapter or the next save load.
+ * GRAFFITI<slot+1> save instead). The game makes its tag sheets
+ * from the cells only as it loads (object 7 action 25, behind the
+ * loading screen), which is not a thing to start in play (review 4),
+ * so the wiring writes the cell and then puts the design into the
+ * live sheet itself (grfi_live.h): the walls show it at once.
  * The grids are the save object's own memory, so the change is kept
  * when the game next saves, like a change made on its own screen.
  * The rebuild_owed helpers below are no longer used by the wiring.
@@ -181,10 +182,12 @@ static void grfi_change_apply(grfi_change_grids *g, int cls, grfi_pick p)
  * standing gates (guest ready, the accessors linked, importer and
  * removal not running, no list scan in flight, the game's own
  * graffiti screen not open), the play context (in play, not a
- * race, Test Run or scene), and the moment itself (pad up, on
- * foot, no spray sequence active, object 7 idle -- starting
- * action 25 while another action runs would interleave two jobs
- * on the builder's shared fields and buffers). */
+ * race, Test Run or scene), and the moment itself (no spray
+ * sequence active, so a wall half done keeps one design; object 7
+ * idle, so no load reads the cells or the sheets under the write;
+ * the design read from the drive). Nothing here moves the skater or
+ * runs the game's code beyond the accessors, so a rail, a jump or a
+ * button held is no reason to wait. */
 enum {
     GRFI_GATE_GUEST     = 1u << 0,   /* guest ready */
     GRFI_GATE_ACCESSORS = 1u << 1,   /* the four accessors linked */
@@ -194,10 +197,9 @@ enum {
     GRFI_GATE_SCREEN    = 1u << 5,   /* the graffiti screen is open */
     GRFI_GATE_INPLAY    = 1u << 6,   /* not in play (title, menus) */
     GRFI_GATE_RACE      = 1u << 7,   /* a race, Test Run or scene */
-    GRFI_GATE_ONFOOT    = 1u << 8,   /* not on their feet */
-    GRFI_GATE_PADUP     = 1u << 9,   /* a button is down */
-    GRFI_GATE_SPRAY     = 1u << 10,  /* a spray sequence is active */
-    GRFI_GATE_OBJ7      = 1u << 11   /* object 7 is busy */
+    GRFI_GATE_SPRAY     = 1u << 8,   /* a spray sequence is active */
+    GRFI_GATE_OBJ7      = 1u << 9,   /* object 7 is busy */
+    GRFI_GATE_READ      = 1u << 10   /* the design is still being read */
 };
 
 typedef struct {
@@ -209,17 +211,16 @@ typedef struct {
     int screen_open;
     int in_play;
     int race_or_scene;
-    int on_foot;
-    int pad_up;
     int spray_active;
     int obj7_idle;
+    int design_read;
 } grfi_change_env;
 
 /* The bitmask of gates NOT holding (0 = the moment is safe). */
 static uint32_t grfi_change_gates_missing(const grfi_change_env *e)
 {
     uint32_t m = 0;
-    if (!e) return 0xFFFu;
+    if (!e) return 0x7FFu;
     if (!e->guest_ready)      m |= GRFI_GATE_GUEST;
     if (!e->accessors_linked) m |= GRFI_GATE_ACCESSORS;
     if (e->importer_running)  m |= GRFI_GATE_IMPORTER;
@@ -228,17 +229,18 @@ static uint32_t grfi_change_gates_missing(const grfi_change_env *e)
     if (e->screen_open)       m |= GRFI_GATE_SCREEN;
     if (!e->in_play)          m |= GRFI_GATE_INPLAY;
     if (e->race_or_scene)     m |= GRFI_GATE_RACE;
-    if (!e->on_foot)          m |= GRFI_GATE_ONFOOT;
-    if (!e->pad_up)           m |= GRFI_GATE_PADUP;
     if (e->spray_active)      m |= GRFI_GATE_SPRAY;
     if (!e->obj7_idle)        m |= GRFI_GATE_OBJ7;
+    if (!e->design_read)      m |= GRFI_GATE_READ;
     return m;
 }
 
 /* ---- the request -------------------------------------------------
  * A confirmed pick waits for its safe moment, skater_swap's
  * shape: SKATER_SWAP_WAIT's 3 seconds, no longer -- a change
- * asked for before a fall should not land half a minute later.
+ * asked for before a scene should not land half a minute later.
+ * A wall being sprayed and a slow drive end by themselves, so for
+ * those alone it waits up to GRFI_CHANGE_LIMIT.
  * If no safe moment comes the request lapses whole: the writes
  * and the rebuild start are one gated step, so nothing is ever
  * half-applied. The one exception is the rebuild start itself:
@@ -248,12 +250,15 @@ static uint32_t grfi_change_gates_missing(const grfi_change_env *e)
  * object 7 is next idle -- the game's own choreography, not a
  * second change. */
 #define GRFI_CHANGE_WAIT 3.0
+#define GRFI_CHANGE_LIMIT 20.0
+#define GRFI_GATE_PATIENT (GRFI_GATE_SPRAY | GRFI_GATE_READ)
 
 typedef struct {
     int active;          /* a pick is waiting for its moment */
     int cls;             /* the size class being changed */
     grfi_pick pick;      /* what it changes to */
     double deadline;     /* arm time + GRFI_CHANGE_WAIT */
+    double limit;        /* arm time + GRFI_CHANGE_LIMIT */
     int rebuild_owed;    /* landed, but the rebuild start was refused */
 } grfi_change_req;
 
@@ -266,6 +271,7 @@ static void grfi_change_req_arm(grfi_change_req *r, int cls,
     r->cls = cls;
     r->pick = pick;
     r->deadline = now + GRFI_CHANGE_WAIT;
+    r->limit = now + GRFI_CHANGE_LIMIT;
     r->rebuild_owed = 0;
     r->active = 1;
 }
@@ -283,7 +289,7 @@ static int grfi_change_req_step(grfi_change_req *r, double now,
         r->active = 0;
         return GRFI_STEP_LAND;
     }
-    if (now > r->deadline) {
+    if (now > ((missing & ~(uint32_t)GRFI_GATE_PATIENT) ? r->deadline : r->limit)) {
         r->active = 0;
         return GRFI_STEP_LAPSE;
     }

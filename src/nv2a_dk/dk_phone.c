@@ -188,11 +188,12 @@ static const PhTag *picture(const PhHost *h, int size, int i, int *state)
 /* What GRAFFITI has to say for itself, if anything. */
 static const char *grfi_say(const Phone *p, const PhHost *h)
 {
-    if (p->grfi == PH_GRFI_DONE) return "Save and reload to see it";     /* the game makes its tag pictures as it loads */
+    if (p->grfi == PH_GRFI_DONE) return "It's on the walls now";
+    if (p->grfi == PH_GRFI_LOAD) return "Save and reload to see it";     /* kept, but the live pictures weren't to be had */
     if (p->grfi == PH_GRFI_LATE) return "No safe moment. Try again.";
     if (p->grfi == PH_GRFI_GONE) return "That one isn't there now.";
     if (!h->grfi_can()) return "Not right now";
-    if (p->grfi == PH_GRFI_WAIT) return p->grfi_t > 45 ? "Once you're on your feet" : "Setting it";
+    if (p->grfi == PH_GRFI_WAIT) return p->grfi_t > 45 ? "Once you stop spraying" : "Setting it";
     return h->grfi_ready() ? "" : "Reading your designs";
 }
 
@@ -632,7 +633,7 @@ static void one_step(Phone *p, const PhHost *h, const PhInfo *in)
             p->grfi = r;
             p->grfi_t = SAY_T;
             p->dirty = 1;
-            if (r == PH_GRFI_DONE) h->grfi_fresh();
+            if (r == PH_GRFI_DONE || r == PH_GRFI_LOAD) h->grfi_fresh();
         } else if (p->grfi_t < SAY_T) p->grfi_t++;
     } else if (p->grfi_t > 0 && --p->grfi_t == 0) { p->grfi = PH_GRFI_NONE; p->dirty = 1; }
 

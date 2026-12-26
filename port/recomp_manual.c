@@ -5011,6 +5011,7 @@ int encore_voice_fix_enabled(void)
 extern int xbox_translate_path(const char *, wchar_t *, unsigned int);
 #else
 extern int xbox_translate_path(const char *, char *, unsigned int);
+extern int xbox_mods_lookup(const char *host_path, char *out, size_t out_n);
 #endif
 static int voice_fix_file_present(void)
 {
@@ -5041,9 +5042,11 @@ uint8_t *phone_file_part(const char *guest_path, size_t at, size_t len, size_t *
     if (!xbox_translate_path(guest_path, host, 1024)) return NULL;
     f = _wfopen(host, L"rb");
 #else
-    char host[1024];
+    char host[1024], pack[1024];
     if (!xbox_translate_path(guest_path, host, 1024)) return NULL;
-    f = fopen(host, "rb");
+    /* A pack in the mods folder stands in for a game file here too, as it
+     * does when the game opens it (kernel_mods.c). */
+    f = fopen(xbox_mods_lookup(host, pack, sizeof pack) ? pack : host, "rb");
 #endif
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) == 0 && (end = ftell(f)) > 0 && (size_t)end > at && fseek(f, (long)at, SEEK_SET) == 0) {
@@ -6460,16 +6463,18 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * for the imported marks.
  *
  * The landing is the stock screen's two accessor writes for
- * (page 0, row 0, the size's column), and nothing else (review 4).
- * The stock exit's object 7 action 25 is left to the game: it
+ * (page 0, row 0, the size's column), and then the design itself
+ * into the sheet the walls are drawn from (grfi_live.h). The stock
+ * exit's object 7 action 25 is left to the game (review 4): it
  * mallocs two 1 MB blocks unchecked and its callers all run it
- * behind the loading screen, and the live tag sheet is re-read only
- * after the game frees it (a chapter's first mission, whose step 8
- * runs the same rebuild from these cells, or the title). Only the
- * graffiti screen and that builder read the cells, so writing them
- * mid-play is inert until then. Object 7's busy field (+0x44 on
- * Object_000265A0, the running action at +0x48) stays a gate, so
- * the cells never move under a rebuild that is reading them.
+ * behind the loading screen, and the live sheet is re-read only
+ * after the game frees it. The sheet is a texture the game keeps
+ * for as long as it is in play and never writes again, so its
+ * bytes are simply changed where they are: nothing is allocated,
+ * freed or moved, on the thread that would do the freeing. Object
+ * 7's busy field (+0x44 on Object_000265A0, the running action at
+ * +0x48) stays a gate, so the cells never move under a rebuild that
+ * is reading them.
  *
  * The menu's lists come from a snapshot taken on this thread at
  * the menu's ask (the probe walks all 280 slots, as the boot
@@ -6481,11 +6486,19 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * headers. No thumbnails: the game's pictures ride action 0x18,
  * which this feature does not touch. */
 #include "grfi_change.h"
+#include "grfi_live.h"
+#include "nv2a_rewritten.h"
 
 
 #define GRFI_OBJ7_ID     7u          /* the async loader, object 7 */
 #define GRFI_OBJ7_BUSY   0x44u       /* Object_000265A0's busy field */
 #define GRFI_OBJ7_ACTION 0x48u       /* the running action, if any */
+#define GRFI_OBJ7_SHEETS_IN 0x18B0u  /* the tag sheets are loaded */
+#define GRFI_OBJ7_SHEETS_VS 0x18B4u  /* ... and are the versus pair */
+#define GRFI_SHEET_KEY   0x102u      /* the first sheet's texture key; the second's is next */
+#define GRFI_TEXKEYS_VA  (0x00252790u + 0x14u)  /* the keys' 256 buckets: {key, uses, handle, back, next} */
+#define GRFI_TEXTAB_VA   0x00264F68u /* handles to D3D textures; how many at +8 */
+#define GRFI_CONTIG_BASE 0x80000000u /* XBOX_CONTIG_BASE (kernel.h): where D3D's own memory is seen */
 
 /* Set a cell's source flag (sub_0003A840 with a value: S3's
  * grfi_slot_clear_guest is the flag-0 case). The value write is
@@ -6821,33 +6834,43 @@ int recomp_grfi_change_design_current(int cls)
                             s_grfi_change_menu.current[cls]);
 }
 
-/* Where a design in a size's list has its picture, for the phone
- * (phone_tags.h). 0: no such design, or a save we can't place it in. */
-int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
-int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k)
+/* Where a design has its picture (phone_tags.h), and how long the save it is
+ * in must be. 0: a save we can't place it in. */
+static int grfi_change_key(const grfi_change_snap *snap, grfi_pick p, int cls, PhoneTagKey *k, uint32_t *whole)
 {
     grfi_block_sizes s;
     grfi_offsets o;
     const uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)cls;
     int i;
-    grfi_change_lists();
     memset(k, 0, sizeof *k);
-    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready ||
-        idx < 0 || idx >= s_grfi_change_list_n[cls]) return 0;
+    *whole = 0;
     k->size = cls;
-    k->value = s_grfi_change_list[cls][idx].value;
-    k->custom = s_grfi_change_list[cls][idx].custom;
+    k->value = p.value;
+    k->custom = p.custom;
     if (!k->custom) return 1;
-    for (i = 0; i < s_grfi_change_menu.nsaved; i++)
-        if (s_grfi_change_menu.saved[i].slot == k->value) break;
-    if (i == s_grfi_change_menu.nsaved || !xbox_guest_span(base, 16u)) return 0;
-    memcpy(k->folder, s_grfi_change_menu.folder[i], sizeof s_grfi_change_menu.folder[i]);
+    for (i = 0; i < snap->nsaved; i++)
+        if (snap->saved[i].slot == k->value) break;
+    if (i == snap->nsaved || !xbox_guest_span(base, 16u)) return 0;
+    memcpy(k->folder, snap->folder[i], sizeof snap->folder[i]);
     s.a = MEM32(base); s.b = MEM32(base + 4); s.c = MEM32(base + 8); s.pixels = MEM32(base + 12);
     if (s.a > (4u << 20) || s.b > (4u << 20) || s.c > (4u << 20) ||
         s.pixels < grfi_dxt3_size(cls) || s.pixels > (4u << 20)) return 0;
     grfi_offsets_of(&s, &o);
     k->at = o.pixels;
+    *whole = grfi_file_size(&s);
     return k->folder[0] != 0;
+}
+
+/* The same for a design in a size's list, for the phone. 0: no such design. */
+int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
+int recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k)
+{
+    uint32_t whole;
+    grfi_change_lists();
+    memset(k, 0, sizeof *k);
+    if (cls < 0 || cls >= GRFI_CHANGE_CLASSES || !s_grfi_change_menu.ready ||
+        idx < 0 || idx >= s_grfi_change_list_n[cls]) return 0;
+    return grfi_change_key(&s_grfi_change_menu, s_grfi_change_list[cls][idx], cls, k, &whole);
 }
 
 /* ---- the request and its step ------------------------------------ */
@@ -6862,7 +6885,8 @@ static uint32_t s_grfi_change_post;
 static volatile int s_grfi_change_said;
 
 /* The last request's end: 0 none was made, 1 still waiting for its moment,
- * 2 set, 3 no safe moment came, 4 the design wasn't there any more. */
+ * 2 set and on the walls, 3 no safe moment came, 4 the design wasn't there
+ * any more, 5 set, and the walls show it once the game next loads. */
 int recomp_grfi_change_result(void);
 int recomp_grfi_change_result(void) { return __atomic_load_n(&s_grfi_change_said, __ATOMIC_ACQUIRE); }
 
@@ -6900,7 +6924,6 @@ void recomp_grfi_change_request(int cls, int idx)
 #define GRFIC_DRV_MODE     0x8B4u    /* 0: the pad moves the skater */
 #define GRFIC_DRV_SKATER   0x8D4u
 #define GRFIC_PORT_ACTIVE  0x00251F20u
-#define GRFIC_CHR_MOVE     0xE50u
 #define GRFIC_CHR_SPRAY    0xE3Cu    /* the graffiti camera, asked for */
 #define GRFIC_VAR_PAUSE_KIND 0x1B3u
 #define GRFIC_VAR_COUNTDOWN  0x1B4u
@@ -6927,28 +6950,67 @@ static int grfi_change_scene(uint32_t *gm_out, uint32_t *player_out)
     return 1;
 }
 
-/* Re-prove a pick at the landing moment, against fresh reads:
- * a stock design still unlocked, a saved design still there
- * and still of its size. The caller holds s_grfi_running. */
+/* Re-prove a pick at the landing moment: a stock design still unlocked. One
+ * of the player's own was proven by the read that brought its picture. The
+ * caller holds s_grfi_running. */
 static int grfi_change_revalidate(grfi_pick pick, int cls)
 {
-    if (pick.custom) {
-        char folder[64];
-        if (!s_grfi_bufs.scratch && !grfi_buffers_up(1)) return 0;
-        if (!grfi_save_probe(pick.value, 3)) return 0;
-        grfi_folder_of_path(folder, sizeof folder);
-        return grfi_saved_kind_guest(folder) == cls;
-    }
+    uint32_t bits[8];
+    int i;
+    if (pick.custom) return 1;
     if (!xbox_guest_span(GRFI_SLOTOBJ_VA, 0x7100u)) return 0;
-    {
-        uint32_t bits[8];
-        int i;
-        for (i = 0; i < 8; i++)
-            bits[i] = MEM32(GRFI_SLOTOBJ_VA + 0xF8u + (uint32_t)i * 4u);
-        return grfi_change_stock_unlocked(bits, cls,
-                                          pick.value -
-                                          cls * GRFI_CHANGE_PER_CLASS);
+    for (i = 0; i < 8; i++)
+        bits[i] = MEM32(GRFI_SLOTOBJ_VA + 0xF8u + (uint32_t)i * 4u);
+    return grfi_change_stock_unlocked(bits, cls, pick.value - cls * GRFI_CHANGE_PER_CLASS);
+}
+
+/* ---- the sheets the walls are drawn from -------------------------- */
+
+/* Where a live sheet's bytes are, or 0 and why not. By the game's own road
+ * to a texture: its key's bucket, the handle, the D3D texture, its data. */
+static uint32_t grfi_live_sheet(int sheet, const char **why)
+{
+    const uint32_t key = GRFI_SHEET_KEY + (uint32_t)sheet, o = grfi_obj7_ptr();
+    uint32_t node, tab, tex, va;
+    int n;
+    *why = "the game has no graffiti sheets loaded";
+    if (!o || !xbox_guest_readable(o, GRFI_OBJ7_SHEETS_VS + 4u) || !MEM32(o + GRFI_OBJ7_SHEETS_IN)) return 0;
+    *why = "the sheets loaded are the versus ones";
+    if (MEM32(o + GRFI_OBJ7_SHEETS_VS)) return 0;
+    *why = "the sheet's texture wasn't found";
+    node = MEM32(GRFI_TEXKEYS_VA + (key & 0xFFu) * 4u);
+    for (n = 0; ; n++, node = MEM32(node + 0x10u)) {
+        if (n == 0x400 || !xbox_guest_readable(node, 0x18u)) return 0;
+        if (MEM32(node) == key) break;
     }
+    tab = MEM32(GRFI_TEXTAB_VA);
+    if (MEM32(node + 8u) >= MEM32(GRFI_TEXTAB_VA + 8u) || MEM32(node + 8u) > 0xFFFFu) return 0;
+    tab += MEM32(node + 8u) * 4u;
+    if (!xbox_guest_readable(tab, 4u)) return 0;
+    tex = MEM32(tab);
+    if (!xbox_guest_readable(tex, 0x14u)) return 0;
+    *why = "the sheet's texture isn't the kind we know";
+    va = GRFI_CONTIG_BASE + (MEM32(tex + 4u) & 0x0FFFFFFFu);
+    if (!grfi_sheet_format(MEM32(tex + 0xCu)) || xbox_ContiguousBlockSize(va) < GRFI_SHEET_BYTES) return 0;
+    return va;
+}
+
+/* The design just read, onto the walls. 1: the next frames show it. */
+static int grfi_live_show(int cls)
+{
+    const uint8_t *canvas = grfi_live_canvas();
+    const char *why = "the design wasn't read";
+    grfi_place p;
+    uint32_t va;
+    if (!canvas || !grfi_place_of(cls, &p) || !(va = grfi_live_sheet(p.sheet, &why))) {
+        fprintf(stderr, "[GRFI] live: not on the walls yet: %s\n", why);
+        return 0;
+    }
+    va += p.y * GRFI_SHEET_PITCH;
+    grfi_place_put(&p, (uint8_t *)g_xbox_mem_offset + va, canvas);
+    nv2a_rewritten_post(va, p.h * GRFI_SHEET_PITCH);
+    fprintf(stderr, "[GRFI] live: %s put into sheet %d at %08X\n", grfi_kind_label[cls], p.sheet, va);
+    return 1;
 }
 
 static void grfi_change_step(uint32_t flow, double now, int pad_down)
@@ -6958,6 +7020,8 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
     int in_play = 0, race = 0, screen_open = 0, scene_ok;
     static uint32_t s_watch_area;
     static int s_watch_spray, s_watch_jtx_at_area;
+    static int s_asked;                 /* the waiting pick's design is being read, or was */
+    (void)pad_down;
 
     /* A confirmed pick from the menu: arm the request here. */
     {
@@ -6967,6 +7031,7 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
             p.value = (int)(w & 0xFFFFu);
             p.custom = (w & 0x40000000u) ? 1 : 0;
             grfi_change_req_arm(&s_grfi_change_req, (int)((w >> 27) & 7u), p, now);
+            s_asked = 0;
             __atomic_store_n(&s_grfi_change_live, 1, __ATOMIC_RELEASE);
         }
     }
@@ -6994,14 +7059,26 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
     env.screen_open = screen_open;
     env.in_play = in_play;
     env.race_or_scene = race;
-    env.on_foot = 0;
-    env.pad_up = pad_down == 0;
-    env.spray_active = 0;
+    env.spray_active = scene_ok && MEM32(player + GRFIC_CHR_SPRAY) != 0;
     env.obj7_idle = grfi_obj7_idle();
-    if (scene_ok) {
-        uint32_t move = MEM32(player + GRFIC_CHR_MOVE);
-        env.on_foot = (move >= 1u && move <= 7u) || move == 12u;
-        env.spray_active = MEM32(player + GRFIC_CHR_SPRAY) != 0;
+
+    /* Out of play the game may read its cache drive: the last change's
+     * write there ends first. */
+    if (!in_play) grfi_live_settle();
+
+    /* The waiting pick's design, read on a thread of its own. */
+    if (__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) {
+        if (!s_asked) {
+            const grfi_change_req *r = &s_grfi_change_req;
+            PhoneTagKey k;
+            uint32_t whole;
+            if (!grfi_change_key(&s_grfi_change_snap, r->pick, r->cls, &k, &whole)) {
+                k.folder[0] = 0;        /* no such save: the reader says so */
+                k.at = 0;
+            }
+            s_asked = grfi_live_ask(&k, whole);
+        }
+        env.design_read = s_asked && grfi_live_state() != GRFI_LIVE_BUSY;
     }
     missing = grfi_change_gates_missing(&env);
 
@@ -7089,19 +7166,23 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
         if (act == GRFI_STEP_LAPSE) {
             __atomic_store_n(&s_grfi_change_live, 0, __ATOMIC_RELEASE);
             __atomic_store_n(&s_grfi_change_said, 3, __ATOMIC_RELEASE);
+            if (grfi_live_state() != GRFI_LIVE_BUSY) grfi_live_drop();
             fprintf(stderr, "[GRFI] change: no safe moment came: "
                             "not changed (gates missing %03X)\n", missing);
         } else if (act == GRFI_STEP_LAND) {
             grfi_change_req *r = &s_grfi_change_req;
             __atomic_store_n(&s_grfi_change_live, 0, __ATOMIC_RELEASE);
-            if (!grfi_change_revalidate(r->pick, r->cls)) {
+            if (!grfi_live_canvas() || !grfi_change_revalidate(r->pick, r->cls)) {
                 __atomic_store_n(&s_grfi_change_said, 4, __ATOMIC_RELEASE);
                 fprintf(stderr, "[GRFI] change: the pick is no "
-                                "longer there to take; nothing "
-                                "was changed\n");
+                                "longer there to take (%s); nothing "
+                                "was changed\n",
+                        grfi_live_canvas() ? "it isn't unlocked" : grfi_live_why());
+                grfi_live_drop();
             } else {
                 grfi_pick from;
                 char from_desc[48], to_tail[48];
+                int shown;
                 from.value = grfi_slot_value_guest(NULL, 0, 0, r->cls);
                 from.custom = grfi_slot_custom_guest(NULL, 0, 0, r->cls);
                 grfi_slot_restore_guest(NULL, 0, 0, r->cls, r->pick.value);
@@ -7109,15 +7190,12 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
                 /* Review 4: no rebuild here. Object 7's action 25 mallocs
                  * two 1 MB blocks with no failure check and writes the
                  * tag sheets; every stock caller runs it behind the
-                 * loading screen, the chapter path right after freeing
-                 * all resources. Mid-play it risks a failed allocation,
-                 * and it would not show anyway: the live sheet
-                 * (MARKDEFAULT) is read again only after the game frees
-                 * it -- the first mission of a chapter (digits 0x60),
-                 * whose step 8 also runs action 25 with argument 2, the
-                 * same branch as the stock screen's 4, or the title with
-                 * FREEMARK. Those rebuilds read these cells, so the
-                 * cells are all this needs to write. */
+                 * loading screen. The game's own loads make the sheets
+                 * from these cells; until then the design goes into the
+                 * live one, and into its file on the cache drive, which
+                 * a return from a Test Run reads again as it is. */
+                shown = grfi_live_show(r->cls);
+                grfi_live_keep();
                 grfi_change_req_landed(r, 1);
                 if (s_grfi_change_snap.ready) {
                     static grfi_change_snap snap;
@@ -7125,13 +7203,14 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
                     grfi_change_read_now(&snap);
                     grfi_change_publish(&snap);
                 }
-                __atomic_store_n(&s_grfi_change_said, 2, __ATOMIC_RELEASE);
+                __atomic_store_n(&s_grfi_change_said, shown ? 2 : 5, __ATOMIC_RELEASE);
                 grfi_change_pick_describe(from, r->cls,
                                           from_desc, sizeof from_desc);
                 grfi_change_pick_tail(r->pick, r->cls,
                                       to_tail, sizeof to_tail);
-                fprintf(stderr, "[GRFI] change: %s -> %s; it shows once the game next rebuilds its graffiti (the next chapter, or loading the save)\n",
-                        from_desc, to_tail);
+                fprintf(stderr, "[GRFI] change: %s -> %s; %s\n", from_desc, to_tail,
+                        shown ? "on the walls now"
+                              : "it shows once the game next rebuilds its graffiti (the next chapter, or loading the save)");
             }
         }
         }

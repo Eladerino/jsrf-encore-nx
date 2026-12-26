@@ -81,7 +81,7 @@ typedef struct {
 } PhHost;
 
 enum { PH_MAPS_NONE, PH_MAPS_READING, PH_MAPS_READY };
-enum { PH_GRFI_NONE, PH_GRFI_WAIT, PH_GRFI_DONE, PH_GRFI_LATE, PH_GRFI_GONE };
+enum { PH_GRFI_NONE, PH_GRFI_WAIT, PH_GRFI_DONE, PH_GRFI_LATE, PH_GRFI_GONE, PH_GRFI_LOAD };
 
 /* What this frame knows. */
 typedef struct {

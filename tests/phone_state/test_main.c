@@ -256,6 +256,8 @@ static void t_grfi(void)
     set_to = -9; tap(PH_RIGHT); CHECK(p.depth == 3); tap(PH_DOWN); tap(PH_RIGHT); CHECK(set_to == -9 && p.depth == 3); set_to = 7;
     res = PH_GRFI_DONE; run(20); CHECK(fresh == 1 && on_it[2] == 7 && p.grfi == PH_GRFI_DONE);
     run(300); CHECK(p.grfi == PH_GRFI_NONE); tap(PH_DOWN); tap(PH_RIGHT); CHECK(set_to == 8 || set_to == 9);
+    /* kept, but the live sheets weren't to be had: a change all the same */
+    reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_RIGHT); res = PH_GRFI_LOAD; run(20); CHECK(fresh == 1 && p.grfi == PH_GRFI_LOAD);
     /* no moment came, or it was gone: it says so for a while, and it can be tried again */
     for (i = PH_GRFI_LATE; i <= PH_GRFI_GONE; i++) {
         reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_RIGHT);

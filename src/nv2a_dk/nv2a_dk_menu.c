@@ -3274,11 +3274,9 @@ static void grfi_chg_set(intptr_t a, int i)
         return;
     snprintf(body, sizeof body,
              "Change the %s design to %s?\n\n"
-             "Now on it: %s. The pick is set at the next safe "
-             "moment in play (on foot, no spray under way) and kept "
-             "when the game saves. Your sprays show it once the game "
-             "rebuilds its graffiti pictures: when the next chapter "
-             "starts, or when you next load your save.", size_name, design,
+             "Now on it: %s. The new one goes on the walls as you get "
+             "back to play, on the tags of that size you've already "
+             "sprayed too, and is kept when the game saves.", size_name, design,
              current);
     modal_open(ACT_GRFI_CHANGE,
                (uint32_t)((s_grfi_chg_size << 16) | (i - 1)),
@@ -3294,7 +3292,7 @@ static int grfi_chg_avail(intptr_t a)
  * TRACKS, nothing else is. */
 static const DkRow k_graffiti_rows[] = {
     SECTION("DESIGN"),
-    CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. Your sprays show it from the next chapter, or once you load your save again. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
+    CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. It goes on the walls as you get back to play, on your tags of that size you've already sprayed too. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
     SECTION("IMPORT"),
     BUTTON("ADD GRAFFITI", "Pick pictures on your phone to turn into tags. They join the game's list the next time it starts.", graffiti_import_run, NULL),
     CHECK("GRAFFITI IMPORT", "On: your pictures and .egt files become tags when the game starts. Off: nothing is brought in, and tags you already have stay.", grfirow_get, grfirow_set),
