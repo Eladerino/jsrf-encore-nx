@@ -6564,6 +6564,53 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
     return 1;
 }
 
+/* One ledger tag's picture key (phone_tags.h), for REMOVE IMPORTED
+ * TAG's preview in the overlay: the same evidence the label reads --
+ * the ledger's folder and slot, the tag's size from its save's own
+ * length against the game's size tables -- plus the canvas's place
+ * in the save from those same tables. Anything short of the whole
+ * chain (no folder, the tables not sane, a length no size owns, a
+ * folder name the key cannot hold) is no key, and the list shows
+ * no picture for that tag rather than a guess. The reader checks
+ * the save's own header again before it decodes anything. */
+int recomp_grfi_tag_key(int idx, PhoneTagKey *k);
+int recomp_grfi_tag_key(int idx, PhoneTagKey *k)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int count = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    grfi_block_sizes sizes[GRFI_KIND_COUNT];
+    grfi_offsets o;
+    int kind = -1, i, sane = 1;
+    char xp[160];
+    long sz;
+    if (idx < 0 || idx >= count || !entries[idx].folder[0]) return 0;
+    if (strlen(entries[idx].folder) >= sizeof k->folder) return 0;
+    for (i = 0; i < GRFI_KIND_COUNT && sane; i++) {
+        uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)i;
+        sizes[i].a = MEM32(base);
+        sizes[i].b = MEM32(base + 4);
+        sizes[i].c = MEM32(base + 8);
+        sizes[i].pixels = MEM32(base + 12);
+        if (!sizes[i].a || !sizes[i].b || !sizes[i].c ||
+            !sizes[i].pixels)
+            sane = 0;
+    }
+    if (!sane) return 0;
+    snprintf(xp, sizeof xp, "U:\\%s\\save.dat", entries[idx].folder);
+    sz = grfi_file_size_guest(NULL, xp);
+    if (sz < 0) return 0;
+    kind = grfi_kind_of_file_size((uint32_t)sz, sizes);
+    if (kind < 0) return 0;
+    grfi_offsets_of(&sizes[kind], &o);
+    memset(k, 0, sizeof *k);
+    k->size = kind;
+    k->value = entries[idx].slot;
+    k->custom = 1;
+    snprintf(k->folder, sizeof k->folder, "%s", entries[idx].folder);
+    k->at = o.pixels;
+    return 1;
+}
+
 
 /* ---- CHANGE GRAFFITI (row 1080) ----------------------------------
  * The overlay's GRAFFITI page picks a design for one size class

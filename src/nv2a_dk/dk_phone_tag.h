@@ -25,6 +25,10 @@ typedef struct {
 
 /* How many bytes a size's canvas takes; 0 for no such size. */
 size_t ph_tag_bytes(int size);
+/* The room a picture kind is given (PH_TAG_ROW / PH_TAG_BIG), in
+ * picture pixels: the strip a surface reserves for it, so the
+ * picture can land without anything moving. 0 x 0 for no such kind. */
+void ph_tag_room(int pic, int *w, int *h);
 /* The small pictures from a canvas; NULL when n is too few or memory is out. */
 PhTag *ph_tag_make(const uint8_t *dxt3, size_t n, int size);
 void ph_tag_free(PhTag *t);
