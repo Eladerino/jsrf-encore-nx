@@ -26,6 +26,9 @@ Not in any build yet: tested on a computer only.
 - **CANS FROM TRICKS** pays for every trick done during a grind or chained
   in midair, in every area. It takes the game's own score for each trick in
   place of a count that some missions clear. Landing on a rail pays nothing.
+- **Graffiti souls from No. 100 up** get Encore's own GET No. popup in the
+  Deck HUD, as the lower numbers do. Encore only took numbers up to 99, so
+  the game's notice showed for the rest: 34 of the game's 105 souls.
 - **Touch page.** KEEP OUT OF WALLS and GRAFFITI CAMERA are there too, the
   same values as on the Controller page.
 

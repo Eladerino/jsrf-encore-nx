@@ -5,6 +5,7 @@ soul_rules: the soul popup's number is taken only when the game's own
 count agrees; its fade reads as 0..1 in whichever form the field holds,
 and a word that is no fade reads as fully shown; ours shows from the
 first confirmed frame until the fade ends, through a moment unseen.
+Its numbers run past 99.
 soul_draw: GET No. N is drawn large in the middle, fades out with the
 popup and pops in from small when it first shows.
 item_rules: the game's item slot is left to Deck only with no pickup

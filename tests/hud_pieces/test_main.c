@@ -8,6 +8,7 @@
  * agrees with it; its fade reads as 0..1 whichever form the field takes,
  * and anything that is not a fade reads as fully shown; ours shows from
  * the first confirmed frame until the fade ends, through a moment unseen.
+ * Its numbers run past 99.
  * soul_draw: GET No. N sits large in the middle of the frame, fades out
  * with soul_out and pops in from small when it first shows.
  * item_rules: the game's item slot is left to Deck only with no pickup
@@ -97,6 +98,14 @@ static void soul_rules(void)
     if (hud_soul_confirmed(34, 3, -1)) fail("soul_rules: taken with no count");
     if (hud_soul_confirmed(0, 3, -1)) fail("soul_rules: number 0 taken");
     if (hud_soul_confirmed(34, 0x41200000u, 33)) fail("soul_rules: a state that is no state taken");
+    /* the numbers run past 99: every one the game can keep, and no more */
+    {
+        uint32_t n;
+        for (n = 1; n <= 256; n++)
+            if (!hud_soul_confirmed(n, 3, (int32_t)n - 1)) fail("soul_rules: a soul's number not taken");
+    }
+    if (hud_soul_confirmed(257, 3, 256)) fail("soul_rules: number 257 taken");
+    if (hud_soul_confirmed(119, 3, 117)) fail("soul_rules: 119 taken with another soul's count");
     /* the fade, whichever form it takes; NaN and huge floats read as shown */
     if (!near(hud_soul_alpha(255), 1.0f) || !near(hud_soul_alpha(0), 0.0f)
         || !near(hud_soul_alpha(51), 0.2f))
@@ -148,6 +157,16 @@ static void soul_draw(void)
     draw(&b, &s);
     if (!(box_of(&b).x1 - box_of(&b).x0 < settled.x1 - settled.x0))
         fail("soul_draw: one digit as wide as two");
+    /* three digits: wider again, still centred and on a 4:3 frame */
+    {
+        Box three;
+        soul_state(&s, 119);
+        if (!draw(&b, &s)) fail("soul_draw: 119 drew nothing");
+        three = box_of(&b);
+        if (!(three.x1 - three.x0 > settled.x1 - settled.x0)) fail("soul_draw: 119 no wider than 34");
+        if (three.x0 < 0 || three.x1 > 640.0f) fail("soul_draw: 119 runs off the frame");
+        if (fabsf((three.x0 + three.x1) / 2 - 320.0f) > 4.0f) fail("soul_draw: 119 not centred");
+    }
     /* the pop: just shown, it starts small */
     soul_state(&s, 34);
     memset(&an, 0, sizeof an);

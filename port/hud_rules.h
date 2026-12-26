@@ -20,13 +20,17 @@
 #define HUD_SOUL_FADING 5u
 #define HUD_SOUL_DONE   6u
 
+/* The game keeps 256 souls (0x100 bits in its save, counted from 0), so
+ * its popup can say 1 to 256; the ones it hands out run to 140. */
+#define HUD_SOUL_LAST   256u
+
 /* The number is taken only when the game's own count agrees: stat 0xB is
  * the last soul found, counted from 0, and the popup shows it counted
  * from 1. A number read where the field is not fails this. found < 0:
  * the count could not be read, so nothing is taken. */
 static inline int hud_soul_confirmed(uint32_t no, uint32_t state, int32_t found)
 {
-    return found >= 0 && no >= 1u && no <= 99u && (uint32_t)found + 1u == no
+    return found >= 0 && no >= 1u && no <= HUD_SOUL_LAST && (uint32_t)found + 1u == no
         && state <= HUD_SOUL_DONE;
 }
 
