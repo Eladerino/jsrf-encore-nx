@@ -313,7 +313,7 @@ int main(int argc, char **argv)
         int shot;
         memset(&an, 0, sizeof an);
         for (shot = 0; shot < 2; shot++) {
-            const float until = shot ? 1.30f : 0.19f;
+            const float until = shot ? 1.30f : 0.145f;   /* the slap still: a frame past the stick */
             HkBuf bb = { bverts, 0, HK_MAX_VERTS, 0 };
             HkState bs;
             char path[512], *dot;

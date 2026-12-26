@@ -894,7 +894,7 @@ static void banner_rules(void)
     if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the new line was not taken");
     banner_state(&s, NULL);
     hk_deck_step(&an, &s, 0.05f);                /* the mission ends mid-hold */
-    if (an.banner_age < 3.9f) fail("banner_rules: the end did not start the exit");
+    if (an.banner_age < 3.7f) fail("banner_rules: the end did not start the exit");
     if (strcmp(an.banner_line, "NOW TAG THE ROOF!")) fail("banner_rules: the exit lost its line");
     {
         int i;

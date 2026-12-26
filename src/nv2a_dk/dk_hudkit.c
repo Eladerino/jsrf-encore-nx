@@ -1438,7 +1438,8 @@ static uint32_t hot_col(float f, void *ctx)
 #define DK_FLASH_S    0.45f    /* a filled lamp's flash */
 #define DK_PULSE_HZ   1.6f     /* low health pulses this many times a second */
 #define DK_LONG_AGO   99.0f
-#define DK_BANNER_IN_S   0.38f   /* the centre banner slaps on over this */
+#define DK_BANNER_IN_S   0.24f   /* the centre banner's slap: the flight and the stick */
+#define DK_BANNER_HIT_S  0.13f   /* ... the label lands at this age, at full speed */
 #define DK_BANNER_HOLD_S 3.6f    /* ... then holds, settled */
 #define DK_BANNER_OUT_S  0.55f   /* ... and slides away over this */
 
@@ -3064,9 +3065,10 @@ static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
  * of the same masking tape as the corner strip's, with the yellow
  * MISSION chip
  * on its top edge (mockup A v3's composition; the owner's tape slap,
- * Dec 26, 2026). It slaps on when the line appears or changes: in
- * tilted and travelling, a wobble past level as it lands, then settled.
- * It holds, then slides up and fades. The corner strip keeps the line
+ * Dec 26, 2026). It slaps on when the line appears or changes: thrown
+ * in tilted from up-left, gathering speed, it lands hard a touch past
+ * home, spreads under the slap and snaps through level as it sticks,
+ * all of it inside a few frames. It holds, then slides up and fades. The corner strip keeps the line
  * for as long as the mission runs. The text is the anim's own copy of
  * the line, so the banner can finish leaving after the mission ends.
  * With no anim there is no banner. Returns the vertices written. */
@@ -3077,7 +3079,7 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
     const float out_at = DK_BANNER_IN_S + DK_BANNER_HOLD_S, total = out_at + DK_BANNER_OUT_S;
     const float pad = 24 * u, room = w * 0.92f;
     char row[2][sizeof s->mission + 4];
-    float size = 22 * u, tw = 0, th, x, y = 0, dx = 0, dy = 0, ang = -0.015f, alpha = 1;
+    float size = 22 * u, tw = 0, th, x, y = 0, dx = 0, dy = 0, ang = -0.015f, alpha = 1, scl = 1;
     int n = 0, pass, n0;
     if (!an || !an->banner_line[0] || an->banner_age >= total) return 0;
     /* the line at full size if it fits, shrunk to the room if not, and
@@ -3141,12 +3143,25 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
         rect(b, cx, cy, cx + cw, cy + ch, C_YEL_T, C_YEL_B);
         label(b, "MISSION", cx + (cw - text_width("MISSION", cs)) / 2, cy + (ch - cs) / 2, cs, C_INK);
     }
-    if (an->banner_age < DK_BANNER_IN_S) {
-        const float t = an->banner_age / DK_BANNER_IN_S, e = ease_out(t);
-        dx = -36 * u * (1 - e);
-        dy = -22 * u * (1 - e);
-        ang = -0.015f - 0.135f * (1 - e);
-        if (t > 0.7f) ang += 0.02f * sinf((t - 0.7f) / 0.3f * 3.14159265f);   /* the landing wobble */
+    if (an->banner_age < DK_BANNER_HIT_S) {
+        /* the flight: thrown in from up-left, gathering speed the whole
+         * way, so it reaches the screen at full pace and sticks, instead
+         * of easing in like it was placed there */
+        const float q = an->banner_age / DK_BANNER_HIT_S, e = q * q;
+        dx = -64 * u * (1 - e);
+        dy = -42 * u * (1 - e);
+        ang = -0.065f - 0.21f * (1 - e);
+        scl = 1.18f - 0.18f * e;
+    } else if (an->banner_age < DK_BANNER_IN_S) {
+        /* the stick: planted a hair past home along its travel, spread
+         * by the slap, the angle snapping through level and back, and
+         * every bit of it spent inside a few frames */
+        const float r = (an->banner_age - DK_BANNER_HIT_S) / (DK_BANNER_IN_S - DK_BANNER_HIT_S);
+        const float press = sinf(r * 3.14159265f) * (1 - r);
+        dx = 6 * u * press;
+        dy = 7 * u * press;
+        ang = -0.015f - 0.05f * (1 - r) * (1 - r) * (1 - r) + 0.05f * press;
+        scl = 1 + 0.13f * sinf(r * 3.14159265f) * (1 - 0.35f * r);
     } else if (an->banner_age >= out_at) {
         const float f = (an->banner_age - out_at) / DK_BANNER_OUT_S;
         dy = -34 * u * ease_out(f);
@@ -3154,6 +3169,7 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
         alpha = 1 - f;
     }
     move_since(b, n0, dx, dy);
+    if (scl != 1) scale_since(b, n0, x + (tw + 2 * pad) * 0.22f + dx, y + th / 2 + dy, scl);
     rotate_since(b, n0, x + (tw + 2 * pad) * 0.22f + dx, y + th / 2 + dy, ang);
     if (alpha < 1) fade_since(b, n0, alpha);
     return b->n - start;
