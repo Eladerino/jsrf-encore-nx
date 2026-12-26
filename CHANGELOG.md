@@ -28,7 +28,8 @@ Not in any build yet: tested on a computer only.
   place of a count that some missions clear. Landing on a rail pays nothing.
 - **Graffiti souls from No. 100 up** get Encore's own GET No. popup in the
   Deck HUD, as the lower numbers do. Encore only took numbers up to 99, so
-  the game's notice showed for the rest: 34 of the game's 105 souls.
+  the game's notice showed for the rest: 34 of the game's 105 souls. The
+  log now has a line for every soul caught, saying whose notice it got.
 - **Touch page.** KEEP OUT OF WALLS and GRAFFITI CAMERA are there too, the
   same values as on the Controller page.
 

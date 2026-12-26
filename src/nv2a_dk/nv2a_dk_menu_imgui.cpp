@@ -3436,6 +3436,10 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     dk_ui_pic_rect(pic);
     if (pic[2] <= 0 || pic[3] <= 0) { pic[0] = pic[1] = 0; pic[2] = fb_w; pic[3] = fb_h; }
     hk_draw_deck(&b, &s, float(pic[2]), float(pic[3]));   /* DECK or CLASSIC only */
+    static int soul_drawn;                /* the other half of the catch's [SOUL] line */
+    if (s.show_soul && s.soul_no != soul_drawn)
+        fprintf(stderr, "[SOUL] No. %d on screen: Encore's popup\n", s.soul_no);
+    soul_drawn = s.show_soul ? s.soul_no : 0;
     if (!b.n)
         return;
     for (i = 0; i < b.n; i++) { b.v[i].x += float(pic[0]); b.v[i].y += float(pic[1]); }

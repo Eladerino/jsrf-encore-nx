@@ -15225,10 +15225,11 @@ static void hud_soul_log(uint32_t node, uint32_t no, uint32_t state, uint32_t fa
 static void hud_soul_caught(void)
 {
     static uint32_t held_node, held_no, shown_node;
+    static HudSoulSaid said;
     uint32_t node = g_ecx, arg, no, state, fade, ses, bits = 0;
     double now = jsrf_now();
     int32_t found = -1;
-    int ok;
+    int ok, ours;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_px_through(PX_SOUL); return; }
     arg = MEM32(g_esp + 4u);
     if (arg != s_hud_lk[LK_DRAW_PASS]          /* depth/no-op: never skipped */
@@ -15267,7 +15268,18 @@ static void hud_soul_caught(void)
         __atomic_add_fetch(&s_px_seq, 1u, __ATOMIC_RELEASE);
     }
     if (hud_logging()) hud_soul_log(node, no, state, fade, found, bits, ok, now);
-    if ((hud_skip_style() != 0 || recomp_hud_hidden()) && ok && state < HUD_SOUL_DONE) {
+    ours = (hud_skip_style() != 0 || recomp_hud_hidden()) && ok && state < HUD_SOUL_DONE;
+    /* Always on: one line for each soul caught, so a log says whose notice
+     * it got and why without the HUD log. */
+    if (hud_soul_say(&said, node, no, state, ours, now))
+        fprintf(stderr, "[SOUL] t=%.1f No. %u caught: %s%s (state %u, the game's count %d + 1, "
+                "style %d)\n", now, no,
+                !ours ? "the game's own notice, " : recomp_hud_hidden() ? "no notice, " : "Encore's popup",
+                !ours ? hud_soul_why(no, state, found, hud_skip_style() != 0 || recomp_hud_hidden(),
+                                     now >= s_snap.multi_until)
+                      : recomp_hud_hidden() ? "the HUD is hidden" : "",
+                state, found, xbox_hud_style());
+    if (ours) {
         s_cnt_soul_skip++;
         hud_census_soul(node, arg, 1, no, state, fade, ses, found, ok, "skip");
         g_esp += 8; return;   /* ret 4 */

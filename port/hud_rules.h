@@ -67,6 +67,58 @@ static inline int hud_soul_shown(int confirmed, uint32_t state, double since_see
     return state < HUD_SOUL_FADING && since_seen < 3.0;
 }
 
+/* Why a popup is the game's own and not ours, for the log: the first of
+ * these that holds. deck: ours can draw. alone: one player. */
+static inline const char *hud_soul_why(uint32_t no, uint32_t state, int32_t found,
+                                       int deck, int alone)
+{
+    if (!deck)                              return "Classic, or our HUD can't draw";
+    if (!alone)                             return "a second player";
+    if (no < 1u || no > HUD_SOUL_LAST)      return "not a soul's number";
+    if (state > HUD_SOUL_DONE)              return "not a state it has";
+    if (found < 0)                          return "the game's count wasn't there to read";
+    if ((uint32_t)found + 1u != no)         return "the game's count says another soul";
+    return "none found";
+}
+
+/* What the log has said of the popups drawing now, so each soul caught
+ * gets one line, and one more only if it changes hands between ours and
+ * the game's. A popup is forgotten once it is done or 3 s unseen, and one
+ * number never gets more than HUD_SOUL_LINES of them. */
+#define HUD_SOUL_LINES 4
+typedef struct {
+    struct { uint32_t node, no; int ours, lines; double seen; } p[4];
+} HudSoulSaid;
+
+/* The popup at node, drawing with this number: 1 when it wants a line. A
+ * popup with no number has caught nothing yet. */
+static inline int hud_soul_say(HudSoulSaid *h, uint32_t node, uint32_t no,
+                               uint32_t state, int ours, double now)
+{
+    int i, at = -1, old = 0;
+    if (!node || !no) return 0;
+    for (i = 0; i < 4; i++) {
+        if (h->p[i].node == node) { at = i; break; }
+        if (!h->p[i].node || (h->p[old].node && h->p[i].seen < h->p[old].seen)) old = i;
+    }
+    if (state == HUD_SOUL_DONE) {
+        if (at >= 0) h->p[at].node = 0;
+        return 0;
+    }
+    if (at < 0 || h->p[at].no != no || now - h->p[at].seen > 3.0) {
+        if (at < 0) at = old;
+        h->p[at].node = node;
+        h->p[at].no = no;
+        h->p[at].lines = 0;
+        h->p[at].ours = !ours;
+    }
+    h->p[at].seen = now;
+    if (h->p[at].ours == ours || h->p[at].lines >= HUD_SOUL_LINES) return 0;
+    h->p[at].ours = ours;
+    h->p[at].lines++;
+    return 1;
+}
+
 /* ---- the item slot and a boost ready --------------------------------------- */
 
 /* The item stat (0xC): -1 nothing, 0 a boost ready, 1-8 a pickup. Any
