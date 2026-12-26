@@ -18,7 +18,7 @@
  *
  * The kit's primitives were static inside dk_hudkit.c when this
  * was written, so the first build included dk_hudkit.c like
- * card-reference.c does. The bridge Brandon approved (Handoffs
+ * card-reference.c does. The approved bridge (Handoffs
  * row 955) exported them instead: this file's .c now calls them
  * through dk_hudkit.h and links against the kit's own object, in
  * the menu composite as in the host test (tests/ach_card), which

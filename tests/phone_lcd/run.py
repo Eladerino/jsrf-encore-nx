@@ -1,5 +1,5 @@
 """Hold the Encore phone's screens (src/nv2a_dk/dk_phone_lcd.c) to the
-pictures Brandon approved on Dec 24, 2026: approved.bin is those screens as
+pictures approved on Dec 24, 2026: approved.bin is those screens as
 raw pixels, zlib-packed, in the order test_main.c draws them (the
 map's look and GRAFFITI's, okayed that day and the next, are kept as this
 code drew them, from a made-up area and made-up designs). Every pixel has

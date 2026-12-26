@@ -13,7 +13,7 @@
 #include <string.h>
 
 /* The kit's primitives come from dk_hudkit.h (dk_hudkit.c exports
- * them since the bridge Brandon approved, Handoffs row 955); this
+ * them since the approved bridge, Handoffs row 955); this
  * file links against the kit's own object. */
 
 #include "ach_card.h"

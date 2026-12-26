@@ -188,7 +188,7 @@ static int s_ach_loading;
 /* Review 3 (e9efe83 #2), the window's real end. The page check alone
  * did little in the common timing: at a map jump the camera re-stores
  * the old player one frame after load begin, while its pages are still
- * mapped, so the store was accepted and closed the window (Brandon's
+ * mapped, so the store was accepted and closed the window (the
  * 0.2.34 log: "load begin ... 023DEA10" then "load end: new player
  * 023DEA10" one frame later, every jump). Now the dropped address is
  * refused for as long as the window is open, whatever the bitmap says,

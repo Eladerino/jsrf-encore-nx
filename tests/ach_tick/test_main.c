@@ -304,7 +304,7 @@ int main(void)
     CHECK(s_player_va == PLAYER_B);
     CHECK(ach_load_in_progress() == 0);
 
-    /* 5d: review 3 (e9efe83 #2) -- Brandon's 0.2.34 map jumps. One
+    /* 5d: review 3 (e9efe83 #2) -- the 0.2.34 map jumps. One
      * frame after load begin the camera re-stores the old player while
      * its pages are still mapped. That store used to pass the page
      * check and close the window; now it is refused until the flow has

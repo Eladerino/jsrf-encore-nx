@@ -20,7 +20,7 @@
  * back-edge calls, so neither on-thread delivery path
  * (xbox_GuestCpuPreempt, recomp_guest_spin_yield) ever runs inside
  * this wait. The shipped replacement dropped the guest lock for
- * 100 us between polls so the timer thread could get in; Brandon's
+ * 100 us between polls so the timer thread could get in; the
  * 0.2.28 Garage run (2026-12-22) shows the shape that defeats even
  * that: back from the Garage, the front end sat TRAPPED HALTED with
  * the pipeline stopped, the waiting thread cycled

@@ -2,7 +2,7 @@
  * holder whose wait can only be satisfied by work that needs the guest
  * lock (Handoffs row 1057).
  *
- * The shape, from Brandon's 0.2.31 Garage runs (both sessions, identical):
+ * The shape, from the 0.2.31 Garage runs (both sessions, identical):
  * the DirectSound service thread takes the title's DirectSound critical
  * section (guest 0x001BA050) and then waits -- inside guest code that
  * cycles KfRaiseIrql/KfLowerIrql thousands of times a second -- for APU

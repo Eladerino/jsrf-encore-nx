@@ -3,7 +3,7 @@
  * Whole pixels, no smoothing, no libraries: 132 x 176 inside, 92 x 26
  * outside, three bytes a pixel. Nothing here knows about the game, the
  * renderer or time; the caller says what to show (dk_phone.c). The look was
- * okayed by Brandon on Dec 24, 2026; tests/phone_lcd holds it to the
+ * approved on Dec 24, 2026; tests/phone_lcd holds it to the
  * approved pictures pixel for pixel. */
 #ifndef DK_PHONE_LCD_H
 #define DK_PHONE_LCD_H

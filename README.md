@@ -19,13 +19,14 @@ by JuMatt, a static recompilation of the Xbox game, and everything here
 builds on his work. On the Switch it runs as a homebrew `.nro` under
 Atmosphère. Both builds use the files from your own copy of the game, the
 standalone US disc. No game data is in this repository or in the downloads.
+
 This is an unofficial fan project, not affiliated with or endorsed by SEGA
 or Smilebit; see the [legal notice](#legal-notice).
 
 Up to v0.5.7 the port was called JSRF Unleashed NX. An older install moves
 itself over on the first launch, see [Coming from JSRF Unleashed NX](#coming-from-jsrf-unleashed-nx).
 
-![Status](docs/branding/headers/A-status.png)
+<img src="docs/branding/headers/A-status.png" width="520" alt="Status">
 
 Encore v0.7.0 is the current release. It takes in everything that was
 gathered for v0.6.9, which never came out on its own.
@@ -47,7 +48,9 @@ Testing state, stated plainly:
   areas. Open issues and the testing setup are in the
   [port notes](docs/switch-port.md) and the [testing notes](docs/switch-testing-notes.md).
 
-![Features](docs/branding/headers/A-features.png)
+<img src="docs/branding/headers/A-features.png" width="520" alt="Features">
+
+### The basics
 
 - **Native, from your own disc.** The game's own code, recompiled to
   native code. On Switch, a Deko3D renderer built for the console's GPU;
@@ -61,6 +64,9 @@ Testing state, stated plainly:
   survive restarts unless a row says it lasts one session. The Music
   page is one page: Play, Custom Tracks, Sound, District Soundtracks
   and Help.
+
+### Presentation
+
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
   option, or the original 4:3. Wide culling is a separate option, off by
   default, and the extra scenery it draws costs performance. Internal
@@ -78,6 +84,9 @@ Testing state, stated plainly:
   mission's line stays up on a strip of tape above the area's name
   (Show Mission). Deck names the area you are in, bottom left
   (Show Location), and its tape label shows the song playing.
+
+### Camera and movement
+
 - **Camera, one section.** The right stick turns the game's own camera,
   on foot, on walls and on rails. Turn the Camera is On, Look Only or
   Off. When You Let Go is Back As You Skate, where the view trails in
@@ -115,6 +124,9 @@ Testing state, stated plainly:
   trick does not pay out yet, and widening the payout to every grind
   trick is a follow-up already in hand. Versus games and recorded runs
   keep the original rules for boost, steering, the dash and the cans.
+
+### Phone, music and extras
+
 - **Encore Phone.** A 2002 flip phone in the bottom left corner, off by
   default (Graphics page). Up on the D-pad opens it and the game carries
   on. It plays songs, sets and your own tracks with shuffle, shows the
@@ -142,6 +154,9 @@ Testing state, stated plainly:
 - **Mods folder.** Packs in `mods/` beside the game folder stand in for
   the game's own files, read-only, so graffiti and song packs need no
   change to your game folder. See [docs/mods.md](docs/mods.md).
+
+### Controls and saves
+
 - **Button remapping.** The Controller page's Buttons section sets each
   of the game's seven jobs (jump, boost dash, trick, turn round,
   camera, spray and pause) to one or two buttons: pick a row, press the
@@ -175,14 +190,15 @@ Testing state, stated plainly:
 - **Save backups on Android.** Each start can copy the saves and
   imported tags into a `save-backups` folder, keeping the newest five.
 
-![What is new in v0.7.0](docs/branding/headers/A-what-is-new-in-v070.png)
+<img src="docs/branding/headers/A-what-is-new-in-v070.png" width="520" alt="What is new in v0.7.0">
 
 Everything gathered for v0.6.9 is in this release, with the steering and
 dash work finished on top:
 
-- **Steering steps** for air and boost, **an air dash that lasts longer,
-  eases out and goes on while you hold the button**, **cans from air
-  tricks** as well as rail tricks, and **Camera Feel on the Touch page**.
+- **Steering, dash and cans:** steering steps for air and boost; an air
+  dash that lasts longer, eases out and goes on while you hold the button;
+  cans from air tricks as well as rail tricks; and Camera Feel on the
+  Touch page.
 - **Boost on Hold**, with the Deck HUD's can level, and cans from tricks.
 - **The Encore Phone**: music with shuffle, the area map, skater change,
   graffiti picks from pictures, covers and charms, and the Garage's own
@@ -211,7 +227,7 @@ dash work finished on top:
   one test build. The freeze report also runs on a thread of its own,
   so a stuck game can still say where it stuck.
 
-![Pictures](docs/branding/headers/A-pictures.png)
+<img src="docs/branding/headers/A-pictures.png" width="520" alt="Pictures">
 
 Each pair below is the same place and route in Shibuya Terminal, on the
 same Switch, with the named setting as the change being shown. They come
@@ -230,7 +246,7 @@ game's.
   </tr>
   <tr>
     <td><img src="docs/images/encore-compare-hud-classic.jpg" width="100%" alt="Real hardware capture with the Classic HUD"></td>
-    <td><strong>CAPTURE NEEDED (Brandon):</strong> the Deck side of this pair needs an updated shot, since the Deck was finished out in v0.7.0: the same Shibuya Terminal spot and framing as the Classic shot above, on the phone, HUD style DECK, with the mission strip up, the area name bottom left and the song named on the tape label; frame rate counter off. Save as <code>docs/images/encore-compare-hud-bside.jpg</code>, replacing the older Deck capture.</td>
+    <td><strong>CAPTURE NEEDED:</strong> the Deck side of this pair needs an updated shot, since the Deck was finished out in v0.7.0: the same Shibuya Terminal spot and framing as the Classic shot above, on the phone, HUD style DECK, with the mission strip up, the area name bottom left and the song named on the tape label; frame rate counter off. Save as <code>docs/images/encore-compare-hud-bside.jpg</code>, replacing the older Deck capture.</td>
   </tr>
 </table>
 
@@ -261,7 +277,7 @@ scenery costs performance.
     <th align="center">ON</th>
   </tr>
   <tr>
-    <td colspan="2"><strong>CAPTURE NEEDED (Brandon):</strong> Shibuya Terminal, the same spot and framing as the Picture set above, on the phone: picture set to true widescreen, frame rate counter off, WIDE CULLING OFF shot, then the identical framing with WIDE CULLING ON (the scenery cluster at the left edge is the tell). Pair: OFF shot + ON shot. Save as <code>docs/images/encore-compare-culling-off.jpg</code> and <code>docs/images/encore-compare-culling-on.jpg</code>.</td>
+    <td colspan="2"><strong>CAPTURE NEEDED:</strong> Shibuya Terminal, the same spot and framing as the Picture set above, on the phone: picture set to true widescreen, frame rate counter off, WIDE CULLING OFF shot, then the identical framing with WIDE CULLING ON (the scenery cluster at the left edge is the tell). Pair: OFF shot + ON shot. Save as <code>docs/images/encore-compare-culling-off.jpg</code> and <code>docs/images/encore-compare-culling-on.jpg</code>.</td>
   </tr>
 </table>
 
@@ -285,41 +301,41 @@ release and still need their own pictures. Each placeholder says
 exactly what to shoot; the checklist that goes with this draft lists
 them in the order to take them.
 
-> **CAPTURE NEEDED (Brandon):** the Encore Phone open in game:
+> **CAPTURE NEEDED:** the Encore Phone open in game:
 > Shibuya Terminal, free skate, phone on (Menu -> Graphics -> ENCORE
 > PHONE: ON), D-pad Up to open it, the MAP screen showing the area map
 > with your arrow, the souls and the spots left, the game running
 > behind it; frame rate counter off. Save as
 > `docs/images/encore-phone-map.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** the Phone's MUSIC screen: phone open
+> **CAPTURE NEEDED:** the Phone's MUSIC screen: phone open
 > as above, MUSIC screen showing a set or your own tracks with
 > shuffle; on the phone build it stands beside the on-screen stick.
 > Save as `docs/images/encore-phone-music.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** the one-page Music menu: Menu
+> **CAPTURE NEEDED:** the one-page Music menu: Menu
 > (Minus) -> MUSIC, one shot of the page showing its sections (Play,
 > Custom Tracks, Sound, District Soundtracks, Help). Save as
 > `docs/images/encore-music-page.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** the Skater settings rows: Menu ->
+> **CAPTURE NEEDED:** the Skater settings rows: Menu ->
 > Controller -> Skater, the section showing BOOST STEERING, AIR
 > STEERING, AIR DASH and CANS FROM TRICKS, with the steering rows set
 > to a step (3X) so the steps show. Save as
 > `docs/images/encore-skater-settings.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** Boost on Hold, mid-drain: Menu ->
+> **CAPTURE NEEDED:** Boost on Hold, mid-drain: Menu ->
 > Controller -> Skater -> BOOST: HOLD, HUD style DECK, then in game
 > hold boost and capture while the Deck's can level is part drained,
 > neither full nor empty. Save as `docs/images/encore-boost-hold.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** an air dash mid-burst: Menu ->
+> **CAPTURE NEEDED:** an air dash mid-burst: Menu ->
 > Controller -> Skater -> AIR DASH: ON, jump, press boost in the air
 > and capture the first frames of the burst, flames and blur showing,
 > stick held the way you are pushing. Save as
 > `docs/images/encore-air-dash.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** a trick-earned can landing: Menu ->
+> **CAPTURE NEEDED:** a trick-earned can landing: Menu ->
 > Controller -> Skater -> CANS FROM TRICKS: BOTH and BOOST: HOLD, HUD
 > style DECK; land a rail trick (or a chained air trick) and capture
 > the moment the can count flashes on the Deck HUD. Timing shot: a
@@ -332,11 +348,11 @@ them in the order to take them.
     <th align="center">CLOSE</th>
   </tr>
   <tr>
-    <td colspan="2"><strong>CAPTURE NEEDED (Brandon):</strong> Camera Feel pair: the same spot and framing in Shibuya Terminal, standing still, Menu -> Controller -> Camera -> CAMERA FEEL: ORIGINAL shot, then the identical framing with CAMERA FEEL: CLOSE (nearer and lower). Pair: ORIGINAL shot + CLOSE shot. Save as <code>docs/images/encore-compare-camera-original.jpg</code> and <code>docs/images/encore-compare-camera-close.jpg</code>.</td>
+    <td colspan="2"><strong>CAPTURE NEEDED:</strong> Camera Feel pair: the same spot and framing in Shibuya Terminal, standing still, Menu -> Controller -> Camera -> CAMERA FEEL: ORIGINAL shot, then the identical framing with CAMERA FEEL: CLOSE (nearer and lower). Pair: ORIGINAL shot + CLOSE shot. Save as <code>docs/images/encore-compare-camera-original.jpg</code> and <code>docs/images/encore-compare-camera-close.jpg</code>.</td>
   </tr>
 </table>
 
-> **CAPTURE NEEDED (Brandon):** the Achievements mixtape:
+> **CAPTURE NEEDED:** the Achievements mixtape:
 > achievements turned on, the achievements page showing the
 > forty-track mixtape cards. Save as
 > `docs/images/encore-achievements.jpg`. If an unlock popup shows
@@ -349,7 +365,7 @@ them in the order to take them.
     <th align="center">ON</th>
   </tr>
   <tr>
-    <td colspan="2"><strong>CAPTURE NEEDED (Brandon):</strong> Wide Menus pair: picture set to true widescreen, the pause screen with Menu -> Display -> WIDE MENUS: OFF, then the same screen with WIDE MENUS: ON, laid out for the wide screen. Pair: OFF shot + ON shot. Save as <code>docs/images/encore-compare-widemenus-off.jpg</code> and <code>docs/images/encore-compare-widemenus-on.jpg</code>.</td>
+    <td colspan="2"><strong>CAPTURE NEEDED:</strong> Wide Menus pair: picture set to true widescreen, the pause screen with Menu -> Display -> WIDE MENUS: OFF, then the same screen with WIDE MENUS: ON, laid out for the wide screen. Pair: OFF shot + ON shot. Save as <code>docs/images/encore-compare-widemenus-off.jpg</code> and <code>docs/images/encore-compare-widemenus-on.jpg</code>.</td>
   </tr>
 </table>
 
@@ -357,7 +373,7 @@ The paired layout here was prompted by how clearly
 [ReJet](https://github.com/Rossybergg/ReJet) shows its own changes. The
 words, captures and code on this page are this project's own.
 
-![Install](docs/branding/headers/A-install.png)
+<img src="docs/branding/headers/A-install.png" width="520" alt="Install">
 
 ### Switch
 
@@ -385,8 +401,10 @@ verified only and has not run on a console.
 
 Build the app from source with your own disc
 ([launcher/android](launcher/android/README.md)), or use the APK from the
-release page. Updates install in place over the build you have; your
-saves and settings carry over.
+release page.
+
+Updates install in place over the build you have; your saves and settings
+carry over.
 
 ### Updating
 
@@ -412,17 +430,21 @@ Up to v0.5.7 the folder was `sdmc:/switch/jsrf-unleashed/` and the file was
 - The old folder gets a `MOVED-TO-JSRF-ENCORE.txt` note listing anything
   that stayed behind. If a move is cut short, the next launch finishes it.
 
-![Settings](docs/branding/headers/A-settings.png)
+<img src="docs/branding/headers/A-settings.png" width="520" alt="Settings">
 
 The in-game menu's choices are kept in the `settings` file beside the
-`.nro`. `options.txt` holds the boot-time settings in plain text, with a
-note on every line, and ships at the recommended defaults: render scale 1x,
-4x anisotropic filtering, the 60 fps cap, post-processing and every
-diagnostic off. Render scale above 1x is the setting that costs the most.
-The port is tuned for stock clocks, so overclocking is not needed; if you
-choose to, it is at your own risk.
+`.nro`.
 
-![Reporting bugs](docs/branding/headers/A-reporting-bugs.png)
+`options.txt` holds the boot-time settings in plain text, with a note on
+every line, and ships at the recommended defaults: render scale 1x, 4x
+anisotropic filtering, the 60 fps cap, post-processing and every diagnostic
+off.
+
+Render scale above 1x is the setting that costs the most. The port is tuned
+for stock clocks, so overclocking is not needed; if you choose to, it is at
+your own risk.
+
+<img src="docs/branding/headers/A-reporting-bugs.png" width="520" alt="Reporting bugs">
 
 Open an [issue](https://github.com/Eladerino/jsrf-encore-nx/issues) with the
 run's log attached. The log is off by default: set `log=1` in
@@ -431,9 +453,9 @@ run's log attached. The log is off by default: set `log=1` in
 `previous-run.log`). On Android, the app can export the log from its own
 menu.
 
-![Building from source](docs/branding/headers/A-building-from-source.png)
+<img src="docs/branding/headers/A-building-from-source.png" width="520" alt="Building from source">
 
-[`tools/switch/build.sh`](tools/switch/build.sh) does the whole Switch
+**Switch build.** [`tools/switch/build.sh`](tools/switch/build.sh) does the whole Switch
 build on Linux or WSL2: it installs devkitPro if it is missing, recompiles
 your own disc image or extracted folder, checks that it is the standalone
 US build, builds the engine and lays out a folder ready for
@@ -442,7 +464,7 @@ built `.nro` stay on your machine and must never be added to this
 repository. The build stops if the generated code has no back-edge yield
 points; `tools/regen/check_back_edge.sh` is that check.
 
-On a Mac, [`tools/macos/build.sh`](tools/macos/build.sh) makes the app from
+**Mac build.** On a Mac, [`tools/macos/build.sh`](tools/macos/build.sh) makes the app from
 your own disc the same way; [docs/mac.md](docs/mac.md) has the steps. It has
 not been run on a Mac yet: the Encore menu and the Deck HUD are not on the
 Mac build, which shows the game's own HUD and keeps its settings in the
@@ -462,7 +484,7 @@ logging, crash report) and `src/platform/switch_mem.c`, plus `__SWITCH__`
 branches in the shared code. Where the Switch build differs from the
 desktop defaults, the difference is a runtime option.
 
-![Credits](docs/branding/headers/A-credits.png)
+<img src="docs/branding/headers/A-credits.png" width="520" alt="Credits">
 
 JSRF Encore stands on other people's work. [NOTICE](NOTICE) has the licence
 and the files for each part, and [CONTRIBUTORS.md](CONTRIBUTORS.md) has the
@@ -594,7 +616,7 @@ If your work is here and you are not, or a line is wrong, please
 [open an issue](https://github.com/Eladerino/jsrf-encore-nx/issues) and it
 will be put right.
 
-![License](docs/branding/headers/A-license.png)
+<img src="docs/branding/headers/A-license.png" width="520" alt="License">
 
 JSRF Encore is a fork. The program as a whole is distributed
 under the GNU General Public License, version 3 only (GPL-3.0-only;
@@ -605,14 +627,16 @@ published under MIT and keeps that notice
 audio-processor and NV2A code extracted from xemu stays LGPL-2.1-or-later. See
 [NOTICE](NOTICE) for every third-party part and its licence.
 
-![Legal notice](docs/branding/headers/A-legal-notice.png)
+<img src="docs/branding/headers/A-legal-notice.png" width="520" alt="Legal notice">
 
 The releases contain the engine: the runtime (the kernel layer and the
 graphics and audio hardware models) and the game's own code, machine-translated
-to native code. They contain **no game data**: no textures, models, music,
-video or text. They do nothing without the files from your own copy of the
-game. This repository holds no game code at all; that is generated on your
-machine from your own disc. It is the same approach as
+to native code.
+
+They contain **no game data**: no textures, models, music, video or text.
+They do nothing without the files from your own copy of the game. This
+repository holds no game code at all; that is generated on your machine from
+your own disc. It is the same approach as
 [Ship of Harkinian](https://github.com/HarbourMasters/Shipwright) and
 [Zelda 64: Recompiled](https://github.com/Zelda64Recomp/Zelda64Recomp).
 
@@ -620,7 +644,7 @@ machine from your own disc. It is the same approach as
 affiliated with or endorsed by SEGA. If you represent a rights holder and have
 a concern, please open an issue.
 
-![AI assistance](docs/branding/headers/A-ai-assistance.png)
+<img src="docs/branding/headers/A-ai-assistance.png" width="520" alt="AI assistance">
 
 This project is developed with help from AI coding tools. Testing limits
 for a release are named on this page and in its release notes.

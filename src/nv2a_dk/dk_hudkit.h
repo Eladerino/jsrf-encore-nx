@@ -255,7 +255,7 @@ int hk_draw_specimen(HkBuf *b, float w, float h);
 /* ---- The drawing primitives, exported for the achievements card -----
  * port/ach_card.c draws the inlay card with this kit. The primitives
  * used to be static here, with the card including dk_hudkit.c to reach
- * them; Brandon approved exporting them instead (Handoffs row 955), so
+ * them; they were approved for export instead (Handoffs row 955), so
  * the card links against the kit's own object. The colour words and
  * the RGBA packer move here with them: the card spells its plates in
  * the kit's colours.
