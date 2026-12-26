@@ -7,7 +7,7 @@
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
   <a href="#jsrf-encore-v060">v0.6.0</a> ·
-  <a href="#v069-in-development">v0.6.9 (in development)</a> ·
+  <a href="#v070-in-development">v0.7.0 (in development)</a> ·
   <a href="docs/switch-port.md">Port notes</a> ·
   <a href="#credits">Credits</a>
 </p>
@@ -28,7 +28,7 @@ itself over on the first launch, see [Coming from JSRF Unleashed NX](#coming-fro
 
 Encore v0.6.0 is an EXPERIMENTAL pre-release, and it is the newest download.
 Work since then is in the source only; it is listed under
-[v0.6.9 (in development)](#v069-in-development), and anything in Features marked *(new in v0.6.9)*
+[v0.7.0 (in development)](#v070-in-development), and anything in Features marked *(new in v0.7.0)*
 is not in that download.
 
 It boots and plays on real hardware: logos, title, saving and loading,
@@ -56,9 +56,9 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   Internal resolution from 1x to 4x, anisotropic filtering,
   a frame rate counter, and optional CRT, vignette, anti-aliasing and
   sharpening filters, all off by default. Precise Depth and Smooth
-  Cut-out Edges *(new in v0.6.9)* are two more options, both off by default.
+  Cut-out Edges *(new in v0.7.0)* are two more options, both off by default.
 - **Camera.** The right stick turns the game's own camera, on foot, on
-  walls and on rails *(reworked in v0.7.0, not yet played)*. Let go, and
+  walls and on rails *(reworked in v0.7.0)*. Let go, and
   the view trails in behind you as you skate, or stays put, as you choose.
   Speed and both inverts are one set of values for the stick and, on
   Android, the swipe. **Camera Feel** can bring the camera nearer and
@@ -67,47 +67,50 @@ so expect bugs in later areas. Open issues and the testing setup are in the
   in the camera when a wall would cut into the edge of the picture, your
   own turns included. Half pipe, scene and graffiti cameras are left as
   they are.
-- **Boost, held** *(new in v0.7.0, off by default, not yet played)*. The
-  Xbox takes ten spray cans for one three-second boost. Set **Boost** to
-  Hold and it runs for as long as you hold the button, a can at a time at
-  the same rate, from a single can up. The Deck HUD shows the cans left as
-  one level; the Classic HUD's count goes down. **Cans From Grind Tricks**
-  adds a can for each trick landed on a rail.
-- **Air control** *(new in v0.7.0, off by default, not yet played)*. In
-  the original a whole jump bends by about 30 degrees. **Air Control** can
-  make that three times as much, and add a dash: press boost in the air for
-  a push the way you hold the stick, once a jump, with a short burst of the
-  boost's own flames, blur and sound; hold the button for a longer one. It
-  takes no spray cans. With **Boost**
-  on Hold, keep the button down and it turns into a boost when you land.
-  Versus games and recorded runs keep the original.
-- **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
+- **Boost, held** *(new in v0.7.0, off by default)*. The Xbox takes ten
+  spray cans for one three-second boost. Set **Boost** to Hold and it runs
+  for as long as you hold the button, a can at a time at the same rate,
+  from a single can up. The Deck HUD shows the cans left as one level; the
+  Classic HUD's count goes down. **Cans From Tricks** adds a can for each
+  trick landed on a rail, each trick chained in the air, or both.
+- **Steering you can tune** *(new in v0.7.0, off by default)*. The original
+  bends a whole jump by only about 30 degrees, and at full boost speed
+  turns you about a fifth as sharply as skating. **Air Steering** and
+  **Boost Steering** turn each one up in steps, to six times. Every skater
+  keeps their own feel, since the steps multiply it.
+- **Air dash** *(new in v0.7.0, off by default)*. Press boost in the air
+  for a push the way you hold the stick, once a jump, and hold the button
+  for a longer one. It has a short burst of the boost's own flames, blur
+  and sound and takes no spray cans. With **Boost** on Hold, keep the button
+  down and it turns into a boost when you land. Versus games and recorded
+  runs keep the original for all of these.
+- **Button remapping** *(new in v0.7.0)*. The Controller page's BUTTONS
   section sets each of the game's seven jobs (jump, boost dash, trick, turn
   round, camera, spray and pause) to one or two buttons: pick a row, press
   the button. A button that is already busy trades places, so nothing can be
   left without one, and RESET BUTTONS puts them all back. The game's own
   prompts are pictures of an Xbox pad and do not change. On a phone these
   rows are for a connected controller.
-- **Cutscene skip** *(new in v0.6.9)*. Hold + during a cutscene to skip it,
+- **Cutscene skip** *(new in v0.7.0)*. Hold + during a cutscene to skip it,
   even one you have not seen yet; a small prompt at the bottom right shows
   the hold filling. A tap still does only what it did on the Xbox.
-- **Change skater anywhere** *(new in v0.6.9)*. CHANGE SKATER on the
+- **Change skater anywhere** *(new in v0.7.0)*. CHANGE SKATER on the
   Controller page opens the game's own Change Player page where you stand.
   It lists the skaters you have unlocked, and the area starts again with
   your pick where you were standing. Not in races, Test Runs or scenes.
-- **Achievements** *(new in v0.6.9)*. Forty tracks on a mixtape, kept in a
+- **Achievements** *(new in v0.7.0)*. Forty tracks on a mixtape, kept in a
   file beside your saves. Off until you turn them on.
-- **Quick Start** *(new in v0.6.9)*. An option on the Controller page, off by
+- **Quick Start** *(new in v0.7.0)*. An option on the Controller page, off by
   default: Start or A hurries the graffiti warning before the title instead
   of waiting it out (from the next start).
-- **Rumble** *(new in v0.6.9)*. The controller vibrates when the game asks,
+- **Rumble** *(new in v0.7.0)*. The controller vibrates when the game asks,
   for as long as it asks (up to 10 seconds), as the Xbox pad did. The
   Controller page's RUMBLE row turns it off.
 - **Music.** Play any track or whole DJ mix, set a soundtrack for each
   free-skate area, and add your own `.ADX` files in the `custom_tracks`
   folder. Each new song is named on screen: by a banner in v0.6.0, on the
   Deck HUD's tape since.
-- **Mods folder** *(new in v0.6.9)*. Packs in `mods/` beside the game folder
+- **Mods folder** *(new in v0.7.0)*. Packs in `mods/` beside the game folder
   stand in for the game's own files, read-only, so graffiti and song packs
   need no change to your game folder. Song and graffiti packs have both
   worked on a Switch in development builds. See [docs/mods.md](docs/mods.md).
@@ -156,7 +159,7 @@ In v0.6.0, with bounded hardware testing in development builds:
   credit to ReJet for that inspiration. Deck is drawn from scratch in
   this project's own code, with its own lettering. No ReJet code, art,
   fonts or sprites are used.
-  *New in v0.7.0, not yet played:* the mission's line stays up on a strip
+  The mission's line stays up on a strip
   of tape above the area's name (**Show Mission**).
 
 ### Before and after
@@ -258,12 +261,20 @@ health and healing, true widescreen dialogue, letterbox cutscenes, the
 trick name picture, split screen and versus, general feel, sleep and
 wake, and docked play.
 
-## v0.6.9 (in development)
+## v0.7.0 (in development)
 
-This work is in the source and comes together as v0.6.9, which is in development and not released. Build it from your own disc; there is no download. Treat it as untested on a
-Switch unless a line says otherwise. What was tried on a phone, and what was
-not, is under [Android test builds](#android-test-builds).
+This work is in the source. It is the next version after v0.6.0 and is not
+released; v0.6.9, the name this section had, is part of it. Build it from
+your own disc. Treat it as untested on a Switch unless a line says
+otherwise. What was tried on a phone, and what was not, is under
+[Android test builds](#android-test-builds).
 
+- **Boost, steering and air dash**, each off by default: see
+  [Features](#features).
+- **A shorter menu.** The Music page is one short page, the camera has one
+  section of rows, and the help is trimmed throughout.
+- **The Garage freeze** is fixed: the game and the sound chip could lose
+  step over which sounds were playing.
 - **Deck HUD.** The tape's label shows the song playing (TAPE LABEL and SHOW
   TRACK NAMES), and reads SIDE B until a song is named. Deck names the area
   you are in, bottom left (SHOW LOCATION). It also draws its own score,
@@ -276,8 +287,8 @@ not, is under [Android test builds](#android-test-builds).
   game's change screen, and picks the graffiti design for each size from
   pictures of them. Four covers and four charms. On Android it stands
   beside the on-screen stick and works by touch.
-  *New in v0.7.0, not yet run in the game:* it shows the Garage's map as
-  well, and says to ask Roboy there for a change of skater.
+  In the Garage it shows the Garage's own map, and says to ask Roboy for a
+  change of skater.
 - **Change graffiti** from the phone, the game's designs you have unlocked
   and your own saved ones. A pick shows once the game next loads its
   graffiti (save and reload, or the next chapter).
@@ -323,9 +334,9 @@ not, is under [Android test builds](#android-test-builds).
 
 ### Android test builds
 
-The work for v0.6.9 has been tried out in a run of Android test builds,
-0.2.28 to 0.2.36 (22 to 25 December 2026). Their numbers are their own
-count, separate from the release numbers. The [changelog](CHANGELOG.md)
+The work for v0.7.0 has been tried out in a run of Android test builds,
+0.2.28 to 0.2.37 and then 0.7.0-test (22 to 25 December 2026). The 0.2
+numbers are their own count, separate from the release numbers. The [changelog](CHANGELOG.md)
 says what each one changed and what was checked. Each was installed on one
 phone and played by hand. They are not releases and are not offered for
 download.
@@ -338,6 +349,16 @@ New in 0.2.36, first run on a phone in a short session on 25 December:
 the sound freeze fix, the counter logo from its picture, the phone's map
 from edge to edge, the street names in CLOSER, the GRAFFITI pictures and
 your saved designs in its lists. A long session has not been played yet.
+
+New in 0.7.0-test, which ran on a phone on 25 December with the player's
+checks passing: the shorter menu, the
+camera rows, held boost with cans from rail tricks, the first air steering
+and dash, the mission's line, the phone in the Garage, and the Garage
+freeze fix, which held through a long session.
+
+Not in any build yet: steps for the steering, boost steering, cans from
+air tricks, the longer dash and Camera Feel on the Touch page. They have
+only been through tests on a computer.
 
 NOT TESTED in these builds:
 

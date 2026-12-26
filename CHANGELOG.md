@@ -10,7 +10,64 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
-## 0.6.9 - in development, not released
+## 0.7.0 - in development, not released
+
+The next Encore version after 0.6.0. It takes in everything gathered for
+0.6.9, listed [below](#gathered-for-069-now-part-of-070), which never came
+out on its own.
+
+What has been tried: Android test builds of 0.7.0 ran on one phone on
+25 December 2026, and the player's checks passed in the last of them. Lines
+marked *new since* came after that build and have not been run anywhere but
+in tests on a computer. Nothing here has run on a Switch: the code was only
+compile checked for it.
+
+- **Music page.** One shorter page: songs first, one block of help in place
+  of five, and the same rows. The Graffiti page's help is shorter too, and
+  the other pages are tidied. No setting is lost.
+- **Camera.** One section of rows on the Controller page, with one set of
+  values for the stick and, on Android, the swipe. TURN THE CAMERA is ON,
+  LOOK ONLY or OFF. WHEN YOU LET GO is BACK AS YOU SKATE, where the view
+  trails in behind you as you move, or STAYS PUT. CAMERA FEEL is ORIGINAL
+  or CLOSE, nearer and lower. Settings from older builds carry over.
+  *New since:* CAMERA FEEL is on the Touch page as well.
+- **BOOST: HOLD**, off by default. The boost runs for as long as you hold
+  the button, a can at a time at the original's rate, from a single can up.
+  CLASSIC, ten cans for one set boost, stays the default. With HOLD the Deck
+  HUD shows your cans as one level, and the Classic HUD's count goes down.
+- **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick
+  landed on a rail. *New since:* it can also be, or be instead, for each
+  trick chained in the air, and a can earned this way plays the game's can
+  sound and flashes the count on the Deck HUD.
+- **AIR STEERING and AIR DASH**, off by default. In the original a whole
+  jump bends by about 30 degrees. AIR DASH is a press of boost in the air:
+  a push the way you hold the stick, once a jump, at no cost in cans, with a
+  short burst of the boost's own flames, blur and sound. With HOLD, a button
+  kept down turns into a boost when you land. The test builds had both on
+  one row, AIR CONTROL, and that setting carries over. *New since:* AIR
+  STEERING has steps, from ORIGINAL to 6X (it was 3X), and the dash has its
+  own switch, lasts longer, eases out, and goes on while you hold the
+  button.
+- **BOOST STEERING.** *New since*, off by default. At full boost speed the
+  original turns you about a fifth as sharply as ordinary skating. The same
+  steps as AIR STEERING; 5X is about the same as skating.
+- **All of these leave versus games, recorded runs and computer skaters as
+  they were**, and each skater keeps their own turn: the steps multiply it.
+- **Deck HUD: the mission's line** stays up on a strip of masking tape above
+  the area's name (SHOW MISSION).
+- **Flip phone in the Garage.** It shows the Garage's own map, and its
+  SKATER row says to ask Roboy there.
+- **A freeze in the Garage is fixed.** Sound commands sent while the sound
+  chip was reporting a finished voice waited in a queue, and the game's list
+  of voices and the chip's fell out of step; the chip's then looped on
+  itself and the game waited for ever. They now run as they arrive. Three
+  earlier test builds froze there; the last one did not in a long session.
+- **For whoever builds it.** The build stops when the generated game code
+  was made without its yield points (`--back-edge-yield`), which had Load
+  Game hang in one test build. *New since:* the freeze report runs on a
+  thread of its own.
+
+## Gathered for 0.6.9, now part of 0.7.0
 
 - **FLIP PHONE.** A 2002 flip phone in the bottom left corner while
   you skate, off by default for now (Graphics page). Up on the D-pad
@@ -144,7 +201,7 @@ tree was compile checked only.
 An Android test build, put together before the wide menus fixes had been
 reviewed. Phone tested by hand.
 
-- **Wide Menus.** The Graphics setting from the 0.6.9 notes above is
+- **Wide Menus.** The Graphics setting from the 0.7.0 notes above is
   in this build, off by default. First verdict on the phone: the initial
   menus pass at first glance; deeper screens and runs are still owed.
 - **A diagnostic for the Garage stalls.** A witness in the sound lock
