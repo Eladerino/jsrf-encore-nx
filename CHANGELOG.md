@@ -17,10 +17,9 @@ The next Encore version after 0.6.0. It takes in everything gathered for
 out on its own.
 
 What has been tried: Android test builds of 0.7.0 ran on one phone on
-25 December 2026, and the player's checks passed in the last of them. The
-one line marked *new since* came after that build and has not been run on a
-phone, only in tests on a computer. Nothing here has run on a Switch: the
-code was only compile checked for it.
+25 and 26 December 2026. The player's checks passed, but for the gap noted
+under CANS FROM TRICKS. Nothing here has run on a Switch: the code was only
+compile checked for it. The Mac build has never been run.
 
 - **Music page.** One shorter page: songs first, one block of help in place
   of five, and the same rows. The Graffiti page's help is shorter too, and
@@ -38,9 +37,9 @@ code was only compile checked for it.
 - **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick on a
   rail, for each one chained in the air, or for both. A can earned this way
   plays the game's can sound and flashes the count on the Deck HUD.
-  *New since:* the trick you land on a rail with earns one too. The game's
-  own count leaves it out, so a short rail, with no time for a second trick,
-  paid nothing.
+  The trick you land on a rail with is meant to earn one too. *Known gap:*
+  on the phone some rail tricks still earn no can, Shibuya Terminal's among
+  them. That is for a later version.
 - **AIR STEERING and AIR DASH**, off by default. In the original a whole
   jump bends by about 30 degrees. AIR DASH is a press of boost in the air:
   a push the way you hold the stick, once a jump, at no cost in cans, with a
@@ -66,7 +65,8 @@ code was only compile checked for it.
 - **For whoever builds it.** The build stops when the generated game code
   was made without its yield points (`--back-edge-yield`), which had Load
   Game hang in one test build. The freeze report runs on a thread
-  of its own.
+  of its own. A plain Mac or Linux build no longer leaves out files of
+  Encore's own.
 
 ## Gathered for 0.6.9, now part of 0.7.0
 
