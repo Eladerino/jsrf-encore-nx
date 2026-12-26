@@ -118,12 +118,13 @@ Testing state, stated plainly:
   sound and takes no spray cans. With Boost on Hold, keep the button
   down and it turns into a boost when you land.
 - **Cans from tricks.** Off, Rails, Air or Both, with Boost on Hold. A
-  can for each trick landed on a rail, each trick chained in the air, or
-  both. A can earned this way plays the game's own can sound and flashes
-  the count on the Deck HUD. One known gap: on some rail types a landed
-  trick does not pay out yet, and widening the payout to every grind
-  trick is a follow-up already in hand. Versus games and recorded runs
-  keep the original rules for boost, steering, the dash and the cans.
+  can for each trick you do during a grind, for each one you chain in
+  midair, or for both. A can earned this way plays the game's own can
+  sound and flashes the count on the Deck HUD. Known gaps: in some
+  areas, Shibuya Terminal among them, tricks during a grind earn
+  nothing, and landing on a rail earns a can, which it isn't meant to.
+  Versus games and recorded runs keep the original rules for boost,
+  steering, the dash and the cans.
 
 ### Phone, music and extras
 
