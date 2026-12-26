@@ -18,6 +18,11 @@ void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf
 static int g_mix[4];
 void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
 
+/* What the audio setter pushed live, caught: the core declares it
+ * weak, so this stands in for the APU. */
+static int g_vol_push, g_vol_pushes;
+void encore_audio_set_volume(int pct) { g_vol_push = pct; g_vol_pushes++; }
+
 static int fails, checks;
 #define CHECK(x) do { checks++; if (!(x)) { fails++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 
@@ -165,6 +170,21 @@ int main(int argc, char **argv)
       audio_seed();                             /* the menu opening: a value typed in by hand holds as it is, and the old VOICE key seeds both rows that took its place */
       CHECK(g_mix[0] == 100 && g_mix[1] == 0 && g_mix[2] == 33 && g_mix[3] == 33 && mix_get(2) == 7 && mix_get(3) == 7);
       remove(path); s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = s_mix_cache[3] = -1; }
+    /* VOLUME itself: a set must push the value it set, live, in the
+     * same step. The store was never the question (the vc251 mute:
+     * cfg_set clears s_vol_cache on its way through, and the push
+     * read the cache after it -- -1, which the APU clamps to 0). */
+    { const int at = row_find(music, "VOLUME");
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const DkRow *v = &k_pages[music].rows[at];
+      CHECK(at > 0 && v->set == vol_set);
+      remove(path); s_vol_cache = -1; g_vol_push = -1; g_vol_pushes = 0;
+      v->set(0, 12);
+      CHECK(g_vol_pushes == 1 && g_vol_push == 60);
+      CHECK(v->get(0) == 12 && cfg_get("volume", -1) == 60);
+      v->set(0, 20); CHECK(g_vol_push == 100);
+      v->set(0, 0);  CHECK(g_vol_push == 0 && g_vol_pushes == 3);
+      remove(path); s_vol_cache = -1; }
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* TOUCH shows the same eight, the same value behind each. */
     { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",

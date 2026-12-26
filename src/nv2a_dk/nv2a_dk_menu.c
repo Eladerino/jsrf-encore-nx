@@ -2915,7 +2915,7 @@ static int  vol_value(void) { if (s_vol_cache < 0) s_vol_cache = cfg_get("volume
 static int  vol_get(intptr_t a) { (void)a; return (vol_value() + 2) / 5; }
 static void vol_set(intptr_t a, int i)
 { (void)a; if (i < 0) i = 0; if (i > 20) i = 20; s_vol_cache = i * 5; cfg_set("volume", s_vol_cache);
-  if (encore_audio_set_volume) encore_audio_set_volume(s_vol_cache); }
+  if (encore_audio_set_volume) encore_audio_set_volume(i * 5); }
 /* MUSIC, EFFECTS, CHARACTER and NPC VOLUME (port/volume_mixer.h):
  * the row's argument is the level (0 to 3, in the header's order).
  * They lower the volumes the game sets, in port/recomp_manual.c,
