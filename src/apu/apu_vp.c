@@ -20,6 +20,7 @@
  */
 
 #include "apu_state.h"
+#include "apu_trap_order.h"   /* whether a guest method waits for a trap */
 #include <string.h>
 #include "fpconv.h"
 #include "../../port/hrir_decode.h"  /* D9: the HRIR tap format, and the 3D sound switch */
@@ -505,11 +506,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
     /* While the front end is trapped, FEDECMETH/FEDECPARAM belong to the
      * trapped method until the title's handler has read them. Guest
-     * methods cannot reach this function while trapped (they queue in
-     * mcpx_apu_vp_write), and the idle-voice report that sets a trap is
-     * dispatched while the mode is still free-running, so this guard
-     * never eats a legitimate publish; it keeps the pair stable against
-     * any other path that dispatches during a trap. */
+     * methods now run here during a trap (apu_trap_order.h), so this guard
+     * is what keeps the pair the handler reads; the idle-voice report that
+     * sets a trap is dispatched while the mode is still free-running, so
+     * it never eats that report's own publish. */
     if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
         != NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
         d->regs[NV_PAPU_FEDECMETH] = method;
@@ -972,9 +972,21 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
      * title returns the front end to free-running (mcpx_apu_write in
      * apu_core.c calls mcpx_apu_vp_drain). A non-empty queue also queues,
      * so methods always run in arrival order. */
+    /* Since 0.7.0's freeze proof (Sheet row 1318) a method no longer waits
+     * for the trap by itself: apu_trap_order.h says why. Methods already
+     * held still go first. */
+    static int queue_trapped = -1;
+    if (queue_trapped < 0) {
+        const char *e = getenv("RECOMP_APU_QUEUE_TRAPPED");
+        queue_trapped = e && *e && *e != '0';
+        fprintf(stderr, "  [APU] guest methods during a front-end trap %s "
+                        "(RECOMP_APU_QUEUE_TRAPPED)\n",
+                queue_trapped ? "wait for it, as before" : "run as they arrive");
+    }
     qemu_mutex_lock(&d->lock);
-    if (((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
-         == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) || d->vp.pending_count) {
+    if (apu_method_waits((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+                             == NV_PAPU_FECTL_FEMETHMODE_TRAPPED,
+                         d->vp.pending_count, queue_trapped)) {
         unsigned i = d->vp.pending_count;
         if (i < sizeof d->vp.pending / sizeof d->vp.pending[0]) {
             d->vp.pending[i].method = (uint32_t)addr;
