@@ -201,7 +201,10 @@ int main(int argc, char **argv)
         float b[4], was, x0, x1;
         W = 1920; H = 1080;
         frames(20); key(PH_UP); frames(40);
-        for (int k : { PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT }) { key(k); frames(24); }
+        /* Down SETUP to its PLACE row: nine rows sit above PLACE (VOLUME,
+         * the mixer's four levels, MUTE, MENU MUSIC, SOUNDS, HOME), so the
+         * count is the rows' own and moves when SETUP gains a row. */
+        for (int k : { PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT }) { key(k); frames(24); }
         frame(true); shot(dir, "place-page");
         CHECK(dk_phone_where(b) == 2 && g_place[0] < 0);
         was = b[0] * W;
