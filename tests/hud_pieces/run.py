@@ -57,6 +57,9 @@ cases = {
     "race_rules": ["race_rules: timer, place and lap rules hold"],
     "race_draw": ["race_draw: timer"],
     "name_draw": ["name_draw: under the strip"],
+    "soul_live_read": ["soul_live_read: course and sheets"],
+    "soul_live_state": ["soul_live_state: shown on track"],
+    "soul_live_draw": ["soul_live_draw: the badge in all three"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_pieces-") as directory:

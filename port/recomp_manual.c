@@ -4383,6 +4383,9 @@ void skater_swap_keep_walls(void)
 /* CHANGE GRAFFITI's per-frame step: defined with the feature's
  * section, below; called from this wrap beside the track picks. */
 static void grfi_change_step(uint32_t flow, double now, int pad_down);
+/* The live soul indicator's per-frame step: defined with its
+ * section, below; called from this wrap beside the area stage. */
+static void soul_live_flow_step(const uint8_t *m, uint32_t flow, double now);
 void sub_00051FC0(void)
 {
     static int init = -1, log_on; static double t; static uint32_t id, last_state = 0xFFFFFFFFu;
@@ -4455,6 +4458,9 @@ void sub_00051FC0(void)
         music_pad_step(flow, map_state_at, now);
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);
+        /* The live soul indicator: the mission's challenge, read
+         * at its setup and sampled while it runs. */
+        soul_live_flow_step(m, flow, now);
         phone_gate_step(flow, flow_mission, map_state_at, now);
         phone_goal_step(flow_mission, now);
         phone_map_step(m, flow, dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
@@ -13489,6 +13495,7 @@ void sub_0014C410(void)
  * game's own count agrees with them (port/hud_rules.h decides), so an
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
+#include "soul_live.h"              /* the live soul indicator's reading and state */
 #include "hud_skip.h"
 #include "hud_streak.h"
 #include "hud_name.h"
@@ -15508,6 +15515,108 @@ static void hud_title_caught(void)
     hud_px_through(PX_TITLE);
 }
 static void hud_hook_title(void) { hud_title_caught(); }
+
+/* ---- The live graffiti soul indicator ----------------------------------
+ * While a soul challenge is under way and on track, the soul's badge
+ * shows on the HUD; on failing it turns red (port/soul_live.h, whose
+ * reading and state are the host-tested half). The flow step above is
+ * the only caller: it reads the mission's challenge once, at the
+ * mission's setup (state 14, its script in memory), samples it each
+ * frame while the flow lives, and drops it as the flow hands over.
+ * The published view is three floats behind atomics, read by the
+ * overlay (xbox_hud_read_soul_live) on the renderer's thread.
+ * The row is GRAPHICS > SOUL INDICATOR, off by default: the settings
+ * file's soul_indicator key, read lazily like the other D rows. */
+static SoulLiveChallenge s_soul_live_ch;
+static SoulLiveShow s_soul_live_show;
+static uint32_t s_soul_live_setup_flow;
+static uint32_t s_soul_live_bits[3];    /* alpha, red, scale, as float bits */
+static volatile int s_soul_live_vis;
+
+static int soul_live_enabled(void)
+{
+    return lazy_cfg_int("RECOMP_SOUL_INDICATOR", "soul_indicator", 0) != 0;
+}
+
+static void soul_live_publish(double now)
+{
+    float alpha = 0.0f, red = 0.0f, scale = 1.0f;
+    int vis = soul_live_quad(&s_soul_live_show, now, &alpha, &red, &scale);
+    uint32_t bits[3];
+    memcpy(&bits[0], &alpha, 4);
+    memcpy(&bits[1], &red, 4);
+    memcpy(&bits[2], &scale, 4);
+    for (int i = 0; i < 3; i++)
+        __atomic_store_n(&s_soul_live_bits[i], bits[i], __ATOMIC_RELEASE);
+    __atomic_store_n(&s_soul_live_vis, vis, __ATOMIC_RELEASE);
+}
+
+static void soul_live_flow_step(const uint8_t *m, uint32_t flow, double now)
+{
+    static const char *const said[] = {
+        [SOUL_LIVE_SHOWN] = "under way and on track",
+        [SOUL_LIVE_FAILED] = "failed: red, then out",
+        [SOUL_LIVE_DONE] = "the soul awarded, out",
+        [SOUL_LIVE_ENDED] = "the challenge ended, out",
+    };
+    SoulLiveSample s;
+    uint32_t state;
+    int event;
+    if (!soul_live_enabled()) {
+        if (s_soul_live_ch.kind != SOUL_LIVE_NONE || s_soul_live_vis) {
+            s_soul_live_ch.kind = SOUL_LIVE_NONE;
+            soul_live_reset(&s_soul_live_show);
+            soul_live_publish(now);
+        }
+        s_soul_live_setup_flow = 0;
+        return;
+    }
+    state = *(const uint32_t *)(m + flow + SOUL_LIVE_FLOW_STATE);
+    if (state == SOUL_LIVE_STATE_SETUP) {
+        if (flow != s_soul_live_setup_flow) {
+            s_soul_live_setup_flow = flow;
+            soul_live_read(m, xbox_guest_ram(), flow, &s_soul_live_ch);
+            soul_live_reset(&s_soul_live_show);
+            if (s_soul_live_ch.kind != SOUL_LIVE_NONE)
+                fprintf(stderr, "[SOUL] live: mission %04X has a %s challenge (trigger %u)\n",
+                        s_soul_live_ch.mission & 0xFFFFu,
+                        s_soul_live_ch.kind == SOUL_LIVE_COURSE ? "course" : "sheets",
+                        s_soul_live_ch.trigger);
+        }
+        return;
+    }
+    if (flow == s_soul_live_setup_flow) s_soul_live_setup_flow = 0;
+    if (s_soul_live_ch.kind != SOUL_LIVE_NONE && flow == s_soul_live_ch.flow
+     && (state == SOUL_LIVE_STATE_NEXT || state == SOUL_LIVE_STATE_HANDOVER)) {
+        s_soul_live_ch.kind = SOUL_LIVE_NONE;
+        soul_live_reset(&s_soul_live_show);
+    }
+    if (!soul_live_sample(m, xbox_guest_ram(), &s_soul_live_ch, &s)) {
+        soul_live_reset(&s_soul_live_show);
+        soul_live_publish(now);
+        return;
+    }
+    event = soul_live_step(&s_soul_live_show, s_soul_live_ch.kind, &s, now);
+    if (event == SOUL_LIVE_PULSED)
+        fprintf(stderr, "[SOUL] live: a pulse, %d of %u sheets\n", s.progress,
+                s_soul_live_ch.nsheets);
+    else if (event != SOUL_LIVE_SAME)
+        fprintf(stderr, "[SOUL] live: %s\n", said[event]);
+    soul_live_publish(now);
+}
+
+/* The overlay's view of the live indicator: the badge shows while a
+ * challenge is on track, red as it fails. */
+void xbox_hud_read_soul_live(int *show, float *red, float *alpha, float *scale)
+{
+    uint32_t bits[3];
+    for (int i = 0; i < 3; i++)
+        bits[i] = __atomic_load_n(&s_soul_live_bits[i], __ATOMIC_ACQUIRE);
+    *show = __atomic_load_n(&s_soul_live_vis, __ATOMIC_ACQUIRE);
+    memcpy(red, &bits[1], 4);
+    memcpy(alpha, &bits[0], 4);
+    memcpy(scale, &bits[2], 4);
+}
 
 /* The overlay's view of the soul popup: ours shows by hud_soul_shown,
  * one player only, and fades out with the game's own fade. */

@@ -39,6 +39,7 @@
 #include <string.h>
 #include "dk_hudkit.h"
 #include "hud_rules.h"
+#include "soul_live.h"
 
 static HkVert s_verts[HK_MAX_VERTS];
 
@@ -653,6 +654,211 @@ static void name_draw(void)
     printf("name_draw: under the strip, sliding in, fading with the node\n");
 }
 
+/* ---- soul_live: the live indicator's reading and state --------------- */
+
+static uint8_t s_live_mem[8u << 20];
+#define LIVE_TOP ((uint32_t)sizeof s_live_mem)
+
+static void live_put(uint32_t at, uint32_t v) { memcpy(s_live_mem + at, &v, sizeof v); }
+static uint32_t live_word(uint32_t bank, uint32_t index, uint32_t value)
+{ return bank | (index << 3) | (value << 19); }
+static void live_flag_set(uint32_t bank, uint32_t index)
+{
+    static const uint32_t off[4] = { 0x6A14u, 0x18u, 0x58u, 0x98u };
+    uint32_t at = 0x001EFFB0u + off[bank] + (index >> 5) * 4u;
+    uint32_t v;
+    memcpy(&v, s_live_mem + at, sizeof v);
+    v |= 1u << (index & 31u);
+    memcpy(s_live_mem + at, &v, sizeof v);
+}
+/* A course mission in fake guest memory: flow 0x10000, script 0x20000,
+ * triggers 0x40000, course 0x60000, its record 0x63000. */
+static void live_course_build(int first_step_fails)
+{
+    memset(s_live_mem, 0, sizeof s_live_mem);
+    live_put(0x10000 + 0x58, 0x910);
+    live_put(0x10000 + 0x1040, 0x20000);
+    live_put(0x10000 + 0x94, 0x30000);
+    live_put(0x20000 + 0x17C, 0x40000);
+    live_put(0x20000 + 0x17C + 4, 1);
+    live_put(0x20000 + 0xB4 + 4, 1);
+    live_put(0x40000 + 0x10, 0x11);                 /* op: course */
+    live_put(0x40000 + 0x14, 0);                    /* player 0 */
+    live_put(0x40000 + 0x18, 0);                    /* course 0 */
+    live_put(0x40000 + 0x00, 0x50000);              /* IF list */
+    live_put(0x40000 + 0x04, 1);
+    live_put(0x50000, live_word(0, 5, 1));          /* MF[5] = 1 */
+    live_put(0x40000 + 0x08, 0x50100);              /* SETS list */
+    live_put(0x40000 + 0x0C, 1);
+    live_put(0x50100, live_word(3, 0xC0, 1));       /* RT[C0] = 1 */
+    live_put(0x30000, 0x60000);
+    live_put(0x60000 + 0x00, 0x61000);
+    live_put(0x60000 + 0x04, 0x63000);   /* player 0's record, a pointer each */
+    live_put(0x61000, 0x64000);
+    live_put(0x61000 + 4, 2);
+    live_put(0x64000 + 0x1C, first_step_fails ? 1 : 0);
+}
+
+static void live_read_case(void)
+{
+    SoulLiveChallenge c;
+    SoulLiveSample s;
+
+    /* No challenge in empty memory, and none from a bad flow. */
+    memset(s_live_mem, 0, sizeof s_live_mem);
+    if (soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_read: challenge in empty memory");
+    if (soul_live_read(s_live_mem, LIVE_TOP, 0x40, &c)) fail("soul_live_read: challenge from a low flow");
+
+    live_course_build(0);
+    if (!soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_read: the course not found");
+    if (c.kind != SOUL_LIVE_COURSE || c.course != 0 || c.player != 0) fail("soul_live_read: the course's ids");
+    if (c.nif != 1 || c.cond[0] != live_word(0, 5, 1)) fail("soul_live_read: the course's condition");
+    if (c.award != live_word(3, 0xC0, 1)) fail("soul_live_read: the course's award");
+
+    /* Not under way until its condition holds. */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: the course not sampled");
+    if (s.under_way || s.progress) fail("soul_live_read: under way with no condition");
+    live_flag_set(0, 5);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: the course not sampled 2");
+    if (!s.under_way) fail("soul_live_read: not under way with its condition set");
+    if (s.progress) fail("soul_live_read: progress before the game can fail it");
+
+    /* Partway through a first step with no fail boxes: still nothing.
+     * With fail boxes, the same motion is progress. */
+    live_put(0x63000 + 0x0C, 0x3F800000u);          /* the timer, 1.0f */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 3");
+    if (!s.moving || s.progress) fail("soul_live_read: a safe first step counted");
+    live_put(0x64000 + 0x1C, 1);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 4");
+    if (!s.progress) fail("soul_live_read: a failable first step not counted");
+
+    /* Past the first step: progress, whatever the boxes. */
+    live_put(0x64000 + 0x1C, 0);
+    live_put(0x63000 + 0x08, 1);                    /* step 1 */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 5");
+    if (!s.progress || s.done) fail("soul_live_read: step 1 not progress");
+
+    /* The award reads awarded. */
+    live_flag_set(3, 0xC0);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 6");
+    if (!s.awarded) fail("soul_live_read: the award not read");
+
+    /* Sheets: the touch-set condition is the progress, the other is
+     * the gate. */
+    memset(s_live_mem, 0, sizeof s_live_mem);
+    live_put(0x10000 + 0x1040, 0x20000);
+    live_put(0x20000 + 0x17C, 0x40000);
+    live_put(0x20000 + 0x17C + 4, 2);
+    live_put(0x40000 + 0x10, 0x20);                 /* op: sheets */
+    live_put(0x40000 + 0x00, 0x50000);
+    live_put(0x40000 + 0x04, 2);
+    live_put(0x50000, live_word(0, 7, 1));          /* a sheet (touch-set) */
+    live_put(0x50004, live_word(0, 9, 1));          /* the gate */
+    live_put(0x40000 + 0x08, 0x50100);
+    live_put(0x40000 + 0x0C, 1);
+    live_put(0x50100, live_word(3, 0xC1, 1));
+    live_put(0x40054 + 0x10, 0x01);                 /* op: touch */
+    live_put(0x40054 + 0x08, 0x50200);
+    live_put(0x40054 + 0x0C, 1);
+    live_put(0x50200, live_word(0, 7, 1));
+    if (!soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_read: the sheets not found");
+    if (c.kind != SOUL_LIVE_SHEETS || c.nsheets != 1 || c.nif != 1) fail("soul_live_read: the sheets split wrong");
+    live_flag_set(0, 9);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sheets sample");
+    if (!s.under_way || s.progress) fail("soul_live_read: sheets under way wrong");
+    live_flag_set(0, 7);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sheets sample 2");
+    if (s.progress != 1 || !s.done) fail("soul_live_read: the one sheet not done");
+    printf("soul_live_read: course and sheets read from the mission's own script\n");
+}
+
+static void live_state_case(void)
+{
+    SoulLiveShow show;
+    SoulLiveSample s;
+    float alpha, red, scale;
+
+    soul_live_reset(&show);
+    memset(&s, 0, sizeof s);
+    s.under_way = 1;
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 0.0) != SOUL_LIVE_SAME) fail("soul_live_state: an event with no progress");
+    if (soul_live_quad(&show, 0.0, &alpha, &red, &scale)) fail("soul_live_state: shown with no progress");
+
+    s.progress = 1;
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 1.0) != SOUL_LIVE_SHOWN) fail("soul_live_state: not shown on progress");
+    if (!soul_live_quad(&show, 1.125, &alpha, &red, &scale) || !near(alpha, 0.5f)) fail("soul_live_state: the fade-in");
+    if (!soul_live_quad(&show, 1.3, &alpha, &red, &scale) || !near(alpha, 1.0f) || red != 0.0f) fail("soul_live_state: not on");
+
+    s.progress = 0;                                 /* back to nothing: failed */
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 2.0) != SOUL_LIVE_FAILED) fail("soul_live_state: the drop not a failure");
+    if (!soul_live_quad(&show, 2.1, &alpha, &red, &scale) || red <= 0.0f) fail("soul_live_state: not turning red");
+    soul_live_step(&show, SOUL_LIVE_COURSE, &s, 3.2);   /* the red hold ends: out */
+    if (!soul_live_quad(&show, 3.3, &alpha, &red, &scale) || alpha >= 1.0f || red <= 0.0f) fail("soul_live_state: the red fade-out");
+    if (soul_live_quad(&show, 3.6, &alpha, &red, &scale)) fail("soul_live_state: still up after failing");
+
+    /* The award fades it out with no red. */
+    soul_live_reset(&show);
+    memset(&s, 0, sizeof s);
+    s.under_way = 1; s.progress = 1;
+    soul_live_step(&show, SOUL_LIVE_COURSE, &s, 0.0);
+    s.awarded = 1;
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 1.0) != SOUL_LIVE_DONE) fail("soul_live_state: the award not done");
+    if (!soul_live_quad(&show, 1.1, &alpha, &red, &scale) || red != 0.0f) fail("soul_live_state: red on the award");
+
+    /* A new sheet pulses the badge. */
+    soul_live_reset(&show);
+    memset(&s, 0, sizeof s);
+    s.under_way = 1; s.progress = 1;
+    soul_live_step(&show, SOUL_LIVE_SHEETS, &s, 0.0);
+    soul_live_step(&show, SOUL_LIVE_SHEETS, &s, 0.5);
+    s.progress = 2;
+    if (soul_live_step(&show, SOUL_LIVE_SHEETS, &s, 1.0) != SOUL_LIVE_PULSED) fail("soul_live_state: no pulse on a new sheet");
+    if (!soul_live_quad(&show, 1.15, &alpha, &red, &scale) || scale <= 1.0f) fail("soul_live_state: the pulse not grown");
+    printf("soul_live_state: shown on track, red on failure, out on the award\n");
+}
+
+static void live_draw_case(void)
+{
+    HkState s;
+    HkBuf b;
+    int i, red_diff = 0;
+
+    memset(&s, 0, sizeof s);
+    s.show_soul_live = 1;
+    s.soul_live_alpha = 1.0f;
+    s.soul_live_scale = 1.0f;
+    b.v = s_verts; b.cap = HK_MAX_VERTS;
+
+    b.n = 0; b.dropped = 0;
+    if (hk_draw(&b, &s, 640, 480) <= 0) fail("soul_live_draw: nothing in the classic HUD");
+    b.n = 0; b.dropped = 0;
+    if (hk_draw_refined(&b, &s, 640, 480) <= 0) fail("soul_live_draw: nothing in the refined HUD");
+    b.n = 0; b.dropped = 0;
+    if (hk_draw_deck(&b, &s, 640, 480) <= 0) fail("soul_live_draw: nothing in the Deck HUD");
+
+    /* Red is a colour change, not just a flag. */
+    b.n = 0; b.dropped = 0;
+    hk_draw_deck(&b, &s, 640, 480);
+    {
+        HkVert first[64];
+        int n0 = b.n < 64 ? b.n : 64;
+        memcpy(first, b.v, (size_t)n0 * sizeof first[0]);
+        s.soul_live_red = 0.5f;
+        b.n = 0; b.dropped = 0;
+        hk_draw_deck(&b, &s, 640, 480);
+        for (i = 0; i < n0 && i < b.n; i++)
+            if (first[i].col != b.v[i].col) red_diff = 1;
+    }
+    if (!red_diff) fail("soul_live_draw: red changed no colour");
+
+    /* Alpha 0 draws nothing. */
+    s.soul_live_red = 0.0f;
+    s.soul_live_alpha = 0.0f;
+    b.n = 0; b.dropped = 0;
+    if (hk_draw_deck(&b, &s, 640, 480) != 0) fail("soul_live_draw: drawn at alpha 0");
+    printf("soul_live_draw: the badge in all three HUD styles, red when failing\n");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -668,6 +874,9 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "race_rules")) race_rules();
     else if (!strcmp(argv[1], "race_draw")) race_draw();
     else if (!strcmp(argv[1], "name_draw")) name_draw();
+    else if (!strcmp(argv[1], "soul_live_read")) live_read_case();
+    else if (!strcmp(argv[1], "soul_live_state")) live_state_case();
+    else if (!strcmp(argv[1], "soul_live_draw")) live_draw_case();
     else return 2;
     return 0;
 }

@@ -1123,6 +1123,46 @@ static void refined_soul(HkBuf *b, const HkState *s, float w, float h, float u)
     heavy(b, t, tw, h * 0.32f, dh, C_YEL_T);
 }
 
+/* The live soul indicator's badge: a soul disc at the bottom left,
+ * level with the gauge at the bottom right and as far from its edge
+ * (53 of 640 across, centred on 414.5 of 480 down, 40 across), cyan
+ * on track and turning red as the challenge fails, at the fade and
+ * size port/soul_live.h's state gives it. The disc is the kit's own
+ * shape -- a fan of triangles with a bright core -- not the game's
+ * badge art, which stays on the player's disc. */
+static void soul_live_block(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    float a = s->soul_live_alpha, red = s->soul_live_red, scale = s->soul_live_scale;
+    float cx, cy, r;
+    uint32_t body, core;
+    int k;
+    (void)w;
+    if (a <= 0.0f) return;
+    if (a > 1.0f) a = 1.0f;
+    if (red < 0.0f) red = 0.0f;
+    if (red > 1.0f) red = 1.0f;
+    if (scale < 0.5f) scale = 0.5f;
+    if (scale > 1.5f) scale = 1.5f;
+    cx = 73.0f * u;
+    cy = h * (414.5f / 480.0f);
+    r = 20.0f * u * scale;
+    body = mix(RGBA(64, 200, 255, 255), RGBA(255, 64, 48, 255), red);
+    body = (body & 0x00FFFFFFu) | (uint32_t)(a * 255.0f + 0.5f) << 24;
+    core = (RGBA(240, 252, 255, 255) & 0x00FFFFFFu) | (uint32_t)(a * 255.0f + 0.5f) << 24;
+    for (k = 0; k < 8; k++) {
+        float a0 = (float)k * 0.7853982f, a1 = (float)(k + 1) * 0.7853982f;
+        tri(b, cx, cy, body,
+            cx + r * cosf(a0), cy + r * sinf(a0), body,
+            cx + r * cosf(a1), cy + r * sinf(a1), body);
+    }
+    for (k = 0; k < 8; k++) {
+        float a0 = (float)k * 0.7853982f, a1 = (float)(k + 1) * 0.7853982f;
+        tri(b, cx, cy, core,
+            cx + r * 0.45f * cosf(a0), cy + r * 0.45f * sinf(a0), core,
+            cx + r * 0.45f * cosf(a1), cy + r * 0.45f * sinf(a1), core);
+    }
+}
+
 int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h)
 {
     const float u = h / 480.0f;
@@ -1134,6 +1174,7 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   refined_tags(b, s, w, u);
     if (s->show_speed)  refined_speed(b, s, w, h, u);
     if (s->show_soul)   refined_soul(b, s, w, h, u);
+    if (s->show_soul_live) soul_live_block(b, s, w, h, u);
     if (s->show_notice && s->notice[0]) notice_block(b, s, w, u);
     return b->n - n0;
 }
@@ -1151,6 +1192,7 @@ int hk_draw(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   tags_block(b, s, h, u);
     if (s->show_speed)  speed_meter(b, s, w, h, u);
     if (s->show_soul)   soul_block(b, s, w, h, u);
+    if (s->show_soul_live) soul_live_block(b, s, w, h, u);
     if (s->show_notice && s->notice[0]) notice_block(b, s, w, u);
     return b->n - n0;
 }
@@ -3166,6 +3208,7 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);
+    if (s->show_soul_live) soul_live_block(b, s, w, h, u);
     if (s->show_notice && s->notice[0]) notice_block(b, s, w, u);
     return b->n - n0;
 }

@@ -61,6 +61,7 @@ __attribute__((weak)) int xbox_ach_banner(int *track, int *summary_count);
 __attribute__((weak)) void xbox_ach_banner_done(void);
 __attribute__((weak)) const char *xbox_ach_paused_reason(void);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
+__attribute__((weak)) void xbox_hud_read_soul_live(int *show, float *red, float *alpha, float *scale);
 }
 
 #if defined(XBOXRECOMP_DK_MENU)
@@ -3295,6 +3296,7 @@ __attribute__((weak)) void xbox_hud_read_name(int *show, char *buf, size_t cap,
                                               float *fade, float *slide);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
+__attribute__((weak)) void xbox_hud_read_soul_live(int *show, float *red, float *alpha, float *scale);
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
 __attribute__((weak)) unsigned xbox_hud_trick_cans(void);     /* cans earned by tricks (recomp_manual.c) */
 __attribute__((weak)) int nv_window_pref_boost_hold(void);   /* BOOST: HOLD (nv2a_dk_menu.c) */
@@ -3392,6 +3394,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
                            &s.name_fade, &s.name_slide);
     if (xbox_hud_read_soul)
         xbox_hud_read_soul(&s.show_soul, &s.soul_no, &s.soul_out);
+    if (xbox_hud_read_soul_live)
+        xbox_hud_read_soul_live(&s.show_soul_live, &s.soul_live_red, &s.soul_live_alpha, &s.soul_live_scale);
     if (xbox_hud_read_item)
         xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     if (xbox_hud_read_tags)
