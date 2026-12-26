@@ -105,7 +105,9 @@ static void stock(void)
     V(39, 0); V(39, 19); E(39, 20); E(39, 24);
     E(43, 0); E(43, 5); V(43, 6); V(43, 8); E(43, 9);
     V(46, 12); E(46, 13); E(46, 14); V(47, 11); E(47, 12); E(47, 13);
-    V(49, 0); E(49, 2); V(49, 13); E(50, 64); E(35, 0xFFFFFFFFu);
+    V(49, 2); V(49, 3); V(49, 4); V(49, 5); V(49, 8); V(49, 9); V(49, 12); V(49, 14);
+    E(49, 0); E(49, 1); E(49, 6); E(49, 7); E(49, 10); E(49, 11); E(49, 13); E(49, 15);
+    E(50, 64); E(35, 0xFFFFFFFFu);
     /* and a stream */
     EQ(mix_stream_level(0, 0, 0), MIX_MUSIC); EQ(mix_stream_level(0, 1, 1), MIX_MUSIC);
     EQ(mix_stream_level(1, 0, 0), MIX_MUSIC); EQ(mix_stream_level(1, 0, 1), MIX_VOICE); EQ(mix_stream_level(1, 1, 1), MIX_MUSIC);

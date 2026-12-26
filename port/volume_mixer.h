@@ -55,7 +55,7 @@ static inline uint64_t mix_voices_in(uint32_t bank)
     case 43: return MIX_BITS(6, 8);             /* e_tank */
     case 46: return MIX_BITS(0, 12);            /* e_fire_k */
     case 47: return MIX_BITS(0, 11);            /* e_arm_k */
-    case 49: return MIX_BITS(0, 1) | MIX_BITS(6, 7) | MIX_BITS(10, 11) | MIX_BITS(13, 13);  /* e_boss */
+    case 49: return MIX_BITS(2, 5) | MIX_BITS(8, 9) | MIX_BITS(12, 12) | MIX_BITS(14, 14);  /* e_boss: the census's certain speech, not the set first shipped */
     }
 #undef MIX_BITS
     return 0;
