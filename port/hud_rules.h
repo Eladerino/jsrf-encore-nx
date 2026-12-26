@@ -318,4 +318,79 @@ static inline int hud_left_popup_is_player(hud_left_stamp *st, int32_t done, int
     return 1;
 }
 
+/* ---- the game's own mission banner ---------------------------------------
+ * The text box draw (0xF8130) puts up every window the game shows; the
+ * mission's is the one whose style word carries the banner bit, and the
+ * draw itself draws only while the box's state is 2..7 (its own early-out
+ * range, read in its generated code). In Deck the Encore banner and the
+ * corner strip carry the objective, so the game's own draw of it stands
+ * down -- but only when the box is provably showing that objective: the
+ * text typed so far in the box, cleaned of the text box's own codes the
+ * way phone_goal.h cleans the runner's string, must be the start of the
+ * line the mission reader published. Anything else -- a talk box (no
+ * banner bit), a different banner, a line that does not match -- calls
+ * through untouched, and in Classic nothing is stood down at all. */
+
+#define HUD_BANNER_STYLE 0x40000000u   /* the style word's banner bit (node +0x48) */
+
+/* Clean one raw line of the text box's text the way phone_goal_read
+ * cleans the runner's (port/phone_goal.h): $x/$y/$c codes dropped with
+ * their digits ($c takes one digit, as the game's own cleaner has it),
+ * $n a space, other $ letters dropped, control characters folded to
+ * spaces, runs of spaces collapsed, the ends trimmed. 0 on a byte
+ * outside plain ASCII or a line too long for out: the caller reads both
+ * as "not the objective's line" and calls the draw through. */
+static inline int hud_banner_clean(char *out, size_t cap, const char *src)
+{
+    size_t n = 0;
+    int space = 1, code = 0;
+    if (!cap) return 0;
+    for (; *src; src++) {
+        uint8_t c = (uint8_t)*src;
+        if (code == '$') {
+            code = c == 'x' || c == 'y' || c == 'c' ? c : 0;
+            if (c >= 'a' && c <= 'z') { if (c != 'n') continue; c = ' '; }
+        } else if (code && c >= '0' && c <= '9') {
+            if (code == 'c') code = 0;
+            continue;
+        } else code = 0;
+        if (c == '$') { code = '$'; continue; }
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (c < 0x20 || c > 0x7E) return 0;
+        if (c == ' ') {
+            if (space) continue;
+            space = 1;
+        } else space = 0;
+        if (n + 1 >= cap) return 0;
+        out[n++] = (char)c;
+    }
+    while (n && out[n - 1] == ' ') n--;
+    out[n] = 0;
+    return 1;
+}
+
+/* 1 when the box's typed-so-far text is the objective being shown: the
+ * cleaned typed text is the start of the reader's line, with at least
+ * one character of it up. goal is the reader's current line (already
+ * cleaned by the reader), "" for none; typed is the box's raw buffer. */
+static inline int hud_banner_is_objective(const char *goal, const char *typed)
+{
+    char clean[200];
+    size_t n;
+    if (!goal || !typed || !goal[0]) return 0;
+    if (!hud_banner_clean(clean, sizeof clean, typed)) return 0;
+    n = strlen(clean);
+    return n > 0 && strncmp(goal, clean, n) == 0;
+}
+
+/* The stand-down itself: ours is Deck (hud_skip_style), or the HUD
+ * hidden, which leaves the game's pieces out on the same terms as the
+ * other catches; then the banner style bit, the state inside the range
+ * the draw itself draws in, and the box proven to be showing the
+ * objective. Every term is needed; any one missing calls through. */
+static inline int hud_banner_skip(int ours, uint32_t style, uint32_t state, int objective)
+{
+    return ours && (style & HUD_BANNER_STYLE) != 0 && state >= 2u && state <= 7u && objective;
+}
+
 #endif

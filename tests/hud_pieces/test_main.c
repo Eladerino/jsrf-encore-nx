@@ -1019,6 +1019,46 @@ static void banner_draw(void)
     if (b.dropped) fail("banner_draw: the full deck dropped pieces");
     printf("banner_draw: slap, hold, exit and the long line hold\n");
 }
+
+/* The game's own mission banner (the text box draw, 0xF8130) stands down
+ * in Deck only while the box is provably showing the objective the
+ * mission reader published: the typed-so-far text, cleaned of the text
+ * box's codes the way the reader cleans the runner's string, is the
+ * start of that line. Every other shape calls the game's draw through.
+ * The catch itself (the guest reads, the freshness of the reader's
+ * line, the skip's stack work) is not in this harness; what is proven
+ * here is the decision the catch makes from what it read. */
+static void banner_skip(void)
+{
+    const char *goal = "TAG ALL FIVE WALLS BY THE CANAL!";
+    const uint32_t banner = HUD_BANNER_STYLE, talk = 0x00010000u;
+    /* the match: typed so far, the whole line, and a line with codes in it */
+    if (!hud_banner_is_objective(goal, "TAG ALL")) fail("banner_skip: a typed start is not the objective");
+    if (!hud_banner_is_objective(goal, goal)) fail("banner_skip: the whole line is not the objective");
+    if (!hud_banner_is_objective("GO TO THE CANAL", "GO TO $x120THE CANAL"))
+        fail("banner_skip: a position code broke the match");
+    if (!hud_banner_is_objective("GO TO THE CANAL", "$nGO TO"))
+        fail("banner_skip: a newline code broke the match");
+    if (!hud_banner_is_objective("PAY 5 CANS", "PAY $c3" "5 CANS"))
+        fail("banner_skip: a colour code broke the match");
+    /* no match: a different line, a line that only shares a start's
+     * letters by chance, nothing typed yet, no goal, a bad byte */
+    if (hud_banner_is_objective(goal, "TAG ALL SIX WALLS")) fail("banner_skip: a different line matched");
+    if (hud_banner_is_objective("TAKE THE ROOF", "TAG")) fail("banner_skip: a near start matched");
+    if (hud_banner_is_objective(goal, "")) fail("banner_skip: nothing typed matched");
+    if (hud_banner_is_objective("", "TAG")) fail("banner_skip: no goal matched");
+    if (hud_banner_is_objective(goal, "TAG \x82")) fail("banner_skip: a non-ASCII byte matched");
+    /* the decision: every term needed, any one missing calls through */
+    if (!hud_banner_skip(1, banner, 2, 1)) fail("banner_skip: Deck, banner, typing, the objective: not stood down");
+    if (!hud_banner_skip(1, banner, 7, 1)) fail("banner_skip: the last drawing state not stood down");
+    if (!hud_banner_skip(1, banner | talk, 4, 1)) fail("banner_skip: other style bits cost the stand-down");
+    if (hud_banner_skip(0, banner, 4, 1)) fail("banner_skip: Classic stood the game's banner down");
+    if (hud_banner_skip(1, talk, 4, 1)) fail("banner_skip: a talk box stood down");
+    if (hud_banner_skip(1, banner, 1, 1)) fail("banner_skip: a state the draw skips itself stood down");
+    if (hud_banner_skip(1, banner, 8, 1)) fail("banner_skip: a finished box stood down");
+    if (hud_banner_skip(1, banner, 4, 0)) fail("banner_skip: an unproven line stood down");
+    printf("banner_skip: the game's own banner stands down in Deck, on the objective's line only\n");
+}
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -1036,6 +1076,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "name_draw")) name_draw();
     else if (!strcmp(argv[1], "banner_rules")) banner_rules();
     else if (!strcmp(argv[1], "banner_draw")) banner_draw();
+    else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();
     else if (!strcmp(argv[1], "soul_live_state")) live_state_case();
     else if (!strcmp(argv[1], "soul_live_draw")) live_draw_case();

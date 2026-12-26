@@ -8814,6 +8814,11 @@ static int phone_goal_rd8(void *ctx, uint32_t va, uint8_t *out)
 static pthread_mutex_t s_phone_goal_mu = PTHREAD_MUTEX_INITIALIZER;
 static MissionLine s_phone_goal;
 static int s_phone_goal_play, s_phone_goal_call;
+/* The line as the runner has it at the last read, not the one kept after
+ * it ends: "" while slot 2 is down. The banner catch's proof that the
+ * game's own banner is showing this line (hud_banner_caught). */
+static char s_goal_now[sizeof s_phone_goal.line];
+static double s_goal_now_at = -1e9;
 static void phone_goal_step(uint32_t mission, double now)
 {
     static const PhoneGoalMem mem = { phone_goal_rd32, phone_goal_rd8, NULL };
@@ -8832,6 +8837,8 @@ static void phone_goal_step(uint32_t mission, double now)
     fresh = mission_line_step(&s_phone_goal, line, mission, s_stage);
     s_phone_goal_play = play;
     s_phone_goal_call = call;
+    snprintf(s_goal_now, sizeof s_goal_now, "%s", line);
+    s_goal_now_at = now;
     pthread_mutex_unlock(&s_phone_goal_mu);
     if (fresh || live != (line[0] != 0)) {
         live = line[0] != 0;
@@ -8850,6 +8857,20 @@ int xbox_phone_goal(char *out, size_t n)
     snprintf(out, n, "%s", s_phone_goal_play ? s_phone_goal.line : "");
     pthread_mutex_unlock(&s_phone_goal_mu);
     return out[0] != 0;
+}
+/* The objective as the runner has it right now, for the banner catch:
+ * 1 and the line in out while the last read (four a second) is fresh
+ * and slot 2 was up for it. The kept line above outlives the slot on
+ * purpose; this one does not, which is what the catch needs. */
+static int hud_goal_now(char *out, size_t n, double now)
+{
+    int ok;
+    if (!out || !n) return 0;
+    pthread_mutex_lock(&s_phone_goal_mu);
+    ok = s_goal_now[0] && now >= s_goal_now_at && now - s_goal_now_at < 0.6;
+    if (ok) snprintf(out, n, "%s", s_goal_now);
+    pthread_mutex_unlock(&s_phone_goal_mu);
+    return ok;
 }
 
 /* The pad's D-pad on its way to the game (src/input/xinput_device.c), and
@@ -13625,7 +13646,7 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
  * from them. The addresses are this disc's, matched from the PAL disc by
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
-enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_PIECES };
+enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
@@ -13633,6 +13654,7 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_TIMER] = 0x10EC10u,     /* the race (or mission) timer */
     [PX_PLACE] = 0x102DB0u,     /* the race place */
     [PX_LAP] = 0x103AE0u,       /* the race lap, "LAP 2/3" */
+    [PX_BANNER] = 0xF8130u,     /* the text box's draw: every window, the mission's among them */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -13640,7 +13662,7 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
 enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_ITEM_HELD, PO_ITEM_ICON,
        PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_TAGS_DONE, PO_TAGS_TOTAL,
        PO_TAGS_FADE, PO_TIMER_FLAGS, PO_TIMER_SECS, PO_TIMER_MODE, PO_PLACE,
-       PO_LAP, PO_LAPS, PO_N };
+       PO_LAP, PO_LAPS, PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t k_hud_poff[PO_N] = {
     [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
     [PO_ITEM_HELD] = 0x74u, [PO_ITEM_ICON] = 0x7Cu, [PO_ITEM_SPIN] = 0x80u,
@@ -13648,6 +13670,7 @@ static const uint32_t k_hud_poff[PO_N] = {
     [PO_TAGS_DONE] = 0x48u, [PO_TAGS_TOTAL] = 0x4Cu, [PO_TAGS_FADE] = 0x134u,
     [PO_TIMER_FLAGS] = 0x48u, [PO_TIMER_SECS] = 0x84u, [PO_TIMER_MODE] = 0x160u,
     [PO_PLACE] = 0x48u, [PO_LAP] = 0x48u, [PO_LAPS] = 0x50u,
+    [PO_BANNER_STYLE] = 0x48u, [PO_BANNER_STATE] = 0x170u,
 };
 /* Which popup's node each field is read from (PX_PIECES: the item slot's,
  * read from the core's boost node), so each node is checked once for the
@@ -13659,6 +13682,7 @@ static const uint8_t k_hud_ppiece[PO_N] = {
     [PO_TAGS_DONE] = PX_TAGS, [PO_TAGS_TOTAL] = PX_TAGS, [PO_TAGS_FADE] = PX_TAGS,
     [PO_TIMER_FLAGS] = PX_TIMER, [PO_TIMER_SECS] = PX_TIMER, [PO_TIMER_MODE] = PX_TIMER,
     [PO_PLACE] = PX_PLACE, [PO_LAP] = PX_LAP, [PO_LAPS] = PX_LAP,
+    [PO_BANNER_STYLE] = PX_BANNER, [PO_BANNER_STATE] = PX_BANNER,
 };
 #define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
 static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
@@ -14516,6 +14540,7 @@ static void hud_hook_tags(void);
 static void hud_hook_timer(void);
 static void hud_hook_place(void);
 static void hud_hook_lap(void);
+static void hud_hook_banner(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -14544,6 +14569,7 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         if (va == s_px_va[PX_TIMER]) return hud_hook_timer;
         if (va == s_px_va[PX_PLACE]) return hud_hook_place;
         if (va == s_px_va[PX_LAP])   return hud_hook_lap;
+        if (va == s_px_va[PX_BANNER]) return hud_hook_banner;
     }
     return (recomp_func_t)0;
 }
@@ -16086,6 +16112,73 @@ static void hud_lap_caught(void)
     hud_px_through(PX_LAP);
 }
 static void hud_hook_lap(void) { hud_lap_caught(); }
+
+/* ---- The game's own mission banner --------------------------------------
+ * The text box draw (0xF8130) puts up every window the game shows. The
+ * mission's window is the banner-styled one (the style word at +0x48),
+ * and the draw itself draws only while the box's state (+0x170) is
+ * 2..7 -- outside that it returns having drawn nothing, so the catch
+ * gates on the same range and calls the rest through. What it draws is
+ * the text typed so far, in the box at +0x54.
+ *
+ * In Deck the Encore banner and the corner strip carry the objective,
+ * so the game's own draw of it stands down (the owner's word, Dec 26,
+ * 2026: replace, not cover up) -- the draw only, and only while the box
+ * is provably showing the objective the mission reader published from
+ * the runner's slot 2: the typed text, cleaned, is the start of that
+ * line (hud_rules.h decides). The reader, the strip, the banner's
+ * trigger and the phone's goal all read the runner's fields, never this
+ * draw, so standing it down touches nothing they read. A talk box, a
+ * different banner, a line that does not match, split screen, Classic:
+ * the game's draw, untouched. */
+#define HUD_BANNER_TEXT_OFF 0x54u   /* the typed-so-far line, inside the box */
+#define HUD_BANNER_TEXT_MAX 160u    /* bytes of it the catch reads; +0x54+160
+                                     * stays inside the need the state field
+                                     * already sets (0x174) */
+static unsigned long s_cnt_banner_skip;
+static void hud_banner_caught(void)
+{
+    static uint32_t l_node, l_style, l_state;
+    static int l_obj = -1, l_ours = -1;
+    uint32_t node = g_ecx, style, state;
+    double now = jsrf_now();
+    char goal[sizeof s_phone_goal.line], typed[HUD_BANNER_TEXT_MAX + 1];
+    size_t tn = 0;
+    int obj = 0, ours, nul = 0;
+    typed[0] = 0;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, s_px_need[PX_BANNER])) {
+        hud_px_through(PX_BANNER);
+        return;
+    }
+    style = MEM32(node + s_hud_poff[PO_BANNER_STYLE]);
+    state = MEM32(node + s_hud_poff[PO_BANNER_STATE]);
+    if ((style & HUD_BANNER_STYLE) && state >= 2u && state <= 7u
+        && hud_goal_now(goal, sizeof goal, now)) {
+        while (tn < HUD_BANNER_TEXT_MAX) {
+            uint8_t c = MEM8(node + HUD_BANNER_TEXT_OFF + (uint32_t)tn);
+            if (!c) { nul = 1; break; }
+            typed[tn++] = (char)c;
+        }
+        typed[tn] = 0;
+        if (nul) obj = hud_banner_is_objective(goal, typed);
+    }
+    ours = hud_banner_skip(hud_skip_style() != 0 || recomp_hud_hidden(), style, state, obj)
+        && now >= s_snap.multi_until;
+    if (hud_logging() && (node != l_node || style != l_style || state != l_state
+                          || obj != l_obj || ours != l_ours)) {
+        l_node = node; l_style = style; l_state = state; l_obj = obj; l_ours = ours;
+        fprintf(stderr, "[HUDBANNER] t=%.2f node %08X style %08X state %u typed \"%s\" -> %s, left out %lu\n",
+                now, node, style, state, typed,
+                ours ? "stood down, Encore's banner carries the line" : "the game's own draw",
+                s_cnt_banner_skip);
+    }
+    if (ours) {
+        s_cnt_banner_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_BANNER);
+}
+static void hud_hook_banner(void) { hud_banner_caught(); }
 
 /* The overlay's view of the race: the timer while its node drew in the
  * last 0.1 s and was taken, and the place and lap only while both were. */
