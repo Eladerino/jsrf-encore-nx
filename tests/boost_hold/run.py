@@ -2,7 +2,7 @@
 hooks as they are, over a made-up guest memory, with a stand-in for the
 game's own item button and boost timer. Checks the rate against the game's
 own (ten cans, 180 frames), a tap, letting go, running out, the game stopping
-a boost, INFINITE SPRAY CANS, CANS FROM GRIND TRICKS, and that a game of two,
+a boost, INFINITE SPRAY CANS, CANS FROM TRICKS, and that a game of two,
 a recorded run, a held pickup and CLASSIC stay the game's own. No game code
 or generated code is needed (see tests/rcam_guest).
 Requires GCC on PATH, on Linux. CC, when set, is the compiler instead of gcc.

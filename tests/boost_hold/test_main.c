@@ -67,8 +67,18 @@ static void fresh(int cans)
     run(0, 2);
 }
 
-#define STATE  (*U(WHO + 0xE50))
-#define GRINDS (*U(WHO + 0x10CC))
+/* the game scoring a trick: the kind on the stack, the skater in ecx */
+static int scored;
+static void game_score(void) { scored++; g_esp += 8; *U(WHO + 0x1050) += 1; }
+void sub_0009BFE0_gen(void) { game_score(); }
+void sub_0009C130_gen(void) { game_score(); }
+static void trick(int air, uint32_t kind)
+{
+    *U(WHO + 0x10CC) = *U(WHO + 0x10D0) = 0;
+    g_ecx = WHO; g_esp = 0x20000 - 8; *U(g_esp + 4) = kind;
+    if (air) sub_0009C130(); else sub_0009BFE0();
+    EQ(g_esp, 0x20000);
+}
 
 int main(void)
 {
@@ -127,54 +137,37 @@ int main(void)
     fresh(30); *U(DRV + 0x8B4) = 4; run(1, 1); EQ(CANS, 20); EQ(TIMER, 180);
     fresh(30); *I(WHO + 0xFB4) = 3; asked = 0; run(1, 2); EQ(asked, 2); EQ(CANS, 30); EQ(TIMER, 0);
 
-    /* CANS FROM GRIND TRICKS: only with HOLD and its own switch */
-    fresh(5); *U(WHO + 0x10CC) = 1; run(0, 1); EQ(CANS, 5);
-    fresh(5); grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 6); *U(WHO + 0x10CC) = 2; run(0, 3); EQ(CANS, 7);
-    *U(WHO + 0x10CC) = 0; run(0, 3); EQ(CANS, 7); *U(WHO + 0x10CC) = 1; run(0, 1); EQ(CANS, 8);
-    fresh(5); hold = 0; grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 5);
-    /* in the air: from 2 on, and only then; each can is heard once and counted
-     * for the HUD; a new jump's count of 0 is nothing */
-    { const unsigned c0 = xbox_hud_trick_cans(); can_sounds = 0;
-      fresh(5); grind = 1; *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 5); EQ(can_sounds, 0);
-      fresh(5); grind = 2; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 5);
-      *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 6); *U(WHO + 0x10D0) = 2; run(0, 3); EQ(CANS, 7); EQ(can_sounds, 2);
-      *U(WHO + 0x10D0) = 0; run(0, 9); EQ(CANS, 7); *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 8);
-      fresh(5); grind = 3; *U(WHO + 0x10D0) = 1; run(0, 3); *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 7); EQ(can_sounds, 5);
-      EQ(xbox_hud_trick_cans() - c0, 5);
-      fresh(30); grind = 3; *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 30); EQ(can_sounds, 5); }
-    fresh(30); grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 30);
-    EQ(boost_trick_cans(3, 28, 30), 2); EQ(boost_trick_cans(500, 5, 30), 0); EQ(boost_trick_cans(0, 5, 30), 0);
-    EQ(boost_tricks_since(1, 3), 2); EQ(boost_tricks_since(2, 2), 0); EQ(boost_tricks_since(3, 0), 0);
-    /* The trick a rail is landed with, which the game's count leaves out.
-     * State 1 skating, 2 in the air, 3 on a rail; the count goes back to 0
-     * at each landing, as the game sets it. */
-    { can_sounds = 0;
-      fresh(5); grind = 1; STATE = 2; run(0, 30); EQ(CANS, 5);
-      STATE = 3; run(0, 1); EQ(CANS, 6); run(0, 200); EQ(CANS, 6); EQ(can_sounds, 1);       /* once, however long the rail */
-      GRINDS = 1; run(0, 30); EQ(CANS, 7); GRINDS = 2; run(0, 30); EQ(CANS, 8);              /* and each one after it */
-      GRINDS = 0; run(0, 60); EQ(CANS, 8); GRINDS = 1; run(0, 5); EQ(CANS, 9);               /* a miss is nothing */
-      /* three short rails, no time for a second trick on any */
-      fresh(5); grind = 1;
-      for (n = 0; n < 3; n++) { STATE = 2; run(0, 25); STATE = 3; GRINDS = 0; run(0, 8); }
-      EQ(CANS, 8);
-      /* a rail in pieces, and one lost for a moment, are one rail */
-      fresh(5); grind = 1; STATE = 2; run(0, 25); STATE = 3; run(0, 20); GRINDS = 1; run(0, 10); EQ(CANS, 7);
-      GRINDS = 0; run(0, 20); EQ(CANS, 7); STATE = 2; run(0, 11); STATE = 3; run(0, 20); EQ(CANS, 7);
-      STATE = 2; run(0, 12); STATE = 3; run(0, 1); EQ(CANS, 8);
-      /* a new rail and its next trick between two looks: neither is lost, nor paid twice */
-      fresh(5); grind = 1; STATE = 2; run(0, 25); STATE = 3; GRINDS = 1; run(0, 1); EQ(CANS, 7); run(0, 50); EQ(CANS, 7);
-      fresh(5); grind = 1; GRINDS = 3; STATE = 3; run(0, 9); n = CANS; GRINDS = 1; run(0, 9); EQ(CANS, n + 1);
-      /* already on the rail when first seen, or when the switch is turned on */
-      fresh(5); grind = 1; STATE = 3; boost_hold_frame(CAM, WHO); hold = 0; boost_hold_frame(CAM, WHO); hold = 1; n = CANS; run(0, 40); EQ(CANS, n);
-      /* off, in the air only, in CLASSIC, a full rack */
-      fresh(5); grind = 0; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 5);
-      fresh(5); grind = 2; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 5);
-      fresh(5); grind = 1; hold = 0; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 5);
-      fresh(30); grind = 1; STATE = 2; run(0, 25); STATE = 3; run(0, 9); EQ(CANS, 30);
-      /* BOTH: an air trick chained, then the rail under it: a can each */
-      fresh(5); grind = 3; STATE = 2; run(0, 25); *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 6); STATE = 3; run(0, 9); EQ(CANS, 7);
-      /* a wall ride, a half pipe and skating are no rail */
-      fresh(5); grind = 1; for (n = 0; n < 23; n++) if (n != 3) { STATE = (unsigned)n; run(0, 15); } EQ(CANS, 5); }
+    /* CANS FROM TRICKS: a can for each trick the game scores with one of the
+     * two trick buttons (kinds 2 and 3), whatever its mission counters say:
+     * here they are cleared every frame, as a mission's script can. */
+    { static const struct { int from, grind, air; } rows[] = { { 0, 0, 0 }, { 1, 1, 0 }, { 2, 0, 1 }, { 3, 1, 1 } };
+      for (int r = 0; r < 4; r++) {
+          fresh(5); grind = rows[r].from; can_sounds = 0; scored = 0;
+          for (n = 0; n < 4; n++) { trick(0, 2 + (n & 1)); run(0, 30); }
+          EQ(CANS, 5 + 4 * rows[r].grind); EQ(can_sounds, 4 * rows[r].grind);
+          for (n = 0; n < 3; n++) { trick(1, 3 - (n & 1)); run(0, 30); }
+          EQ(CANS, 5 + 4 * rows[r].grind + 3 * rows[r].air); EQ(scored, 7);
+          /* landing on a rail, and the trick a fast jump starts with, pay nothing */
+          n = CANS; trick(0, 1); run(0, 40); trick(1, 1); run(0, 40); EQ(CANS, n); EQ(scored, 9);
+      } }
+    /* two between two looks are two; a look between changes nothing */
+    fresh(5); grind = 1; { const unsigned c0 = xbox_hud_trick_cans(); trick(0, 2); trick(0, 3); run(0, 1); EQ(CANS, 7); run(0, 60); EQ(CANS, 7); EQ(xbox_hud_trick_cans() - c0, 2); }
+    /* the game's counters going up by themselves pay nothing any more */
+    fresh(5); grind = 3; for (n = 1; n < 6; n++) { *U(WHO + 0x10CC) = n; *U(WHO + 0x10D0) = n; run(0, 3); } EQ(CANS, 5);
+    /* a full rack takes no more, and nothing is heard */
+    fresh(30); grind = 3; can_sounds = 0; trick(0, 2); trick(1, 3); EQ(CANS, 30); EQ(can_sounds, 0);
+    fresh(29); grind = 3; trick(0, 2); trick(1, 3); EQ(CANS, 30); EQ(can_sounds, 1);
+    /* paid while a held boost runs the cans down */
+    fresh(10); grind = 1; run(1, 40); n = CANS; trick(0, 2); EQ(CANS, n + 1); EQ(TIMER, BOOST_HOLD_KEEP);
+    /* CLASSIC, two pads, a recorded run, a computer's skater, another skater: the game's own */
+    fresh(5); grind = 3; hold = 0; trick(0, 2); trick(1, 2); EQ(CANS, 5);
+    fresh(5); grind = 3; *U(MGR + 0x98 + 4 * 0xD) = DRV2; *U(DRV2) = DRV_CLASS; *U(DRV2 + 0x8AC) = 1; trick(0, 2); EQ(CANS, 5);
+    fresh(5); grind = 3; *U(DRV + 0x8B4) = 2; trick(0, 2); trick(1, 2); EQ(CANS, 5);
+    fresh(5); grind = 3; *U(DRV + 0x8B4) = 4; trick(0, 2); trick(1, 2); EQ(CANS, 5);
+    fresh(5); grind = 3; *U(DRV + 0x8AC) = DRV_NO_PAD; trick(0, 2); EQ(CANS, 5);
+    /* a pickup is told from a trick's can, and is not one */
+    fresh(5); grind = 1; { const unsigned c0 = xbox_hud_trick_cans(); CANS += 5; run(0, 2); EQ(CANS, 10); EQ(xbox_hud_trick_cans() - c0, 0); EQ(s_cans_last, 10);
+      trick(0, 2); EQ(s_cans_last, 11); run(0, 2); EQ(CANS, 11); }
 
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;

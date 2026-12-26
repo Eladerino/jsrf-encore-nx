@@ -10,6 +10,16 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
+## After 0.7.0 - in development
+
+Not in any build yet: tested on a computer only.
+
+- **CANS FROM TRICKS** pays for every trick done during a grind or chained
+  in midair, in every area. It takes the game's own score for each trick in
+  place of a count that some missions clear. Landing on a rail pays nothing.
+- **Touch page.** KEEP OUT OF WALLS and GRAFFITI CAMERA are there too, the
+  same values as on the Controller page.
+
 ## 0.7.0 - in development, not released
 
 The next Encore version after 0.6.0. It takes in everything gathered for

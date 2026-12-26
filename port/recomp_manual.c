@@ -12031,12 +12031,12 @@ __attribute__((weak)) int nv_window_pref_trick_cans(void) { return 0; }
 #define CHR_CANS          0xFA0u
 #define CHR_CANS_CAP      0xFA4u
 #define CHR_ITEM          0xFB4u    /* below 0: no pickup held */
-#define CHR_GRIND_TRICKS  0x10CCu
-#define CHR_AIR_TRICKS    0x10D0u   /* each trick chained on to another in one jump */
+#define CHR_GRIND_TRICKS  0x10CCu   /* tricks in this grind; a mission's script can set it back to 0 */
+#define CHR_AIR_TRICKS    0x10D0u   /* and in this jump, the same */
 #define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
 #define BUTTON_DASH       2u
 #define BUTTON_DASH_NEW   0x20000u  /* pressed this frame */
-#define CHR_STATE         0xE50u    /* 2 in the air, 3 on a rail or a pole */
+#define CHR_STATE         0xE50u    /* 2 in the air */
 #define CAM_BLUR_FRAME    0x1ACu
 #define DRV_FIRST_ID      0xCu      /* the four player managers' ids */
 #define ACT_MGR           0x22FCE0u /* what holds every object by its id (as for the HUD, below) */
@@ -12126,9 +12126,45 @@ static volatile unsigned s_trick_cans;
 unsigned xbox_hud_trick_cans(void);
 unsigned xbox_hud_trick_cans(void) { return s_trick_cans; }
 
+/* The game's own score for a trick: sub_0009BFE0(kind) on a rail or a pole,
+ * sub_0009C130(kind) in the air and over a half pipe, once for each. The
+ * cans are paid here and not from the game's counts of them: those are its
+ * missions' counters (CHR_GRIND_TRICKS), which a mission can clear at any
+ * time, and in Shibuya Terminal no trick was ever seen in them. */
+static uint32_t s_cans_of;      /* whose cans were last looked at, and how many: */
+static int32_t s_cans_last;     /* what is more than that was picked up */
+static void trick_scored(int air, void (*gen)(void))
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx, kind = xbox_guest_span(g_esp, 8u) ? *(const uint32_t *)(m + g_esp + 4u) : 0;
+    static int told;
+    int32_t *cans, had, cap;
+    gen();
+    if (!nv_window_pref_boost_hold() || !boost_trick_pays(nv_window_pref_trick_cans(), air, kind)
+        || !boost_hold_skater(m, who)) return;
+    cans = (int32_t *)(m + who + CHR_CANS);
+    cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
+    had = *cans;
+    if (boost_trick_can(had, cap)) {
+        ++*cans;
+        if (s_cans_of == who) s_cans_last++;
+        s_trick_cans++;
+        air_sound_call(0x000A2350u, who, 0, NULL);
+    }
+    if (told < 60) {
+        told++;
+        fprintf(stderr, "[BOOSTHOLD] %s trick, kind %u: cans %d -> %d of %d, the mission's count %u\n",
+                air ? "air" : "grind", kind, had, *cans, cap,
+                *(const uint32_t *)(m + who + (air ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS)));
+    }
+}
+extern void sub_0009BFE0_gen(void);
+void sub_0009BFE0(void) { trick_scored(0, sub_0009BFE0_gen); }
+extern void sub_0009C130_gen(void);
+void sub_0009C130(void) { trick_scored(1, sub_0009C130_gen); }
+
 static void boost_hold_frame(uint32_t cam, uint32_t who)
 {
-    static uint32_t tricks_of, tricks[2], off_rail;
     static int said;
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const int on = nv_window_pref_boost_hold();
@@ -12137,7 +12173,7 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
         /* another camera's skater, or turned off: a boost under way runs
          * out on what is left of its timer */
         if (!on || s_boost_hold.who == who) s_boost_hold.who = 0;
-        if (!on || tricks_of == who) tricks_of = 0;     /* the next look starts afresh */
+        if (!on || s_cans_of == who) s_cans_of = 0;
         return;
     }
     cans = (int32_t *)(m + who + CHR_CANS);
@@ -12156,34 +12192,16 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
                     ran, *cans, was, held);
         }
     }
-    {
-        const int from = on ? nv_window_pref_trick_cans() : 0;
-        uint32_t landed;
-        int k;
-        if (tricks_of != who) off_rail = 0;     /* already on a rail: it is not one just come to */
-        landed = boost_grind_landed(&off_rail, *(const uint32_t *)(m + who + CHR_STATE) == 3u);
-        for (k = 0; k < 2; k++) {
-            const uint32_t now = *(const uint32_t *)(m + who + (k ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS));
-            if ((from >> k & 1) && tricks_of == who) {
-                const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
-                const int got = boost_trick_cans(boost_tricks_since(tricks[k], now) + (k ? 0u : landed),
-                                                 *cans, cap);
-                if (got) {
-                    static int told;
-                    *cans += got;
-                    s_trick_cans++;
-                    air_sound_call(0x000A2350u, who, 0, NULL);
-                    if (told < 40) {
-                        told++;
-                        fprintf(stderr, "[BOOSTHOLD] %s trick %u%s: %d can(s), now %d/%d\n",
-                                k ? "air" : "grind", now, !k && landed ? ", rail landed" : "", got, *cans, cap);
-                    }
-                }
-            }
-            tricks[k] = now;
+    /* a can picked up, on a line of its own, so a log tells it from a trick's */
+    if (s_cans_of == who && *cans > s_cans_last && nv_window_pref_trick_cans()) {
+        static int told;
+        if (told < 60) {
+            told++;
+            fprintf(stderr, "[BOOSTHOLD] picked up: cans %d -> %d\n", s_cans_last, *cans);
         }
-        tricks_of = who;
     }
+    s_cans_of = who;
+    s_cans_last = *cans;
 }
 
 /* ---- AIR STEERING, AIR DASH, BOOST STEERING ----------------------------------
