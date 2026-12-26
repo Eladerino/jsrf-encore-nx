@@ -583,6 +583,7 @@ Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeSetWidescreen(JNIEnv *env
 /* The camera on the right stick (port/recomp_manual.c), as F7 switches it. */
 int  nv_window_pref_rstick_camera(void);
 void nv_window_request_rstick_camera(int on);
+int  nv2a_dk_menu_rstick_on_mode(void) __attribute__((weak));   /* the Encore menu's */
 
 JNIEXPORT jboolean JNICALL
 Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeRstickCamera(JNIEnv *env, jclass cls)
@@ -595,7 +596,8 @@ JNIEXPORT void JNICALL
 Java_io_github_eladerino_jsrfencore_JsrfActivity_nativeSetRstickCamera(JNIEnv *env, jclass cls, jboolean on)
 {
     (void)env; (void)cls;
-    nv_window_request_rstick_camera(on ? 1 : 0);
+    /* On again is what it was: LOOK ONLY stays LOOK ONLY. */
+    nv_window_request_rstick_camera(!on ? 0 : nv2a_dk_menu_rstick_on_mode ? nv2a_dk_menu_rstick_on_mode() : 1);
 }
 
 /* The Encore menu (src/nv2a_dk/gl): opened by the on-screen gear, and

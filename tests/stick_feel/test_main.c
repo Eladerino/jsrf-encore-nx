@@ -234,24 +234,18 @@ static void case_guest(void)
 static void case_cam(void)
 {
     float x, y;
-    /* 100%, no inverts: the baseline shape, unchanged. */
-    stick_cam_shape(0.3f, -0.4f, 100, 0, 0, &x, &y);
-    CHECK(feq(x, 0.3f, 1e-6f) && feq(y, -0.4f, 1e-6f));
-    /* 200% doubles a small push; 50% halves it. */
-    stick_cam_shape(0.3f, 0.0f, 200, 0, 0, &x, &y);
-    CHECK(feq(x, 0.6f, 1e-6f));
-    stick_cam_shape(0.3f, 0.0f, 50, 0, 0, &x, &y);
-    CHECK(feq(x, 0.15f, 1e-6f));
-    /* Past the rim at 200%: clamped to 1.0, direction kept. */
-    stick_cam_shape(0.6f, 0.8f, 200, 0, 0, &x, &y);
-    CHECK(feq(sqrtf(x * x + y * y), 1.0f, 1e-6f));
-    CHECK(feq(y / x, 0.8f / 0.6f, 1e-5f));
+    /* No inverts: the baseline shape, unchanged. */
+    stick_cam_shape(0.3f, -0.4f, 0, 0, &x, &y);
+    CHECK(x == 0.3f && y == -0.4f);
+    /* The speed is a share of the turn, whatever the push. */
+    CHECK(stick_cam_rate(100) == 1.0f && stick_cam_rate(200) == 2.0f && stick_cam_rate(50) == 0.5f);
+    CHECK(stick_cam_rate(0) == 0.5f && stick_cam_rate(900) == 2.0f);
     /* The inverts flip their own axis only. */
-    stick_cam_shape(0.3f, -0.4f, 100, 1, 0, &x, &y);
-    CHECK(feq(x, -0.3f, 1e-6f) && feq(y, -0.4f, 1e-6f));
-    stick_cam_shape(0.3f, -0.4f, 100, 0, 1, &x, &y);
-    CHECK(feq(x, 0.3f, 1e-6f) && feq(y, 0.4f, 1e-6f));
-    printf("cam: 100%% unchanged, speed scales and clamps, inverts flip their axis\n");
+    stick_cam_shape(0.3f, -0.4f, 1, 0, &x, &y);
+    CHECK(x == -0.3f && y == -0.4f);
+    stick_cam_shape(0.3f, -0.4f, 0, 1, &x, &y);
+    CHECK(x == 0.3f && y == 0.4f);
+    printf("cam: 100%% unchanged, speed scales the turn, inverts flip their axis\n");
 }
 
 int main(int argc, char **argv)

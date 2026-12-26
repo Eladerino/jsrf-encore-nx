@@ -115,4 +115,28 @@ final class Settings {
             if (tmp != null) tmp.delete();
         }
     }
+
+    /** The swipe and the controller's stick share CAMERA SPEED and the two
+     *  invert switches from 0.7.0. Before, the swipe had its own (lookspeed
+     *  1 to 5, lookinvx, lookinvy). Once, where the two differ: the one that
+     *  was changed from its default is kept, and where both were, the
+     *  swipe's while the on-screen controls are on, or else the
+     *  controller's. The old lines stay, so an older build still finds
+     *  them. Runs before the engine reads the file. */
+    static synchronized void shareCamera(File f) {
+        if (!f.isFile() || get(f, "cam_shared", 0) != 0) return;
+        final int[] percent = { 50, 75, 100, 150, 200 };
+        int step = Math.max(1, Math.min(percent.length, get(f, "lookspeed", 3)));
+        boolean touch = get(f, "touch", 1) != 0;
+        share(f, "cam_speed", percent[step - 1], 100, touch);
+        share(f, "cam_invert_x", get(f, "lookinvx", 0) != 0 ? 1 : 0, 0, touch);
+        share(f, "cam_invert_y", get(f, "lookinvy", 0) != 0 ? 1 : 0, 0, touch);
+        set(f, "cam_shared", 1);
+    }
+
+    private static void share(File f, String key, int swipe, int def, boolean touch) {
+        int stick = get(f, key, def);
+        if (swipe == stick || swipe == def || (stick != def && !touch)) return;
+        set(f, key, swipe);
+    }
 }

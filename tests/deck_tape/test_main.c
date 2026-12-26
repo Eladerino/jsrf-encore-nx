@@ -70,6 +70,58 @@ int main(void)
         if (with <= 0 || without <= 0 || b.dropped) fail("deck draw");
         printf("deck verts: track %d, side b %d\n", with, without);
     }
+    /* the mission's line: one strip, two, and a line cut to fit, never past
+     * half the picture, with the whole rest of the HUD up and none dropped */
+    {
+        static HkVert v[HK_MAX_VERTS];
+        static const char *const line[] = {
+            "TAG ALL FIVE WALLS!",
+            "FIND COMBO BY THE BUS STATION, THEN FOLLOW HIM OVER THE ROOFTOPS TO THE OLD TERMINAL",
+            "FIND COMBO BY THE BUS STATION, THEN FOLLOW HIM OVER THE ROOFTOPS TO THE OLD TERMINAL AND DOWN INTO THE SEWER BEFORE THE POLICE GET THERE AND SHUT THE GATE",
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            " ", "" };
+        int k, i, last = 0;
+        for (k = 0; k < 6; k++) {
+            HkBuf b = { v, 0, HK_MAX_VERTS, 0 };
+            HkState st;
+            float right = 0, top = 720;
+            memset(&st, 0, sizeof st);
+            st.show_area = 1; snprintf(st.area, sizeof st.area, "ROKKAKU EXPO STADIUM");
+            snprintf(st.mission, sizeof st.mission, "%s", line[k]);
+            st.show_mission = 1;
+            deck_mission(&b, &st, 1280, 720, 1.5f);
+            for (i = 0; i < b.n; i++) {
+                if (v[i].x > right) right = v[i].x;
+                if (v[i].y < top) top = v[i].y;
+            }
+            if (k < 3 && (b.n <= last || right > 720 || top < 580)) fail("mission line size");
+            if (k == 5 && b.n) fail("an empty line draws");
+            last = b.n;
+            st.show_health = st.show_cans = st.show_speed = st.show_score = st.show_combo = 1;
+            st.show_tricks = st.show_name = st.show_tags = st.show_soul = 1;
+            st.boosting = 1; st.speed = st.health = 1; st.cans = st.cans_cap = 30; st.boost_hold = k & 1;
+            st.score = 123456789; st.combo_base = st.combo_accum = 9999999; st.combo_mult = 99; st.combo_fade = 1;
+            st.tricks = 999; st.name_fade = st.name_slide = 1; st.tags_done = 38; st.tags_total = 40; st.soul_no = 99;
+            st.deck_fx = HK_FX_RAMP | HK_FX_HOTTIP | HK_FX_STREAKS | HK_FX_GLOW; st.group = ',';
+            snprintf(st.name, sizeof st.name, "BACKSIDE ROYALE GRIND TRICK X"); snprintf(st.rider, sizeof st.rider, "MAGNOLIA REX");
+            b.n = 0;
+            hk_draw_deck(&b, &st, 1280, 720);
+            if (k < 3) printf("full deck, mission line %d: %d verts\n", k, b.n);
+            if (b.dropped) fail("a full deck drops pieces");
+            /* and in motion, with a trick's can just in: the count flashes, once */
+            { HkDeckAnim an; int still, on, later;
+              memset(&an, 0, sizeof an); st.anim = &an;
+              st.trick_cans = 7; hk_deck_step(&an, &st, 0.016f); hk_deck_step(&an, &st, 0.016f);
+              b.n = 0; hk_draw_deck(&b, &st, 1280, 720); still = b.n;
+              st.trick_cans = 8; hk_deck_step(&an, &st, 0.016f);
+              b.n = 0; hk_draw_deck(&b, &st, 1280, 720); on = b.n;
+              for (i = 0; i < 40; i++) hk_deck_step(&an, &st, 0.016f);
+              b.n = 0; hk_draw_deck(&b, &st, 1280, 720); later = b.n;
+              if (k < 3) printf("  moving %d, a can %d, after %d\n", still, on, later);
+              if (on <= still || on - still > 2000 || an.can_age < 0.6f) fail("a trick's can does not flash the count");
+              if (b.dropped) fail("a moving deck drops pieces"); }
+        }
+    }
     printf("deck_tape: ok\n");
     return 0;
 }

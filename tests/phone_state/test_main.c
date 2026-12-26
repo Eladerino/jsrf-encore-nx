@@ -41,6 +41,11 @@ static const char *sw_text(int s) { static char b[8]; if (s == PH_SW_VOLUME) { s
 static void sw_next(int s) { sw_hits[s]++; if (s == PH_SW_VOLUME) vol = (vol + 5) % 105; if (s == PH_SW_HOME) home = !home; }
 static void full(void) { fulls++; }
 
+static int restarts, backs, zoomed;
+static void track_restart(void) { restarts++; }
+static void track_back(void) { backs++; }
+static int zoom_now(void) { return zoomed; }
+static void zoom_set(int z) { if (z < -1 || z > 1) { fails++; printf("zoom %d\n", z); } zoomed = z; }
 static int can, read_ok, on_it[5], res, opened, fresh, set_size, set_to, designs;
 static int grfi_can(void) { return can; }
 static void grfi_open(void) { opened++; }
@@ -62,9 +67,12 @@ static const PhTag *grfi_tag(int s, int i, int *state)
     return tag_state == PH_TAG_READY ? tags[s] : NULL;
 }
 
+static int in_garage;
+static int garage(void) { return in_garage; }
 static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
     areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
-    grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks };
+    grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks,
+    track_restart, track_back, zoom_now, zoom_set, garage };
 static const PhHost bare = { 0 };
 static const PhHost *H = &host;
 
@@ -82,6 +90,7 @@ static void reset(void)
     can = 0; read_ok = 1; designs = 12; res = 0; opened = fresh = 0; set_size = set_to = -1;
     on_it[0] = 1; on_it[1] = 2; on_it[2] = 6; on_it[3] = -1; on_it[4] = -1; tag_state = PH_TAG_READY; tag_asked = 0;
     me = 2; met = 12; picked = -1; skaters = home = 0; map_is = PH_MAPS_NONE; map_asked = 0; marks_ok = 1;
+    nexts = restarts = backs = zoomed = 0;
     H = &host; ready = 1; own_n = 3; vol = 80; now_track = -1;
     f = ph_step(&p, H, &in, 1 / 60.f);
 }
@@ -183,6 +192,22 @@ static void t_skater(void)
 }
 
 static int same(const PhLcd *a) { return !memcmp(a, &p.lcd, sizeof *a); }
+/* No change of skater from the phone: Roboy's to do in the Garage, and it says so. */
+static void t_roboy(void)
+{
+    static PhLcd can, no, roboy;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SKATER) tap(PH_DOWN);
+    #define AS_IT_WAS() (p.clock_t = 0, p.reel = 0, run(8))
+    AS_IT_WAS(); can = p.lcd;
+    ready = 0; AS_IT_WAS(); no = p.lcd; CHECK(!same(&can));
+    in_garage = 1; AS_IT_WAS(); roboy = p.lcd; CHECK(!same(&no) && !same(&can));
+    tap(PH_RIGHT); CHECK(p.depth == 1 && ph_is_up(&p) && !skaters);
+    in_garage = 0; AS_IT_WAS(); CHECK(same(&no));
+    in_garage = 1; AS_IT_WAS(); CHECK(same(&roboy));
+    ready = 1; AS_IT_WAS(); CHECK(same(&can)); in_garage = 0;                                /* where it can, it can */
+#undef AS_IT_WAS
+}
 static void t_map(void)
 {
     static PhLcd tape, map, wait, whole;
@@ -305,7 +330,7 @@ static void t_tones(void)
 {
     reset(); CHECK(!f->tones && !hear(0) && !hear(PH_DOWN));
     CHECK(hear(PH_UP) == 1u << PH_TONE_OPEN);
-    CHECK(!hear(0) && !hear(PH_DOWN));                      /* standby has no rows */
+    CHECK(!hear(0) && hear(PH_DOWN) == 1u << PH_TONE_MOVE && restarts == 1);
     CHECK(hear(PH_RIGHT) == 1u << PH_TONE_IN && hear(PH_DOWN) == 1u << PH_TONE_MOVE);
     CHECK(hear(PH_RIGHT) == 1u << PH_TONE_NO);              /* GRAFFITI, greyed */
     CHECK(hear(PH_LEFT) == 1u << PH_TONE_BACK && hear(PH_LEFT) == 1u << PH_TONE_SHUT);
@@ -359,6 +384,43 @@ static void t_touch(void)
     finger(0, 52, 0, 52); CHECK(ph_last_app(&p) == PH_GRAFFITI);            /* the ring's foot */
     finger(-52, 20, -52, 20); CHECK(p.depth == 0);
     finger(-52, 20, -52, 20); run(12); CHECK(f->drawing == -1);
+}
+
+/* Up and Down on the first screen: songs on the tape, the zoom on the map. */
+static void t_first(void)
+{
+    static PhLcd at[3], lit;
+    unsigned char up2[2] = { PH_UP, PH_UP }, k = PH_DOWN;
+    int i;
+    reset(); in.press = up2; in.presses = 2; f = ph_step(&p, H, &in, 1 / 60.f); in.presses = 0; in.held = PH_UP; run(90); in.held = 0; run(5);
+    CHECK(ph_is_up(&p) && !nexts);                          /* pressed twice, or held, to open: no song change */
+    tap(PH_UP); CHECK(nexts == 1 && p.depth == 0);
+    tap(PH_DOWN); CHECK(restarts == 1 && !backs);
+    CHECK(p.wind_t > 0 && p.wind_back && p.track_t < 20);   /* the tape runs back */
+    in.track_serial++; run(1); CHECK(p.wind_back); run(60); CHECK(!p.wind_t && !p.wind_back);
+    tap(PH_DOWN); CHECK(restarts == 1 && backs == 1); run(150); tap(PH_DOWN); CHECK(backs == 2);      /* each soon after the last */
+    run(200); tap(PH_DOWN); CHECK(restarts == 2 && backs == 2);
+    tap(PH_UP); tap(PH_DOWN); CHECK(nexts == 2 && restarts == 3 && backs == 2);     /* the new one, from its start */
+    run(200); in.press = &k; in.presses = 1; in.held = PH_DOWN; run(1); in.presses = 0; run(200); in.held = 0; run(5);
+    CHECK(restarts == 4 && backs == 2);                     /* held: once */
+    /* by touch: once a swipe, on the signs, and the captions beside them as before */
+    finger(0, -60, 0, -160); CHECK(nexts == 3 && ph_is_up(&p) && p.depth == 0);
+    finger(0, -160, 0, -60); CHECK(restarts == 5);
+    finger(-12, -30, -12, -30); CHECK(nexts == 4); finger(12, -30, 12, -30); CHECK(restarts == 6 && p.depth == 0);
+    finger(0, 18, 0, 18); CHECK(nexts == 5); finger(0, 52, 0, 52); CHECK(restarts == 7);
+    finger(50, -30, 50, -30); CHECK(p.depth == 1); tap(PH_LEFT); finger(-50, -30, -50, -30); run(12); CHECK(!ph_is_up(&p));
+    /* the map */
+    reset(); home = 1; map_is = PH_MAPS_READY; open_it(); run(8);
+    for (i = 0; i < 3; i++) { zoomed = i - 1; run(8); at[i] = p.lcd; }
+    zoomed = 0; p.key_t = 0; run(8); CHECK(same(&at[1]) && memcmp(&at[0], &at[1], sizeof lit) && memcmp(&at[1], &at[2], sizeof lit));
+    in.press = up2; in.presses = 1; f = ph_step(&p, H, &in, 1 / 60.f); in.presses = 0; lit = p.lcd; CHECK(zoomed == 1 && !same(&at[2]));
+    run(12); CHECK(same(&at[2]) && memcmp(&lit, &p.lcd, sizeof lit));                   /* its sign lights and goes out */
+    CHECK(!hear(PH_UP) && zoomed == 1); CHECK(hear(PH_DOWN) == 1u << PH_TONE_MOVE && zoomed == 0);
+    tap(PH_DOWN); tap(PH_DOWN); CHECK(zoomed == -1); finger(0, -60, 0, -160); CHECK(zoomed == 0);
+    tap(PH_LEFT); run(12); open_it(); CHECK(zoomed == 0 && !nexts && !restarts && !backs);
+    map_is = PH_MAPS_NONE; tap(PH_UP); CHECK(nexts == 1);   /* no map of here: the tape, and its keys */
+    /* nothing behind them */
+    reset(); H = &bare; open_it(); tap(PH_UP); tap(PH_DOWN); CHECK(ph_is_up(&p) && !nexts && !restarts);
 }
 
 /* The same half second is the same however it is cut up. */
@@ -430,7 +492,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

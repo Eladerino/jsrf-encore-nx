@@ -30,9 +30,11 @@ extern "C" {
 typedef struct { float x, y; uint32_t col; } HkVert;
 
 /* Triangles, three vertices each, written into caller-owned memory. A full
- * HUD stays well under HK_MAX_VERTS; past it, pieces are dropped (counted
+ * HUD stays under HK_MAX_VERTS (the busiest is near 61,000, a boost with
+ * every piece up; under 65,536 for the backends that number vertices in 16
+ * bits); past it, pieces are dropped (counted
  * in `dropped`), never written out of bounds. */
-#define HK_MAX_VERTS 32768
+#define HK_MAX_VERTS 65532
 typedef struct { HkVert *v; int n, cap, dropped; } HkBuf;
 
 /* What to draw. Each show_ flag means "the game would show its own piece
@@ -49,6 +51,8 @@ typedef struct {
     float heal_from, heal_age;
     float hit_age, hit_size;
     float boost_age;        /* since BOOST! was tagged */
+    float can_age;          /* since a trick earned a can */
+    unsigned trick_cans;    /* HkState's, at the last step */
     float lamp_age[4];      /* since each lamp filled */
     int   was_ready, lamps_lit;
     float soul_age;         /* since the soul piece last popped in */
@@ -65,6 +69,8 @@ typedef struct {
     int   cans, cans_cap;   /* cap 0: not known, one arrow per 10 cans held */
     int   item_known;       /* item is the game's item stat; 0: BOOST! counts cans instead */
     int   item;             /* -1 nothing, 0 a boost ready, 1-8 a pickup (whose slot stays the game's) */
+    unsigned trick_cans;    /* goes up each time a trick earns a can: Deck flashes the count */
+    int   boost_hold;       /* BOOST: HOLD drains cans one at a time: Deck shows them as one level, not lamps of ten */
     int   show_speed;
     float speed;            /* 0..1 */
     int   boosting;
@@ -86,6 +92,8 @@ typedef struct {
     float tags_pulse;       /* seconds since a tag was done; <0 none */
     int   show_area;
     char  area[40];         /* upper case; the kit draws A-Z, 0-9 and a little punctuation */
+    int   show_mission;
+    char  mission[200];     /* the mission's line, upper case like area; long ones take two strips */
     int   show_race;        /* the race block replaces the score */
     int   race_pos, lap, laps;
     int   show_timer;

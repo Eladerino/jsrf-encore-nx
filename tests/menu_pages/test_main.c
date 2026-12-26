@@ -1,0 +1,167 @@
+/* The menu's pages, from the row tables themselves (tests/menu_pages/run.py).
+ * The core is built in here, so its tables and values can be read. */
+#include "nv2a_dk_menu.c"
+
+static uint32_t g_now = 0xFFFFFFFFu;            /* the track playing, by table id */
+static int g_pending = -1, g_custom;            /* a pick that waits; the custom latch */
+static const char *g_leaf;
+static char g_dir[600] = "sdmc:/switch/jsrf-encore/custom_tracks";
+uint32_t recomp_music_now_id(void) { return g_now; }
+int recomp_music_track_pending(void) { return g_pending; }
+int recomp_custom_track_state(void) { return g_custom; }
+const char *recomp_custom_track_name(void) { return g_leaf; }
+const char *recomp_custom_tracks_dir(void) { return g_dir; }
+const char *recomp_graffiti_import_dir(void) { return "/storage/emulated/0/Android/data/io.github.eladerino.jsrfencore/files/graffiti_import"; }
+int xbox_music_mix_override(void) { return 0; }
+void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf(out, n, "%s", leaf ? leaf : ""); }
+
+static int fails, checks;
+#define CHECK(x) do { checks++; if (!(x)) { fails++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
+
+static const char *g_walltest;
+const char *encore_env_get(const char *k) { return !strcmp(k, "RECOMP_RCAM_WALLTEST") ? g_walltest : getenv(k); }
+
+static int page_find(const char *title)
+{
+    for (int p = 0; p < PG_COUNT; p++) if (!strcmp(k_pages[p].name, title)) return p;
+    return -1;
+}
+static int row_find(int p, const char *label)
+{
+    for (int i = 0; p >= 0 && i < k_pages[p].nrows; i++)
+        if (k_pages[p].rows[i].label && !strcmp(k_pages[p].rows[i].label, label)) return i;
+    return -1;
+}
+static int text_is(const char *(*value)(intptr_t, char *, size_t), const char *want)
+{
+    char b[1024];
+    value(0, b, sizeof b);
+    if (!strcmp(b, want)) return 1;
+    printf("  got: %s\n  want: %s\n", b, want);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    char b[1024], small[24];
+    int music = page_find("MUSIC");
+
+    /* MUSIC STATUS */
+    CHECK(text_is(music_now, "NOW: NOTHING YET\nDJ MIX: USE AREA MIX"));
+    g_now = k_track_ids[3];
+    snprintf(b, sizeof b, "NOW: %s\nDJ MIX: USE AREA MIX\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_track_names[3], k_track_names[5]);
+    __atomic_store_n(&s_track_choice, 3, __ATOMIC_RELEASE);
+    CHECK(!strstr(music_now(0, small, sizeof small), "PICKED"));
+    __atomic_store_n(&s_track_choice, 5, __ATOMIC_RELEASE);
+    CHECK(text_is(music_now, b));
+    g_pending = (int)k_track_ids[5];            /* confirmed: it waits, and nothing is only picked */
+    snprintf(b, sizeof b, "NOW: %s\nNEXT: %s\nDJ MIX: USE AREA MIX", k_track_names[3], k_track_names[5]);
+    CHECK(text_is(music_now, b));
+    g_pending = 0x7FFF;                         /* not in the list: no table id on the screen */
+    CHECK(strstr(music_now(0, b, sizeof b), "\nNEXT: THE GAME'S OWN MUSIC\n") != NULL);
+    g_pending = -1; g_now = 0x7FFF;
+    CHECK(text_is(music_now, "NOW: THE GAME'S OWN MUSIC\nDJ MIX: USE AREA MIX"));
+    g_custom = 1; g_leaf = "MY SONG";
+    CHECK(text_is(music_now, "NOW: THE GAME'S OWN MUSIC\nNEXT: MY SONG\nDJ MIX: USE AREA MIX"));
+    g_custom = 2;
+    CHECK(text_is(music_now, "NOW: MY SONG\nDJ MIX: USE AREA MIX"));
+    memset(small, 'x', sizeof small);           /* a short buffer is cut, never passed */
+    music_now(0, small, 8); CHECK(!strcmp(small, "NOW: MY") && small[8] == 'x');
+
+    /* CUSTOM STATUS */
+    s_custom_count = 1; CHECK(text_is(custom_folder, "1 SONG READY"));
+    s_custom_count = 12; s_custom_invalid = 2; CHECK(text_is(custom_folder, "12 SONGS READY\n2 LEFT OUT: NOT .ADX"));
+    s_custom_count = s_custom_invalid = 0; CHECK(!strncmp(custom_folder(0, b, sizeof b), "NO SONGS YET.", 13));
+
+    /* HOW MUSIC WORKS, whole, with the folder last. */
+    CHECK(strstr(music_help(0, b, sizeof b), "FOLDER: SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS") != NULL);
+    snprintf(g_dir, sizeof g_dir, "/storage/emulated/0/Android/data/io.github.eladerino.jsrfencore/files/custom_tracks");
+    CHECK(strstr(music_help(0, b, sizeof b), "FOLDER: ANDROID/DATA/IO.GITHUB.ELADERINO.JSRFENCORE/FILES/CUSTOM_TRACKS") != NULL);
+    memset(g_dir, 'd', sizeof g_dir - 1);
+    CHECK(strlen(music_help(0, b, sizeof b)) == sizeof b - 1);
+
+    /* The page: songs first, one block of help, at the end. */
+    CHECK(music >= 0 && !strcmp(k_pages[music].rows[0].label, "PLAY"));
+    CHECK(!strcmp(k_pages[music].rows[k_pages[music].nrows - 1].label, "HOW MUSIC WORKS"));
+    for (int p = 0; p < PG_COUNT; p++)
+        for (int i = 0; i < k_pages[p].nrows; i++) {
+            const DkRow *r = &k_pages[p].rows[i];
+            CHECK(r->label && r->label[0]);
+            if (r->kind == R_SECTION)           /* no empty section */
+                CHECK(i + 1 < k_pages[p].nrows && (k_pages[p].rows[i + 1].kind != R_SECTION || row_find(p, "DISTRICT SOUNDTRACKS") >= 0));
+            for (int j = 0; j < i; j++)         /* one row, one section, by a name */
+                if (strcmp(k_pages[p].rows[j].label, r->label) == 0) {
+                    fails++; printf("%s: %s is there twice\n", k_pages[p].name, r->label);
+                }
+        }
+    /* The camera: a file from before the shared rows reads as what it meant,
+     * and keeps its lines. */
+    { static const struct { const char *file, *walls; int stays; } old[] = {
+          { "", NULL, 0 }, { "rstick_easeback=1\n", NULL, 0 }, { "rstick_easeback=0\n", NULL, 1 },
+          { "rstick_holdview=1\n", NULL, 1 }, { "rstick_easeback=0\n", "1", 0 },
+          { "rstick_holdview=1\ncam_letgo=0\n", NULL, 0 }, { "cam_letgo=1\n", "1", 1 } };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int c = page_find("CONTROLLER"), let = row_find(c, "WHEN YOU LET GO"), turn = row_find(c, "TURN THE CAMERA");
+      CHECK(let >= 0 && turn >= 0);
+      for (int i = 0; i < (int)(sizeof old / sizeof *old); i++) {
+          FILE *f = fopen(path, "w"); fputs(old[i].file, f); fclose(f);
+          g_walltest = old[i].walls; s_rcam_stays = -1;
+          CHECK(k_pages[c].rows[let].get(0) == old[i].stays);
+      }
+      /* OFF and on again is LOOK ONLY still. */
+      g_walltest = NULL;
+      k_pages[c].rows[turn].set(0, 1); CHECK(nv_window_pref_rstick_camera() == 2 && k_pages[c].rows[turn].get(0) == 1);
+      k_pages[c].rows[turn].set(0, 2); CHECK(nv_window_pref_rstick_camera() == 0 && !rcam_on(0));
+      CHECK(nv2a_dk_menu_rstick_on_mode() == 2);
+      k_pages[c].rows[turn].set(0, 0); CHECK(nv_window_pref_rstick_camera() == 1 && nv2a_dk_menu_rstick_on_mode() == 1);
+      remove(path); }
+    /* AIR CONTROL from the first 0.7.0 test builds reads as the three rows
+     * that took its place, and CANS FROM GRIND TRICKS as RAILS. */
+    { static const struct { const char *file; int steer, dash, boost, cans; } old[] = {
+          { "", 0, 0, 0, 0 }, { "air_control=1\n", 4, 0, 0, 0 }, { "air_control=2\n", 4, 1, 0, 0 }, { "air_control=0\nboost_grind_cans=1\n", 0, 0, 0, 1 },
+          { "air_control=2\nair_steering=100\nair_dash=0\n", 0, 0, 0, 0 }, { "air_steering=600\nboost_steering=500\nair_dash=1\nboost_grind_cans=3\n", 7, 1, 6, 3 },
+          { "air_steering=260\nboost_steering=9999\nboost_grind_cans=9\n", 3, 0, 7, 0 }, { "air_steering=-5\nboost_steering=0\n", 0, 0, 0, 0 } };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int c = page_find("CONTROLLER"), row[4] = { row_find(c, "AIR STEERING"), row_find(c, "AIR DASH"), row_find(c, "BOOST STEERING"), row_find(c, "CANS FROM TRICKS") };
+      CHECK(row[0] >= 0 && row[1] >= 0 && row[2] >= 0 && row[3] >= 0);
+      for (int i = 0; i < (int)(sizeof old / sizeof *old); i++) {
+          FILE *f = fopen(path, "w"); fputs(old[i].file, f); fclose(f);
+          s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1;
+          CHECK(k_pages[c].rows[row[0]].get(0) == old[i].steer); CHECK(k_pages[c].rows[row[1]].get(0) == old[i].dash);
+          CHECK(k_pages[c].rows[row[2]].get(0) == old[i].boost); CHECK(k_pages[c].rows[row[3]].get(0) == old[i].cans);
+      }
+      /* every step is kept and read back; ORIGINAL is the game's own */
+      for (int i = 0; i < STEER_STEPS; i++) {
+          k_pages[c].rows[row[0]].set(0, i); k_pages[c].rows[row[2]].set(0, i); s_air_steer = s_boost_steer = -1;
+          CHECK(k_pages[c].rows[row[0]].get(0) == i && k_pages[c].rows[row[2]].get(0) == i);
+      }
+      k_pages[c].rows[row[0]].set(0, 0); CHECK(nv_window_pref_air_steer() == 100);
+      CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
+      remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    /* TOUCH shows the same six, the same value behind each. */
+    { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN" };
+      for (int i = 0; i < 6; i++) {
+          const int a = row_find(PG_CONTROLLER, both[i]), t = row_find(PG_TOUCH, both[i]);
+          CHECK(a >= 0 && t >= 0 && k_pages[PG_CONTROLLER].rows[a].set == k_pages[PG_TOUCH].rows[t].set
+                && k_pages[PG_CONTROLLER].rows[a].get == k_pages[PG_TOUCH].rows[t].get);
+      } }
+    /* HOW GRAFFITI WORKS: whole, at the end of its page, the folder last. */
+    { const char *h = graffiti_about(0, b, sizeof b), *f = strstr(h, "FOLDER: ");
+      CHECK(strlen(h) < sizeof b - 1 && f && !strcmp(f, "FOLDER: ANDROID/DATA/IO.GITHUB.ELADERINO.JSRFENCORE/FILES/GRAFFITI_IMPORT"));
+      CHECK(row_find(PG_GRAFFITI, "HOW GRAFFITI WORKS") == k_pages[PG_GRAFFITI].nrows - 1); }
+    /* What Android leaves out is matched by name: every name is still a row's. */
+    for (int k = 0; k < (int)(sizeof k_android_skip_rows / sizeof *k_android_skip_rows); k++) {
+        int hit = 0;
+        for (int p = 0; p < PG_COUNT; p++) hit |= row_find(p, k_android_skip_rows[k]) >= 0;
+        if (!hit) { fails++; printf("no row is called %s\n", k_android_skip_rows[k]); }
+    }
+    for (int k = 0; k < (int)(sizeof k_android_skip_sections / sizeof *k_android_skip_sections); k++) {
+        int hit = 0;
+        for (int p = 0; p < PG_COUNT; p++) hit |= row_find(p, k_android_skip_sections[k]) >= 0;
+        if (!hit) { fails++; printf("no section is called %s\n", k_android_skip_sections[k]); }
+    }
+#endif
+    printf("menu_pages %s: %d checks, %d failed\n", argc > 1 ? argv[1] : "", checks, fails);
+    return fails != 0;
+}

@@ -50,6 +50,7 @@ static void t_picture(void)
     CHECK(p && p->tris > 10 && p->textures == 1 && p->names == 2);
     CHECK(p->pic[PH_MAP_HOME].w > 60 && p->pic[PH_MAP_HOME].w <= 160 && p->pic[PH_MAP_HOME].h > 40 && p->pic[PH_MAP_HOME].h <= 103);
     CHECK(p->pic[PH_MAP_WHOLE].w == PH_MAP_PAGE_W && p->pic[PH_MAP_WHOLE].h == PH_MAP_PAGE_H);
+    CHECK(p->pic[PH_MAP_FAR].w > 40 && p->pic[PH_MAP_FAR].w <= 109 && p->pic[PH_MAP_FAR].h > 27 && p->pic[PH_MAP_FAR].h <= 71);     /* the whole of it, in the home screen's window */
     for (i = 0; i < PH_MAP_PICS; i++) {
         const PhMapPic *q = &p->pic[i];
         int full = 0, clear = 0;
@@ -62,6 +63,16 @@ static void t_picture(void)
         CHECK(ph_map_at(p, i, o, &x, &y) && x > 0 && y > 0 && x < q->w && y < q->h);
         CHECK(ph_map_at(p, i, e, &x2, &y2) && x2 > x + 5 && fabsf(y2 - y) < 3);     /* east is right */
         CHECK(ph_map_at(p, i, up, &x2, &y2) && y2 < y);                             /* up is up */
+    }
+    /* the Garage's file: forty pictures of its menus' before the map's own */
+    {
+        Buf d, b;
+        PhMap *g;
+        stage_of(&d, &b, 1);
+        g = ph_map_make(d.p, d.n, b.p, b.n, 2, &cam, &why);
+        CHECK(g && g->textures == 1 && g->names == 2 && g->tex_records == 42);
+        for (i = 0; i < PH_MAP_PICS; i++) CHECK(g->pic[i].w == p->pic[i].w && !memcmp(g->pic[i].px, p->pic[i].px, (size_t)4 * p->pic[i].w * p->pic[i].h));
+        ph_map_free(g); free(d.p); free(b.p);
     }
     ph_map_free(p);
     ph_map_free(NULL);
@@ -110,7 +121,8 @@ static void t_area(void)
     CHECK(phone_map_area(0x00020001u, &a) && a.file == 2 && a.model == 3 && a.row == 5);
     CHECK(phone_map_area(0x00040003u, &a) && a.file == 4 && a.model == 4 && a.row == 16);
     CHECK(phone_map_area(0x00050000u, &a) && a.file == 5 && a.row == 17);
-    CHECK(!phone_map_area(0, &a) && !phone_map_area(0x00060000u, &a) && !phone_map_area(0x0001FFFFu, &a) && !phone_map_area(0xFFFFFFFFu, &a));
+    CHECK(phone_map_area(0, &a) && a.file == 0 && a.model == 2 && a.row == 22);                             /* the Garage */
+    CHECK(!phone_map_area(1, &a) && !phone_map_area(5, &a) && !phone_map_area(0x00060000u, &a) && !phone_map_area(0x0001FFFFu, &a) && !phone_map_area(0xFFFFFFFFu, &a));
     CHECK(phone_map_camera(m, 5, &c) && c.angle[0] == cam.angle[0] && !phone_map_camera(m, 23, &c));
     wf(0x21BD98 + 12 * 6, 1.f / 0.f); CHECK(!phone_map_camera(m, 6, &c));
 }
@@ -201,7 +213,7 @@ static void t_thread(void)
     static PhMarks k;
     const PhMap *p;
     world();
-    CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_get() && !phone_map_marks_get(&k));
+    CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_garage() && !phone_map_get() && !phone_map_marks_get(&k));
     phone_map_step(m, FLOW, 0, now); CHECK(phone_map_state() == PHONE_MAP_NONE);
     now += 5; steps(30); CHECK(phone_map_state() == PHONE_MAP_READING && !reads);           /* not until the phone wants it */
     CHECK(comes() == PHONE_MAP_READY && reads == 1 && !strcmp(last, "D:\\Media\\Disp\\map\\stage02.dat"));
@@ -217,15 +229,21 @@ static void t_thread(void)
     steps(3); wr(FLOW + 0x104C, 0x00040000u);
     CHECK(comes() == PHONE_MAP_READY && phone_map_get() && !strcmp(last, "D:\\Media\\Disp\\map\\stage04.dat"));
     slow = 0;
+    /* the Garage, whose id is 0 */
+    CHECK(!phone_map_garage());
+    wr(FLOW + 0x104C, 0); steps(2); CHECK(phone_map_garage() && phone_map_state() == PHONE_MAP_READING && !phone_map_get());
+    CHECK(comes() == PHONE_MAP_READY && phone_map_get() && !strcmp(last, "D:\\Media\\Disp\\map\\stage00.dat"));
+    steps(10); CHECK(phone_map_marks_get(&k) && k.spots == 2 && k.here);
+    wr(FLOW + 0x104C, 0x00040000u); steps(2); CHECK(!phone_map_garage() && comes() == PHONE_MAP_READY);
     /* a place with no map, and back */
-    wr(FLOW + 0x104C, 0x00090000u); steps(2); CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_get());
+    wr(FLOW + 0x104C, 0x00090000u); steps(2); CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_get() && !phone_map_garage());
     wr(FLOW + 0x104C, 0x00040000u); steps(2); CHECK(phone_map_state() == PHONE_MAP_READY && phone_map_get());
     /* a file that isn't there: said once, not asked for again */
     missing = 1; reads = 0;
     wr(FLOW + 0x104C, 0x00050000u); steps(1); CHECK(comes() == PHONE_MAP_NONE && !phone_map_get());
     phone_map_get(); steps(100); phone_map_get(); steps(100); CHECK(reads == 1);
     missing = 0;
-    phone_map_step(m, 0xFFFFFFF0u, 1, now += 1); CHECK(phone_map_state() == PHONE_MAP_NONE);
+    phone_map_step(m, 0xFFFFFFF0u, 1, now += 1); CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_garage());
 }
 
 /* The two sides on threads of their own, through many areas. */
@@ -235,7 +253,7 @@ static void *game(void *a)
     int i;
     (void)a;
     for (i = 0; i < 3000; i++) {
-        if (i % 60 == 0) wr(FLOW + 0x104C, (uint32_t)(1 + i / 60 % 4) << 16);
+        if (i % 60 == 0) wr(FLOW + 0x104C, (uint32_t)(i / 60 % 5) << 16);
         phone_map_step(m, FLOW, i % 50 != 0, now += 1. / 60);
         usleep(200);
     }

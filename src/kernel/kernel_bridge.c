@@ -3125,6 +3125,29 @@ static void bridge_HalReadSMCTrayState(void)
  *
  * Returns 1 if the routine was found and called.
  */
+/* A deferred routine runs at DISPATCH_LEVEL.
+ *
+ * On the console a DPC always does, and DirectSound counts on it: its lock
+ * helper (0x0019E438) takes the library's critical section (0x001BA050) only
+ * at PASSIVE_LEVEL and returns "not locked" above it, so its own DPC can never
+ * wait on a game thread that is inside DirectSound. Run at the timer thread's
+ * PASSIVE_LEVEL, the same routine could take that section and wait on such a
+ * thread for ever. IRQL here is bookkeeping (kernel_hal.c), so this changes
+ * only what code that asks is told: the lock helpers above, and the on-thread
+ * interrupt deliveries, which do not deliver to a thread at DISPATCH_LEVEL.
+ * RECOMP_DPC_IRQL=0: as before, at the caller's IRQL. */
+static KIRQL dpc_irql_enter(void)
+{
+    static int on = -1;
+    KIRQL was = xbox_KeCurrentIrql();
+    if (on < 0) { const char *e = getenv("RECOMP_DPC_IRQL"); on = !(e && *e == '0'); }
+    if (on && was < DISPATCH_LEVEL) xbox_KfRaiseIrql(DISPATCH_LEVEL);
+    return was;
+}
+static void dpc_irql_exit(KIRQL was)
+{
+    if (xbox_KeCurrentIrql() != was) xbox_KfLowerIrql(was);
+}
 static int kernel_run_dpc_locked(uint32_t dpc_va, uint32_t arg1, uint32_t arg2);
 /* An interrupt, DPC or synchronize routine is running on this thread. The
  * console switches no threads until it returns, so neither does the guest
@@ -3187,9 +3210,13 @@ static int kernel_run_dpc_locked(uint32_t dpc_va, uint32_t arg1, uint32_t arg2)
     g_esp -= 4; BRIDGE_MEM32(g_esp) = context;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = dpc_va;
     g_esp -= 4; BRIDGE_MEM32(g_esp) = 0;
-    guest_callback_enter();
-    fn();
-    guest_callback_exit();
+    {
+        KIRQL was = dpc_irql_enter();
+        guest_callback_enter();
+        fn();
+        guest_callback_exit();
+        dpc_irql_exit(was);
+    }
     return 1;
 }
 
@@ -3269,6 +3296,16 @@ static void bridge_KeRemoveQueueDpc(void)
 typedef struct { uint32_t dpc, arg1, arg2; } PendingDpc;
 static PendingDpc g_dpc_queue[XBOX_MAX_PENDING_DPC];
 static volatile LONG g_dpc_head, g_dpc_tail;
+/* Take the oldest queued DPC. The caller holds the guest lock, as every
+ * producer (bridge_KeInsertQueueDpc, a guest kernel call) does too. */
+static int kernel_pop_dpc_locked(PendingDpc *out)
+{
+    LONG head = g_dpc_head;
+    if (head == g_dpc_tail) return 0;
+    *out = g_dpc_queue[head];
+    g_dpc_head = (head + 1) % XBOX_MAX_PENDING_DPC;
+    return 1;
+}
 
 static void bridge_KeInsertQueueDpc(void)
 {
@@ -4182,11 +4219,15 @@ static void kernel_cvfs_watch(void)
  * stack and TIB that a deferred routine needs. */
 static void kernel_drain_dpcs(void)
 {
+    PendingDpc d;
+    /* The look is outside the lock, the take inside it: a guest thread
+     * that took an interrupt on itself also drains (xbox_dpc_drain_here),
+     * and two threads must never take the same entry. */
     while (g_dpc_head != g_dpc_tail) {
-        LONG head = g_dpc_head;
-        PendingDpc d = g_dpc_queue[head];
-        g_dpc_head = (head + 1) % XBOX_MAX_PENDING_DPC;
-        kernel_run_dpc(d.dpc, d.arg1, d.arg2);
+        xbox_guest_lock_acquire();
+        if (!kernel_pop_dpc_locked(&d)) { xbox_guest_lock_release(); break; }
+        kernel_run_dpc_locked(d.dpc, d.arg1, d.arg2);
+        xbox_guest_lock_release();
     }
 }
 
@@ -4402,6 +4443,27 @@ static void timer_loop_sleep(void)
     Sleep(1);
 }
 
+static void kernel_freeze_watch(void);
+/* The freeze watch on a thread of its own.
+ *
+ * It ran in the timer thread's loop, which also takes the guest lock to
+ * deliver vertical blanks and the APU's interrupt. A guest thread that never
+ * lets that lock go -- the Load Game freeze on 0.7.0 test 241 (Sheet row
+ * 1327), main thread inside KfLowerIrql with the lock held -- stops the
+ * timer thread at its next take, and with it the one report that would have
+ * named the holder: that log has no [FROZEN] line at all. This thread takes
+ * no guest lock, so it reports whatever the others are doing. Four looks a
+ * second; the watch itself decides when there is anything to say. */
+static DWORD WINAPI kernel_freeze_thread(LPVOID unused)
+{
+    (void)unused;
+    for (;;) {
+        kernel_freeze_watch();
+        Sleep(250);
+    }
+    return 0;
+}
+
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
     int slot = xbox_worker_stack_alloc();
@@ -4512,7 +4574,8 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                 prev_valid = 1;
             }
         }
-        kernel_freeze_watch(); /* has the picture stopped? */
+        /* The freeze watch has its own thread now (kernel_freeze_thread):
+         * this one takes the guest lock below and stops with whoever holds it. */
         kernel_vblank_tick();  /* the GPU's frame clock */
         kernel_pgraph_tick();  /* the GPU's software methods */
         kernel_apu_tick();     /* the APU's interrupt line */
@@ -4556,6 +4619,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
         InitializeCriticalSection(&g_timer_lock);
         g_timer_started = 1;
         CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+        CloseHandle(CreateThread(NULL, 0, kernel_freeze_thread, NULL, 0, NULL));
     }
 
     EnterCriticalSection(&g_timer_lock);
@@ -7798,10 +7862,15 @@ static unsigned long g_slice_handoffs;
 static unsigned long g_slice_handoff_timeouts;
 static unsigned long g_slice_held_raised;
 /* Log-only: slice ends, and queued hand-overs, while the holder was at
- * time-critical guest priority. The 4 ms slice has no time-critical
- * exemption, so a thread inside CRI's priority lock can be switched;
- * count it before deciding whether an exemption is wanted. */
+ * time-critical guest priority. Such a holder now sits the slice out up to
+ * RECOMP_SLICE_TC_MS (see xbox_guest_lock_yield_now), so a hand-over counted
+ * here is one at that cap, or every one with the cap set to 0. */
 static unsigned long g_slice_tc_ends, g_slice_tc_handoffs;
+/* Slice ends a time-critical holder sat out under RECOMP_SLICE_TC_MS, and
+ * the times it ran past that cap and was made to offer the lock anyway.
+ * The first is the exemption working; the second is where CRI's lock can
+ * still be broken, so it is logged as it happens, not only in [LOCK]. */
+static unsigned long g_slice_tc_kept, g_slice_tc_caps;
 /* Every take of the lock, by any thread: a hand-over waits for it to move. */
 static unsigned long g_lock_acquires;
 /* The same count for a hand-over watching from far above in this
@@ -8041,6 +8110,9 @@ void xbox_guest_lock_stats(void)
     fprintf(stderr, "        counters cumulative: kernel 126 calls %lu, 127 calls %lu, "
                     "time-critical slice ends %lu, time-critical hand-overs %lu\n",
             g_qpc_calls, g_qpf_calls, g_slice_tc_ends, g_slice_tc_handoffs);
+    fprintf(stderr, "        counters cumulative: time-critical slice ends kept %lu, "
+                    "time-critical cap reached %lu (RECOMP_SLICE_TC_MS)\n",
+            g_slice_tc_kept, g_slice_tc_caps);
     g_slice_handoffs = 0;
     g_slice_handoff_timeouts = 0;
     g_slice_held_raised = 0;
@@ -8379,6 +8451,59 @@ void xbox_guest_lock_yield_now(void)
                     >= THREAD_PRIORITY_TIME_CRITICAL;
     if (tc_holder)
         __atomic_add_fetch(&g_slice_tc_ends, 1, __ATOMIC_RELAXED);
+    /*
+     * A time-critical holder keeps the lock past the slice, up to a cap.
+     *
+     * The same rule tc_keeps_lock applies to a resume or suspend, here at a
+     * timer tick: on the console nothing of lower or equal priority preempts
+     * a time-critical thread, and CRI ADX's lock (0x0013B0A0, left by
+     * 0x0013B0E0) is built on that. It has no mutex: it raises the caller to
+     * time-critical and keeps a nesting count and the caller's old priority
+     * in globals. A second thread that runs while the holder is inside mixes
+     * the two up, and the holder is left at time-critical with nothing to
+     * leave, looping in "leave while my priority is time-critical"
+     * (0x001437B0) for ever with the guest lock held, and the picture stops.
+     * ReJet (by Rossybergg) documents the same freeze on the PAL disc, with
+     * the music playing on, in two player reports, one after 33 minutes of
+     * play. A slice end handed this lock to any queued thread,
+     * the one case the resume/suspend rule left open (g_slice_tc_handoffs
+     * counted it).
+     *
+     * Capped because the guest lock is also how the timer thread gets in to
+     * deliver the vertical blank and the APU interrupt, which on the console
+     * preempt any thread: a time-critical thread that runs long gets the
+     * interrupts late, by at most the cap, rather than never. Same figure
+     * and reasoning as RECOMP_SLICE_RAISED_MS above. A time-critical thread
+     * that blocks in the kernel still lets the lock go there, as it gives up
+     * the CPU on the console too.
+     *
+     * RECOMP_SLICE_TC_MS (default 50); 0 hands over at the slice as before.
+     * Measured from the slice start, like the raised-IRQL rule, so a cap
+     * reached once is not reset by the holder's own retakes.
+     */
+    if (tc_holder) {
+        static long long tc_cap = -1;
+        long long ran = (long long)GetTickCount64() - g_slice_since;
+        if (tc_cap < 0) { const char *e = getenv("RECOMP_SLICE_TC_MS");
+                          tc_cap = e ? atoll(e) : 50; if (tc_cap < 0) tc_cap = 0;
+                          if (tc_cap) fprintf(stderr, "  [LOCK] time-critical holders keep the "
+                                              "guest lock past the slice, up to %lld ms "
+                                              "(RECOMP_SLICE_TC_MS=0: as before)\n", tc_cap); }
+        if (ran < tc_cap) {
+            g_slice_tc_kept++;
+            return;
+        }
+        if (tc_cap) {
+            unsigned long n = ++g_slice_tc_caps;
+            /* Each line is a moment the freeze could start; the first few
+             * say where, the powers of two that it keeps happening. */
+            if (n <= 3 || !(n & (n - 1)))
+                fprintf(stderr, "  [LOCK] a time-critical holder ran %lld ms without "
+                                "blocking and offered the guest lock at the cap, "
+                                "%d thread(s) queued (%lu time(s))\n", ran,
+                        (int)__atomic_load_n(&g_xbox_guest_cpu_preempt, __ATOMIC_RELAXED), n);
+        }
+    }
     unsigned long taken = __atomic_load_n(&g_lock_acquires, __ATOMIC_RELAXED);
     xbox_guest_lock_release();
     /*
@@ -8479,6 +8604,86 @@ static int kernel_raise_interrupt_here(uint32_t vector)
     return r;
 }
 
+/* Run the queued DPCs on this thread, right after an interrupt it took
+ * on itself.
+ *
+ * On the console a DPC runs as soon as the processor drops below
+ * DISPATCH_LEVEL, which after an interrupt is before the interrupted thread
+ * gets its next instruction. DirectSound's stop-pending wait
+ * (manual_sub_001A308E) is built on that order: the APU's handler only
+ * queues a DPC (KeInsertQueueDpc from 0x001A2676), and it is the DPC
+ * (0x001A23CD, the voice service) that retires the voice the wait polls.
+ * Since DPCs were queued for the timer thread (8146ca2) the waiting thread
+ * took the interrupt on itself (row 988, G1) and then went on waiting for a
+ * timer-thread drain, holding DirectSound's critical section all the while:
+ * the 0.2.37 Garage freeze (Sheet row 1292), with the holder idle after
+ * ordinal 119 from 0x001A2676 and the title's next DirectSound call waiting
+ * on 0x001BA050 behind it. The deferred routine runs at DISPATCH_LEVEL
+ * (dpc_irql_enter), so DirectSound's lock helper does not try to take the
+ * section this thread already holds.
+ *
+ * The caller holds the guest lock. Guest registers ride along as in
+ * kernel_raise_interrupt_here. Not from inside an interrupt, DPC or
+ * synchronize routine, which on the console would not let one run.
+ * RECOMP_DPC_HERE=0: leave them all to the timer thread, as before. */
+static unsigned long g_dpc_here_runs;
+static int kernel_drain_dpcs_here(void)
+{
+    static int on = -1;
+    PendingDpc d;
+    int n = 0;
+    if (on < 0) { const char *e = getenv("RECOMP_DPC_HERE"); on = !(e && *e == '0');
+                  fprintf(stderr, "  [KERNEL] DPCs queued by an interrupt a thread takes on "
+                                  "itself run %s (RECOMP_DPC_HERE)\n",
+                          on ? "on that thread, after the handler" : "on the timer thread");
+                  fflush(stderr); }
+    if (!on || t_in_callback || xbox_KeCurrentIrql() >= DISPATCH_LEVEL)
+        return 0;
+    {
+        uint32_t s_eax = g_eax, s_ecx = g_ecx, s_edx = g_edx;
+        uint32_t s_ebx = g_ebx, s_esi = g_esi, s_edi = g_edi;
+        uint32_t s_esp = g_esp, s_seh = g_seh_ebp;
+        int s_fp_top = g_fp_top;
+        double s_fp_stack[8];
+        RecompXmm s_xmm0 = g_xmm0, s_xmm1 = g_xmm1, s_xmm2 = g_xmm2, s_xmm3 = g_xmm3;
+        RecompXmm s_xmm4 = g_xmm4, s_xmm5 = g_xmm5, s_xmm6 = g_xmm6, s_xmm7 = g_xmm7;
+        RecompMmx s_mm0 = g_mm0, s_mm1 = g_mm1, s_mm2 = g_mm2, s_mm3 = g_mm3;
+        RecompMmx s_mm4 = g_mm4, s_mm5 = g_mm5, s_mm6 = g_mm6, s_mm7 = g_mm7;
+        int s_fp_cmp = g_fp_cmp;
+        uint16_t s_fp_cc = g_fp_cc;
+        memcpy(s_fp_stack, g_fp_stack, sizeof s_fp_stack);
+        /* Bounded by the queue's size: a DPC queued from a DPC waits for the
+         * next drain, as kernel_drain_dpcs leaves it. */
+        while (n < XBOX_MAX_PENDING_DPC && kernel_pop_dpc_locked(&d)) {
+            kernel_run_dpc_locked(d.dpc, d.arg1, d.arg2);
+            g_esp = s_esp;
+            n++;
+        }
+        g_eax = s_eax; g_ecx = s_ecx; g_edx = s_edx;
+        g_ebx = s_ebx; g_esi = s_esi; g_edi = s_edi;
+        g_esp = s_esp; g_seh_ebp = s_seh;
+        g_fp_top = s_fp_top;
+        memcpy(g_fp_stack, s_fp_stack, sizeof g_fp_stack);
+        g_xmm0 = s_xmm0; g_xmm1 = s_xmm1; g_xmm2 = s_xmm2; g_xmm3 = s_xmm3;
+        g_xmm4 = s_xmm4; g_xmm5 = s_xmm5; g_xmm6 = s_xmm6; g_xmm7 = s_xmm7;
+        g_mm0 = s_mm0; g_mm1 = s_mm1; g_mm2 = s_mm2; g_mm3 = s_mm3;
+        g_mm4 = s_mm4; g_mm5 = s_mm5; g_mm6 = s_mm6; g_mm7 = s_mm7;
+        g_fp_cmp = s_fp_cmp;
+        g_fp_cc = s_fp_cc;
+    }
+    if (n) {
+        unsigned long k = (g_dpc_here_runs += (unsigned long)n);
+        static unsigned long said;
+        if (said < 3 || !(k & (k - 1))) {
+            said++;
+            fprintf(stderr, "  [KERNEL] ran %d DPC(s) on the thread that took the APU "
+                            "interrupt (%lu so far)\n", n, k);
+            fflush(stderr);
+        }
+    }
+    return n;
+}
+
 /* Take the APU's interrupt on this thread -- the exported form of
  * kernel_raise_interrupt_here for the one caller outside this file:
  * the DirectSound stop-pending wait (port/recomp_manual.c,
@@ -8509,6 +8714,8 @@ int xbox_apu_irq_deliver_here(void)
     if (__atomic_exchange_n(&g_apu_deliver_active, 1, __ATOMIC_ACQ_REL))
         return -1;
     r = kernel_raise_interrupt_here(APU_VECTOR);
+    /* And the DPC the handler queued, here too: see kernel_drain_dpcs_here. */
+    if (r > 0) kernel_drain_dpcs_here();
     __atomic_store_n(&g_apu_deliver_active, 0, __ATOMIC_RELEASE);
     return r;
 }
@@ -9055,6 +9262,12 @@ typedef struct {
      * that is stuck in guest code and therefore making no kernel calls at
      * all, the exact case the rest of this table cannot describe. */
     volatile uint32_t mport;
+#if defined(__linux__) && !defined(__SWITCH__)
+    /* The same reach on Linux and Android: the thread, for a signal that
+     * makes it report where it is (thread_where_linux). */
+    pthread_t pth;
+    volatile int pth_set;
+#endif
 } KThreadState;
 static KThreadState g_kthreads[KTHREAD_SLOTS];
 static volatile long g_kthread_n;
@@ -9111,6 +9324,10 @@ static KThreadState *kthread_slot(void)
 #ifdef __APPLE__
             g_kthreads[i].mport = (uint32_t)pthread_mach_thread_np(pthread_self());
 #endif
+#if defined(__linux__) && !defined(__SWITCH__)
+            g_kthreads[i].pth = pthread_self();
+            __atomic_store_n(&g_kthreads[i].pth_set, 1, __ATOMIC_RELEASE);
+#endif
             t_kthread = &g_kthreads[i];
         } else {
             t_kthread = &g_kthreads[KTHREAD_SLOTS - 1];
@@ -9149,6 +9366,173 @@ static void thread_where(uint32_t mport, unsigned long long tid)
             pi.dli_sname ? pi.dli_sname : "?",
             pc - (uint64_t)(uintptr_t)pi.dli_saddr,
             li.dli_sname ? li.dli_sname : "?");
+}
+#endif
+
+#if defined(__linux__) && !defined(__SWITCH__)
+/* Where a guest thread is running, read on Linux and Android at a freeze.
+ *
+ * The kernel-call record says what a thread last asked for. A thread stuck
+ * in guest code makes no calls, so that record goes stale: 0.2.37's and
+ * 0.7.0's Garage freezes both show the game's main thread (1005) "idle after
+ * ordinal 119 from 0x001A2676" while it held DirectSound's section and,
+ * by the [LOCK] counters, the guest lock for 4,899 ms of 5,011. That reads as
+ * running, not waiting, and only where it runs can say what loop it is in.
+ *
+ * So the freeze report signals the thread; its handler copies its own host
+ * program counter and its guest registers and stack (thread-local, so real
+ * only on that thread) into one buffer, and the report prints them, three
+ * times a quarter-second apart. A program counter that stays in one
+ * function names the loop; the guest frames name who called it; ECX is
+ * usually the object it is spinning on. Nothing is changed in the thread:
+ * the handler only reads. RECOMP_FREEZE_WHERE=0 turns it off. */
+#include <signal.h>
+#include <ucontext.h>
+#include <dlfcn.h>
+/* dladdr and Dl_info: always in bionic, only under _GNU_SOURCE in glibc,
+ * which this file is not built with. Without them a look prints the bare
+ * program counter. */
+#if defined(__ANDROID__)   /* as port's android_backtrace.h uses it */
+#define WHERE_HAVE_DLADDR 1
+#endif
+extern RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_ebx, g_esi, g_edi;
+#define WHERE_STACK_WORDS 64
+static struct {
+    volatile int ready;
+    uint64_t pc, lr;
+    uint32_t regs[7];               /* eax ecx edx ebx esi edi esp */
+    uint32_t stack[WHERE_STACK_WORDS];
+    int stack_n;
+} g_where;
+static void where_signal(int sig, siginfo_t *si, void *ucv)
+{
+    ucontext_t *uc = (ucontext_t *)ucv;
+    uint32_t sp;
+    int i;
+    (void)sig; (void)si;
+#if defined(__aarch64__)
+    g_where.pc = (uint64_t)uc->uc_mcontext.pc;
+    g_where.lr = (uint64_t)uc->uc_mcontext.regs[30];
+#elif defined(__x86_64__)
+#ifdef REG_RIP
+    g_where.pc = (uint64_t)uc->uc_mcontext.gregs[REG_RIP];
+#else
+    g_where.pc = (uint64_t)uc->uc_mcontext.gregs[16];   /* REG_RIP */
+#endif
+    g_where.lr = 0;
+#else
+    (void)uc;
+    g_where.pc = g_where.lr = 0;
+#endif
+#if !defined(JSRF_GUEST_REGS_IN_CPU)
+    g_where.regs[0] = g_eax; g_where.regs[1] = g_ecx; g_where.regs[2] = g_edx;
+    g_where.regs[3] = g_ebx; g_where.regs[4] = g_esi; g_where.regs[5] = g_edi;
+    g_where.regs[6] = sp = g_esp;
+    g_where.stack_n = 0;
+    if (sp && sp < XBOX_TOTAL_RAM - WHERE_STACK_WORDS * 4) {
+        for (i = 0; i < WHERE_STACK_WORDS; i++)
+            g_where.stack[i] = *(const volatile uint32_t *)((uintptr_t)(sp + i * 4u)
+                                                             + g_xbox_mem_offset);
+        g_where.stack_n = WHERE_STACK_WORDS;
+    }
+#else
+    (void)sp; (void)i;
+    memset(g_where.regs, 0, sizeof g_where.regs);
+    g_where.stack_n = 0;
+#endif
+    __atomic_store_n(&g_where.ready, 1, __ATOMIC_RELEASE);
+}
+static int where_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_FREEZE_WHERE");
+        struct sigaction sa;
+        on = !(e && *e == '0');
+        if (on) {
+            memset(&sa, 0, sizeof sa);
+            sa.sa_sigaction = where_signal;
+            sa.sa_flags = SA_SIGINFO | SA_RESTART;
+            sigemptyset(&sa.sa_mask);
+            if (sigaction(SIGRTMIN + 6, &sa, NULL) != 0) on = 0;
+        }
+    }
+    return on;
+}
+static void where_name(const char *what, uint64_t pc)
+{
+#if defined(WHERE_HAVE_DLADDR)
+    Dl_info di;
+    if (!pc) return;
+    if (dladdr((void *)(uintptr_t)pc, &di) && di.dli_fbase) {
+        const char *lib = di.dli_fname ? strrchr(di.dli_fname, '/') : NULL;
+        fprintf(stderr, " %s %s+0x%llx", what,
+                lib ? lib + 1 : (di.dli_fname ? di.dli_fname : "?"),
+                (unsigned long long)(pc - (uint64_t)(uintptr_t)di.dli_fbase));
+        if (di.dli_sname)
+            fprintf(stderr, " (%s+0x%llx)", di.dli_sname,
+                    (unsigned long long)(pc - (uint64_t)(uintptr_t)di.dli_saddr));
+    } else {
+        fprintf(stderr, " %s 0x%llx", what, (unsigned long long)pc);
+    }
+#else
+    if (pc) fprintf(stderr, " %s 0x%llx", what, (unsigned long long)pc);
+#endif
+}
+/* One look at one thread. 0 if it did not answer within 200 ms. */
+static int thread_where_linux(const KThreadState *k, int sample)
+{
+    int i, frames = 0;
+    long long t0;
+    if (!__atomic_load_n(&k->pth_set, __ATOMIC_ACQUIRE)) return 0;
+    __atomic_store_n(&g_where.ready, 0, __ATOMIC_RELEASE);
+    if (pthread_kill(k->pth, SIGRTMIN + 6) != 0) return 0;
+    t0 = (long long)GetTickCount64();
+    while (!__atomic_load_n(&g_where.ready, __ATOMIC_ACQUIRE)) {
+        if ((long long)GetTickCount64() - t0 > 200) {
+            fprintf(stderr, "  [WHERE] tid %llu look %d: no answer in 200 ms\n", k->tid, sample);
+            return 0;
+        }
+        usleep(1000);
+    }
+    fprintf(stderr, "  [WHERE] tid %llu look %d:", k->tid, sample);
+    where_name("host pc", g_where.pc);
+    where_name("lr", g_where.lr);
+    fprintf(stderr, "\n  [WHERE]   guest eax %08X ecx %08X edx %08X ebx %08X esi %08X "
+                    "edi %08X esp %08X\n  [WHERE]   guest frames:",
+            g_where.regs[0], g_where.regs[1], g_where.regs[2], g_where.regs[3],
+            g_where.regs[4], g_where.regs[5], g_where.regs[6]);
+    for (i = 0; i < g_where.stack_n && frames < 10; i++)
+        if (g_where.stack[i] >= g_xbox_code_lo && g_where.stack[i] < g_xbox_code_hi) {
+            fprintf(stderr, " %08X@+%X", g_where.stack[i], (unsigned)i * 4);
+            frames++;
+        }
+    if (!frames) fprintf(stderr, " none found");
+    fprintf(stderr, "\n  [WHERE]   stack:");
+    for (i = 0; i < g_where.stack_n && i < 24; i++)
+        fprintf(stderr, "%s%08X", i % 8 ? " " : "\n  [WHERE]     ", g_where.stack[i]);
+    fprintf(stderr, "\n");
+    return 1;
+}
+/* Every guest thread not inside a kernel call -- the stuck holder is one --
+ * three looks, 250 ms apart, only on the first report of a freeze. */
+static void freeze_where_all(void)
+{
+    long i, n = g_kthread_n;
+    int look;
+    if (!where_on()) return;
+    for (look = 1; look <= 3; look++) {
+        for (i = 0; i < n && i < KTHREAD_SLOTS; i++) {
+            const KThreadState *k = &g_kthreads[i];
+            /* Parked in a call that waits: the record says where. One that
+             * never waits (KfLowerIrql, say) and has not come back is running
+             * somewhere the record cannot see, so it is looked at too. */
+            if (!k->left_ms && kernel_call_blocks((ULONG)k->ordinal)) continue;
+            if (k->tid == (unsigned long long)(uintptr_t)GetCurrentThreadId()) continue;
+            thread_where_linux(k, look);
+        }
+        if (look < 3) usleep(250000);
+    }
 }
 #endif
 
@@ -9205,7 +9589,21 @@ static void kernel_freeze_watch(void)
         fprintf(stderr, "  [FROZEN] APU interrupts: %u raised, %u claimed by "
                         "the title's ISR\n", g_apu_raised, g_apu_claimed);
     }
+    {   extern void manual_vsw_frozen_line(void) __attribute__((weak));
+        LONG q = (g_dpc_tail - g_dpc_head + XBOX_MAX_PENDING_DPC) % XBOX_MAX_PENDING_DPC;
+        fprintf(stderr, "  [FROZEN] DPCs: %ld queued, %lu run on the thread that took "
+                        "the APU interrupt\n", (long)q, g_dpc_here_runs);
+        if (manual_vsw_frozen_line) manual_vsw_frozen_line();
+    }
     kthread_report();
+    {   extern void mcpx_apu_frozen_voices(void) __attribute__((weak));
+        if (mcpx_apu_frozen_voices) mcpx_apu_frozen_voices();
+    }
+#if defined(__linux__) && !defined(__SWITCH__)
+    {   static long long where_for;
+        if (where_for != since) { where_for = since; freeze_where_all(); }
+    }
+#endif
     {   extern void nv2a_pb_exec_frozen_dump(void) __attribute__((weak));
         if (nv2a_pb_exec_frozen_dump) nv2a_pb_exec_frozen_dump();
     }

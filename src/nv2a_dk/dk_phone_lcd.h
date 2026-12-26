@@ -40,6 +40,9 @@ typedef struct {
     int   frames;                       /* on this screen, for a long area name */
     PhKeys keys;
     int   print;                        /* the map in the tape's place, edge to edge, with its marks */
+    int   zoom;                         /* of it: -1 all of the area, 0 round you, 1 close in, with the places' names */
+    int   hint;                         /* what Up and Down do: 1 zoom, 2 change songs, 0 nothing */
+    int   up, down, dim;                /* lit while pressed; dim: bit 0 Up, bit 1 Down, has nothing left to do */
     const PhMap *map;                   /* NULL while it is being read */
     const PhMarks *marks;
 } PhStandby;

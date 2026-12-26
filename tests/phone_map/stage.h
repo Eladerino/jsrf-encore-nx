@@ -125,19 +125,25 @@ static Buf name_tex(void)
     return b;
 }
 
-static void stage(Buf *dat, Buf *bin)
+/* With a crowd, 40 other pictures come first in the file, as the Garage's
+ * menus' do; the model asks for none of them. */
+static void stage_of(Buf *dat, Buf *bin, int crowd)
 {
     static const float off[3] = { 1, 0, -2 };
-    Buf t[2], m[4], s[2], l[4], tb;
+    static Buf t[42];
+    Buf m[4], s[2], l[4], tb;
+    uint32_t i, others = crowd ? 40 : 0;
     memset(t, 0, sizeof t); memset(m, 0, sizeof m); memset(l, 0, sizeof l);
-    t[0] = name_tex();
+    for (i = 0; i <= others; i++) { t[i] = name_tex(); if (i < others) b_u32(&t[i], 0, 0x9000u + i); }
     m[2] = model(off);                          /* the area's first place is model 2 */
     b_grow(&l[2], 16); b_u32(&l[2], 0, 1); b_u32(&l[2], 4, ST_KEY);
-    s[0] = section(t, 2); s[1] = section(m, 4);
+    s[0] = section(t, others + 2); s[1] = section(m, 4);
     *dat = section(s, 2);
     free(s[1].p);
     tb = section(l, 4);
     *bin = section(&tb, 1);
-    free(tb.p); free(s[0].p); free(t[0].p); free(m[2].p); free(l[2].p);
+    free(tb.p); free(s[0].p); for (i = 0; i <= others; i++) free(t[i].p);
+    free(m[2].p); free(l[2].p);
 }
+static void stage(Buf *dat, Buf *bin) { stage_of(dat, bin, 0); }
 #endif

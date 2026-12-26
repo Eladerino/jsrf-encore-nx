@@ -1425,7 +1425,8 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         memset(a, 0, sizeof *a);
         a->primed = 1;
         a->last_health = a->shown_health = a->heal_from = hp;
-        a->heal_age = a->hit_age = a->boost_age = DK_LONG_AGO;
+        a->heal_age = a->hit_age = a->boost_age = a->can_age = DK_LONG_AGO;
+        a->trick_cans = s->trick_cans;
         for (k = 0; k < 4; k++) a->lamp_age[k] = DK_LONG_AGO;
         a->was_ready = ready;
         a->lamps_lit = lit;
@@ -1452,7 +1453,10 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
-    a->heal_age += dt; a->hit_age += dt; a->boost_age += dt;
+    a->heal_age += dt; a->hit_age += dt; a->boost_age += dt; a->can_age += dt;
+    if (s->trick_cans != a->trick_cans)
+        a->can_age = 0;
+    a->trick_cans = s->trick_cans;
     for (k = 0; k < 4; k++) a->lamp_age[k] += dt;
     if (s->show_health) {
         if (hp > a->last_health + 0.02f) {        /* a heal: spray from where the paint is drawn */
@@ -1686,7 +1690,40 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
             snprintf(cap, sizeof cap, "/%d", s->cans_cap);
             label(b, cap, L + 12 * u + 3 * (cw + 2 * u) + 1.5f * u, cy0 + 5 * u, 7 * u, C_SOFT);
         }
+        if (an && an->can_age < DK_FLASH_S) {
+            /* a trick has earned a can: a ring of light spreads from the
+             * count and a flash fades off it, as on a lamp that fills */
+            const float f = an->can_age / DK_FLASH_S, g = (2 + 7 * ease_out(f)) * u;
+            const float x0 = L + 12 * u, x1 = x0 + 3 * cw + 4 * u;
+            int n0 = b->n;
+            glow_rect(b, x0 - g, cy0 - g, x1 + g, cy0 + chh + g, 4 * u + g, RGBA(255, 236, 130, 255));
+            fade_since(b, n0, 0.45f * (1 - f));
+            n0 = b->n;
+            rect(b, x0, cy0, x1, cy0 + chh, C_WHITE, C_WHITE);
+            fade_since(b, n0, 0.8f * (1 - ease_out(f)));
+        }
     }
+    /* BOOST: HOLD, the cans as one level: slanted segments, right of the
+     * count, yellow, and pink while the boost runs it down */
+    if (s->boost_hold) {
+        enum { SEGS = 15 };
+        const float x0 = L + 84 * u, x1 = R - 13 * u, y0 = T + 56 * u, bh = 12 * u, lean = 3.5f * u;
+        const float sw = (x1 - x0 - lean) / SEGS, seg = sw - 1.7f * u;
+        const float cap = s->cans_cap > 0 ? (float)s->cans_cap : 30.0f;
+        const float lit = cans >= cap ? SEGS : cans / cap * SEGS;
+        int k;
+        round_rect(b, x0 - 3 * u, y0 - 2.4f * u, x1 + 2.6f * u, y0 + bh + 2.4f * u, 3.4f * u, C_LAMP);
+        for (k = 0; k < SEGS; k++) {
+            const float sx = x0 + k * sw + 0.6f * u, f = lit - k;
+            float p[8];
+            para(p, sx, y0, seg, bh, lean);
+            hk_quad(b, p, C_EMPTY, C_EMPTY);
+            if (f > 0.02f) {
+                para(p, sx, y0, f < 1 ? seg * f : seg, bh, lean);
+                hk_quad(b, p, s->boosting ? C_PINK_T : C_YEL_T, s->boosting ? C_PINK_B : C_YEL_B);
+            }
+        }
+    } else
     /* the boost lamps, right-aligned: lit yellow with a glow, ochre as
      * they fill, dark when empty */
     {
@@ -2884,6 +2921,45 @@ static void deck_area(HkBuf *b, const HkState *s, float h, float u)
     rotate_since(b, n0, x + lw / 2, y + th / 2, -0.03f);
 }
 
+/* The mission's line, on tape of its own above the area's name (or in its
+ * place with no name up), the cyan marker line along it because it points
+ * to a place. Up to half the picture wide; a longer one goes on over a
+ * second strip, smaller if it must, and past that is cut at a word. */
+static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    const float room = w * 0.5f, x = EDGE * u - 3 * u;
+    const int named = s->show_area && s->area[0];
+    char row[2][sizeof s->mission + 4];
+    float size = 8.5f * u;
+    int n = 0, pass;
+    for (pass = 0; pass < 2; pass++, size = 7 * u) {
+        const char *p = s->mission;
+        for (n = 0; n < 2 && *p; n++) {
+            size_t end = 0, k;
+            for (k = 1; ; k++) {            /* the most whole words that fit */
+                if (p[k] && p[k] != ' ') continue;
+                memcpy(row[n], p, k); row[n][k] = 0;
+                if (text_width(row[n], size) > room) break;
+                end = k;
+                if (!p[k]) break;
+            }
+            if (!end) end = strcspn(p, " ");    /* one word wider than the room */
+            memcpy(row[n], p, end); row[n][end] = 0;
+            p += end;
+            while (*p == ' ') p++;
+        }
+        if (!*p) break;
+        if (pass == 1) strcat(row[1], "...");
+    }
+    if (n) {
+        const float th = size + 8 * u, gap = 1.5f * u;
+        float y = h - (named ? 41 : 21) * u - n * (th + gap);
+        int k;
+        for (k = 0; k < n; k++, y += th + gap)
+            hk_tape_label(b, row[k], x + k * 5 * u, y, size, u, 43 + 6 * k, k ? 0.008f : -0.012f, k == n - 1);
+    }
+}
+
 /* A name or label on masking tape, for any piece that takes the tape:
  * text in ink at size, the tape `pad` wider than the text each side,
  * tilted by ang. pointer draws a thin cyan marker line along the tape's
@@ -3058,6 +3134,7 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
         }
     }
     if (s->show_area && s->area[0]) deck_area(b, s, h, u);
+    if (s->show_mission && s->mission[0] && !s->show_race) deck_mission(b, s, w, h, u);
     if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);

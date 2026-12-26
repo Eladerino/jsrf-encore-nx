@@ -1861,9 +1861,9 @@ static void nv_window_set_rstick_camera(int mode)
                     : g_rstick_cam ? "the camera" : "the game's (camera off)");
 }
 #endif
-/* Whether the camera turn eases back behind the skater when the stick is
- * let go (port/recomp_manual.c): kept as rstick_easeback=, and off unless
- * turned on -- on the Switch the held view is the point (see there). */
+/* Whether the view comes back behind the skater as they move once the stick
+ * is let go, or holds its direction (port/recomp_manual.c): kept as
+ * rstick_easeback=, and on unless turned off. */
 int nv_window_pref_rstick_ease(void);
 #if defined(XBOXRECOMP_ENCORE_MENU)
 static void nv_window_set_rstick_ease(int on) { nv2a_dk_menu_set_rstick_ease(on); }
@@ -1878,7 +1878,7 @@ static void nv_window_set_rstick_ease(int on)
 {
     g_rstick_ease = on ? 1 : 0;
     sdl_cfg_set("rstick_easeback", g_rstick_ease);
-    fprintf(stderr, "[WIN] the camera eases back when released: %s\n", on ? "on" : "off");
+    fprintf(stderr, "[WIN] the camera comes back as you skate: %s\n", on ? "on" : "off");
 }
 #endif
 /* Asked for from another thread (the Android app's settings): done at the
@@ -2818,12 +2818,12 @@ static void sdl_menu_register(void)
                  "the left stick stays straight ahead of him. Off, it "
                  "does what it did on the Xbox." },
         { .menu = XBOX_MENU_CONTROLLER, .kind = XBOX_ITEM_TOGGLE,
-          .label = "Camera eases back when released",
+          .label = "Camera comes back as you skate",
           .section = "Camera",
           .state = nv_window_pref_rstick_ease, .run = sdl_toggle_rstick_ease,
-          .tip = "After you let go of the right stick, the view drifts "
-                 "back behind the skater. Off, the view stays where you "
-                 "left it; the left trigger still resets it." },
+          .tip = "After you let go of the right stick, the view trails in "
+                 "behind the skater as they move. Off, it holds its "
+                 "direction; the left trigger still puts it behind." },
         { .menu = XBOX_MENU_CONTROLLER, .kind = XBOX_ITEM_TOGGLE,
           .label = "Nintendo layout (A/B, X/Y)",
           .section = "Button layout",

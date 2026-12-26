@@ -64,6 +64,11 @@ if ! cmp -s "$repo/templates/runtime/recomp_types.h" "$GEN/recomp_types.h"; then
     echo "refreshed $GEN/recomp_types.h from templates/runtime (all generated code recompiles)"
 fi
 
+# No back-edge checks in the generated code is the 241 freeze waiting to
+# happen (tools/regen/check_back_edge.sh says why). Checked before anything
+# is compiled.
+"$repo/tools/regen/check_back_edge.sh" "$GEN"
+
 echo "== the engine (libmain.so)"
 cmake -S "$repo/port" -B "$W/engine" -G "$GENERATOR" -DCMAKE_TOOLCHAIN_FILE="$TC" \
       -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API -DCMAKE_BUILD_TYPE=Release \

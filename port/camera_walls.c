@@ -272,3 +272,37 @@ void camwall_across(struct camwall *w, const float tgt[3], const float eye[3], d
     }
     for (k = 0; k < 3; k++) out[k] = w->across[k];
 }
+
+int camwall_eye(struct camwall *w, const float tgt[3], const float eye[3], int eye_line,
+                double ahead, double half_w, double half_h, camwall_line_fn line, void *ctx,
+                float out[3], struct camwall_did *did)
+{
+    double u[3], need[3], push[3], d = 0, open, share;
+    int k, by;
+    did->share = 1;
+    did->across = 0;
+    did->by = CAMWALL_CLEAR;
+    for (k = 0; k < 3; k++) {
+        out[k] = eye[k];
+        u[k] = (double)eye[k] - tgt[k];
+        d += u[k] * u[k];
+    }
+    if (!(d > 0 && d < HUGE_VAL)) return 0;     /* no direction, or not a number */
+    if (!(ahead >= 0 && ahead < HUGE_VAL && half_w >= 0 && half_w < HUGE_VAL
+          && half_h >= 0 && half_h < HUGE_VAL))
+        ahead = half_w = half_h = 0;            /* no view to test: the eye's line alone */
+    open = camwall_clear(tgt, eye, 1.0, eye_line, ahead, half_w, half_h, line, ctx, need, &by);
+    share = camwall_share(w, open);
+    if (share < open) {
+        double there = camwall_clear(tgt, eye, share, eye_line, ahead, half_w, half_h, line, ctx,
+                                     need, &by);
+        if (there < share) share = camwall_share(w, there);
+    }
+    camwall_across(w, tgt, eye, share, need, ahead, half_w, half_h, line, ctx, push);
+    did->share = share;
+    did->across = sqrt(push[0] * push[0] + push[1] * push[1] + push[2] * push[2]);
+    did->by = by;
+    if (!(share < 1) && !(did->across > 0)) return 0;
+    for (k = 0; k < 3; k++) out[k] = (float)(tgt[k] + u[k] * share + push[k]);
+    return 1;
+}

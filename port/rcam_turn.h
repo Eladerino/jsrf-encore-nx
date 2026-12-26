@@ -2,24 +2,23 @@
  * pure part, with no game in it. The hooks are in recomp_manual.c, around
  * sub_000A6100, the follow camera's post step.
  *
- * By default the right-stick camera turns the picture: what the camera
- * published, after the game placed it, so no turn or tilt is ever tested
- * against walls. With RECOMP_RCAM_WALLTEST=1 the turn is made on the
- * camera itself instead: the eye the skating camera (mode 3, a tether)
- * keeps from frame to frame is turned round the skater before the post
- * step, so the game's own wall test applies to it and the camera stays
- * where it was put. The tilt goes on the frame's eye after the post step,
- * tested with the game's own line test and brought in to what it meets.
+ * The turn is made on the camera itself: the eye the skating, wall ride
+ * and grind cameras (modes 3, 4 and 5) keep from frame to frame is turned
+ * round the skater before the post step, so the game's own wall test
+ * applies to it, and its own following brings it back as you skate. The
+ * tilt goes on the frame's eye after the post step, tested with the game's
+ * own line test and brought in to what it meets. The other cameras work
+ * their eye out afresh each frame, so there the picture is turned instead:
+ * what the camera published, after the game placed it.
  * Turning the kept eye before the post step is ReJet's idea (credited in
  * NOTICE); the code and the heading hold are this port's own.
  *
  * Nothing here calls back into the guest-register code (recomp_manual.c).
- * The shipped builds keep the guest's registers in thread-local variables,
- * where a callback would be safe, but a build with JSRF_GUEST_REGS (the
- * FIX2 spike, templates/runtime/recomp_guest_regs.h) pins them in w19-w25,
- * which a file compiled without them (this one) may use for its own, so a
- * callback from here would find them changed there. recomp_manual.c makes
- * the wall test itself and hands the result in. */
+ * The Switch build pins the guest's registers in w19-w25
+ * (templates/runtime/recomp_guest_regs.h), which a file compiled without
+ * them (this one) uses for its own, so a callback from here would find them
+ * changed. recomp_manual.c makes the wall test itself and hands the result
+ * in. */
 #ifndef JSRF_RCAM_TURN_H
 #define JSRF_RCAM_TURN_H
 
@@ -62,5 +61,36 @@ typedef struct {
  * the game published last, read only when a hold starts). 1 while the
  * heading is to be held at l->heading. */
 int rcam_hold_step(RcamHold *h, int turning, int moving, int recentre, int heading);
+
+/* An angle in radians, brought to -pi..pi. */
+float rcam_wrap(float a);
+/* The heading the game takes from eye to at: atan2 of x over z, radians. */
+float rcam_heading(const float eye[3], const float at[3]);
+
+/* WHEN YOU LET GO: STAYS PUT. The view's direction in the world, held from
+ * a turn on until something lets it go (the L trigger, a double tap, a
+ * camera the game points itself). */
+typedef struct {
+    int   set;
+    float at;       /* radians, as rcam_heading */
+} RcamStay;
+/* One update: turn is this frame's turn, heading where the game's camera
+ * looks before it. What to turn that camera by: 0 while nothing is held. */
+float rcam_stay_step(RcamStay *s, float turn, float heading);
+
+/* WHEN YOU LET GO: BACK AS YOU SKATE, for a turn or a tilt the game's
+ * camera does not carry itself. What is left of it once the skater has
+ * moved by moved, with the eye r away: what a tether of that length does
+ * behind something moving straight ahead, so it stands still when the
+ * skater does. */
+float rcam_trail(float turn, float moved, float r);
+
+/* CAMERA FEEL: CLOSE. The eye brought nearer to tgt and lower: k is how
+ * much of it (0..1), feet the skater's own height, lift how far the game
+ * has raised the eye for a skater in the air, half of it taken back. */
+#define RCAM_CLOSE_ACROSS 0.78f
+#define RCAM_CLOSE_HEIGHT 0.80f
+#define RCAM_CLOSE_LIFT   0.50f
+void rcam_close(const float tgt[3], float eye[3], float feet, float lift, float k, float el_min);
 
 #endif

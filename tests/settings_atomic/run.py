@@ -4,6 +4,7 @@ against a stub Context and drive its safe-write behaviour off-device.
 Proves the D6 rework's Java half: writes land through a unique temp
 with the previous file kept as .bak, a killed write's torn temp is
 ignored, and a lost settings file reads and rebuilds from its .bak.
+Also the swipe's old camera values moving into the shared ones, once.
 Requires javac/java on PATH.
 """
 import pathlib

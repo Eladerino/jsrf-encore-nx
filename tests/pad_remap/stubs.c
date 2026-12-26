@@ -39,13 +39,15 @@ Z(recomp_grfi_change_size_label) Z(recomp_grfi_change_design_count)
 Z(recomp_grfi_change_design_label) Z(recomp_grfi_change_design_current)
 Z(recomp_grfi_change_request) Z(recomp_grfi_change_can) Z(recomp_grfi_change_result) Z(recomp_grfi_change_refresh)
 Z(recomp_skater_change_ready) Z(recomp_skater_count) Z(recomp_skater_now)
-Z(phone_map_state) Z(phone_map_marks_get) Z(recomp_grfi_change_design_key)
+Z(phone_map_state) Z(phone_map_garage) Z(phone_map_marks_get) Z(recomp_grfi_change_design_key)
 void phone_tags_again(void) { }
 const void *phone_tags_get(const void *k, int *s) { (void)k; *s = 0; return 0; }
 void recomp_skater_pick(int i) { (void)i; }
 const char *recomp_skater_name(int i) { (void)i; return ""; }
 const void *phone_map_get(void) { return 0; }
 void recomp_skater_change_request(void) { }
+void recomp_music_restart_request(void) { }
+void recomp_music_back_request(void) { }
 const char *recomp_custom_tracks_dir(void) { return ""; }
 const char *recomp_graffiti_import_dir(void) { return ""; }
 const char *xbox_stage_name(void) { return ""; }

@@ -304,8 +304,8 @@ final class TouchPadView extends View {
     }
 
     /** The touch camera: whether the camera is on the right stick, what the
-     *  camera's half does (CAM_SWIPE, CAM_STICK or CAM_OFF), the look speed
-     *  step 1..5 and the invert switches. */
+     *  camera's half does (CAM_SWIPE, CAM_STICK or CAM_OFF), CAMERA SPEED in
+     *  percent and the invert switches, which the controller's stick shares. */
     void setCamera(boolean on, int mode, int speed, boolean invX, boolean invY) {
         mCamOn = on;
         mCamMode = mode;

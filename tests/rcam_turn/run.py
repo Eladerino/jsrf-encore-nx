@@ -12,7 +12,9 @@ no room. hold: Tracking's heading held from a turn's start while the left
 stick stays held, ended by letting go or the L trigger. tether: a model of
 a smoothed follow camera, turned a frame at a time: a second at full stick
 turns 2.6 radians, it stays where it was put, and skating swings it in
-behind the skater.
+behind the skater. stay: STAYS PUT's direction, held from the first turn.
+trail: BACK AS YOU SKATE for a turn of the picture, against a rope's own
+path. close: CAMERA FEEL: CLOSE.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -32,6 +34,9 @@ cases = {
     "pull_in": ["pull_in: in front of the wall, or no room"],
     "hold": ["hold: from a turn's start, while the left stick stays held"],
     "tether": ["tether: turned 2.600 in a second, stays, swings behind when skating"],
+    "stay": ["stay: held from the first turn on, the short way round"],
+    "trail": ["trail: as a tether does, by the distance skated"],
+    "close": ["close: nearer and lower, the same way round"],
 }
 
 with tempfile.TemporaryDirectory(prefix="rcam_turn-") as directory:

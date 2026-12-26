@@ -257,6 +257,13 @@ if [ "${SKIP_RECOMP:-0}" = "1" ] && [ "${JSRF_FP_LOCALS:-1}" != "0" ]; then
     echo "fp_locals: converted-mark count in gen: $(grep -h 'x87 stack in locals' port/recomp/gen/recomp_0*.c | wc -l)"
 fi
 
+# ---------------------------------------------------------------- back-edge gate
+# A gen with no RECOMP_BACK_EDGE calls was made without --back-edge-yield and
+# can freeze for good (0.7.0 test 241): tools/regen/check_back_edge.sh stops
+# the build here, before the engine compiles. JSRF_ALLOW_NO_BACK_EDGE=1 lets it
+# through on purpose.
+tools/regen/check_back_edge.sh port/recomp/gen || die "the generated code has no back-edge checks (see above)"
+
 # ---------------------------------------------------------------- PGO switch
 # One switch only: PGO=off (default) | gen | use. The two CMake booleans
 # it resolves to are the existing plumbing (generated TUs only,
@@ -453,18 +460,12 @@ write_default_options() {
         "# the next start (the Display page's VSYNC row)." \
         "RECOMP_VSYNC=0" \
         "" \
-        "# Camera walls: 1 keeps the follow camera's view out of walls" \
-        "# (the game's own wall test covers only the centre line, so" \
-        "# the picture's edges can clip through a wall, more so in" \
-        "# widescreen). 0 = the game's behaviour exactly." \
+        "# View kept out of walls (experimental): 1 = the camera shifts or" \
+        "# comes in when a wall would cut into the edge of the picture," \
+        "# for the game's own camera and right-stick turns alike. 0 = the" \
+        "# game's behaviour exactly. Also the KEEP OUT OF WALLS row" \
+        "# (Controller > Camera)." \
         "RECOMP_CAM_WALLS=0" \
-        "" \
-        "# Right-stick camera turns kept out of walls (experimental):" \
-        "# 1 = the right stick turns the game's own camera round your" \
-        "# skater, so its own wall test applies, and the camera stays" \
-        "# where you put it. 0 = the stick turns the picture, as before." \
-        "# Also the TURNS KEPT OUT OF WALLS row (Controller > Camera)." \
-        "RECOMP_RCAM_WALLTEST=0" \
         "" \
         "# Graffiti camera: 1 = spraying cuts the camera to the spot, as" \
         "# on the Xbox. 0 = the camera stays behind your skater while you" \
@@ -593,6 +594,12 @@ write_default_options() {
         "# 1 = the face buttons by their printed names (A confirms," \
         "# B goes back, X and Y likewise) instead of by Xbox position." \
         "nintendo_layout=0" \
+        "" \
+        "# Rumble: 1 = the controller vibrates when the game asks (when" \
+        "# your skater is hit, and when its own Vibration option is" \
+        "# turned on), 0 = never. Also the RUMBLE row in the menu" \
+        "# (Controller > Pad)." \
+        "rumble=1" \
         "" \
         "# 1 = the frame rate in the top-left corner." \
         "show_fps=0" \

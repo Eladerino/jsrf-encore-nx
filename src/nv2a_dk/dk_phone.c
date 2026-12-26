@@ -24,6 +24,7 @@ static const Run k_snap[] = { { PH_D_SHUT1, 2 }, { PH_D_SHUT5, 2 }, { -1, 0 } };
 #define PUSH_T  2       /* one of a push's four steps */
 #define GROW_T  2       /* one of the paint's three */
 #define WIND_T  34      /* the tape running to a new song */
+#define BACK_T  180     /* after a Down on the tape, another goes one song back */
 #define HOLD_T  15      /* before Up or Down repeats, then every */
 #define REPEAT_T 6
 #define SAY_T   240     /* how a change of graffiti ended, in the status bar's place */
@@ -175,6 +176,7 @@ static const char *caption(const Phone *p, const PhHost *h, int s)
 /* ---- the pictures ----------------------------------------------------------------- */
 
 static int home_is_map(const PhHost *h) { const char *v = sw(h, PH_SW_HOME); return v && !strcmp(v, "MAP") && maps(h) != PH_MAPS_NONE; }
+static int zoom(const PhHost *h) { const int z = h->zoom ? h->zoom() : 0; return z < 0 ? -1 : z > 0; }
 static const PhTag *picture(const PhHost *h, int size, int i, int *state)
 {
     int none;
@@ -207,7 +209,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
     double grow = p->grow_t < GROW_T ? .35 : p->grow_t < GROW_T * 2 ? .8 : 1;
     const char *song = p->wind_t > 0 && p->wind_t / 4 % 2 ? "- - -" : p->track;
-    double prog = p->wind_t > 0 ? .35 + .6 * (WIND_T - p->wind_t) / WIND_T : p->track_t / 14400.0;
+    double prog = p->wind_t > 0 && p->wind_back ? p->wind_from * p->wind_t / WIND_T : p->wind_t > 0 ? .35 + .6 * (WIND_T - p->wind_t) / WIND_T : p->track_t / 14400.0;
     int scroll = (int)(p->track_t / 4 * 4 * .35);
     if (prog > .95) prog = .95;
     snprintf(clock, sizeof clock, "%d:%02d", in->hour % 24, in->minute % 60);
@@ -217,7 +219,12 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         a.clock = clock; a.dow = dow[(in->wday % 7 + 7) % 7]; a.day = day;
         a.area = p->area_name; a.goal = p->goal; a.track = p->track;
         a.reel = p->reel; a.prog = (float)prog; a.scroll = scroll; a.frames = p->row_t; a.keys = keys;
-        if (home_is_map(h)) { a.map = h->map(); a.marks = marks(p, h); a.print = 1; }
+        a.up = p->key == PH_UP && p->key_t > 0; a.down = p->key == PH_DOWN && p->key_t > 0;
+        if (home_is_map(h)) {
+            a.map = h->map(); a.marks = marks(p, h); a.print = 1;
+            a.zoom = zoom(h); a.hint = h->zoom && h->zoom_set ? 1 : 0;
+            a.dim = (a.zoom > 0) | (a.zoom < 0) << 1;
+        } else a.hint = h->track_next && h->track_restart && h->track_back ? 2 : 0;
         ph_lcd_standby(out, &a);
         return;
     }
@@ -228,7 +235,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         a.sub[PH_MAP] = a.dim >> PH_MAP & 1 ? "None of this place" : "Where you are";
         a.sub[PH_GRAFFITI] = a.dim >> PH_GRAFFITI & 1 ? "Not right now" : "Your designs";
         a.sub[PH_MUSIC] = p->track_low;
-        a.sub[PH_SKATER] = a.dim >> PH_SKATER & 1 ? "Not right now" : "Change player";
+        a.sub[PH_SKATER] = !(a.dim >> PH_SKATER & 1) ? "Change player" : h->garage && h->garage() ? "Ask Roboy" : "Not right now";
         a.sub[PH_HUD] = !hud ? "Counters" : !strcmp(hud, "ON") ? "Shown" : "Hidden";
         a.sub[PH_SETUP] = "Sound, cover, charm";
         ph_lcd_menu(out, &a);
@@ -452,6 +459,29 @@ static int can_act(const Phone *p, const PhHost *h)
     return count(p, h, s) > 0;
 }
 
+/* Up and Down on the first screen: the map closer or away, or the next song
+ * and this one from its start, and soon after that the one before it. */
+static void first(Phone *p, const PhHost *h, int d)
+{
+    if (home_is_map(h)) {
+        const int z = zoom(h), to = z - d;
+        if (!h->zoom || !h->zoom_set || to < -1 || to > 1) return;
+        h->zoom_set(to);
+        p->tones |= 1u << PH_TONE_MOVE;
+        return;
+    }
+    if (!h->track_next || !h->track_restart || !h->track_back) return;
+    p->tones |= 1u << PH_TONE_MOVE;
+    if (d < 0) { p->back_t = p->wind_back = 0; h->track_next(); return; }
+    if (p->back_t > 0) h->track_back(); else h->track_restart();
+    p->back_t = BACK_T;
+    p->wind_from = p->track_t < 14400 * .95 ? (float)(p->track_t / 14400.0) : .95f;
+    if (p->wind_from < .3f) p->wind_from = .3f;     /* enough of it to see */
+    p->wind_t = WIND_T;
+    p->wind_back = 1;
+    p->track_t = 0;
+}
+
 static void move(Phone *p, const PhHost *h, int d)
 {
     int s = here(p), n = count(p, h, s), was = p->sel[s];
@@ -460,7 +490,8 @@ static void move(Phone *p, const PhHost *h, int d)
         p->tones |= 1u << PH_TONE_MOVE;
         p->dirty = 1;
     }
-    if (s == S_STANDBY || s == S_MAP || n < 1) return;
+    if (s == S_STANDBY) { first(p, h, d); return; }
+    if (s == S_MAP || n < 1) return;
     p->sel[s] = (was + d + n) % n;              /* round the ends */
     settle(p, h, s);
     if (p->sel[s] != was) { p->grow_t = 0; p->row_t = 0; p->tones |= 1u << PH_TONE_MOVE; }
@@ -485,6 +516,7 @@ static void key(Phone *p, const PhHost *h, int k)
 
 static void put(Phone *p, int k)
 {
+    if (p->state == PHS_OPENING && (k == PH_UP || k == PH_DOWN)) return;     /* as with the pad, below */
     if (ph_is_up(p) && p->queued < (int)sizeof p->queue) p->queue[p->queued++] = (unsigned char)k;
 }
 
@@ -498,6 +530,7 @@ static void tap(Phone *p, const PhHost *h, float x, float y)
     }
     if (p->state != PHS_OPEN || p->push_t >= 0 || p->press_t > 0 || x < -76 || x > 76 || y < -198) return;
     y += 198;                                   /* down the screen */
+    if (y >= 160 && s == S_STANDBY && x > -30 && x < 30) { put(p, x < 0 ? PH_UP : PH_DOWN); return; }   /* their signs */
     if (y >= 160 || s == S_STANDBY || s == S_MAP) { put(p, y >= 160 && x < 0 ? PH_LEFT : PH_RIGHT); return; }
     if (s == S_MENU) {
         int i, at = 14;
@@ -532,13 +565,13 @@ void ph_touch(Phone *p, const PhHost *h, float x, float y, int what)
         float dy = y - p->touch_y;
         int i;
         if (p->touch_moved != 2 && fabsf(dy) >= row && fabsf(dy) > fabsf(dx)) {
-            for (i = 0; i < 4 && fabsf(dy) >= row; i++) {       /* a fast one goes several rows */
+            for (i = 0; i < (here(p) == S_STANDBY ? 1 : 4) && fabsf(dy) >= row; i++) {       /* a fast one goes several rows */
                 put(p, dy < 0 ? PH_UP : PH_DOWN);
                 p->touch_y += dy < 0 ? -row : row;
                 dy = y - p->touch_y;
             }
             p->touch_x = x;
-            p->touch_moved = 1;
+            p->touch_moved = here(p) == S_STANDBY ? 2 : 1;      /* one zoom or one song a swipe */
         } else if (!p->touch_moved && fabsf(dx) >= row) {
             put(p, dx < 0 ? PH_LEFT : PH_RIGHT);
             p->touch_moved = 2;                 /* once a swipe */
@@ -578,9 +611,11 @@ static void one_step(Phone *p, const PhHost *h, const PhInfo *in)
 
     p->clock_t = (p->clock_t + 1) & 0x3FFFFFFF;
     if (p->track_t < 0x3FFFFFFF) p->track_t++;
-    if (p->wind_t > 0) p->wind_t--;
-    p->reel += p->wind_t > 0 ? .55f : .045f;
+    if (p->back_t > 0) p->back_t--;
+    if (p->wind_t > 0 && --p->wind_t == 0) p->wind_back = 0;
+    p->reel += p->wind_t > 0 ? p->wind_back ? -.55f : .55f : .045f;
     if (p->reel > 62.83185f) p->reel -= 62.83185f;
+    if (p->reel < 0) p->reel += 62.83185f;
     p->row_t++;
     if (p->grow_t < 99) p->grow_t++;
 
@@ -618,7 +653,7 @@ static void one_step(Phone *p, const PhHost *h, const PhInfo *in)
             memmove(p->queue, p->queue + 1, sizeof p->queue - 1);
             p->queued--;
             key(p, h, k);
-        } else if (p->held == PH_UP || p->held == PH_DOWN) {
+        } else if ((p->held == PH_UP || p->held == PH_DOWN) && here(p) != S_STANDBY) {     /* there, a press each */
             if (++p->hold >= HOLD_T && (p->hold - HOLD_T) % REPEAT_T == 0) key(p, h, (int)p->held);
         } else p->hold = 0;
         if (p->key_t > 0) p->key_t--;
@@ -659,7 +694,7 @@ static void note_info(Phone *p, const PhInfo *in)
         ph_text(p->track_low, sizeof p->track_low, in->track ? in->track : "", 0);
         p->dirty = 1;
         if (!first && in->track && *in->track) {
-            if (p->state == PHS_OPEN) p->wind_t = WIND_T;
+            if (p->state == PHS_OPEN && !(p->wind_t > 0 && p->wind_back)) p->wind_t = WIND_T;
             else if (p->state == PHS_SHUT && in->on && in->in_play && !in->hit) go(p, PHS_PEEK);
         }
     }
@@ -681,6 +716,7 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
         if (p->state == PHS_SHUT || p->state == PHS_PEEK) {
             if (k == PH_UP && !in->hit) go(p, PHS_OPENING);
         } else if (p->state == PHS_OPENING) {
+            if (k == PH_UP || k == PH_DOWN) continue;       /* a second Up to open it is no song change */
             p->queue[0] = (unsigned char)k;     /* the last one waits for standby */
             p->queued = 1;
         } else if (p->state == PHS_OPEN && p->queued < (int)sizeof p->queue) {

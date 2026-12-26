@@ -10,7 +10,65 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
-## 0.6.9 - in development, not released
+## 0.7.0 - in development, not released
+
+The next Encore version after 0.6.0. It takes in everything gathered for
+0.6.9, listed [below](#gathered-for-069-now-part-of-070), which never came
+out on its own.
+
+What has been tried: Android test builds of 0.7.0 ran on one phone on
+25 and 26 December 2026. The player's checks passed, but for the gap noted
+under CANS FROM TRICKS. Nothing here has run on a Switch: the code was only
+compile checked for it. The Mac build has never been run.
+
+- **Music page.** One shorter page: songs first, one block of help in place
+  of five, and the same rows. The Graffiti page's help is shorter too, and
+  the other pages are tidied. No setting is lost.
+- **Camera.** One section of rows on the Controller page, with one set of
+  values for the stick and, on Android, the swipe. TURN THE CAMERA is ON,
+  LOOK ONLY or OFF. WHEN YOU LET GO is BACK AS YOU SKATE, where the view
+  trails in behind you as you move, or STAYS PUT. CAMERA FEEL is ORIGINAL
+  or CLOSE, nearer and lower. Settings from older builds carry over.
+  CAMERA FEEL is on the Touch page as well.
+- **BOOST: HOLD**, off by default. The boost runs for as long as you hold
+  the button, a can at a time at the original's rate, from a single can up.
+  CLASSIC, ten cans for one set boost, stays the default. With HOLD the Deck
+  HUD shows your cans as one level, and the Classic HUD's count goes down.
+- **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick you
+  do during a grind, for each one you chain in midair, or for both. A can
+  earned this way plays the game's can sound and flashes the count on the
+  Deck HUD. *Known gaps:* in some areas, Shibuya Terminal among them, tricks
+  during a grind earn nothing, and landing on a rail earns a can, which it
+  isn't meant to. Both are for a later version.
+- **AIR STEERING and AIR DASH**, off by default. In the original a whole
+  jump bends by about 30 degrees. AIR DASH is a press of boost in the air:
+  a push the way you hold the stick, once a jump, at no cost in cans, with a
+  short burst of the boost's own flames, blur and sound. With HOLD, a button
+  kept down turns into a boost when you land. The test builds had both on
+  one row, AIR CONTROL, and that setting carries over. AIR STEERING
+  has steps, from ORIGINAL to 6X, and the dash has its own switch, eases
+  out, and goes on while you hold the button.
+- **BOOST STEERING**, off by default. At full boost speed the
+  original turns you about a fifth as sharply as ordinary skating. The same
+  steps as AIR STEERING; 5X is about the same as skating.
+- **All of these leave versus games, recorded runs and computer skaters as
+  they were**, and each skater keeps their own turn: the steps multiply it.
+- **Deck HUD: the mission's line** stays up on a strip of masking tape above
+  the area's name (SHOW MISSION).
+- **Flip phone in the Garage.** It shows the Garage's own map, and its
+  SKATER row says to ask Roboy there.
+- **A freeze in the Garage is fixed.** Sound commands sent while the sound
+  chip was reporting a finished voice waited in a queue, and the game's list
+  of voices and the chip's fell out of step; the chip's then looped on
+  itself and the game waited for ever. They now run as they arrive. Three
+  earlier test builds froze there; the last one did not in a long session.
+- **For whoever builds it.** The build stops when the generated game code
+  was made without its yield points (`--back-edge-yield`), which had Load
+  Game hang in one test build. The freeze report runs on a thread
+  of its own. A plain Mac or Linux build no longer leaves out files of
+  Encore's own.
+
+## Gathered for 0.6.9, now part of 0.7.0
 
 - **FLIP PHONE.** A 2002 flip phone in the bottom left corner while
   you skate, off by default for now (Graphics page). Up on the D-pad
@@ -41,6 +99,20 @@ page.
   are now read a few at a time in play, so the lists are there the first
   time they are asked for. The phone also names the song with NOW
   PLAYING off, whichever HUD is on. This screen is new in 0.2.36 and first ran on a phone in 0.2.36-test, a short session.
+- **FLIP PHONE: Up and Down on its first screen.** With HOME on MAP,
+  Up brings the map closer and Down takes it away, in three steps: the
+  whole area, the part round you as before, and close in with the names
+  of the streets. It stays where you leave it. With HOME on TAPE, Up
+  plays the next track and Down starts the one playing over; Down again
+  soon after goes back to the one before it, as far back as sixteen.
+  The songs an area starts by itself count too, and a DJ mix or a track
+  of your own comes back as you heard it. Small signs between CLOSE and
+  MENU show both, and can be tapped; a swipe up or down does the same.
+  Not yet run in the game.
+- **TITLE can be picked again.** PLAY A TRACK and NEXT TRACK took TITLE
+  for a song already playing and let the pick go, so NEXT TRACK could go
+  no further than THATS. The same went for SET 01A while a track of your
+  own played. Not yet run in the game.
 - **FLIP PHONE: MAP and SKATER.** MAP is the pause screen's own map of
   the area, small, with you, the graffiti souls that are out and the
   spots left to spray, and the game carries on under it. CLOSER brings
@@ -130,7 +202,7 @@ tree was compile checked only.
 An Android test build, put together before the wide menus fixes had been
 reviewed. Phone tested by hand.
 
-- **Wide Menus.** The Graphics setting from the 0.6.9 notes above is
+- **Wide Menus.** The Graphics setting from the 0.7.0 notes above is
   in this build, off by default. First verdict on the phone: the initial
   menus pass at first glance; deeper screens and runs are still owed.
 - **A diagnostic for the Garage stalls.** A witness in the sound lock

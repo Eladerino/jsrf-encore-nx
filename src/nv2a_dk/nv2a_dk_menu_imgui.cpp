@@ -3293,8 +3293,12 @@ __attribute__((weak)) void xbox_hud_read_name(int *show, char *buf, size_t cap,
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_soul(int *show, int *number, float *out);
 __attribute__((weak)) void xbox_hud_read_item(int *known, int *item);
+__attribute__((weak)) unsigned xbox_hud_trick_cans(void);     /* cans earned by tricks (recomp_manual.c) */
+__attribute__((weak)) int nv_window_pref_boost_hold(void);   /* BOOST: HOLD (nv2a_dk_menu.c) */
 __attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
+__attribute__((weak)) int xbox_phone_goal(char *out, size_t n);     /* the mission's line (port/phone_goal.h) */
+__attribute__((weak)) int xbox_hud_call(void);                      /* a call's box is up, bottom left */
 __attribute__((weak)) int xbox_save_protect_notice(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
@@ -3369,6 +3373,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     }
     s.show_health = show[0]; s.health_trail = trail;
     s.show_cans = show[1];
+    s.trick_cans = xbox_hud_trick_cans ? xbox_hud_trick_cans() : 0;
+    s.boost_hold = nv_window_pref_boost_hold ? nv_window_pref_boost_hold() : 0;
     s.show_speed = show[2];
     if (xbox_hud_read_score) {
         int fin;
@@ -3389,6 +3395,14 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total, &s.tags_left, &s.tags_pulse);   /* under the deck */
     if (style == 3 && xbox_hud_area && dk_menu_hud_location() && !dk_phone_on_label())
         s.show_area = xbox_hud_area(s.area, sizeof s.area);           /* bottom left */
+    if (style == 3 && xbox_phone_goal && dk_menu_hud_mission() && !dk_phone_on_label()
+        && xbox_phone_goal(s.mission, sizeof s.mission)) {
+        for (i = 0; s.mission[i]; i++)
+            if (s.mission[i] >= 'a' && s.mission[i] <= 'z') s.mission[i] = (char)(s.mission[i] - 32);
+        s.show_mission = 1;
+    }
+    if (xbox_hud_call && xbox_hud_call())       /* a call's box takes that corner while it is up */
+        s.show_area = s.show_mission = 0;
     if (xbox_save_protect_notice)
         s.show_notice = xbox_save_protect_notice(s.notice, sizeof s.notice);   /* item 17: the protected-save notice, any style */
     if (xbox_hud_read_race)

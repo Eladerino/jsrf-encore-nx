@@ -122,6 +122,12 @@ int main(int argc, char **argv)
         ph_lcd_standby(&s, &h); put(f);
         h.map = map; ph_lcd_standby(&s, &h); put(f);
         h.goal = ""; ph_lcd_standby(&s, &h); put(f);
+        h.goal = "Collect 10 Spray Cans!"; h.hint = 1; ph_lcd_standby(&s, &h); put(f);
+        h.zoom = -1; h.down = 1; h.dim = 2; ph_lcd_standby(&s, &h); put(f);
+        h.zoom = 1; h.down = 0; h.up = 1; h.dim = 1; ph_lcd_standby(&s, &h); put(f);
+        h.print = 0; h.hint = 2; h.dim = 0; h.up = 0; ph_lcd_standby(&s, &h); put(f);
+        h.down = 1; ph_lcd_standby(&s, &h); put(f);
+        h.print = 1; h.hint = 1; h.goal = "";
         ph_lcd_list(&s, &l); put(f);
         /* marks from nowhere */
         for (i = 0; i < 96; i++) { k.spot[i][0] = (float)i * 1e4f - 5e5f; k.spot[i][1] = (float)(i % 7) * 1e5f; k.spot[i][2] = 9e5f - (float)i * 2e4f; }

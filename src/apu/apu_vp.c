@@ -20,6 +20,7 @@
  */
 
 #include "apu_state.h"
+#include "apu_trap_order.h"   /* whether a guest method waits for a trap */
 #include <string.h>
 #include "fpconv.h"
 #include "../../port/hrir_decode.h"  /* D9: the HRIR tap format, and the 3D sound switch */
@@ -282,6 +283,103 @@ static void voice_off(MCPXAPUState *d, uint16_t v)
     set_notify_status(d, v, notifier, NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS);
 }
 
+/* Where a voice stands in the voice processor's lists, for the freeze
+ * evidence (Sheet rows 1292 and 1308). Returns the list (0 2D, 1 3D, 2 MP)
+ * whose walk from its top reaches v, or -1; *step is how far in. A walk that
+ * meets a voice twice is a cycle, and the processor stops such a walk at 256
+ * steps, so a voice past the cycle is never processed: its NEW_VOICE bit is
+ * never cleared, and DirectSound's wait on it (CMcpxBuffer::Play,
+ * SetCurrentPosition) never ends. */
+static int voice_list_find(MCPXAPUState *d, uint16_t v, int *step, int *cycle_at)
+{
+    int found = -1;
+    if (cycle_at) *cycle_at = -1;
+    for (int list = 0; list < 3; list++) {
+        uint8_t seen[MCPX_HW_MAX_VOICES / 8];
+        uint32_t h = d->regs[voice_list_regs[list].top];
+        memset(seen, 0, sizeof seen);
+        for (int i = 0; h != 0xFFFF && i < MCPX_HW_MAX_VOICES; i++) {
+            if (h >= MCPX_HW_MAX_VOICES) break;
+            if (seen[h / 8] & (1u << (h % 8))) {
+                if (cycle_at && *cycle_at < 0) *cycle_at = (int)h;
+                break;
+            }
+            seen[h / 8] |= (uint8_t)(1u << (h % 8));
+            if (h == v && found < 0) { found = list; if (step) *step = i; }
+            h = voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+        }
+    }
+    return found;
+}
+
+/* At the freeze: each list's chain from its top, where it loops if it does,
+ * and every voice whose NEW_VOICE bit is still set -- the bit DirectSound
+ * spins on with its critical section held -- with whether any list walk
+ * reaches it. Reads voice memory without the APU's lock: the processor
+ * thread is still running, so a line can be a frame stale, never wrong in
+ * kind. Called from the kernel's [FROZEN] report. */
+void mcpx_apu_frozen_voices(void);
+void mcpx_apu_frozen_voices(void)
+{
+    extern MCPXAPUState *g_apu_state;
+    MCPXAPUState *d = g_apu_state;
+    static const char *const names[3] = { "2D", "3D", "MP" };
+    int shown = 0;
+    if (!d) return;
+    for (int list = 0; list < 3; list++) {
+        char line[512];
+        int at = 0, n = 0;
+        uint8_t seen[MCPX_HW_MAX_VOICES / 8];
+        uint32_t h = d->regs[voice_list_regs[list].top];
+        memset(seen, 0, sizeof seen);
+        line[0] = 0;
+        while (h != 0xFFFF && n < MCPX_HW_MAX_VOICES) {
+            if (h >= MCPX_HW_MAX_VOICES) {
+                at += snprintf(line + at, sizeof line - (size_t)at, " bad handle %u", h);
+                break;
+            }
+            if (seen[h / 8] & (1u << (h % 8))) {
+                at += snprintf(line + at, sizeof line - (size_t)at, " -> back to %u: A LOOP", h);
+                break;
+            }
+            seen[h / 8] |= (uint8_t)(1u << (h % 8));
+            if (at < (int)sizeof line - 64)
+                at += snprintf(line + at, sizeof line - (size_t)at, " %u%s%s", h,
+                    voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_PAR_STATE,
+                                   NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE) ? "" : "(off)",
+                    voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_PAR_STATE,
+                                   NV_PAVS_VOICE_PAR_STATE_NEW_VOICE) ? "(new)" : "");
+            n++;
+            h = voice_get_mask(d, (uint16_t)h, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE);
+        }
+        fprintf(stderr, "  [FROZEN] APU %s list, %d voice(s) from the top:%s\n",
+                names[list], n, n || at ? line : " empty");
+    }
+    for (int v = 0; v < MCPX_HW_MAX_VOICES; v++) {
+        int step = -1, list;
+        if (!voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
+                            NV_PAVS_VOICE_PAR_STATE_NEW_VOICE))
+            continue;
+        list = voice_list_find(d, (uint16_t)v, &step, NULL);
+        fprintf(stderr, "  [FROZEN] APU voice %d still has NEW_VOICE set: active %u, next %u, %s",
+                v, voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_PAR_STATE,
+                                  NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE),
+                voice_get_mask(d, (uint16_t)v, NV_PAVS_VOICE_TAR_PITCH_LINK,
+                               NV_PAVS_VOICE_TAR_PITCH_LINK_NEXT_VOICE_HANDLE),
+                list < 0 ? "in no list the processor walks\n" : "");
+        if (list >= 0) fprintf(stderr, "in the %s list, %d in\n", names[list], step);
+        if (++shown == 16) break;
+    }
+    if (!shown) fprintf(stderr, "  [FROZEN] APU: no voice has NEW_VOICE set\n");
+    { extern unsigned long g_apu_on_linked;
+      fprintf(stderr, "  [FROZEN] APU: %lu VOICE_ON(s) found the voice already in a list\n",
+              g_apu_on_linked); }
+}
+
+unsigned long g_apu_on_linked;
+
 static void voice_lock(MCPXAPUState *d, uint16_t v, bool lock)
 {
     assert(v < MCPX_HW_MAX_VOICES);
@@ -408,11 +506,10 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 
     /* While the front end is trapped, FEDECMETH/FEDECPARAM belong to the
      * trapped method until the title's handler has read them. Guest
-     * methods cannot reach this function while trapped (they queue in
-     * mcpx_apu_vp_write), and the idle-voice report that sets a trap is
-     * dispatched while the mode is still free-running, so this guard
-     * never eats a legitimate publish; it keeps the pair stable against
-     * any other path that dispatches during a trap. */
+     * methods now run here during a trap (apu_trap_order.h), so this guard
+     * is what keeps the pair the handler reads; the idle-voice report that
+     * sets a trap is dispatched while the mode is still free-running, so
+     * it never eats that report's own publish. */
     if ((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
         != NV_PAPU_FECTL_FEMETHMODE_TRAPPED) {
         d->regs[NV_PAPU_FEDECMETH] = method;
@@ -453,6 +550,27 @@ static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
                   (unsigned)voice_get_mask(d, (uint16_t)selected_handle,
                         NV_PAVS_VOICE_CFG_FMT, NV_PAVS_VOICE_CFG_FMT_LOOP));
           fflush(stderr); }
+
+        /* A voice switched on while a list walk still reaches it is linked
+         * in a second time below: its old place then points at the new top,
+         * and the voices after it can drop out of every walk (freeze
+         * evidence, Sheet row 1308). Counted and named, nothing changed. */
+        { int step = -1, cyc = -1;
+          int in = voice_list_find(d, (uint16_t)selected_handle, &step, &cyc);
+          if (in >= 0) {
+              unsigned long k = ++g_apu_on_linked;
+              if (k <= 3 || !(k & (k - 1)))
+                  fprintf(stderr, "  [VOICE] on %u while it is still in list %d, %d in "
+                          "(active %u, %lu time(s) so far)\n", selected_handle, in, step,
+                          voice_get_mask(d, (uint16_t)selected_handle, NV_PAVS_VOICE_PAR_STATE,
+                                         NV_PAVS_VOICE_PAR_STATE_ACTIVE_VOICE), k);
+          }
+          if (cyc >= 0) {
+              static unsigned long loops;
+              if (++loops <= 3 || !(loops & (loops - 1)))
+                  fprintf(stderr, "  [VOICE] a voice list loops back to voice %d "
+                          "(%lu time(s) seen at a VOICE_ON)\n", cyc, loops);
+          } }
 
         bool locked = is_voice_locked(d, (uint16_t)selected_handle);
         if (!locked) voice_lock(d, (uint16_t)selected_handle, true);
@@ -854,9 +972,21 @@ void mcpx_apu_vp_write(void *opaque, hwaddr addr, uint64_t val,
      * title returns the front end to free-running (mcpx_apu_write in
      * apu_core.c calls mcpx_apu_vp_drain). A non-empty queue also queues,
      * so methods always run in arrival order. */
+    /* Since 0.7.0's freeze proof (Sheet row 1318) a method no longer waits
+     * for the trap by itself: apu_trap_order.h says why. Methods already
+     * held still go first. */
+    static int queue_trapped = -1;
+    if (queue_trapped < 0) {
+        const char *e = getenv("RECOMP_APU_QUEUE_TRAPPED");
+        queue_trapped = e && *e && *e != '0';
+        fprintf(stderr, "  [APU] guest methods during a front-end trap %s "
+                        "(RECOMP_APU_QUEUE_TRAPPED)\n",
+                queue_trapped ? "wait for it, as before" : "run as they arrive");
+    }
     qemu_mutex_lock(&d->lock);
-    if (((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
-         == NV_PAPU_FECTL_FEMETHMODE_TRAPPED) || d->vp.pending_count) {
+    if (apu_method_waits((d->regs[NV_PAPU_FECTL] & NV_PAPU_FECTL_FEMETHMODE)
+                             == NV_PAPU_FECTL_FEMETHMODE_TRAPPED,
+                         d->vp.pending_count, queue_trapped)) {
         unsigned i = d->vp.pending_count;
         if (i < sizeof d->vp.pending / sizeof d->vp.pending[0]) {
             d->vp.pending[i].method = (uint32_t)addr;

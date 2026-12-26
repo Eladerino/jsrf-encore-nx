@@ -146,6 +146,7 @@ static void state_for(HkState *s, const char *scene)
     s->show_combo = 1;  s->combo_base = 150; s->combo_mult = 4; s->combo_accum = 1250; s->combo_total = 1850; s->combo_fade = 1.0f; s->show_tricks = 1; s->tricks = 7;
     s->show_tags = 1;   s->tags_done = 5; s->tags_total = 16;
     s->show_area = 1;   strcpy(s->area, "CANAL YARD");          /* made up */
+    s->show_mission = 1; strcpy(s->mission, "TAG ALL FIVE WALLS BY THE CANAL!");
     strcpy(s->rider, "NOVA");     /* made up, not one of the game's riders */
     if (!strcmp(scene, "boost")) {
         s->health = 0.18f; s->health_trail = 0.36f;
@@ -158,14 +159,14 @@ static void state_for(HkState *s, const char *scene)
     } else if (!strcmp(scene, "race")) {
         s->show_race = 1; s->race_pos = 2; s->lap = 2; s->laps = 3;
         s->show_timer = 1; s->timer_s = 165.40f;
-        s->show_tags = 0; s->show_area = 0;
+        s->show_tags = 0; s->show_area = 0; s->show_mission = 0;
         s->cans = 30;
         s->show_soul = 1; s->soul_no = 34;
     } else if (!strcmp(scene, "wired")) {
         /* What the port catches today (health, cans with their cap, speed);
          * everything else stays the game's own until a logging run proves
          * its values. */
-        s->show_score = s->show_combo = s->show_tags = s->show_area = 0;
+        s->show_score = s->show_combo = s->show_tags = s->show_area = s->show_mission = 0;
         s->rider[0] = 0;          /* the port can't read the rider yet */
     }
 }

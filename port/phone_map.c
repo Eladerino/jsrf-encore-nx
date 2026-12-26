@@ -56,10 +56,10 @@ static int place(const uint8_t *m, uint32_t at, float *o)
 
 int phone_map_area(uint32_t id, PhoneMapArea *a)
 {
-    static const uint32_t first[6] = { 0, 0, 4, 9, 14, 17 };
+    static const uint32_t first[6] = { CAM_ROWS - 1, 0, 4, 9, 14, 17 };
     a->file = id >> 16;
     a->model = id & 0xFFFFu;
-    if (a->file < 1 || a->file > 5 || a->model > 5) return 0;
+    if (a->file > 5 || a->model > 5 || (a->file == 0 && a->model)) return 0;
     a->row = a->file == 4 && a->model > 2 ? 16 : first[a->file] + a->model;
     if (id == 0x00040003u) a->model = 2;        /* the game shows it the one before's */
     a->model += 2;                              /* the file's first two are for something else */
@@ -130,14 +130,15 @@ void phone_map_names(const uint8_t *m, uint32_t flow, PhMarks *k)
 typedef struct { uint32_t id; PhoneMapArea area; PhMapCam cam; } Job;
 typedef struct { uint32_t id; PhMap *map; } Done;
 
-static uint32_t s_area;                 /* the area being played; 0: none with a map */
-static uint32_t s_failed;               /* one that couldn't be read: not asked again */
+#define NOWHERE 0xFFFFFFFFu             /* no area's id: the Garage's is 0 */
+static uint32_t s_area = NOWHERE;       /* the area being played; NOWHERE: none with a map */
+static uint32_t s_failed = NOWHERE;     /* one that couldn't be read: not asked again */
 static uint32_t s_wanted_ms, s_now_ms;  /* the phone last wanted it, and the game's last word */
 static int s_busy;                      /* a thread is at it */
 static Done *s_done;                    /* handed over, not yet taken */
 static pthread_mutex_t s_marks_mu = PTHREAD_MUTEX_INITIALIZER;
 static PhMarks s_marks;
-static uint32_t s_marks_area;
+static uint32_t s_marks_area = NOWHERE;
 
 #define GET(v)    __atomic_load_n(&(v), __ATOMIC_ACQUIRE)
 #define SET(v, x) __atomic_store_n(&(v), (x), __ATOMIC_RELEASE)
@@ -190,7 +191,7 @@ static void *read_main(void *arg)
     return NULL;
 }
 
-static uint32_t s_have;                 /* the area of the map the phone holds */
+static uint32_t s_have = NOWHERE;       /* the area of the map the phone holds */
 
 static void read_start(const uint8_t *m, uint32_t id)
 {
@@ -216,15 +217,15 @@ void phone_map_step(const uint8_t *m, uint32_t flow, int in_play, double now)
 {
     static double next;
     static PhMarks k;                   /* this thread's own */
-    static uint32_t said;
+    static uint32_t said = NOWHERE;
     PhoneMapArea a;
     uint32_t id, ms = (uint32_t)(now * 1000) | 1u;
     if (!in_play) return;               /* the phone is on its way shut: its screen keeps what it had */
-    id = xbox_guest_span(flow, FLOW_STAGE + 4u) ? rd(m, flow + FLOW_STAGE) : 0;
-    if (id && !phone_map_area(id, &a)) id = 0;
+    id = xbox_guest_span(flow, FLOW_STAGE + 4u) ? rd(m, flow + FLOW_STAGE) : NOWHERE;
+    if (!phone_map_area(id, &a)) id = NOWHERE;
     SET(s_now_ms, ms);
     if (id != GET(s_area)) SET(s_area, id);
-    if (!id || !GET(s_wanted_ms) || (int32_t)(ms - GET(s_wanted_ms)) > 1500) return;
+    if (id == NOWHERE || !GET(s_wanted_ms) || (int32_t)(ms - GET(s_wanted_ms)) > 1500) return;
     if (GET(s_have) != id && GET(s_failed) != id && !GET(s_busy)) {
         const Done *d = GET(s_done);
         if (!d) read_start(m, id);      /* one waiting to be taken is looked at first */
@@ -249,9 +250,11 @@ void phone_map_step(const uint8_t *m, uint32_t flow, int in_play, double now)
 int phone_map_state(void)
 {
     const uint32_t id = GET(s_area);
-    if (!id || GET(s_failed) == id) return PHONE_MAP_NONE;
+    if (id == NOWHERE || GET(s_failed) == id) return PHONE_MAP_NONE;
     return GET(s_have) == id ? PHONE_MAP_READY : PHONE_MAP_READING;
 }
+
+int phone_map_garage(void) { return GET(s_area) == 0; }
 
 const PhMap *phone_map_get(void)
 {
@@ -267,7 +270,7 @@ int phone_map_marks_get(PhMarks *k)
 {
     int ok;
     pthread_mutex_lock(&s_marks_mu);
-    ok = s_marks_area && s_marks_area == GET(s_area);
+    ok = s_marks_area != NOWHERE && s_marks_area == GET(s_area);
     if (ok) *k = s_marks;
     pthread_mutex_unlock(&s_marks_mu);
     return ok;

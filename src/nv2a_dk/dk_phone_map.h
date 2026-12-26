@@ -24,7 +24,7 @@ extern "C" {
 #define PH_MAP_PAGE_H  118
 #define PH_MAP_CLOSER  2.3f
 
-enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_PICS };
+enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_PICS };      /* FAR: all of it, on the home screen */
 
 /* The area's camera, from the game's three tables; angles in degrees. */
 typedef struct { float target[3], pos[3], angle[3]; } PhMapCam;

@@ -196,6 +196,61 @@ static void case_tether(void)
     fprintf(stderr, "tether: turned %.3f in a second, stays, swings behind when skating\n", turned);
 }
 
+/* STAYS PUT: nothing until the first turn; then the direction, whatever the
+ * camera does, by the short way round. */
+static void case_stay(void)
+{
+    RcamStay s = { 0, 0 };
+    check(rcam_stay_step(&s, 0, 1.0f) == 0 && !s.set, "no turn yet: nothing held");
+    near(rcam_stay_step(&s, 0.5f, 1.0f), 0.5, 1e-6, "the first turn holds from where the camera looks");
+    near(rcam_stay_step(&s, 0, 0.2f), 1.3, 1e-6, "the camera swings: turned back to it");
+    near(rcam_stay_step(&s, 0.1f, 0.2f), 1.4, 1e-6, "another turn moves what is held");
+    s.at = 3.1f;
+    near(rcam_stay_step(&s, 0, -3.1f), 6.2 - 2 * PI, 1e-5, "the short way round");
+    near(rcam_wrap(7), 7 - 2 * PI, 1e-5, "wrapped");
+    fprintf(stderr, "stay: held from the first turn on, the short way round\n");
+}
+
+/* BACK AS YOU SKATE where the camera does not trail by itself: as far as a
+ * tether does, by the distance skated. */
+static void case_trail(void)
+{
+    float at[3] = { 0, 0, 0 }, eye[3] = { -35, 0, 0 }, turn = (float)(PI / 2);
+    int i;
+    check(rcam_trail(1.0f, 0, 35) == 1.0f, "standing still, nothing goes");
+    check(rcam_trail(1.0f, 1, 0) == 1.0f, "no distance to go by: left as it is");
+    for (i = 0; i < 100; i++) {                 /* skating along +z, a rope 35 long */
+        float d;
+        at[2] += 0.8f;
+        d = sqrtf(eye[0] * eye[0] + (eye[2] - at[2]) * (eye[2] - at[2]));
+        eye[0] *= 35 / d; eye[2] = at[2] + (eye[2] - at[2]) * 35 / d;
+        turn = rcam_trail(turn, 0.8f, 35);
+        near(turn, heading(eye, at), 0.02, "as a rope trails");
+    }
+    check(turn < 0.25f && rcam_trail(-1.0f, 5, 35) > -1.0f, "it goes, from either side");
+    fprintf(stderr, "trail: as a tether does, by the distance skated\n");
+}
+
+static void case_close(void)
+{
+    const float tgt[3] = { 5, 14, 5 };
+    float eye[3] = { 5, 18, -33 }, e[3];
+    memcpy(e, eye, sizeof e); rcam_close(tgt, e, 0, 0, 0, -0.3f);
+    check(memcmp(e, eye, sizeof e) == 0, "none of it: the eye as it was");
+    rcam_close(tgt, e, 0, 0, 1, -0.3f);
+    near(e[2], 5 - 38 * 0.78, 1e-4, "nearer"); near(e[1], 18 * 0.8, 1e-4, "lower over the skater");
+    near(heading(e, tgt), heading(eye, tgt), 1e-6, "looking the same way");
+    memcpy(e, eye, sizeof e); rcam_close(tgt, e, 0, 0, 0.5f, -0.3f);
+    near(e[2], 5 - 38 * 0.89, 1e-4, "half of it on");
+    /* 40 up: the eye has risen 20, and half of that is taken back, no
+     * lower than the limit. */
+    { const float up[3] = { 5, 54, 5 }; float a[3] = { 5, 48, -33 };
+      rcam_close(up, a, 40, 20, 1, -0.6f); near(a[1], 48 - 1.6 - 10, 1e-3, "half the air lift");
+      a[1] = 48; a[2] = -33; rcam_close(up, a, 40, 60, 1, -0.3f);
+      near(atan2(a[1] - 54, 5 - a[2]), -0.3, 1e-4, "no lower than the limit"); }
+    fprintf(stderr, "close: nearer and lower, the same way round\n");
+}
+
 int main(int argc, char **argv)
 {
     const char *c = argc > 1 ? argv[1] : "";
@@ -204,6 +259,9 @@ int main(int argc, char **argv)
     else if (!strcmp(c, "pull_in")) case_pull_in();
     else if (!strcmp(c, "hold")) case_hold();
     else if (!strcmp(c, "tether")) case_tether();
+    else if (!strcmp(c, "stay")) case_stay();
+    else if (!strcmp(c, "trail")) case_trail();
+    else if (!strcmp(c, "close")) case_close();
     else {
         fprintf(stderr, "unknown case '%s'\n", c);
         return 2;

@@ -324,10 +324,28 @@ static void vsw_real_warn(void *ctx)
                 MEM16(((VswReal *)ctx)->obj + 0x12));
 }
 
+/* For the [FROZEN] report: which voice a thread is waiting on here, since
+ * when. The 0.2.37 Garage freeze (Sheet row 1292) left a thread holding
+ * DirectSound's section with no kernel calls after the APU handler; this
+ * says whether it was in this wait, and on which flags. */
+static volatile uint32_t s_vsw_obj, s_vsw_since_ms;
+static volatile unsigned long s_vsw_tid;
+void manual_vsw_frozen_line(void)
+{
+    uint32_t obj = s_vsw_obj;
+    if (!obj) { fprintf(stderr, "  [FROZEN] DirectSound stop wait: no thread inside\n"); return; }
+    fprintf(stderr, "  [FROZEN] DirectSound stop wait: thread %lu on voice %08X, flags %04X, "
+                    "for %u ms\n", s_vsw_tid, obj, MEM16(obj + 0x12),
+            (uint32_t)(jsrf_now() * 1000.0) - s_vsw_since_ms);
+}
+
 static void manual_sub_001A308E(void)
 {
     uint32_t obj = g_ecx;
     if (MEM8(obj + 0x12) & 1) {
+        s_vsw_since_ms = (uint32_t)(jsrf_now() * 1000.0);
+        s_vsw_tid = (unsigned long)GetCurrentThreadId();
+        s_vsw_obj = obj;
         VswReal real = { obj };
         VoiceStopWait w = { vsw_real_flags, vsw_real_deliver, vsw_real_kick,
                             vsw_real_yield, vsw_real_now_ms, vsw_real_warn,
@@ -351,6 +369,7 @@ static void manual_sub_001A308E(void)
             }
         }
         r = voice_stop_wait(&w);
+        s_vsw_obj = 0;
         if (g_manual_trace && r.polls) {
             static unsigned n;
             if (n++ < 5)
@@ -1926,6 +1945,13 @@ void recomp_music_track_cancel(void)
     __atomic_store_n(&s_menu_track_request, 0u, __ATOMIC_RELEASE);
 }
 
+/* The flip phone's Down key: the song playing starts over, or the one
+ * before it comes back (music_back.h). music_back_step(), beside the other
+ * consumers, takes it. */
+static volatile int s_music_back_request;      /* 1 the same again, 2 the one before */
+void recomp_music_restart_request(void) { __atomic_store_n(&s_music_back_request, 1, __ATOMIC_RELEASE); }
+void recomp_music_back_request(void)    { __atomic_store_n(&s_music_back_request, 2, __ATOMIC_RELEASE); }
+
 /* What the sound manager last landed on, kept by bgm_watch() further
  * down (the [BGM] observer riding the sound manager's own per-frame
  * update): the newest value written to sndmgr+0x9C (PlayBGM's flip
@@ -1971,7 +1997,7 @@ uint32_t recomp_music_now_seq(void)
  * one-shot host redirect armed at the file in this latch. The stream
  * open inside that call is served the user's file; the game's
  * bookkeeping lands on the carrier, which is the honest price of the
- * ride and exactly what CUSTOM STATUS in the menu discloses.
+ * ride and exactly what HOW MUSIC WORKS in the menu discloses.
  *
  * State: 0 nothing, 1 latched (a newer pick simply replaces the leaf,
  * as with the track latch), 2 fired and sounding. State 2 clears when
@@ -2748,7 +2774,7 @@ unsigned xbox_now_playing_last(char *title, size_t tn)
 static uint32_t s_phone_play_ms;
 __attribute__((weak)) int dk_menu_phone_on(void);
 __attribute__((weak)) int dk_menu_phone_on(void) { return 0; }
-static void phone_goal_step(double now);
+static void phone_goal_step(uint32_t mission, double now);
 static void phone_gate_step(uint32_t flow, uint32_t mission, double since, double now)
 {
     const uint32_t state = *(uint32_t *)((uint8_t *)g_xbox_mem_offset + flow + 0x5Cu);
@@ -3684,7 +3710,10 @@ __attribute__((constructor)) static void jsrf_wide_boot(void)
  * path -- they arrive as stage requests through the same dispatcher.
  * If the pick is already the current id the dispatcher itself would
  * bail (it compares against sndmgr+0x9C before calling), so the
- * consumer does the same and says so instead of restarting it. */
+ * consumer does the same and says so instead of restarting it
+ * (music_pick_plays: not when a custom track or a mix plays under that
+ * id, and the queued id at +0xB8 only while a stream waits with it). */
+#include "music_back.h"
 extern void sub_00116F50(void);
 /* Review 4: set when a pick or an area assignment fired a game track in
  * this flow step, so the hand-back (later in the same step) never talks
@@ -3697,6 +3726,7 @@ static void music_track_step(uint32_t flow, double state_at, double now)
     uint32_t want = __atomic_load_n(&s_menu_track_request, __ATOMIC_ACQUIRE);
     uint32_t state, mission, id, sm = s_bgm_sndmgr;
     uint32_t id9c = 0xFFFFFFFFu, idb8 = 0xFFFFFFFFu;
+    int staged = 0;
     if (!want) return;
     state = *(uint32_t *)(m + flow + 0x5Cu);
     mission = *(uint32_t *)(m + flow + 0x58u);
@@ -3709,8 +3739,9 @@ static void music_track_step(uint32_t flow, double state_at, double now)
     if (xbox_guest_readable(sm, 0x120u)) {   /* readable, not just in span (review 3, row 1093) */
         id9c = *(uint32_t *)(m + sm + 0x9Cu);
         idb8 = *(uint32_t *)(m + sm + 0xB8u);
+        staged = *(uint32_t *)(m + sm + 0x7Cu + 4u * ((*(uint32_t *)(m + sm + 0x78u) ^ 1u) & 1u)) == 2u;
     }
-    if (id9c == id || idb8 == id) {
+    if (music_pick_plays(id, id9c, xbox_now_playing_id_replaced(id), idb8, staged)) {
         fprintf(stderr, "[TRACK] t=%.2f pick id %u is already current (id9c %08X idb8 %08X); not fired\n",
                 now, id, id9c, idb8);
         return;
@@ -3723,6 +3754,69 @@ static void music_track_step(uint32_t flow, double state_at, double now)
         fprintf(stderr, "[TRACK] PlayBGM(%u) returned %08X; watch for the [BGM] line and its [ADXOPEN]\n",
                 id, r);
         xbox_now_playing_notify_id(id); } }
+}
+
+/* ---- the song before, and the same again (music_back.h) ------------
+ *
+ * Called before the two pick consumers, so what plays is what the last
+ * frame left. It lists the songs as they come, and takes the phone's Down
+ * under the picks' gate; a Down out of play is dropped, not kept for the
+ * next area. With a pick still on its way it waits for that one.
+ *
+ * PlayBGM has no "already playing" check of its own (sub_00116F50 opens
+ * the file on the other channel and fades the old one; the check is the
+ * dispatcher's and music_track_step's), so the same id again is the song
+ * from its start. A custom track goes through its own latch, which has
+ * always fired a second pick over a first under the one id. A set opens
+ * with the mix it was heard with, and the DJ MIX row's own choice is put
+ * back after: the open is over when PlayBGM returns. */
+static struct music_back s_music_back = { .next = { .id = MUSIC_BACK_NONE } };
+static void music_back_step(uint32_t flow, double state_at, double now)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t state = *(uint32_t *)(m + flow + 0x5Cu), mission = *(uint32_t *)(m + flow + 0x58u), sm = s_bgm_sndmgr;
+    const int busy = recomp_music_track_pending() >= 0 || __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE) == 1;
+    const struct music_song *s;
+    struct music_song is = { 0xFFFFFFFFu, 0, "" };
+    char path[640];
+    int want, mix, with;
+    if ((state != 15u && state != 31u) || mission == 0x5Au || now - state_at < 1.0 || !xbox_guest_readable(sm, 0x120u)) {
+        __atomic_store_n(&s_music_back_request, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    is.id = *(uint32_t *)(m + sm + 0x9Cu);
+    if (is.id == 0x3Cu && xbox_custom_track_on_carrier(path, sizeof path)) {
+        const char *slash = strrchr(path, '/');
+        snprintf(is.leaf, sizeof is.leaf, "%.95s", slash ? slash + 1 : path);
+    } else if (is.id != 0xFFFFFFFFu && xbox_now_playing_id_replaced(is.id)) {
+        is.mix = xbox_music_mix_override();
+        if (is.mix <= 0) is.mix = -1;       /* the row was cleared since: still a stand-in, no new song */
+    }
+    music_back_hear(&s_music_back, &is, now);
+    if (busy || s_music_back.next.id != MUSIC_BACK_NONE) return;       /* one that only just came on is listed first */
+    want = __atomic_exchange_n(&s_music_back_request, 0, __ATOMIC_ACQ_REL);
+    if (!want) return;
+    do s = music_back_take(&s_music_back, want == 2, is.id);
+    while (s && s->leaf[0] && !district_custom_leaf_ok(s->leaf) && want == 2 && s_music_back.n > 1);  /* a file gone since: the one before that */
+    if (!s || (s->leaf[0] && !district_custom_leaf_ok(s->leaf))) {
+        fprintf(stderr, "[BACK] t=%.2f no song to start (id %08X, %d heard)\n", now, is.id, s_music_back.n);
+        return;
+    }
+    fprintf(stderr, "[BACK] t=%.2f %s: id %u%s%s mix %d, was id %08X, %d heard\n", now, want == 2 ? "the song before" : "from the start",
+            s->id, s->leaf[0] ? " " : "", s->leaf, s->mix, is.id, s_music_back.n);
+    if (s->leaf[0]) {
+        if (xbox_music_mix_override() > 0) xbox_music_mix_select(0);     /* as any custom pick does */
+        recomp_custom_track_request(s->leaf);                             /* fires below, in this same step */
+        return;
+    }
+    mix = xbox_music_mix_override();
+    with = s->mix > 0 ? s->mix : 0;
+    if (mix != with) xbox_music_mix_select(with);
+    { uint32_t a[3]; a[0] = s->id; a[1] = 0; a[2] = 1;
+      fprintf(stderr, "[BACK] PlayBGM(%u) returned %08X\n", s->id, guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a)); }
+    if (mix != with) xbox_music_mix_select(mix);
+    s_flow_music_fired = 1;
+    xbox_now_playing_notify_id(s->id);
 }
 /* ---- the custom hand-back: the area's music returns at the end -----
  *
@@ -3959,7 +4053,12 @@ int recomp_hud_hidden(void)
 {
     return __atomic_load_n(&s_hud_hidden, __ATOMIC_ACQUIRE);
 }
+#if defined(JSRF_NO_MENU_LIB)
+/* A build with no menu library (port/CMakeLists.txt): the menu is never open. */
+static int xbox_MenuIsOpen(void) { return 0; }
+#else
 extern int xbox_MenuIsOpen(void);
+#endif
 __attribute__((weak)) extern void dk_ui_music_next_button(void);
 static void music_pad_step(uint32_t flow, double state_at, double now)
 {
@@ -4091,6 +4190,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
         }
     }
     s_done = 1;   /* one decision per entry, whatever it is */
+    if (s_entry_id_valid) music_back_forget(&s_music_back, s_entry_id, s_change_at);
     if (kind == DISTRICT_KIND_TRACK) {
         uint32_t sm = s_bgm_sndmgr;
         uint32_t id9c = 0xFFFFFFFFu, idb8 = 0xFFFFFFFFu;
@@ -4222,6 +4322,8 @@ void sub_00051FC0(void)
          * fresh state read inside keeps a same-call map jump ahead of
          * it: the pick then fires once the new area settles). */
         s_flow_music_fired = 0;
+        /* The phone's Down: the song again, or the one before. */
+        music_back_step(flow, map_state_at, now);
         music_track_step(flow, map_state_at, now);
         /* A latched custom-track pick, under the same gate. */
         music_custom_step(flow, map_state_at, now);
@@ -4245,7 +4347,7 @@ void sub_00051FC0(void)
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);
         phone_gate_step(flow, flow_mission, map_state_at, now);
-        phone_goal_step(now);
+        phone_goal_step(flow_mission, now);
         phone_map_step(m, flow, dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
         /* A latched restart-to-title request (Cheats batch 1). */
         cheats_restart_step(flow, flow_mission);
@@ -7672,6 +7774,7 @@ void sub_00013930(void)
  * (+0x94), and the vblank counter the game keeps at 0x265174.
  * RECOMP_SPEED_LOG=1: the [SPEED] game-speed line, once a second.
  * RECOMP_FLIPQ_LOG=1: the [FLIPQ] counter block, once a second. */
+static void air_burst_tick(void);
 extern void sub_00013A80_gen(void);
 void sub_00013A80(void)
 {
@@ -7682,6 +7785,7 @@ void sub_00013A80(void)
     int fq = kernel_flipq_on(), son = speed_on();                       /* NEW */
     uint64_t p_t0 = 0, p_cum0 = 0;                                      /* NEW */
     if (on < 0) on = getenv("JSRF_FRAME_LOG") ? 1 : 0;
+    air_burst_tick();
     if (fq) {                                                           /* NEW */
         p_cum0 = kernel_flipq_wait_cum_ns();                            /* NEW */
         p_t0 = kernel_flipq_now_ns();                                   /* NEW */
@@ -8399,9 +8503,12 @@ int xbox_phone_out_why(void)
     return xbox_guest_list_menu_open() ? 3 : 1;
 }
 
-/* The line of the mission you are on, for the phone's standby screen
- * (phone_goal.h). Read on the flow's own thread, four times a second and
- * only with the phone switched on, and handed over whole. */
+/* The line of the mission you are on, for the Deck's mission line and the
+ * phone's standby screen (phone_goal.h). Read on the flow's own thread,
+ * four times a second and only where one of the two is switched on, and
+ * handed over whole. */
+__attribute__((weak)) int dk_menu_hud_mission(void);
+__attribute__((weak)) int dk_menu_hud_mission(void) { return 0; }
 #include "phone_goal.h"
 static uint32_t hud_mem_rd32(void *ctx, uint32_t addr);
 static int hud_mem_rd8(void *ctx, uint32_t addr, uint8_t *out);
@@ -8416,29 +8523,42 @@ static int phone_goal_rd8(void *ctx, uint32_t va, uint8_t *out)
     return xbox_guest_readable(va, 1u) && hud_mem_rd8(ctx, va, out);
 }
 static pthread_mutex_t s_phone_goal_mu = PTHREAD_MUTEX_INITIALIZER;
-static char s_phone_goal[200];
-static void phone_goal_step(double now)
+static MissionLine s_phone_goal;
+static int s_phone_goal_play, s_phone_goal_call;
+static void phone_goal_step(uint32_t mission, double now)
 {
     static const PhoneGoalMem mem = { phone_goal_rd32, phone_goal_rd8, NULL };
     static double next;
-    char line[sizeof s_phone_goal];
-    int fresh;
+    static int live;
+    char line[sizeof s_phone_goal.line];
+    int fresh, play, call = 0;
     if (now >= next || now < next - 1.0) next = now + 0.25; else return;
     line[0] = 0;
-    if (dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE))
+    play = (dk_menu_phone_on() || dk_menu_hud_mission()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
+    if (play) {
         phone_goal_read(&mem, line, sizeof line);
+        call = phone_goal_call(&mem);
+    }
     pthread_mutex_lock(&s_phone_goal_mu);
-    fresh = strcmp(line, s_phone_goal) != 0;
-    if (fresh) memcpy(s_phone_goal, line, sizeof line);
+    fresh = mission_line_step(&s_phone_goal, line, mission, s_stage);
+    s_phone_goal_play = play;
+    s_phone_goal_call = call;
     pthread_mutex_unlock(&s_phone_goal_mu);
-    if (fresh) fprintf(stderr, "[PHONE] goal: \"%s\"\n", line);
+    if (fresh || live != (line[0] != 0)) {
+        live = line[0] != 0;
+        fprintf(stderr, "[MISSION LINE] t=%.2f mission %u stage %d: \"%s\"%s\n", now, mission, s_stage,
+                s_phone_goal.line, live ? ", the game's own is up" : "");
+    }
 }
+/* 1 while a call's box is up, for the pieces it would cover. */
+int xbox_hud_call(void);
+int xbox_hud_call(void) { return s_phone_goal_call; }
 int xbox_phone_goal(char *out, size_t n);
 int xbox_phone_goal(char *out, size_t n)
 {
     if (!out || !n) return 0;
     pthread_mutex_lock(&s_phone_goal_mu);
-    snprintf(out, n, "%s", s_phone_goal);
+    snprintf(out, n, "%s", s_phone_goal_play ? s_phone_goal.line : "");
     pthread_mutex_unlock(&s_phone_goal_mu);
     return out[0] != 0;
 }
@@ -11318,39 +11438,44 @@ void sub_00042EE0(void)
  * trigger puts it back behind, and the right stick only does one thing: with
  * the skater standing still it switches to a first-person look (camera mode
  * 14). With this, the right stick turns the camera around the skater and
- * tilts it up and down, moving or not; let go, and after a moment it drifts
- * back behind; the L trigger still puts it back at once. While it does, the
- * game is not shown the right stick, so the first-person look is not there.
+ * tilts it up and down, moving or not. While it does, the game is not shown
+ * the right stick, so the first-person look is not there.
  *
- * The camera (object 0x4C, below) works out where it wants to be in its own
- * fields -- the eye at +0x20C, the point it looks at at +0x218, eased from
- * one frame to the next by its update, sub_000A5070 -- and sub_000A28B0
- * publishes them: the eye to +0x44 and the point to +0x5C, which the view is
- * drawn from, the heading from one to the other (+0x228, 0x10000 to a turn:
- * atan2 of x over z) and the distance (+0x230). So the turn is made to what
- * is published, right after it is: the eye, about the point looked at, and
- * the heading with it -- the skater's controls go by the heading, so "up" on
- * the left stick goes where the camera now looks (with the heading left
- * alone, a quarter turn of the view sent the skater off to the side of the
- * screen). The camera's own fields are never touched, and what was published
- * is put back before the camera's next update and publication, so that the
- * game's camera moves exactly as it always did and only the view is turned.
- * If something else moved the eye in between (an event placing the camera),
- * that is left as it is and the turn dropped.
+ * Let go, one of two things happens (WHEN YOU LET GO on the menu's pages,
+ * nv_window_pref_rstick_stays). BACK AS YOU SKATE: nothing swings the view
+ * by itself, but the game's camera trails behind the skater, so the turn
+ * goes as they move and stays while they stand. STAYS PUT: the view keeps
+ * its direction in the world until it is turned again. Either way the L
+ * trigger, or a double tap on the phone's screen, puts it behind at once.
  *
- * Tracking, the second way to have it (issue #44, players' feedback): the
- * view turns as above but the heading is left alone, so the skater keeps the
- * way he was going -- "up" on the left stick is still straight ahead of him,
- * as the game's own camera behind him has it -- and the right stick only
- * looks around. With the turn on the heading, panning the camera to look at
- * something steered the skater towards it.
+ * The camera (object 0x4C, below) keeps an eye from one frame to the next
+ * (+0x1E4) in the skating, wall ride and grind modes (3, 4 and 5), and works
+ * where it wants to be out from it. There the turn is made to that eye
+ * (rcam_kept_pre, below, and port/rcam_turn.h). The other modes place their
+ * eye afresh each frame, so there the picture is turned: sub_000A28B0
+ * publishes the frame's eye to +0x44 and the point it looks at to +0x5C,
+ * which the view is drawn from, the heading from one to the other (+0x228,
+ * 0x10000 to a turn: atan2 of x over z) and the distance (+0x230), and the
+ * turn goes on what is published, right after: the eye, about the point
+ * looked at, and the heading with it -- the skater's controls go by the
+ * heading, so "up" on the left stick goes where the camera now looks. What
+ * was published is put back before the camera's next update and publication,
+ * so that the game's camera moves exactly as it always did. If something
+ * else moved the eye in between (an event placing the camera), that is left
+ * as it is and the turn dropped.
+ *
+ * LOOK ONLY, the second way to have it (issue #44, players' feedback): the
+ * view turns as above but the skater keeps the way they were going -- "up"
+ * on the left stick is still straight ahead of them -- and the right stick
+ * only looks around. With the turn on the heading, panning the camera to
+ * look at something steered the skater towards it.
  *
  * Not in a conversation (mode 12) or the first-person look (14).
- * nv_window_pref_rstick_camera says which: 0 off (the game's camera), 1 the
- * camera (the default), 2 tracking -- the Mac's Controls menu, the iPhone's
+ * nv_window_pref_rstick_camera says which: 0 off (the game's camera), 1 on
+ * (the default), 2 look only -- the Mac's Controls menu, the iPhone's
  * and the Android app's settings, and on Windows and Linux F7 (and Controls
  * in the Windows window's menu bar); on the Switch it is the Controller
- * page's Right-stick camera choice in the in-game menu.
+ * page's TURN THE CAMERA choice in the in-game menu.
  * RECOMP_RSTICK_CAMERA=0, 1 or 2 overrides.
  * The turn goes by the game's frames, a sixtieth of a second each, as its own
  * camera and its first-person look do: by the clock, it came out in uneven
@@ -11358,17 +11483,25 @@ void sub_00042EE0(void)
  * spaced -- a slow pan judders, a player's report: "like a really bad V-Sync".
  * JSRF_RCAM_CLOCK=1 goes by the clock, as 0.5.8 did.
  * Tests: JSRF_RCAM_LOG=1 logs it ten times a second (=2: at every frame);
- * JSRF_RCAM_FIXED=<degrees> holds a fixed turn; JSRF_RCAM_DUMPCAM=<s> prints
- * the camera object once.
+ * JSRF_RCAM_FIXED=<degrees> holds a fixed turn of the picture;
+ * JSRF_RCAM_PICTURE=1 turns the picture in every mode, to compare;
+ * JSRF_RCAM_DUMPCAM=<s> prints the camera object once.
  */
 __attribute__((weak)) int nv_window_pref_rstick_camera(void);
 __attribute__((weak)) int nv_window_pref_rstick_camera(void) { return 0; }   /* no switch: off */
 __attribute__((weak)) int nv_window_pref_rstick_ease(void);
-__attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: upstream's ease back */
-__attribute__((weak)) int nv_window_pref_rstick_holdview(void);
-__attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /* no switch: the ease back runs as it always has */
-/* D2: CAMERA STICK SPEED and the INVERT CAMERA rows read the pad
- * bridge's runtime (declared by stick_feel.h, above). */
+__attribute__((weak)) int nv_window_pref_rstick_ease(void) { return 1; }   /* no switch: back as you skate */
+/* WHEN YOU LET GO: 1 STAYS PUT, 0 BACK AS YOU SKATE. The window layers that
+ * have the older switch only (the camera comes back when released) answer by
+ * it. */
+__attribute__((weak)) int nv_window_pref_rstick_stays(void);
+__attribute__((weak)) int nv_window_pref_rstick_stays(void) { return !nv_window_pref_rstick_ease(); }
+/* CAMERA FEEL: 1 CLOSE, 0 the game's own distance and height. */
+__attribute__((weak)) int nv_window_pref_camera_close(void);
+__attribute__((weak)) int nv_window_pref_camera_close(void) { return 0; }
+/* D2: CAMERA SPEED and the INVERT rows read the pad bridge's runtime
+ * (declared by stick_feel.h, above). */
+#include "rcam_turn.h"
 
 #define RCAM_DEAD   0.20f      /* of full deflection: a resting stick drifts */
 /* The speed: what is past the dead zone, to the power 1.5 -- fine near the
@@ -11382,20 +11515,21 @@ __attribute__((weak)) int nv_window_pref_rstick_holdview(void) { return 0; }   /
  * within: from a little below it, looking up, to well above. */
 #define RCAM_EL_MIN -0.30f
 #define RCAM_EL_MAX 1.2f
-#define RCAM_HOLD   0.6f       /* seconds after the stick is let go before it drifts back */
-#define RCAM_TAU    0.3f       /* and how quickly: e-fold time, seconds */
-/* The drift back itself is a choice (nv_window_pref_rstick_ease, the
- * Controller page's "Camera eases back when released"): off on the Switch
- * by default, where the held view reads as the camera snapping away from
- * what you were looking at -- worst in tracking, where looking without
- * steering is the point -- and the L trigger already resets the turn. */
+#define RCAM_AIM_TAU 0.3f      /* seconds for a turn to go where the game points the camera itself */
 
 static struct {
     float    rx, ry;           /* the right stick, -1..1, dead zone taken out */
     int      moving;           /* the movement stick is off its dead zone */
     int      lt;               /* the L trigger held */
     float    yaw, pitch;       /* the turn, radians: to the right, and up */
-    float    idle;             /* seconds since the stick was let go */
+    float    rate;             /* CAMERA SPEED: a share of the turn's own rate */
+    float    drag_yaw, drag_pitch;  /* the screen's drags not made yet, radians */
+    int      behind;           /* the view straight behind, asked for by a double tap */
+    RcamStay stay;             /* STAYS PUT: the direction held */
+    uint32_t who;              /* the skater, and how far they moved since the last frame */
+    float    at[3], moved;
+    uint32_t mode;             /* the camera's mode at its last publication */
+    float    close, lift;      /* CLOSE: how much of it is on, and the air lift it goes by */
     double   last;             /* when the turn was last worked out */
     uint32_t last_frame;       /* and at which of the game's frames (s_rcam_frames) */
     double   active_until;     /* the stick is the camera's (not the game's) until then */
@@ -11444,19 +11578,19 @@ static void rcam_note_pad(XBOX_INPUT_STATE *s)
         float k = ((mag > 1.0f ? 1.0f : mag) - RCAM_DEAD) / (1.0f - RCAM_DEAD) / mag;
         x *= k; y *= k;
     }
-    /* D2: the speed scales, and the inverts flip, what the dead
-     * zone above leaves -- at 100% with neither invert this is
-     * exactly the shape the camera has always had. */
+    /* D2: the inverts flip what the dead zone above leaves, and the
+     * speed scales the turn made of it -- at 100% with neither invert
+     * this is exactly the feel the camera has always had. */
+    s_rcam.rate = stick_cam_rate(encore_stick_cam_speed ? encore_stick_cam_speed() : 100);
     stick_cam_shape(x, y,
-                    encore_stick_cam_speed ? encore_stick_cam_speed() : 100,
                     encore_stick_cam_invert_x ? encore_stick_cam_invert_x() : 0,
                     encore_stick_cam_invert_y ? encore_stick_cam_invert_y() : 0,
                     &x, &y);
     s_rcam.rx = x;
     s_rcam.ry = y;
-    {   /* Whether the skater is being steered, for the hold-the-view
-         * gate on the ease back: the same dead zone, no curve -- only
-         * whether the movement stick is touched at all. */
+    {   /* Whether the skater is being steered, for LOOK ONLY's hold: the
+         * same dead zone, no curve -- only whether the movement stick is
+         * touched at all. */
         float lx = (float)s->Gamepad.sThumbLX / 32767.0f;
         float ly = (float)s->Gamepad.sThumbLY / 32767.0f;
         s_rcam.moving = (lx * lx + ly * ly) > RCAM_DEAD * RCAM_DEAD;
@@ -11471,8 +11605,8 @@ static void rcam_note_pad(XBOX_INPUT_STATE *s)
     }
 }
 
-/* 0 off, 1 the camera, 2 tracking (see above). A 3 from an older
- * setting or the env override reads as tracking. */
+/* 0 off, 1 the camera, 2 look only (see above). A 3 from an older
+ * setting or the env override reads as look only. */
 static int rcam_mode(void)
 {
     static int env = -2;
@@ -11493,30 +11627,61 @@ static int rcam_log_on(void)
     return on;
 }
 
-/* The turn made on the game's own camera instead of the picture, so the
- * game's wall test applies to it (rcam_wall_pre and rcam_wall_post, with
- * the follow camera's walls below; port/rcam_turn.h says how). An opt-in:
- * RECOMP_RCAM_WALLTEST=1 in options.txt, or the Controller page's TURNS
- * KEPT OUT OF WALLS row, which sets it live. Off, the right-stick camera is
- * exactly as before. */
-static int s_rcam_walltest = -1;    /* -1: not read from the environment yet */
-static int rcam_walltest_on(void)
+/* LOOK ONLY's held heading for camera cam, if one is held (below). */
+static int rcam_kept_held(uint32_t cam, int32_t *heading);
+
+/* JSRF_RCAM_FIXED: a fixed turn, radians (below -1e7: none). */
+static double rcam_fixed(void)
 {
-    int on = __atomic_load_n(&s_rcam_walltest, __ATOMIC_RELAXED);
-    if (on < 0) {
-        const char *e = encore_env_get("RECOMP_RCAM_WALLTEST");
-        int want = e && e[0] == '1', unread = -1;
-        /* Only over "not read": a menu change made meanwhile stands. */
-        __atomic_compare_exchange_n(&s_rcam_walltest, &unread, want, 0,
-                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
-        on = __atomic_load_n(&s_rcam_walltest, __ATOMIC_RELAXED);
+    static double fixed = -1.0e9;
+    if (fixed == -1.0e9) {
+        const char *f = getenv("JSRF_RCAM_FIXED");
+        fixed = f ? atof(f) * 3.14159265358979 / 180.0 : -1.0e8;
     }
+    return fixed;
+}
+/* Whether every mode turns the picture (tests: see above). */
+static int rcam_picture_only(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("JSRF_RCAM_PICTURE"); on = (v && *v == '1') || rcam_fixed() > -1.0e7; }
     return on;
 }
-/* Tracking's held heading for camera cam, if one is held (below). */
-static int rcam_wall_held(uint32_t cam, int32_t *heading);
-int xbox_rcam_walltest(void) { return rcam_walltest_on(); }
-void xbox_rcam_walltest_set(int on) { __atomic_store_n(&s_rcam_walltest, on ? 1 : 0, __ATOMIC_RELAXED); }
+
+/* The screen's drags since the last look, added to what is not made yet. A
+ * double tap drops them. */
+static void rcam_take_drag(void)
+{
+    float yaw = 0.0f, pitch = 0.0f;
+    const int got = nv_window_touch_look(&yaw, &pitch);
+    if (got & 2) {
+        s_rcam.behind = 1;
+        s_rcam.drag_yaw = s_rcam.drag_pitch = 0.0f;
+    } else if (got & 1) {
+        s_rcam.drag_yaw += yaw;
+        s_rcam.drag_pitch += pitch;
+    }
+}
+/* Everything the player had turned, let go. */
+static void rcam_let_go(void)
+{
+    s_rcam.yaw = s_rcam.pitch = 0.0f;
+    s_rcam.drag_yaw = s_rcam.drag_pitch = 0.0f;
+    s_rcam.behind = 0;
+    s_rcam.stay.set = 0;
+}
+/* This frame's turn and tilt from the stick, dt seconds of it. */
+static float rcam_stick_yaw(float dt)   { return RCAM_CURVE(s_rcam.rx) * RCAM_YAW * s_rcam.rate * dt; }
+static float rcam_stick_pitch(float dt) { return RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * s_rcam.rate * dt; }
+static void rcam_limit_pitch(void)
+{
+    if (s_rcam.pitch >  RCAM_PMAX) s_rcam.pitch =  RCAM_PMAX;
+    if (s_rcam.pitch < -RCAM_PMAX) s_rcam.pitch = -RCAM_PMAX;
+    if (fabsf(s_rcam.pitch) < 1e-4f) s_rcam.pitch = 0.0f;
+}
+
+/* The camera walls' eye taken off again (camera_walls_guest.h, below). */
+static void camwall_take_off(uint8_t *m, uint32_t cam);
 
 /* Before the camera's update and its publication: what it published, back --
  * unless something else moved the eye meanwhile. */
@@ -11532,26 +11697,89 @@ static void rcam_restore(uint8_t *m, uint32_t cam)
     if (memcmp(e, s_rcam.our_eye, sizeof s_rcam.our_eye) != 0) {
         if (rcam_log_on())
             fprintf(stderr, "[RCAM] t=%.2f the eye was moved by something else: turn dropped\n", jsrf_now());
-        s_rcam.yaw = s_rcam.pitch = 0.0f;
+        rcam_let_go();
         return;
     }
     memcpy(e, s_rcam.game_eye, sizeof s_rcam.game_eye);
     if (*hd == s_rcam.our_hd) *hd = s_rcam.game_hd;
 }
 
-/* Right after the publication: the turn worked out from the stick, and made. */
+/* Whether this port has moved camera cam's published eye (a turn, a tilt or
+ * CAMERA FEEL). */
+static int rcam_turned(uint32_t cam)
+{
+    return s_rcam.applied && s_rcam.cam == cam
+        && memcmp(s_rcam.game_eye, s_rcam.our_eye, sizeof s_rcam.our_eye) != 0;
+}
+
+/* The modes that work their eye out from the one kept (+0x1E4): skating,
+ * wall ride and grind. */
+static int rcam_keeps(uint32_t mode) { return mode == 3u || mode == 4u || mode == 5u; }
+/* The modes the game points at something itself: an enemy, a graffiti spot.
+ * What is turned there goes back when the stick is let go, and nothing is
+ * carried in or out. */
+static int rcam_aimed(uint32_t mode) { return mode == 9u || mode == 13u; }
+/* Whether the turn is made on the kept eye of camera cam, whose skater goes
+ * in *who; and whether cam is another player's (below). */
+static int rcam_kept(const uint8_t *m, uint32_t cam, uint32_t *who);
+static int rcam_other_pad(const uint8_t *m, uint32_t cam);
+/* The skater's fields CAMERA FEEL and the trailing go by. */
+#define RCAM_CHR_POS      0xCA4u
+#define RCAM_CHR_GROUND   0xDFCu      /* the ground's height under the skater */
+#define RCAM_AIR_FREE     20.0f       /* how high the game lets them go before the eye rises too */
+
+/* Before the publication: how far camera cam's skater has moved since the
+ * last one. */
+static void rcam_frame(const uint8_t *m, uint32_t cam)
+{
+    const float *at;
+    uint32_t who;
+    if (!xbox_guest_span(cam, 0x240u) || rcam_other_pad(m, cam)) return;
+    who = *(const uint32_t *)(m + cam + 0x24u);
+    s_rcam.moved = 0.0f;
+    if (!xbox_guest_span(who, 0x1000u)) { s_rcam.who = 0; return; }
+    at = (const float *)(m + who + RCAM_CHR_POS);
+    if (who == s_rcam.who) {
+        const float dx = at[0] - s_rcam.at[0], dz = at[2] - s_rcam.at[2];
+        s_rcam.moved = sqrtf(dx * dx + dz * dz);
+    }
+    s_rcam.who = who;
+    memcpy(s_rcam.at, at, sizeof s_rcam.at);
+}
+
+/* CAMERA FEEL: how much of CLOSE is on in this mode, eased from one mode to
+ * the next, at once where the game cuts; and the air lift it goes by. */
+static void rcam_close_step(const uint8_t *m, uint32_t mode)
+{
+    const int on = nv_window_pref_camera_close() && s_rcam.who;
+    float lift = 0.0f;
+    if (on && mode == 3u) {
+        lift = s_rcam.at[1] - (*(const float *)(m + s_rcam.who + RCAM_CHR_GROUND) + RCAM_AIR_FREE);
+        if (!(lift > 0.0f)) lift = 0.0f;
+    }
+    s_rcam.lift += (lift - s_rcam.lift) * 0.2f;     /* as the game's own eye goes */
+    if (rcam_keeps(mode) || mode == 6u || mode == 7u || mode == 9u) {
+        s_rcam.close += ((on && rcam_keeps(mode) ? 1.0f : 0.0f) - s_rcam.close) * 0.1f;
+        if (s_rcam.close < 1e-3f) s_rcam.close = 0.0f;
+    } else {
+        s_rcam.close = 0.0f;
+    }
+}
+
+/* Right after the publication: the turn worked out from the stick and the
+ * screen's drags, and made, where rcam_kept_pre did not make it. */
 static void rcam_apply(uint8_t *m, uint32_t cam)
 {
     double now = jsrf_now();
     float dt;
     const uint32_t *c;
-    float *e, *t, v[3], h, len, el, el2, ca, sa, lo, hi;
-    int32_t *hd;
-    static double fixed = -1.0e9;
+    float *e, *t;
+    int32_t *hd, held;
     static double next_log, dump_at = -2.0;
     static int by_clock = -1;
-    uint32_t mode, frames;
-    int ok, i, how;
+    uint32_t mode, frames, who;
+    int ok, i, how, kept;
+    if (rcam_other_pad(m, cam)) return;     /* the right stick is the first pad's */
     if (by_clock < 0) by_clock = getenv("JSRF_RCAM_CLOCK") ? 1 : 0;
     /* The game's frames since the last turn (one, as a rule), a sixtieth of a
      * second each; up to six, after a pause. */
@@ -11580,124 +11808,70 @@ static void rcam_apply(uint8_t *m, uint32_t cam)
         }
         fprintf(stderr, "\n");
     }
-    if (fixed == -1.0e9) {
-        const char *f = getenv("JSRF_RCAM_FIXED");
-        fixed = f ? atof(f) * 3.14159265358979 / 180.0 : -1.0e8;
-    }
     mode = c[0x208 / 4];
     how = rcam_mode();
     ok = how > 0 && mode != 12 && mode != 14;
     s_rcam.active_until = ok ? now + 0.25 : 0.0;
-    {
-        /* Taken every frame, so a drag made while the camera is not ours
-         * is dropped rather than applied later. */
-        float tyaw = 0.0f, tpitch = 0.0f;
-        int touch = nv_window_touch_look(&tyaw, &tpitch);
-        if (ok && !rcam_walltest_on() && (touch & 2)) {
-            s_rcam.yaw = s_rcam.pitch = 0.0f;
-            s_rcam.idle = 0.0f;
-        } else if (ok && !rcam_walltest_on() && (touch & 1)) {
-            s_rcam.yaw += tyaw;
-            s_rcam.pitch += tpitch;
-            s_rcam.idle = 0.0f;
-        }
-    }
-    if (rcam_walltest_on()) {
-        /* Made on the camera itself, round its post step: the picture is
-         * left as the game published it, and the stick still kept from
-         * the game's first-person look above. Tracking's hold goes on the
-         * published heading the way the picture turn's does, so
-         * rcam_restore gives the game its own back before its next
-         * update. */
-        int32_t held;
-        s_rcam.yaw = 0.0f;
-        if (!ok) s_rcam.pitch = s_rcam.idle = 0.0f;
-        if (ok && how == 2 && rcam_wall_held(cam, &held)) {
-            e = (float *)(m + cam + 0x44);
-            hd = (int32_t *)(m + cam + 0x228);
-            memcpy(s_rcam.game_eye, e, sizeof s_rcam.game_eye);
-            memcpy(s_rcam.our_eye, e, sizeof s_rcam.our_eye);
-            s_rcam.game_hd = *hd;
-            *hd = held;
-            s_rcam.our_hd = held;
-            s_rcam.cam = cam;
-            s_rcam.applied = 1;
-        }
-        return;
-    }
-    if (!ok) {
-        s_rcam.yaw = s_rcam.pitch = 0.0f;
-        s_rcam.idle = 0.0f;
-    } else if (fixed > -1.0e7) {
-        s_rcam.yaw = (float)fixed;
-        s_rcam.pitch = 0.0f;
-    } else if (s_rcam.lt) {
-        s_rcam.yaw = s_rcam.pitch = 0.0f;   /* the game puts its camera back behind as well */
-        s_rcam.idle = 0.0f;
-    } else if (s_rcam.rx != 0.0f || s_rcam.ry != 0.0f) {
-        s_rcam.yaw   += RCAM_CURVE(s_rcam.rx) * RCAM_YAW * dt;
-        s_rcam.pitch += RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * dt;
-        s_rcam.idle = 0.0f;
-    } else if (nv_window_pref_rstick_ease()) {
-        /* Hold the view (a platform choice; the Deko3D build's menu
-         * provides it, on): while the movement stick is touched, the
-         * drift home waits -- pan, let go of the right stick and keep
-         * skating, and the view stays where it was put. It only runs
-         * once the player stops moving too. */
-        if (nv_window_pref_rstick_holdview() && s_rcam.moving) {
-            s_rcam.idle = 0.0f;
-        } else {
-            s_rcam.idle += dt;
-            if (s_rcam.idle > RCAM_HOLD) {
-                float k = expf(-dt / RCAM_TAU);
-                s_rcam.yaw *= k;
-                s_rcam.pitch *= k;
-            }
-        }
-    }
-    /* Ease off: the turn simply stays where the player left it. */
-    while (s_rcam.yaw >  3.14159265f) s_rcam.yaw -= 6.28318531f;
-    while (s_rcam.yaw < -3.14159265f) s_rcam.yaw += 6.28318531f;
-    if (s_rcam.pitch >  RCAM_PMAX) s_rcam.pitch =  RCAM_PMAX;
-    if (s_rcam.pitch < -RCAM_PMAX) s_rcam.pitch = -RCAM_PMAX;
-    if (fabsf(s_rcam.yaw) < 1e-4f && fabsf(s_rcam.pitch) < 1e-4f) s_rcam.yaw = s_rcam.pitch = 0.0f;
-
     e = (float *)(m + cam + 0x44);
     t = (float *)(m + cam + 0x5C);
     hd = (int32_t *)(m + cam + 0x228);
-    if (ok && (s_rcam.yaw != 0.0f || s_rcam.pitch != 0.0f)) {
-        /* The eye about the point looked at: turned about the vertical so
-         * that the view turns right for a positive yaw (in this left-handed
-         * world the right of (x, z) is (z, -x)), then raised or lowered --
-         * looking up lowers it -- within limits that never take it past
-         * where the game itself put it. */
+    /* Taken every frame, so a drag made while the camera is not ours is
+     * dropped rather than applied later. */
+    rcam_take_drag();
+    kept = ok && rcam_kept(m, cam, &who);
+    if (!ok) {
+        rcam_let_go();
+    } else if (kept) {
+        s_rcam.yaw = 0.0f;      /* made already; a drag since then waits for the next */
+    } else if (rcam_fixed() > -1.0e7) {
+        rcam_let_go();
+        s_rcam.yaw = (float)rcam_fixed();
+    } else if (s_rcam.lt || s_rcam.behind) {
+        rcam_let_go();          /* the game puts its camera back behind as well */
+    } else {
+        const float turn = rcam_stick_yaw(dt) + s_rcam.drag_yaw, tilt = rcam_stick_pitch(dt) + s_rcam.drag_pitch;
+        const float dx = e[0] - t[0], dz = e[2] - t[2], across = sqrtf(dx * dx + dz * dz);
+        const int aimed = rcam_aimed(mode), stays = nv_window_pref_rstick_stays() && !aimed;
+        const float gone = aimed ? across * dt / RCAM_AIM_TAU : s_rcam.moved;
+        if (aimed != rcam_aimed(s_rcam.mode)) rcam_let_go();
+        s_rcam.drag_yaw = s_rcam.drag_pitch = 0.0f;
+        s_rcam.pitch += tilt;
+        if (stays) {
+            s_rcam.yaw = rcam_stay_step(&s_rcam.stay, turn, (float)*hd * (6.28318531f / 65536.0f));
+        } else {
+            s_rcam.stay.set = 0;
+            s_rcam.yaw = rcam_wrap(s_rcam.yaw + turn);
+            if (turn == 0.0f) s_rcam.yaw = rcam_trail(s_rcam.yaw, gone, across);
+        }
+        if (tilt == 0.0f && !stays) s_rcam.pitch = rcam_trail(s_rcam.pitch, gone, across);
+        rcam_limit_pitch();
+        if (fabsf(s_rcam.yaw) < 1e-4f) s_rcam.yaw = 0.0f;
+    }
+    s_rcam.mode = mode;
+    rcam_close_step(m, mode);
+
+    if (s_rcam.yaw != 0.0f || (!kept && s_rcam.pitch != 0.0f) || s_rcam.close > 0.0f
+     || (kept && how == 2 && rcam_kept_held(cam, &held))) {
         memcpy(s_rcam.game_eye, e, sizeof s_rcam.game_eye);
-        v[0] = e[0] - t[0]; v[1] = e[1] - t[1]; v[2] = e[2] - t[2];
-        ca = cosf(s_rcam.yaw); sa = sinf(s_rcam.yaw);
-        {
-            float x = v[0] * ca + v[2] * sa, z = v[2] * ca - v[0] * sa;
-            v[0] = x; v[2] = z;
-        }
-        h = sqrtf(v[0] * v[0] + v[2] * v[2]);
-        len = sqrtf(h * h + v[1] * v[1]);
-        if (s_rcam.pitch != 0.0f && h > 1e-3f && len > 1e-3f) {
-            el = atan2f(v[1], h);
-            lo = el < RCAM_EL_MIN ? el : RCAM_EL_MIN;
-            hi = el > RCAM_EL_MAX ? el : RCAM_EL_MAX;
-            el2 = el - s_rcam.pitch;
-            if (el2 < lo) el2 = lo;
-            if (el2 > hi) el2 = hi;
-            v[1] = len * sinf(el2);
-            v[0] *= len * cosf(el2) / h;
-            v[2] *= len * cosf(el2) / h;
-        }
-        e[0] = t[0] + v[0]; e[1] = t[1] + v[1]; e[2] = t[2] + v[2];
+        s_rcam.game_hd = *hd;
+        /* Nearer and lower first, then the eye about the point looked at:
+         * turned about the vertical so that the view turns right for a
+         * positive yaw, then raised or lowered -- looking up lowers it --
+         * within limits that never take it past where the game put it. */
+        if (s_rcam.close > 0.0f)
+            rcam_close(t, e, s_rcam.at[1], s_rcam.lift, s_rcam.close, RCAM_EL_MIN);
+        if (s_rcam.yaw != 0.0f) rcam_turn_about(e, t, s_rcam.yaw);
+        if (!kept) rcam_tilt_about(t, e, s_rcam.pitch, RCAM_EL_MIN, RCAM_EL_MAX);
         memcpy(s_rcam.our_eye, e, sizeof s_rcam.our_eye);
         /* The heading turned with it, in the game's range (-0x8000..0x8000,
-         * as sub_0004A7A0 gives it) -- or, tracking, left as it is. */
-        s_rcam.game_hd = *hd;
-        if (how != 2)
+         * as sub_0004A7A0 gives it) -- or, looking only, left as it is, or
+         * held where it was. rcam_restore gives the game its own back
+         * before its next update. */
+        if (kept) {
+            if (how == 2 && rcam_kept_held(cam, &held)) *hd = held;
+        } else if (how != 2) {
             *hd = (int32_t)(int16_t)(uint16_t)(s_rcam.game_hd + (int32_t)lrintf(s_rcam.yaw * (65536.0f / 6.28318531f)));
+        }
         s_rcam.our_hd = *hd;
         s_rcam.cam = cam;
         s_rcam.applied = 1;
@@ -11826,6 +12000,427 @@ void xbox_hud_rider(char *out, size_t n)
                      s_rider_seen, jsrf_now(), out, n);
 }
 
+/* ---- BOOST: HOLD, and CANS FROM TRICKS -------------------------------------
+ *
+ * The press goes through the game's own item button (sub_0009C690), so what
+ * a boost does at its start is all still done there: the dash at a locked-on
+ * point, the slide and the brake let go. That call wants the whole price, so
+ * for its length the count reads as the price; afterwards the count is put
+ * back and one can taken (port/boost_hold.h has the rules). After that the
+ * step below, once a frame from the skater's own camera, keeps the boost
+ * running or ends it.
+ *
+ * Only the skater the first pad moves in a game of one: with a second pad
+ * skating every player keeps the game's boost, and so does a run being
+ * recorded, since its replay plays the buttons back with the game's rules.
+ * A pickup held on the button is the game's as well.
+ *
+ * Both off by default. What a device run has still to show is the two
+ * fields nothing here had read before, the grind's trick count and the
+ * camera's blur count: [BOOSTHOLD] lines say what was read. */
+#include "boost_hold.h"
+#include "air_control.h"
+__attribute__((weak)) int nv_window_pref_boost_hold(void);
+__attribute__((weak)) int nv_window_pref_boost_hold(void) { return 0; }
+/* CANS FROM TRICKS: 1 on rails, 2 in the air, 3 both */
+__attribute__((weak)) int nv_window_pref_trick_cans(void);
+__attribute__((weak)) int nv_window_pref_trick_cans(void) { return 0; }
+#define CHR_PARAMS        0x2A0u    /* +0x20: how long its boost runs, in frames */
+#define CHR_STATS         0xC90u    /* +0x4C: what its boost costs, in cans */
+#define CHR_BOOST_TIMER   0xE60u
+#define CHR_CANS          0xFA0u
+#define CHR_CANS_CAP      0xFA4u
+#define CHR_ITEM          0xFB4u    /* below 0: no pickup held */
+#define CHR_GRIND_TRICKS  0x10CCu
+#define CHR_AIR_TRICKS    0x10D0u   /* each trick chained on to another in one jump */
+#define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
+#define BUTTON_DASH       2u
+#define BUTTON_DASH_NEW   0x20000u  /* pressed this frame */
+#define CHR_STATE         0xE50u    /* 2 in the air, 3 on a rail or a pole */
+#define CAM_BLUR_FRAME    0x1ACu
+#define DRV_FIRST_ID      0xCu      /* the four player managers' ids */
+#define ACT_MGR           0x22FCE0u /* what holds every object by its id (as for the HUD, below) */
+#define ACT_TABLE         0x98u
+static BoostHold s_boost_hold;
+/* Frames the boost button has been down since it was pressed in the air for
+ * AIR DASH; 0 once it is let go. That press is the dash's: it takes
+ * no paint and starts no boost of its own. Kept down a third of a second
+ * and onto the ground (or a rail) it is holding the button like any other,
+ * so with HOLD the boost starts there. CLASSIC, ten cans at once, wants a
+ * new press, as the game has it. */
+static unsigned s_air_press;
+
+/* The skater HOLD is for (above). */
+static int boost_hold_skater(const uint8_t *m, uint32_t who)
+{
+    uint32_t drv, mgr, i;
+    if (!xbox_guest_span(who, CHR_AIR_TRICKS + 4u) || !cam_pad_steered(m, who)) return 0;
+    drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+    if (*(const uint32_t *)(m + drv + DRV_CONTROL) != DRV_PAD_PLAYS) return 0;
+    mgr = *(const uint32_t *)(m + ACT_MGR);
+    if (!xbox_guest_span(mgr, ACT_TABLE + 4u * (DRV_FIRST_ID + 4u))) return 0;
+    for (i = 0; i < 4; i++) {
+        uint32_t other = *(const uint32_t *)(m + mgr + ACT_TABLE + 4u * (DRV_FIRST_ID + i));
+        if (other != drv && xbox_guest_span(other, 0x1000u)
+            && *(const uint32_t *)(m + other) == DRV_CLASS
+            && *(const uint32_t *)(m + other + DRV_PAD) != DRV_NO_PAD)
+            return 0;
+    }
+    return 1;
+}
+
+extern void sub_0009C690_gen(void);
+void sub_0009C690(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    int32_t *cans, had, price = 0, time = 0;
+    uint32_t *timer, p;
+    if (!nv_window_pref_boost_hold() || !boost_hold_skater(m, who)
+        || *(const int32_t *)(m + who + CHR_ITEM) >= 0) {
+        sub_0009C690_gen();
+        return;
+    }
+    cans = (int32_t *)(m + who + CHR_CANS);
+    timer = (uint32_t *)(m + who + CHR_BOOST_TIMER);
+    had = *cans;
+    p = *(const uint32_t *)(m + who + CHR_STATS);
+    if (xbox_guest_span(p, 0x50u)) price = *(const int32_t *)(m + p + 0x4C);
+    if (*timer != 0 || had < 1 || price < 1 || price > 99) {
+        sub_0009C690_gen();
+        return;
+    }
+    {
+        uint32_t *press = NULL;
+        if (s_air_press > AIR_PRESS_HELD && *(const uint32_t *)(m + who + CHR_STATE) != 2u) {
+            press = (uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS);
+            if (*press & BUTTON_DASH_NEW) press = NULL;     /* a press of its own */
+            else *press |= BUTTON_DASH_NEW;
+        }
+        *cans = price;
+        sub_0009C690_gen();
+        if (press) *press &= ~BUTTON_DASH_NEW;
+    }
+    if (*timer == 0) { *cans = had; return; }       /* no press: nothing began */
+    s_air_press = 0;
+    *cans = had - (recomp_cheat_infinite_cans_state() ? 0 : 1);
+    p = *(const uint32_t *)(m + who + CHR_PARAMS);
+    if (xbox_guest_span(p, 0x24u)) time = *(const int32_t *)(m + p + 0x20);
+    boost_hold_begin(&s_boost_hold, who, boost_hold_per(price, time));
+    *timer = BOOST_HOLD_KEEP;
+    {
+        static int said;
+        if (said < 8) {
+            said++;
+            fprintf(stderr, "[BOOSTHOLD] starts: price %d time %d, a can every %d frames, cans %d\n",
+                    price, time, s_boost_hold.per, *cans);
+        }
+    }
+}
+
+/* A can a trick has earned: the game's own can sound (a can lying in the
+ * street has its picture as well, but a trick is already a picture), and a
+ * count for the Deck HUD to flash its cans on. */
+static int32_t air_sound_call(uint32_t va, uint32_t self, int nargs, const uint32_t *args);
+static volatile unsigned s_trick_cans;
+unsigned xbox_hud_trick_cans(void);
+unsigned xbox_hud_trick_cans(void) { return s_trick_cans; }
+
+static void boost_hold_frame(uint32_t cam, uint32_t who)
+{
+    static uint32_t tricks_of, tricks[2], off_rail;
+    static int said;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const int on = nv_window_pref_boost_hold();
+    int32_t *cans;
+    if ((!on && !s_boost_hold.who) || !boost_hold_skater(m, who)) {
+        /* another camera's skater, or turned off: a boost under way runs
+         * out on what is left of its timer */
+        if (!on || s_boost_hold.who == who) s_boost_hold.who = 0;
+        if (!on || tricks_of == who) tricks_of = 0;     /* the next look starts afresh */
+        return;
+    }
+    cans = (int32_t *)(m + who + CHR_CANS);
+    if (s_boost_hold.who) {
+        const uint32_t drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+        const int held = on && !s_air_press
+                         && (*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH) != 0;
+        const unsigned ran = s_boost_hold.frames;
+        uint32_t *blur = (uint32_t *)(m + cam + CAM_BLUR_FRAME), was = *blur;
+        if (boost_hold_step(&s_boost_hold, who, (uint32_t *)(m + who + CHR_BOOST_TIMER), cans,
+                            held, recomp_cheat_infinite_cans_state()))
+            *blur = boost_blur_frame(was);
+        else if (said < 8) {
+            said++;
+            fprintf(stderr, "[BOOSTHOLD] ends after %u frames, cans %d, blur count %u, button %d\n",
+                    ran, *cans, was, held);
+        }
+    }
+    {
+        const int from = on ? nv_window_pref_trick_cans() : 0;
+        uint32_t landed;
+        int k;
+        if (tricks_of != who) off_rail = 0;     /* already on a rail: it is not one just come to */
+        landed = boost_grind_landed(&off_rail, *(const uint32_t *)(m + who + CHR_STATE) == 3u);
+        for (k = 0; k < 2; k++) {
+            const uint32_t now = *(const uint32_t *)(m + who + (k ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS));
+            if ((from >> k & 1) && tricks_of == who) {
+                const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
+                const int got = boost_trick_cans(boost_tricks_since(tricks[k], now) + (k ? 0u : landed),
+                                                 *cans, cap);
+                if (got) {
+                    static int told;
+                    *cans += got;
+                    s_trick_cans++;
+                    air_sound_call(0x000A2350u, who, 0, NULL);
+                    if (told < 40) {
+                        told++;
+                        fprintf(stderr, "[BOOSTHOLD] %s trick %u%s: %d can(s), now %d/%d\n",
+                                k ? "air" : "grind", now, !k && landed ? ", rail landed" : "", got, *cans, cap);
+                    }
+                }
+            }
+            tricks[k] = now;
+        }
+        tricks_of = who;
+    }
+}
+
+/* ---- AIR STEERING, AIR DASH, BOOST STEERING ----------------------------------
+ *
+ * The game's own air step (sub_0009A170, once a frame while a skater is in
+ * the air) with, for AIR STEERING, a wider turn in the skater's table for the
+ * length of the call, and for the dash a look at the boost button after it
+ * (port/air_control.h has the rules). The table is shared and is put back
+ * at once. BOOST STEERING does the same round the skating step
+ * (sub_000A0F10) while a boost runs. For the same skater as BOOST: HOLD, so versus, computer skaters
+ * and recorded runs are untouched; half pipes and wall rides have steps of
+ * their own. A boost flying at its target is left alone too.
+ *
+ * In the air the game's item button (sub_0009C690) starts no boost: there it
+ * is called without the button, and the press only uses a pickup. So a press
+ * is the dash's unless a pickup is held. No faster than a boost, so what stops one stops this, and gates and drops are found by the
+ * line from the last place to this one, which a fast skater does not skip.
+ *
+ * The burst: while the dash is at full speed, and a little on, the game's
+ * own boost look and sound. The
+ * flames at the skates and the camera's blur are kept up by code that asks
+ * whether the boost timer is running, each frame (sub_00094AB0,
+ * sub_000A2960), so the timer reads 1 for the length of those two calls and
+ * is put back: nothing else sees a boost, no paint goes, and what a boost
+ * knocks down is not knocked down. The sound is the boost's own, started by
+ * the game's own call and stopped by it (air_burst_tick). */
+/* the two steerings in hundredths of the skater's own, 100 for ORIGINAL */
+__attribute__((weak)) int nv_window_pref_air_steer(void);
+__attribute__((weak)) int nv_window_pref_air_steer(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_boost_steer(void);
+__attribute__((weak)) int nv_window_pref_boost_steer(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_air_dash(void);
+__attribute__((weak)) int nv_window_pref_air_dash(void) { return 0; }
+#define CHR_AIR_FRAMES    0xAACu
+#define CHR_AIR_PHASE     0xAA0u    /* 2 once falling */
+#define CHR_YAW           0xCC0u
+#define CHR_SPEED         0xCD4u
+#define CHR_RISE          0xCDCu    /* up or down a frame */
+#define CHR_BOOST_TARGET  0xE64u
+#define CHR_INVINCIBLE    0x1168u
+#define CHR_RAM           0x1170u
+#define CHR_TIRED         0x1174u
+#define CHR_AIR_SPAN      0x1178u
+#define STATS_MOVE(inv)   (0xA8u + ((inv) ? 0x98u : 0u))
+#define MOVE_BOOST_SPEED  0x04u
+#define MOVE_SKATE_SPEED  0x08u
+#define MOVE_BOOST_TURN   0x64u     /* the turn a boost has left at its full speed */
+#define MOVE_AIR_BAND     0x7Cu
+#define MOVE_AIR_TURN     0x80u
+#define DRV_STICK_ANGLE   0x8BCu
+#define DRV_STICK_PUSH    0x8C0u
+#define BUTTON_JUMP_NEW   0x10000u
+/* The press that dashes: the boost button. "| BUTTON_JUMP_NEW" would make it
+ * either; jump alone was tried first, and one pressed early for a landing
+ * spends it. */
+#define AIR_DASH_PRESS    BUTTON_DASH_NEW
+#define CHR_POSITION      0xCA4u
+#define ACT_PARENT        0x24u     /* what an object belongs to, as CAM_FOLLOWS below */
+static AirDash s_air_dash;
+static uint32_t s_air_who, s_air_frames;
+static int s_air_item;              /* a pickup was held at the last look */
+static unsigned s_air_burst;        /* passes of the game's loop the burst has left */
+static int32_t s_air_sound = -1;    /* the game's handle of its sound */
+
+static int32_t air_sound_call(uint32_t va, uint32_t self, int nargs, const uint32_t *args)
+{
+    const uint32_t ecx = g_ecx;
+    recomp_func_t f = recomp_lookup(va);
+    int32_t r;
+    if (!f) return -1;
+    g_ecx = self;
+    r = (int32_t)guest_call_cdecl(f, va, nargs, args);
+    g_ecx = ecx;
+    return r;
+}
+/* The game's handle names the sound, not which of its copies plays, so this
+ * one is stopped before a real boost starts its own. */
+static void air_burst_sound_off(void)
+{
+    uint32_t a = (uint32_t)s_air_sound;
+    if (s_air_sound < 0) return;
+    s_air_sound = -1;
+    air_sound_call(0x001186D0u, 0, 1, &a);          /* StopSound(handle) */
+}
+static void air_burst_begin(uint32_t who, int boosting)
+{
+    air_burst_sound_off();
+    s_air_burst = AIR_DASH_FULL + AIR_BURST_AFTER;
+    if (!boosting) s_air_sound = air_sound_call(0x000A21C0u, who, 0, NULL);     /* the boost's own start of its sound */
+    if (s_air_sound == 0) s_air_sound = -1;         /* no sound manager */
+}
+/* Once a pass of the game's loop, whatever it is showing, so nothing is left
+ * running by a scene or a new area that begins during a dash. */
+static void air_burst_tick(void)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    if (!s_air_burst && s_air_sound < 0) return;
+    if (s_air_burst) s_air_burst--;
+    if (!s_air_burst || !xbox_guest_span(s_air_who, CHR_AIR_SPAN)
+        || *(const uint32_t *)(m + s_air_who + CHR_BOOST_TIMER) != 0)
+        air_burst_sound_off();
+}
+static int air_burst_on(uint32_t who) { return s_air_burst != 0 && who == s_air_who; }
+/* fn with the boost timer reading 1 while who's burst is on */
+static void air_burst_seen(uint32_t who, void (*fn)(void))
+{
+    uint32_t *timer;
+    if (!air_burst_on(who) || !xbox_guest_span(who, CHR_AIR_SPAN)
+        || *(timer = (uint32_t *)((uint8_t *)g_xbox_mem_offset + who + CHR_BOOST_TIMER)) != 0) {
+        fn();
+        return;
+    }
+    *timer = 1;
+    fn();
+    *timer = 0;
+}
+/* The skater's own effects, once a frame. */
+extern void sub_00094AB0_gen(void);
+void sub_00094AB0(void)
+{
+    const uint32_t fx = g_ecx;
+    air_burst_seen(s_air_burst && xbox_guest_span(fx, 0xECu)
+                   ? *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + fx + ACT_PARENT) : 0,
+                   sub_00094AB0_gen);
+}
+
+extern void sub_0009A170_gen(void);
+void sub_0009A170(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    const int steer = nv_window_pref_air_steer(), dash = nv_window_pref_air_dash();
+    uint32_t drv, stats, mv, frames;
+    int32_t *turn, was;
+    if ((steer == 100 && !dash) || !xbox_guest_span(who, CHR_AIR_SPAN) || !boost_hold_skater(m, who)
+        || (*(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
+            && *(const int32_t *)(m + who + CHR_BOOST_TARGET) != -1)
+        || *(const int32_t *)(m + who + CHR_RAM) > 0 || *(const int32_t *)(m + who + CHR_TIRED) > 0) {
+        s_air_dash.left = 0;
+        sub_0009A170_gen();
+        return;
+    }
+    const int item = s_air_item || *(const int32_t *)(m + who + CHR_ITEM) >= 0;
+    stats = *(const uint32_t *)(m + who + CHR_STATS);
+    if (!xbox_guest_span(stats, 0x1D8u)) { sub_0009A170_gen(); return; }
+    mv = stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0);
+    turn = (int32_t *)(m + mv + MOVE_AIR_TURN);
+    was = *turn;
+    *turn = air_steer_step(was, *(const int32_t *)(m + mv + MOVE_AIR_BAND),
+                           s_air_dash.left > 0 ? AIR_DASH_STEER(steer) : steer);
+    sub_0009A170_gen();
+    *turn = was;
+    if (!dash) return;
+
+    /* a jump off something sets the frame count back, so that counts as
+     * touching it even when no frame was seen on it (air_dash_frame) */
+    frames = *(const uint32_t *)(m + who + CHR_AIR_FRAMES);
+    if (who != s_air_who || frames < s_air_frames) air_dash_ready(&s_air_dash);
+    s_air_who = who;
+    s_air_frames = frames;
+    if (*(const uint32_t *)(m + who + CHR_STATE) != 2u) return;     /* the step itself ended the jump */
+    drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+    {
+        float *speed = (float *)(m + who + CHR_SPEED);
+        const uint32_t press = frames > 1 ? *(const uint32_t *)(m + drv + DRV_BUTTONS) & AIR_DASH_PRESS : 0;
+        if ((press & BUTTON_DASH_NEW) && !item) s_air_press = 1;
+        if (!s_air_dash.spent && press && !(item && (press & BUTTON_DASH_NEW))) {
+            uint32_t *yaw = (uint32_t *)(m + who + CHR_YAW);
+            float *rise = (float *)(m + who + CHR_RISE);
+            uint32_t to = *yaw, going = *speed < 0 ? *yaw + 0x8000u : *yaw;
+            if (*(const float *)(m + drv + DRV_STICK_PUSH) > 0.5f) to = *(const uint32_t *)(m + drv + DRV_STICK_ANGLE);
+            else to = going;
+            air_dash_begin(&s_air_dash, *speed, (int16_t)(uint16_t)(to - going),
+                           *(const float *)(m + mv + MOVE_SKATE_SPEED), *(const float *)(m + mv + MOVE_BOOST_SPEED));
+            *yaw = to & 0xFFFFu;
+            *speed = s_air_dash.set;
+            /* a fall starts over from here; a rise goes on as it was */
+            if (*(const uint32_t *)(m + who + CHR_AIR_PHASE) == 2u && *rise < 0) *rise = 0;
+            air_burst_begin(who, *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0);
+            {
+                static int said;
+                if (said < 12) {
+                    said++;
+                    fprintf(stderr, "[AIRDASH] frame %u: way %u -> %u, speed %.2f then %.2f, sound %d\n",
+                            frames, going & 0xFFFFu, to & 0xFFFFu, s_air_dash.set, s_air_dash.base, s_air_sound);
+                }
+            }
+        } else if (s_air_dash.left > 0) {
+            *speed = air_dash_step(&s_air_dash, *speed, (*(const uint32_t *)(m + drv + DRV_BUTTONS) & (AIR_DASH_PRESS >> 16)) != 0);
+            if (s_air_dash.left == AIR_DASH_EASE && s_air_burst < AIR_BURST_AFTER) s_air_burst = AIR_BURST_AFTER;
+        }
+        if (s_air_sound >= 0) {
+            uint32_t a[2] = { (uint32_t)s_air_sound, who + CHR_POSITION };
+            air_sound_call(0x00118BD0u, 0, 2, a);   /* SetSoundPosition3D(handle, where) */
+        }
+    }
+}
+
+/* One frame of skating. The table is the skater's, so the turn is put back
+ * at once. */
+extern void sub_000A0F10_gen(void);
+void sub_000A0F10(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    const int pct = nv_window_pref_boost_steer();
+    uint32_t stats;
+    if (pct != 100 && boost_hold_skater(m, who) && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
+        && xbox_guest_span(stats = *(const uint32_t *)(m + who + CHR_STATS), 0x1D8u)) {
+        float *turn = (float *)(m + stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0) + MOVE_BOOST_TURN);
+        const float was = *turn;
+        if (was > 0 && was < 1) {
+            *turn = was * (float)pct / 100.0f;
+            sub_000A0F10_gen();
+            *turn = was;
+            return;
+        }
+    }
+    sub_000A0F10_gen();
+}
+
+/* Once a frame from the camera, whatever the skater is doing: on anything
+ * but air the dash comes back. */
+static void air_dash_frame(uint32_t who)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    uint32_t drv;
+    if (who != s_air_who) return;
+    if (*(const uint32_t *)(m + who + CHR_STATE) != 2u) air_dash_ready(&s_air_dash);
+    s_air_item = *(const int32_t *)(m + who + CHR_ITEM) >= 0;
+    if (!s_air_press) return;
+    drv = *(const uint32_t *)(m + who + CHR_DRIVER);
+    if (!nv_window_pref_air_dash() || !boost_hold_skater(m, who)
+        || !(*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH)) s_air_press = 0;
+    else if (s_air_press < 0xFFFFu) s_air_press++;
+}
+
 /* The menu's GRAFFITI CAMERA row and RECOMP_CAM_GRAFFITI: absent or 1
  * is the game's own behaviour. Read every call: the menu sets it live
  * (setenv), so a toggle applies from the next camera update. */
@@ -11845,6 +12440,7 @@ void sub_000A5070(void)
     uint32_t cam = g_ecx;
     if (on < 0) on = getenv("JSRF_CAM_LOG") != NULL;
     s_rcam_frames++;
+    camwall_take_off((uint8_t *)(uintptr_t)m, cam);
     rcam_restore((uint8_t *)(uintptr_t)m, cam);     /* the game's own eye, for its update */
     /* The graffiti spot camera only, masked for this call when the
      * option is off: +0xE3C read as 0. Mode 9 (target lock) is left
@@ -11878,6 +12474,10 @@ void sub_000A5070(void)
             ach_player_set(who);    /* not a plain store: refused while a load is in progress (row 1026 check 1) */
         }
     }
+    if (xbox_guest_span(cam, 0x240u))
+        boost_hold_frame(cam, ((const uint32_t *)(m + cam))[0x24 / 4]);
+    if (xbox_guest_span(cam, 0x240u) && xbox_guest_span(((const uint32_t *)(m + cam))[0x24 / 4], 0x1000u))
+        air_dash_frame(((const uint32_t *)(m + cam))[0x24 / 4]);
     save_menu_open_step();
     mission_at_step();
     find_proj_step();
@@ -11922,249 +12522,170 @@ void sub_000A5070(void)
     }
 }
 
-/* ---- the follow camera's walls (port/camera_walls.c) ----------------------
- * Ported from spriteice's JSRF-PC (41f7a74, on 1be5158 / cba4717 / 4d82f70):
- * the game's own follow camera kept out of walls. The free camera those
- * commits also carry is not ported; only the game's-own-eye half is.
+/* ---- the camera's view kept out of walls (port/camera_walls.c) ------------
+ * From spriteice's JSRF-PC (41f7a74, on 1be5158 / cba4717 / 4d82f70), which
+ * works on the game's own camera; making the test once, on the published
+ * eye, so that it covers the right stick's turn as well, is Miggas's way
+ * (JSRF-Recomp, v312z).
  *
- * sub_000A6100 is the follow camera's post-update: the one the table at
- * 0x2155AC gives modes 3, 4, 5, 9 and 13, which jumps to sub_000A5B60. When
- * it returns, the working eye (+0x20C) is final for the frame; sub_000A28B0
- * then copies it to the camera's eye (+0x44) and takes the heading the
- * controls follow from it (+0x228). sub_000A5B60 works the working eye out
- * again each frame from its smoothed eye (+0x1E4), and nothing in the
- * follow modes reads it back: only that heading is kept, when a mode is
- * switched to (+0x234, sub_000A58E0 and the like) or the camera is put back
- * behind the player. This tree had no sub_000A6100 override before: the
- * seam is made the same way as the sub_000A5070 / sub_000A28B0 wrappers
- * (manual_scan turns the generated body into sub_000A6100_gen on a regen).
+ * The game keeps its eye out of walls with one line, from what the camera
+ * looks at to the eye, and only starts to when its smoothed eye's own move
+ * crosses a surface (sub_000A5B60, 0xA5F88). Three things get past that:
+ *  - the picture starts at the near plane, ahead of the eye and as wide as
+ *    the projection, so a wall beside the eye cuts into it while the line
+ *    stays clear, and more so the wider the screen;
+ *  - a surface that comes between as the player moves leaves the eye
+ *    behind it;
+ *  - the right stick's turn (rcam_apply) moves the eye after the test.
+ * So once the eye is final, turn and all, camwall_eye tests the rectangle
+ * the picture starts at with the game's own line test, and moves the eye
+ * across, or else in, until nothing cuts it. Only the drawn eye moves: the
+ * game's comes back before the camera next runs (camwall_take_off), so its
+ * smoothing, its following and the heading the skater steers by stay its
+ * own.
  *
- * The wall test is sub_000A5B60's: a line against the world (sub_00018260)
- * and, when it is blocked, the nearest hit (sub_000194B0), which returns 1
- * when that hit is from the record's second list. The scratch is laid out
- * as that function's locals, with the result's pointer at +0, and the
- * line's ends past them; each call returns to where that function's own
- * does. The generated sub_000A5B60 in this tree makes the same calls with
- * the same return addresses (0xA602A / 0xA604C) and the same arguments
- * (cam+0xBC first, the world in ecx, mask 0x33B7, last 0xFFFFFFFF), so the
- * layout below is this game's, not the PC port's guess.
+ * Only in modes 3, 4, 5 and 9. The line test sees the triangles the camera
+ * asked for that frame, a box of 38 units round its target, and the update
+ * asks only in those and 13 (sub_000A59B0, from the table at 0x215570). 13
+ * is the graffiti camera: it looks at a spot on a wall, so a view kept off
+ * that wall would come in to first person. Each camera keeps its own state,
+ * for split screen.
  *
- * The game tests one line, from the target to the eye, and puts its eye on
- * the nearest hit: once its smoothed eye's move since the last frame
- * crosses a surface, and then each frame until the line is clear (+0xE0,
- * 0xA5F88). But the view starts at the near plane, ahead of the eye, as
- * wide as the projection's angle: both are the camera device's, which the
- * title sets once, at start (DEV_NEAR, DEV_TAN_HALF; the angle spans 640
- * of the frame's 480 lines, and widescreen widens it as wide_proj does).
- * The camera's own angle (+0x74) is not that one: it reads 0 in play, and
- * only a scene's camera sets it. So a surface that runs along the view --
- * a half pipe's curve, a bump in the ground -- can cut into it while the
- * line stays clear, and when a surface comes between as the player moves,
- * the eye stays behind it and the whole view is from behind the surface.
- * camwall_clear (port/camera_walls.c) tests lines across the view where
- * it starts, and when a surface cuts across it, moves the eye across,
- * away from it, or else brings it in to where lines from the target to
- * the view's corners are clear. It keeps the eye from coming nearer the
- * player than where the view starts in front of them. For the game's own
- * eye, the eye's line counts only when what it meets hides the whole of
- * where the view starts: a pole or a rail the game lets pass between the
- * player and the eye still passes. It changes only the working eye, so
- * the game's smoothing and following go on as before.
- * Each camera keeps its own state (camwall_for): split screen's players',
- * and a scene's shown through another skater's camera. This supplies the
- * line test, the game's own.
- *
- * Off unless RECOMP_CAM_WALLS=1 (options.txt): the game's exact behaviour
- * is the default, the key turns the fix on. */
+ * Off unless RECOMP_CAM_WALLS=1 (options.txt, or the menu's row, live).
+ * RECOMP_CAM_WALLS_LOG=1 logs once a second what it did, how many lines it
+ * asked and how long they took. */
 #include "camera_walls.h"
+#include "camera_walls_guest.h"
 
 #define CAM_FOLLOWS        0x024u      /* the character it follows (sub_00011BD0) */
-#define CAM_WALL_ARG       0x0BCu      /* what the wall test takes first */
 #define CAM_MODE           0x208u      /* the mode it is in */
 #define CAM_EYE            0x20Cu      /* the working eye: the smoothed one, lifted */
 #define CAM_TARGET         0x218u      /* the working target */
 #define CHR_CAM_BEHIND     0xE5Cu      /* the camera back behind it, asked for */
-#define CAM_WORLD          0x0022FCE8u /* the collision world, the wall test's this */
-#define CAM_WALL_MASK      0x33B7u     /* what the wall test stops at */
-#define CAM_WALL_ANY       0xFFFFFFFFu /* its last argument, as sub_000A5B60 passes it */
-#define CAM_WALL_LINE_RET  0x000A602Au /* where sub_000A5B60's line test returns to */
-#define CAM_WALL_NEAR_RET  0x000A604Cu /* where its nearest-hit call returns to */
-#define CAM_WALL_LOCALS    0x50u       /* sub_000A5B60's locals: the test's scratch */
-#define CAM_WALL_HITS      0x40u       /* the hit record in them */
-#define CAM_WALL_POINT_1   0x2Cu       /* the point in a hit from the record's first list */
-#define CAM_WALL_POINT_2   0x50u       /* and from its second */
-#define CAM_WALL_ENDS      0x18u       /* a line's two ends, kept past those locals */
 #define DEV_CLASS          0x001E0F00u /* the graphics device the camera is set on (s_cam_dev) */
 #define DEV_NEAR           0x40u       /* its near plane: where the view starts, ahead of the eye */
 #define DEV_TAN_HALF       0x54u       /* tan of half its view's width (SetCamera, sub_00153FE0) */
 #define VIEW_TALL          0.75        /* the frame's height over the width that angle spans */
 
+static int s_cam_walls = -1;            /* -1: not read from the environment yet */
+static uint32_t s_cam_walls_turn;       /* counts the menu's changes, so on again starts afresh */
 static int cam_walls_on(void)
 {
-    static int on = -1;
+    int on = __atomic_load_n(&s_cam_walls, __ATOMIC_RELAXED);
     if (on < 0) {
-        const char *e = getenv("RECOMP_CAM_WALLS");
-        on = (e && e[0] == '1');
+        /* TURNS KEPT OUT OF WALLS (RECOMP_RCAM_WALLTEST) was a row of its
+         * own until 0.7.0; a file that still has it on means this. */
+        const char *e = getenv("RECOMP_CAM_WALLS"), *old = getenv("RECOMP_RCAM_WALLTEST");
+        int want = (e && e[0] == '1') || (old && old[0] == '1'), unread = -1;
+        /* Only over "not read": a menu change made meanwhile stands. */
+        __atomic_compare_exchange_n(&s_cam_walls, &unread, want, 0,
+                                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        on = __atomic_load_n(&s_cam_walls, __ATOMIC_RELAXED);
     }
     return on;
 }
+int xbox_cam_walls(void) { return cam_walls_on(); }
+void xbox_cam_walls_set(int on)
+{
+    __atomic_store_n(&s_cam_walls, on ? 1 : 0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&s_cam_walls_turn, 1u, __ATOMIC_RELAXED);
+}
 
-extern void sub_00018260(void);
-extern void sub_000194B0(void);
-/* How much of the line from a to b is open, 0 to 1: up to the nearest hit. */
-static double camwall_game_line(uint32_t cam, uint32_t scr, const double a[3], const double b[3])
+static int cam_walls_mode(uint32_t mode)
 {
-    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    float *ends = (float *)(m + scr + CAM_WALL_LOCALS);
-    uint32_t args[6], r, res;
-    double len2 = 0, along = 0;
-    int k;
-    for (k = 0; k < 3; k++) { ends[k] = (float)a[k]; ends[3 + k] = (float)b[k]; }
-    args[0] = cam + CAM_WALL_ARG; args[1] = scr + CAM_WALL_LOCALS;
-    args[2] = scr + CAM_WALL_LOCALS + 3 * sizeof(float);
-    args[3] = scr + CAM_WALL_HITS; args[4] = CAM_WALL_MASK; args[5] = CAM_WALL_ANY;
-    g_ecx = CAM_WORLD;
-    if (!guest_call_cdecl(sub_00018260, CAM_WALL_LINE_RET, 6, args)) return 1.0;
-    *(uint32_t *)(m + scr) = 0;
-    args[0] = scr + CAM_WALL_HITS; args[1] = scr;
-    g_ecx = CAM_WORLD;
-    r = guest_call_cdecl(sub_000194B0, CAM_WALL_NEAR_RET, 2, args);
-    res = *(uint32_t *)(m + scr);
-    if (!xbox_guest_span(res, CAM_WALL_POINT_2 + 3 * sizeof(float))) {
-        static int once;
-        if (res && !once++) fprintf(stderr, "[CAMWALL] wall test gave %08X; no wall test\n", res);
-        return 1.0;
-    }
-    {
-        const float *hit = (const float *)(m + res + (r ? CAM_WALL_POINT_2 : CAM_WALL_POINT_1));
-        for (k = 0; k < 3; k++) {
-            len2 += (b[k] - a[k]) * (b[k] - a[k]);
-            along += (hit[k] - a[k]) * (b[k] - a[k]);
-        }
-    }
-    if (!(len2 > 0)) return 1.0;
-    along /= len2;
-    return along < 0 ? 0 : along > 1 ? 1 : along;
+    return mode == 3u || mode == 4u || mode == 5u || mode == 9u;
 }
-/* camwall_clear's line test: the scratch on the guest stack, for this camera. */
-struct camwall_line_at { uint32_t cam, scr; };
-static double camwall_line(void *ctx, const double a[3], const double b[3])
-{
-    const struct camwall_line_at *at = (const struct camwall_line_at *)ctx;
-    return camwall_game_line(at->cam, at->scr, a, b);
-}
-/* The eye of camera cam after walls, w its state: the game's own eye,
- * where the game's wall test put it. */
-static void camera_walls(uint32_t cam, struct camwall *w)
+
+static void cam_walls_log(uint32_t cam, uint32_t mode, int turned, const struct camwall_did *did,
+                          unsigned lines, double took)
 {
     static const char *const by_text[] = {           /* camera_walls.h's CAMWALL_ */
-        "with nothing in the way", "by the eye's line", "by a corner of the view",
-        "by the eye's line (the corners have no room)", "for a corner of the view",
-        "as near as it goes (the eye's line meets a wall by the player)" };
-    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    float *cf = (float *)(m + cam);
-    const float *tgt = cf + CAM_TARGET / 4;
-    float *eye = cf + CAM_EYE / 4;
-    uint32_t sv_ecx = g_ecx;
-    struct camwall_line_at at;
-    double u[3], need[3], push[3], d, half, ahead, hw, hh, open, eased;
-    int k, by;
-    /* The camera device, as the widescreen re-set checks it: not set yet,
-     * the view's size is not known, and only the eye's line is tested. */
-    if (!xbox_guest_readable(s_cam_dev, DEV_TAN_HALF + sizeof(float))
-     || *(const uint32_t *)(m + s_cam_dev) != DEV_CLASS)
-        half = ahead = 0;
-    else {
+        "clear, or easing back", "in, for the eye's line", "in, for a corner of the view",
+        "no room for the corners", "across, for a corner of the view", "as near as it goes" };
+    static double next, most_took;
+    static unsigned most_lines;
+    if (took > most_took) most_took = took;
+    if (lines > most_lines) most_lines = lines;
+    if (pad_now() < next) return;
+    next = pad_now() + 1.0;
+    fprintf(stderr, "[CAMWALL] t=%.2f camera %08X mode %u%s: eye at %.0f%%, %.2f across, %s | "
+                    "most in a frame since the last line: %u lines, %.0f us\n",
+            pad_now(), cam, mode, turned ? " turned" : "", did->share * 100, did->across,
+            by_text[did->by], most_lines, most_took * 1e6);
+    most_took = 0;
+    most_lines = 0;
+}
+
+/* The camera just published: its eye kept out of walls. turned: the right
+ * stick has turned it since the game's own test, so its line counts whatever
+ * it meets. behind: the game put the camera back behind the player. */
+static void cam_walls_apply(uint8_t *m, uint32_t cam, int turned, int behind)
+{
+    static int log = -1;
+    struct camwall *w;
+    struct camwall_did did;
+    uint32_t mode;
+    double half = 0, ahead = 0, squeeze, t0;
+    unsigned lines;
+    if (!cam_walls_on() || !xbox_guest_span(cam, 0x240u)) return;
+    mode = *(const uint32_t *)(m + cam + CAM_MODE);
+    /* One key for all four modes, whose eye runs on from one to the next, so
+     * getting on a rail beside a wall does not jump the view; any other mode
+     * starts it afresh. */
+    w = camwall_for(cam, cam_walls_mode(mode) ? 2u * s_cam_walls_turn + 1u : 0u);
+    if (!cam_walls_mode(mode)) return;
+    if (behind) camwall_reset(w);
+    /* The device, as the widescreen re-set checks it. Not set yet, the
+     * view's size is not known, and only the eye's line is tested. */
+    if (xbox_guest_span(s_cam_dev, DEV_TAN_HALF + sizeof(float))
+     && *(const uint32_t *)(m + s_cam_dev) == DEV_CLASS) {
         half = *(const float *)(m + s_cam_dev + DEV_TAN_HALF);
         ahead = *(const float *)(m + s_cam_dev + DEV_NEAR);
     }
-    for (k = 0; k < 3; k++) u[k] = eye[k] - tgt[k];
-    d = sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
-    if (!(d > 0)) return;
-    hw = ahead * half / (wide_proj() ? nv2a_wide_squeeze() : 1.0f);
-    hh = ahead * half * VIEW_TALL;
-    { static double said_w = -1, said_h = -1;
-      if (hw != said_w || hh != said_h) {
-          said_w = hw; said_h = hh;
-          fprintf(stderr, "[CAMWALL] t=%.2f view: %.0f degrees across (4:3), starting %.2f ahead of the eye, %.2f by %.2f either side\n",
-                  pad_now(), 2 * atan(half) * 180 / 3.14159265358979323846, ahead, hw, hh);
-      } }
-    if (!(hw >= 0 && hw < HUGE_VAL && hh >= 0 && hh < HUGE_VAL)) hw = hh = 0;
-    g_esp -= CAM_WALL_LOCALS + CAM_WALL_ENDS;
-    at.cam = cam;
-    at.scr = g_esp;
-    /* How far out it can be, and how far across there; then where it goes
-     * this frame -- in at once, back out by degrees after a moment
-     * (port/camera_walls.c) -- and, when that is short of it, its view there
-     * tested too, with how far across it moves there; then how far across
-     * this frame, the same way. The game's own eye: its line counts only
-     * where what it meets hides the whole view (eye_line 0). */
-    open = camwall_clear(tgt, eye, 1.0, 0, ahead, hw, hh, camwall_line, &at, need, &by);
-    eased = camwall_share(w, open);
-    if (eased < open) {
-        double there = camwall_clear(tgt, eye, eased, 0, ahead, hw, hh, camwall_line, &at,
-                                     need, &by);
-        if (there < eased) eased = camwall_share(w, there);
-    }
-    camwall_across(w, tgt, eye, eased, need, ahead, hw, hh, camwall_line, &at, push);
-    g_ecx = sv_ecx;
-    g_esp += CAM_WALL_LOCALS + CAM_WALL_ENDS;
-    if (!(eased < 1) && push[0] == 0 && push[1] == 0 && push[2] == 0) return;
-    for (k = 0; k < 3; k++) eye[k] = (float)(tgt[k] + u[k] * eased + push[k]);
-    {
-        static double next;
-        if (pad_now() >= next) {
-            next = pad_now() + 1.0;
-            fprintf(stderr, "[CAMWALL] t=%.2f camera %08X mode %u: ",
-                    pad_now(), cam, ((const uint32_t *)cf)[CAM_MODE / 4]);
-            fprintf(stderr, "eye pulled in to %.0f%% of %.1f and %.1f across, %s, at (%.1f %.1f %.1f)\n",
-                    eased * 100, d,
-                    sqrt(push[0] * push[0] + push[1] * push[1] + push[2] * push[2]),
-                    (eased < open || push[0] != need[0] || push[1] != need[1] || push[2] != need[2])
-                        && by == CAMWALL_CLEAR ? "waiting or easing back out" : by_text[by],
-                    eye[0], eye[1], eye[2]);
-        }
-    }
+    squeeze = wide_proj() ? nv2a_wide_squeeze() : 1.0;
+    if (log < 0) { const char *e = getenv("RECOMP_CAM_WALLS_LOG"); log = e && e[0] == '1'; }
+    t0 = log ? jsrf_now() : 0;
+    lines = camwall_put_on(m, cam, w, turned, ahead, ahead * half / squeeze,
+                           ahead * half * VIEW_TALL, &did);
+    if (log) cam_walls_log(cam, mode, turned, &did, lines, jsrf_now() - t0);
 }
 /* ---- the right-stick camera made on the game's own camera -----------------
- * RECOMP_RCAM_WALLTEST=1 (rcam_walltest_on, above; port/rcam_turn.h).
- * The default right-stick camera turns the picture after sub_000A28B0
- * publishes it, which is after the game's wall test has run, so a turn can
- * put the eye inside a wall. This makes the turn earlier, on the camera's
- * own state, so the game's wall test is the one that keeps it out:
+ * In the modes that work their eye out from one they keep (rcam_keeps;
+ * port/rcam_turn.h):
  *  - before the post step (sub_000A6100, which jumps to sub_000A5B60) the
- *    right stick turns the smoothed eye the camera keeps between frames
- *    (+0x1E4) round the skater (+0xCA4). sub_000A5B60 works this frame's
- *    eye (+0x20C) out from it with its own line test (the follow camera's
- *    walls, above), so the turned eye is wall-tested like any other. Only
- *    in the skating camera, mode 3. Nothing eases the turn back: the
- *    game's camera follows from wherever it was left, and the L trigger
- *    puts it straight behind, as it always does;
+ *    right stick and the screen's drags turn the smoothed eye the camera
+ *    keeps between frames (+0x1E4) round the skater (+0xCA4). sub_000A5B60
+ *    works this frame's eye (+0x20C) out from it with its own line test (the
+ *    follow camera's walls, above), so the turned eye is wall-tested like
+ *    any other. Nothing here eases the turn back: skating, the game keeps
+ *    the eye 33 to 38 units off on the line it was on, so it trails in
+ *    behind as they move and stays while they stand; on a wall or a rail it
+ *    also turns it slowly behind them. With STAYS PUT the eye is put back
+ *    in the direction held, every frame;
  *  - after the post step the tilt goes on this frame's eye only (nothing
  *    in the follow modes reads +0x20C back), tested with the same line
  *    test from the target and brought in to what it meets, or left off for
  *    the frame where that leaves no room;
  *  - the heading the skater steers by (+0x228) is published by the game
- *    from the turned camera, so Camera steers where it looks with nothing
- *    more. Tracking holds the published heading through rcam_restore and
- *    rcam_apply, as the picture turn already edits it, while a turn is made
- *    with the movement stick held (rcam_hold_step).
+ *    from the turned camera, so turning steers where it looks with nothing
+ *    more. LOOK ONLY holds the published heading through rcam_restore and
+ *    rcam_apply while a turn is made with the movement stick held
+ *    (rcam_hold_step), until the view has come back to it.
+ * A turn made of the picture in another mode is carried over to the kept
+ * eye when one of these begins, so landing on a rail does not jump the view.
  * Only the camera of a skater the pad moves (cam_pad_steered, as for the
  * graffiti camera), and not one moved by another player's pad: the right
- * stick is the first pad's. What is not yet seen on a console, and the log
- * is for: that +0x1E4 keeps a turn from one frame to the next in mode 3
- * (the first turn logs the kept eye's distance and height from the skater;
- * the per-frame log shows whether it stays turned), and that the line test
- * run again from here is as safe as it is for the camera walls. Turning
- * the kept eye before mode 3's post step is ReJet's idea (see NOTICE); the
- * code, the tilt test and the Tracking hold are this port's own.
- * JSRF_RCAM_LOG=1 logs it ten times a second ([RCAMWALL]). */
-#include "rcam_turn.h"
-
+ * stick is the first pad's. What is not yet seen on a device, and the log is
+ * for: that +0x1E4 keeps a turn from one frame to the next (the first turn
+ * logs the kept eye's distance and height from the skater; the per-frame log
+ * shows whether it stays turned), and that the line test run again from here
+ * is as safe as it is for the camera walls. Turning the kept eye before mode
+ * 3's post step is ReJet's idea (see NOTICE); the code, the other modes, the
+ * tilt test and the hold are this port's own.
+ * JSRF_RCAM_LOG=1 logs it ten times a second ([RCAMKEPT]). */
 #define CAM_KEPT_EYE      0x1E4u      /* the smoothed eye sub_000A5B60 works the frame's eye out from */
 #define CAM_HEADING       0x228u      /* the heading the skater steers by */
 #define CHR_POS           0xCA4u      /* the skater's position */
-#define RCAM_SKATE_MODE   3u          /* the skating camera's mode */
 #define RCAM_TILT_MARGIN  0.5         /* world units the tilted eye stops short of what it meets */
 #define RCAM_TILT_LEAST   2.0         /* and never nearer the target than this */
 
@@ -12172,26 +12693,35 @@ static RcamHold s_rw_hold;
 static uint32_t s_rw_hold_cam;     /* the camera the hold is for */
 static double s_rw_next_log;
 
-/* Whether the right stick turns camera cam this way: the skating camera
- * (mode 3; any mode with any_mode) of a skater a pad moves, and not
- * another player's pad (1 to 3; the right stick is the first pad's). Its
- * skater in *who. */
-static int rcam_wall_ours(const uint8_t *m, uint32_t cam, uint32_t *who, int any_mode)
+/* A turn's end, in the game's units: the view this close to the heading held
+ * has come back to it. */
+#define RCAM_HELD_BACK    0x400
+
+/* Which pad moves the skater camera cam follows: 1 to 3 is another
+ * player's. */
+static int rcam_other_pad(const uint8_t *m, uint32_t cam)
 {
     uint32_t w, pad;
     if (!xbox_guest_span(cam, 0x240u)) return 0;
-    if (!any_mode && ((const uint32_t *)(m + cam))[CAM_MODE / 4] != RCAM_SKATE_MODE) return 0;
     w = *(const uint32_t *)(m + cam + CAM_FOLLOWS);
     if (!xbox_guest_span(w, 0x1000u) || !cam_pad_steered(m, w)) return 0;
     pad = *(const uint32_t *)(m + *(const uint32_t *)(m + w + CHR_DRIVER) + DRV_PAD);
-    if (pad >= 1u && pad <= 3u) return 0;
+    return pad >= 1u && pad <= 3u;
+}
+static int rcam_kept(const uint8_t *m, uint32_t cam, uint32_t *who)
+{
+    uint32_t w;
+    if (rcam_picture_only() || !xbox_guest_span(cam, 0x240u)) return 0;
+    if (!rcam_keeps(*(const uint32_t *)(m + cam + CAM_MODE))) return 0;
+    w = *(const uint32_t *)(m + cam + CAM_FOLLOWS);
+    if (!xbox_guest_span(w, 0x1000u) || !cam_pad_steered(m, w) || rcam_other_pad(m, cam)) return 0;
     *who = w;
     return 1;
 }
 
 /* The game's line test from a to b, as camera_walls makes it, with the
  * registers the caller's code may still read put back after. */
-static double rcam_wall_line(uint32_t cam, const float a[3], const float b[3])
+static double rcam_line_open(uint32_t cam, const float a[3], const float b[3])
 {
     const uint32_t sv_eax = g_eax, sv_ecx = g_ecx, sv_edx = g_edx;
     double da[3], db[3], open;
@@ -12204,36 +12734,55 @@ static double rcam_wall_line(uint32_t cam, const float a[3], const float b[3])
     return open;
 }
 
-static int rcam_wall_held(uint32_t cam, int32_t *heading)
+static int rcam_kept_held(uint32_t cam, int32_t *heading)
 {
     if (!s_rw_hold.holding || cam != s_rw_hold_cam) return 0;
     *heading = s_rw_hold.heading;
     return 1;
 }
 
-/* Before the post step: the turn, on the eye the camera keeps. */
-static void rcam_wall_pre(uint8_t *m, uint32_t cam)
+/* Before the post step: the turn, on the eye the camera keeps. 1 when it
+ * asked the game to put the camera straight behind. */
+static int rcam_kept_pre(uint8_t *m, uint32_t cam)
 {
     const float dt = 1.0f / 60.0f;      /* one post step a game frame, per camera */
     static uint32_t said_cam;
     uint32_t who;
     int how;
-    float yaw, *kept;
+    float turn, by, *kept;
     const float *at;
-    if (!rcam_walltest_on() || (how = rcam_mode()) <= 0 || !rcam_wall_ours(m, cam, &who, 0)) {
-        /* Off, or out of the skating camera: a hold made there ends, so
-         * a target lock or a scene steers by its own heading. */
+    if ((how = rcam_mode()) <= 0 || !rcam_kept(m, cam, &who)) {
+        /* Off, or out of these modes: a hold made there ends, so a target
+         * lock or a scene steers by its own heading. */
         if (cam == s_rw_hold_cam) s_rw_hold.holding = 0;
-        return;
+        return 0;
     }
-    if (s_rcam.lt) {                    /* the game's own recentre is running */
+    rcam_take_drag();
+    if (rcam_aimed(s_rcam.mode)) {      /* what was turned there stays there */
+        s_rcam.yaw = s_rcam.pitch = 0.0f;
+        s_rcam.stay.set = 0;
+    }
+    if (s_rcam.lt || s_rcam.behind) {
+        /* The L trigger asks the game by itself; the double tap asks as it
+         * does, and the post step answers. */
+        const int ask = s_rcam.behind && !s_rcam.lt;
+        if (ask) *(uint32_t *)(m + who + CHR_CAM_BEHIND) = 1u;
+        rcam_let_go();
         s_rw_hold.holding = 0;
-        return;
+        return ask;
     }
-    yaw = s_rcam.rx != 0.0f ? RCAM_CURVE(s_rcam.rx) * RCAM_YAW * dt : 0.0f;
+    turn = rcam_stick_yaw(dt) + s_rcam.drag_yaw;
+    s_rcam.drag_yaw = 0.0f;
     kept = (float *)(m + cam + CAM_KEPT_EYE);
     at = (const float *)(m + who + CHR_POS);
-    if (yaw != 0.0f) {
+    if (nv_window_pref_rstick_stays()) {
+        by = rcam_stay_step(&s_rcam.stay, turn, rcam_heading(kept, at));
+    } else {
+        s_rcam.stay.set = 0;
+        by = turn + s_rcam.yaw;         /* and what another mode's picture was turned by */
+    }
+    s_rcam.yaw = 0.0f;
+    if (by != 0.0f) {
         /* A kept eye that is not off to the side of the skater at a
          * follow camera's sort of distance is not one to turn: it stays
          * as the game left it, and the log says where it was. */
@@ -12242,95 +12791,89 @@ static void rcam_wall_pre(uint8_t *m, uint32_t cam)
         if (!(across > 1.0f && d < 500.0f)) {
             static int said;
             if (!said++)
-                fprintf(stderr, "[RCAMWALL] t=%.2f camera %08X: the kept eye at +0x1E4 (%.1f %.1f %.1f) is %.1f from the skater: not turned\n",
+                fprintf(stderr, "[RCAMKEPT] t=%.2f camera %08X: the kept eye at +0x1E4 (%.1f %.1f %.1f) is %.1f from the skater: not turned\n",
                         jsrf_now(), cam, kept[0], kept[1], kept[2], d);
-            return;
+            s_rcam.stay.set = 0;
+            return 0;
         }
         if (cam != said_cam) {
             said_cam = cam;
-            fprintf(stderr, "[RCAMWALL] t=%.2f turning camera %08X (skater %08X) on the game's own camera: "
+            fprintf(stderr, "[RCAMKEPT] t=%.2f turning camera %08X (skater %08X) on the game's own camera: "
                     "its kept eye at +0x1E4 is %.1f from the skater, %.1f above\n",
                     jsrf_now(), cam, who, d, dy);
         }
     }
     if (how == 2) {
-        const int was = s_rw_hold.holding;
+        const int32_t hd = *(const int32_t *)(m + cam + CAM_HEADING);
+        const int was = s_rw_hold.holding, off = (int16_t)(uint16_t)(hd - s_rw_hold.heading);
+        if (was && turn == 0.0f && !s_rcam.stay.set && off > -RCAM_HELD_BACK && off < RCAM_HELD_BACK)
+            s_rw_hold.holding = 0;      /* the view is back behind the way they go */
         s_rw_hold_cam = cam;
-        if (rcam_hold_step(&s_rw_hold, yaw != 0.0f, s_rcam.moving, 0,
-                           *(const int32_t *)(m + cam + CAM_HEADING)) && !was) {
+        if (rcam_hold_step(&s_rw_hold, turn != 0.0f, s_rcam.moving, 0, hd) && !was) {
             static int said;
             if (!said++)
-                fprintf(stderr, "[RCAMWALL] t=%.2f Tracking: heading held at %d while the left stick stays held\n",
+                fprintf(stderr, "[RCAMKEPT] t=%.2f LOOK ONLY: heading held at %d while the left stick stays held\n",
                         jsrf_now(), s_rw_hold.heading);
         }
     } else {
         s_rw_hold.holding = 0;
     }
-    if (yaw != 0.0f)
-        rcam_turn_about(kept, at, yaw);
+    if (by != 0.0f)
+        rcam_turn_about(kept, at, by);
+    return 0;
 }
 
 /* After it: the tilt on the frame's eye, kept out of walls. */
-static void rcam_wall_post(uint8_t *m, uint32_t cam)
+static void rcam_kept_post(uint8_t *m, uint32_t cam)
 {
     const float dt = 1.0f / 60.0f;
     uint32_t who;
-    float *eye, tilted[3], pitch;
+    float *eye, tilted[3], pitch, tilt;
     const float *tgt;
     double open = 1.0;
     int fits = 1;
-    if (!rcam_walltest_on() || rcam_mode() <= 0) return;
-    if (!rcam_wall_ours(m, cam, &who, 0)) {
-        /* The skater's camera in another mode (a target lock, a graffiti
-         * spot): no tilt there, and none carried back into mode 3. */
-        if (rcam_wall_ours(m, cam, &who, 1)) s_rcam.pitch = s_rcam.idle = 0.0f;
-        return;
-    }
-    if (s_rcam.lt) {
-        s_rcam.pitch = s_rcam.idle = 0.0f;
-    } else if (s_rcam.ry != 0.0f) {
-        s_rcam.pitch += RCAM_CURVE(s_rcam.ry) * RCAM_PITCH * dt;
-        s_rcam.idle = 0.0f;
-    } else if (nv_window_pref_rstick_ease()) {
-        /* The ease back, for the tilt alone: the tilt never moves the
-         * heading, so it can ease back under a held left stick; the hold
-         * view choice still holds it while skating. */
-        if (nv_window_pref_rstick_holdview() && s_rcam.moving) {
-            s_rcam.idle = 0.0f;
-        } else {
-            s_rcam.idle += dt;
-            if (s_rcam.idle > RCAM_HOLD) s_rcam.pitch *= expf(-dt / RCAM_TAU);
-        }
-    }
-    if (s_rcam.pitch >  RCAM_PMAX) s_rcam.pitch =  RCAM_PMAX;
-    if (s_rcam.pitch < -RCAM_PMAX) s_rcam.pitch = -RCAM_PMAX;
-    if (fabsf(s_rcam.pitch) < 1e-4f) s_rcam.pitch = 0.0f;
-    pitch = s_rcam.pitch;
+    if (rcam_mode() <= 0 || !rcam_kept(m, cam, &who)) return;
     eye = (float *)(m + cam + CAM_EYE);
     tgt = (const float *)(m + cam + CAM_TARGET);
+    tilt = rcam_stick_pitch(dt) + s_rcam.drag_pitch;
+    s_rcam.drag_pitch = 0.0f;
+    if (s_rcam.lt) {
+        s_rcam.pitch = 0.0f;
+    } else if (tilt != 0.0f) {
+        s_rcam.pitch += tilt;
+    } else if (!nv_window_pref_rstick_stays()) {
+        /* The game's camera knows nothing of the tilt, so it trails off
+         * here, at the pace the turn does. */
+        const float dx = eye[0] - tgt[0], dz = eye[2] - tgt[2];
+        s_rcam.pitch = rcam_trail(s_rcam.pitch, s_rcam.moved, sqrtf(dx * dx + dz * dz));
+    }
+    rcam_limit_pitch();
+    pitch = s_rcam.pitch;
     if (pitch != 0.0f) {
         memcpy(tilted, eye, sizeof tilted);
         rcam_tilt_about(tgt, tilted, pitch, RCAM_EL_MIN, RCAM_EL_MAX);
-        open = rcam_wall_line(cam, tgt, tilted);
+        open = rcam_line_open(cam, tgt, tilted);
         fits = rcam_pull_in(tgt, tilted, open, RCAM_TILT_MARGIN, RCAM_TILT_LEAST);
         if (fits) memcpy(eye, tilted, sizeof tilted);
     }
     if (rcam_log_on() && jsrf_now() >= s_rw_next_log) {
         const float *kept = (const float *)(m + cam + CAM_KEPT_EYE), *at = (const float *)(m + who + CHR_POS);
         s_rw_next_log = jsrf_now() + 0.1;
-        fprintf(stderr, "[RCAMWALL] t=%.2f camera %08X | stick %.2f %.2f lt %d moving %d | pitch %.1f open %.2f%s | "
+        fprintf(stderr, "[RCAMKEPT] t=%.2f camera %08X mode %u | stick %.2f %.2f lt %d moving %d | pitch %.1f open %.2f%s | stays %d at %.1f | "
                 "kept eye (%.2f %.2f %.2f) skater (%.2f %.2f %.2f) eye (%.2f %.2f %.2f) | heading %d held %d at %d\n",
-                jsrf_now(), cam, s_rcam.rx, s_rcam.ry, s_rcam.lt, s_rcam.moving, pitch * 57.29578f, open,
-                fits ? "" : " (no room: untilted)", kept[0], kept[1], kept[2], at[0], at[1], at[2],
+                jsrf_now(), cam, *(const uint32_t *)(m + cam + CAM_MODE), s_rcam.rx, s_rcam.ry, s_rcam.lt, s_rcam.moving,
+                pitch * 57.29578f, open, fits ? "" : " (no room: untilted)", s_rcam.stay.set, s_rcam.stay.at * 57.29578f,
+                kept[0], kept[1], kept[2], at[0], at[1], at[2],
                 eye[0], eye[1], eye[2], (int)*(const int32_t *)(m + cam + CAM_HEADING),
                 s_rw_hold.holding, s_rw_hold.heading);
     }
 }
 
 /* ---- D8: FIELD OF VIEW --------------------------------------------------
- * The row's value lives here (port/fov_scale.h has the maths); the
- * menu pushes it through encore_fov_set, and an unpushed value's
- * first use resolves RECOMP_FOV, then the saved fov. The
+ * No row since 0.7.0: by our reading it does not do what it says as
+ * built, so it waits for a rebuild, and a saved fov= is left in the
+ * file and not read. RECOMP_FOV still sets it, for that work
+ * (port/fov_scale.h has the maths). The
  * scaling itself is done on the camera device the camera was last
  * set on (s_cam_dev), at this hook, which already sees the published
  * eye: after the game publishes, the device's angle (+0x48) and its
@@ -12358,7 +12901,7 @@ int encore_fov_value(void)
 {
     int d = __atomic_load_n(&s_fov_deg, __ATOMIC_ACQUIRE);
     if (d < 0) {
-        d = jsrf_fov_clamp(lazy_cfg_int("RECOMP_FOV", "fov", FOV_STOCK));
+        d = jsrf_fov_clamp(getenv("RECOMP_FOV") ? atoi(getenv("RECOMP_FOV")) : FOV_STOCK);
         __atomic_store_n(&s_fov_deg, d, __ATOMIC_RELEASE);
     }
     return d;
@@ -12425,31 +12968,17 @@ static void fov_put_on(uint8_t *m)
     s_fov_put.on = 1;
 }
 
-/* A pass-through: generated code made while this was wrapped names the body
- * sub_000A6100_gen, so the wrapper stays. */
+/* The follow camera's post step, with the right stick's turn before it and
+ * its tilt after. */
+static int s_rcam_put_behind;   /* a double tap has the camera straight behind this frame */
 extern void sub_000A6100_gen(void);
 void sub_000A6100(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    uint32_t cam = g_ecx, who = 0, asked = 0, mode;
-    int behind;
-    struct camwall *w;
-    if (xbox_guest_span(cam, 0x240u)) {
-        who = *(uint32_t *)(m + cam + CAM_FOLLOWS);
-        if (xbox_guest_span(who, 0x1000u)) asked = *(uint32_t *)(m + who + CHR_CAM_BEHIND);
-    }
-    rcam_wall_pre(m, cam);
+    uint32_t cam = g_ecx;
+    if (rcam_kept_pre(m, cam)) s_rcam_put_behind = 1;
     sub_000A6100_gen();
-    rcam_wall_post(m, cam);
-    if (!cam_walls_on()) return;
-    if (!xbox_guest_span(cam, 0x240u)) return;
-    mode = ((const uint32_t *)(m + cam))[CAM_MODE / 4];
-    behind = asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND);
-    /* The game's own eye: its state goes with its mode, and starts again
-     * when the game puts the camera back behind the player. */
-    w = camwall_for(cam, mode);
-    if (behind) camwall_reset(w);
-    camera_walls(cam, w);
+    rcam_kept_post(m, cam);
 }
 
 /* ---- camera call counters (JSRF_CAM_LOG=1): which camera methods and mode
@@ -12462,16 +12991,33 @@ extern void sub_000A28B0_gen(void);
 void sub_000A28B0(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    uint32_t cam = g_ecx;
+    uint32_t cam = g_ecx, who = 0, asked = 0;
     jsrf_camcnt[0]++;
+    camwall_take_off(m, cam);       /* last put on, first taken off */
     fov_take_off(m);
     rcam_restore(m, cam);
+    rcam_frame(m, cam);
+    s_rcam_put_behind = 0;
+    if (xbox_guest_span(cam, 0x240u)) {
+        who = *(uint32_t *)(m + cam + CAM_FOLLOWS);
+        if (xbox_guest_span(who, 0x1000u)) asked = *(uint32_t *)(m + who + CHR_CAM_BEHIND);
+    }
     sub_000A28B0_gen();
     fov_put_on(m);                  /* D8: the projection at the chosen field of view */
     rcam_apply(m, cam);
+    cam_walls_apply(m, cam, rcam_turned(cam),
+                    s_rcam_put_behind || (asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND)));
 }
 extern void sub_000A2960_gen(void);
-void sub_000A2960(void) { jsrf_camcnt[1]++; sub_000A2960_gen(); }
+void sub_000A2960(void)
+{
+    const uint32_t cam = g_ecx;
+    jsrf_camcnt[1]++;
+    /* AIR DASH: the boost's blur for its burst */
+    air_burst_seen(s_air_burst && xbox_guest_span(cam, 0x240u)
+                   ? *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + cam + CAM_FOLLOWS) : 0,
+                   sub_000A2960_gen);
+}
 extern void sub_000A3A70_gen(void);
 void sub_000A3A70(void) { jsrf_camcnt[2]++; sub_000A3A70_gen(); }
 extern void sub_000A3BD0_gen(void);
@@ -13599,7 +14145,7 @@ static void hud_caught(int piece)
     s_snap.cap = (int32_t)MEM32(chr + s_hud_fl[FL_CAP]);
     s_snap.gauge = MEMF(chr + s_hud_fl[FL_GAUGE]);
     s_snap.gaugemax = MEMF(chr + s_hud_fl[FL_GAUGEMAX]);
-    s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0;
+    s_snap.boosting = MEM32(chr + s_hud_fl[FL_TIMER]) != 0 || air_burst_on(chr);
     /* Ready by the item stat, not by +0xFB4 != -1: that reads as ready
      * for any pickup held, if it is the item (the HUD log has both). */
     s_snap.item_ok = s_stat.ok && hud_item_plausible(s_stat.v[ST_ITEM]);
@@ -14696,6 +15242,10 @@ void xbox_hud_read_item(int *known, int *item)
     *known = sn.valid && sn.item_ok && now >= sn.multi_until
           && now - sn.seen[HUD_HEALTH] < 0.25;
     *item = *known ? sn.item : -1;
+    /* BOOST: HOLD starts from a single can, where the game's own stat
+     * waits for the whole price: BOOST! is up whenever there is paint. */
+    if (*known && sn.item == -1 && sn.cans > 0 && nv_window_pref_boost_hold())
+        *item = 0;
 }
 
 /* ---- The popups: the area's tags -----------------------------------------
