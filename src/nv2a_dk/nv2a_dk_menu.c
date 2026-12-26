@@ -49,6 +49,7 @@
 #include "../../port/shuffle_pool.h" /* item 39, cross-pool: the shuffle pick's pool draw */
 #include "../../port/stick_feel.h" /* D2: the stick shaping's runtime (xinput_device.c) */
 #include "../../port/safe_write.h"  /* D6 rework: safe settings writes */
+#include "../../port/settings_presets.h" /* the DISPLAY page's PRESETS rows */
 #include "../platform/encore_env.h" /* item 15: run-time writes go through the overlay, never setenv */
 
 /* The engine pieces the rows drive. */
@@ -1153,7 +1154,13 @@ static void pause_set(intptr_t a, int on)
  * front-end already draws). The getters are the rows' own. */
 static int fps_shown(intptr_t a) { (void)a; return dk_ui_fps_state(); }
 static int scale_is_auto(intptr_t a) { (void)a; return scale_get(0) == 0; }
+static void preset_run(intptr_t a);
+
 static const DkRow k_display_rows[] = {
+    SECTION("PRESETS"),
+    { "PERFORMANCE", R_BUTTON, "One tap for speed: render scale 1X, anisotropy 2X, post anti-aliasing and sharpen off, precise depth off, the auto scale budget at 11 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result. RESET ALL SETTINGS on the FILE page still puts everything back.", PRESET_PERFORMANCE, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
+    { "BALANCED", R_BUTTON, "One tap for the middle way: render scale AUTO, anisotropy 4X, post anti-aliasing on, sharpen LOW, precise depth off, the auto scale budget at 14 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result.", PRESET_BALANCED, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
+    { "QUALITY", R_BUTTON, "One tap for the sharpest picture: render scale MAX, anisotropy 16X, post anti-aliasing on, sharpen MED, precise depth on (from the next start), the auto scale budget at 20 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result.", PRESET_QUALITY, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
     SECTION("FRAME"),
 #if defined(XBOXRECOMP_ENCORE_MENU)
     CHOICE_NS("RENDER SCALE (RESTART)", "How much detail the picture is drawn with inside, before it is shown at the screen's size: a whole multiple of the Xbox's 640x480. Higher is sharper and works the phone harder; 2X is the default. The renderer sizes its pictures once at start, so a pick applies from the next start. Kept in the settings file.", gscale_get, gscale_set, k_gscale_choices),
@@ -1381,6 +1388,49 @@ static void brightness_seed(void)
 {
     if (encore_brightness_set) encore_brightness_set(bright_centi() / 100.0f);
 }
+/* ── Settings presets (port/settings_presets.h) ────────────────────
+ * Three one-tap bundles over existing settings, applied through the
+ * rows' own setters, so each write lives and persists exactly as if
+ * the player had set it by hand. The glue turns the header's abstract
+ * values into each platform's setter arguments; nothing else here
+ * knows the table. No preset RESET row: RESET ALL SETTINGS (FILE
+ * page) already does that job. */
+static void preset_set_one(void *ctx, int setting, int value)
+{
+    (void)ctx;
+    switch (setting) {
+    case PSET_SCALE:
+#if defined(XBOXRECOMP_ENCORE_MENU)
+        /* Android's GL scale is a plain multiple: AUTO reads as its
+         * 2X default, MAX as its 4X top. */
+        gscale_set(0, value == PSET_SCALE_1X ? 0 : value == PSET_SCALE_4X
+                      || value == PSET_SCALE_MAX ? 3 : value == PSET_SCALE_2X ? 1 : 1);
+#else
+        scale_set(0, value == PSET_SCALE_AUTO ? 0 : value == PSET_SCALE_MAX ? 1
+                     : value == PSET_SCALE_1X ? 2 : value == PSET_SCALE_2X ? 4 : 6);
+#endif
+        break;
+    case PSET_ANISO:
+#if defined(XBOXRECOMP_ENCORE_MENU)
+        ganiso_set(0, value);
+#else
+        aniso_set(0, value);
+#endif
+        break;
+    case PSET_POST_AA:       postaa_set(0, value);    break;
+    case PSET_SHARPEN:       postsharp_set(0, value); break;
+    case PSET_PRECISE_DEPTH: pdepth_set(0, value);    break;
+    case PSET_FAST_GPU:      switch_reset(&k_sw[SW_FASTGPU], value); break;
+    case PSET_GPU_BUDGET:    gpubudget_set(0, value); break;
+    default: break;
+    }
+}
+static void preset_run(intptr_t a)
+{
+    if (preset_apply((int)a, preset_set_one, NULL) > 0)
+        fprintf(stderr, "[MENU] preset %s applied\n", k_preset_names[(int)a]);
+}
+
 static const DkRow k_graphics_rows[] = {
     SECTION("SCREEN SHAPE"),
     CHOICE("WIDESCREEN", "4:3 shows the game's picture at its own shape, with black bars at the sides. STRETCH fills the whole screen with the 4:3 picture stretched to fit. TRUE WIDE shows more of the scene at the sides with nothing stretched. Split screen and some setup screens are not fully tested yet. 4:3 and STRETCH apply at once; a change to or from TRUE WIDE applies from the next start. Kept in the settings file and options.txt.", wide_get, wide_set, k_wide_choices),

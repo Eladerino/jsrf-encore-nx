@@ -23,6 +23,26 @@ void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
 static int g_vol_push, g_vol_pushes;
 void encore_audio_set_volume(int pct) { g_vol_push = pct; g_vol_pushes++; }
 
+/* The renderer's doors the preset setters knock on: the menu core
+ * declares them, the renderer is not linked, so they land here. */
+static int g_post_aa_v, g_post_sharp_v, g_scale_choice = 2;
+int dk_ui_post_aa(void) { return g_post_aa_v; }
+void dk_ui_set_post_aa(int step) { g_post_aa_v = step; }
+int dk_ui_post_sharp(void) { return g_post_sharp_v; }
+void dk_ui_set_post_sharp(int step) { g_post_sharp_v = step; }
+float dk_ui_scale_fixed(void) { return -1.0f; }
+int dk_ui_scale_choice(void) { return g_scale_choice; }
+void dk_ui_request_scale(int choice) { g_scale_choice = choice; }
+int dk_ui_aniso_index(void) { return 2; }
+int nv2a_widescreen(void) { return 1; }   /* options_set asks, through wide_choice_init */
+int nv2a_wide_stretch(void) { return 1; }
+void encore_env_set(const char *k, const char *v) { if (v) setenv(k, v, 1); else unsetenv(k); }
+
+/* What a preset wrote, caught: id and value per call, in order. */
+static int g_rec_id[PSET_COUNT], g_rec_val[PSET_COUNT], g_rec_n;
+static void rec_fn(void *ctx, int setting, int value)
+{ (void)ctx; if (g_rec_n < PSET_COUNT) { g_rec_id[g_rec_n] = setting; g_rec_val[g_rec_n] = value; } g_rec_n++; }
+
 /* The same catch for the stick bridge's camera-speed setter. */
 static int g_cspd_push, g_cspd_pushes;
 void encore_stick_set_cam_speed(int pct) { g_cspd_push = pct; g_cspd_pushes++; }
@@ -228,6 +248,56 @@ int main(int argc, char **argv)
         if (!hit) { fails++; printf("no section is called %s\n", k_android_skip_sections[k]); }
     }
 #endif
+    /* PRESETS: the header's table is written exactly, and the DISPLAY
+     * rows write it through the real setters. */
+    for (int p = 0; p < PRESET_COUNT; p++) {
+        g_rec_n = 0;
+        CHECK(preset_apply(p, rec_fn, NULL) == PSET_COUNT);
+        CHECK(g_rec_n == PSET_COUNT);
+        for (int i = 0; i < PSET_COUNT; i++)
+            CHECK(g_rec_id[i] == i && g_rec_val[i] == k_preset_table[p][i]);
+    }
+    g_rec_n = 0;
+    CHECK(preset_apply(PRESET_COUNT, rec_fn, NULL) == -1 && g_rec_n == 0);
+    CHECK(preset_apply(-1, rec_fn, NULL) == -1 && g_rec_n == 0);
+    { const int d = page_find("DISPLAY");
+      const int perf = row_find(d, "PERFORMANCE"), bal = row_find(d, "BALANCED"),
+                qual = row_find(d, "QUALITY");
+      const int fps_before = fpscap_get(0);
+      CHECK(perf >= 0 && bal >= 0 && qual >= 0);
+      CHECK(k_pages[d].rows[perf].kind == R_BUTTON && k_pages[d].rows[perf].run == preset_run);
+      k_pages[d].rows[perf].run(k_pages[d].rows[perf].arg);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(gscale_get(0) == 0);
+      CHECK(ganiso_get(0) == 1);
+#else
+      CHECK(scale_get(0) == 2);
+      CHECK(aniso_get(0) == 1);
+#endif
+      CHECK(postaa_get(0) == 0 && postsharp_get(0) == 0 && pdepth_get(0) == 0);
+      CHECK(gpubudget_get(0) == 1 && switch_get(&k_sw[SW_FASTGPU]) == 1);
+      CHECK(fpscap_get(0) == fps_before);   /* nothing outside the table moved */
+      k_pages[d].rows[qual].run(k_pages[d].rows[qual].arg);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(gscale_get(0) == 3);
+      CHECK(ganiso_get(0) == 4);
+#else
+      CHECK(scale_get(0) == 1);
+      CHECK(aniso_get(0) == 4);
+#endif
+      CHECK(postaa_get(0) == 1 && postsharp_get(0) == 2 && pdepth_get(0) == 1);
+      CHECK(gpubudget_get(0) == 4 && switch_get(&k_sw[SW_FASTGPU]) == 1);
+      k_pages[d].rows[bal].run(k_pages[d].rows[bal].arg);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(gscale_get(0) == 1);
+      CHECK(ganiso_get(0) == 2);
+#else
+      CHECK(scale_get(0) == 0);
+      CHECK(aniso_get(0) == 2);
+#endif
+      CHECK(postaa_get(0) == 1 && postsharp_get(0) == 1 && pdepth_get(0) == 0);
+      CHECK(gpubudget_get(0) == 2);
+    }
     printf("menu_pages %s: %d checks, %d failed\n", argc > 1 ? argv[1] : "", checks, fails);
     return fails != 0;
 }
