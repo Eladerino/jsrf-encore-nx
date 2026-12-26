@@ -3119,6 +3119,11 @@ extern uint32_t nv2a_gl_flips(void);
 static unsigned s_boost_frames;
 unsigned xbox_boost_frames(void);
 unsigned xbox_boost_frames(void) { return s_boost_frames; }
+/* How many boosts have begun, for the true-wide boost window: the
+ * renderer arms a boost's first frame from this count (dk_ws_43.h). */
+static unsigned s_boost_starts;
+unsigned xbox_boost_starts(void);
+unsigned xbox_boost_starts(void) { return s_boost_starts; }
 static void test_hooks_step(uint8_t *ch)
 {
     static int cans_state = -1; static double cans_t; static int cans_n;
@@ -3147,7 +3152,7 @@ static void test_hooks_step(uint8_t *ch)
     timer = cw[0xE60 / 4];
     if (timer) s_boost_frames++;
     if (timer != last_timer && (timer == 0 || last_timer == 0)) {
-        if (timer) { boosts++; t0 = pad_now(); flip0 = nv2a_gl_flips(); }
+        if (timer) { boosts++; s_boost_starts++; t0 = pad_now(); flip0 = nv2a_gl_flips(); }
         if (timer)
             fprintf(stderr, "[BOOST] t=%.2f flip %u boost %d starts: timer %u cans %d\n",
                     pad_now(), nv2a_gl_flips(), boosts, timer, (int)cw[0xFA0 / 4]);

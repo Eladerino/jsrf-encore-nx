@@ -4,11 +4,14 @@
  * caller walk behind the 4:3 screen census (port/ws_callers.h):
  *
  *   1. The boost's targets: a 128x128 or 512x512 target is squeezed only
- *      while the haze paste was seen in the last two frames. The graffiti
- *      editor's canvas, drawn into the same sizes with no boost, is never
- *      squeezed; a boost's targets are from its second frame to two frames
- *      after its last haze; RECOMP_WS_FX_BOOST=0 is the size-only rule. The
- *      512 blur copy is kept full width only while its target is squeezed.
+ *      while a boost is live: the haze paste seen in the last two frames,
+ *      or the boost's start seen in the last six (the arm, which makes
+ *      its targets count from the first frame, before any haze). The
+ *      graffiti editor's canvas, drawn into the same sizes with no boost,
+ *      is never squeezed; on the haze rule alone a boost's targets are
+ *      from its second frame to two frames after its last haze;
+ *      RECOMP_WS_FX_BOOST=0 is the size-only rule. The 512 blur copy is
+ *      kept full width only while its target is squeezed.
  *   2. The 4:3 band: which draws are cut (flat, squeezed, full-width clip,
  *      untagged, no HUD marker), where the band lies for a range of k, and
  *      that a piece parked past a 4:3 edge lands outside it while the 4:3
@@ -118,6 +121,67 @@ static void test_boost(void)
           "unset with the widescreen menus on: on");
     check(dk_ws_on_from_env("1", 0) && dk_ws_on_from_env("1", 1), "1 is on either way");
     check(!dk_ws_on_from_env("0", 1) && !dk_ws_on_from_env("0x", 1), "0 is off either way");
+}
+
+/* ---- 1b. the boost's arm ------------------------------------------------- */
+
+/* One renderer frame under the combined rule: a boost start noticed
+ * (start) or not, targets of size t drawn, then the haze paste or not.
+ * Returns what ws_fx_target would answer for the targets. */
+typedef struct { uint32_t frame, last, arm; int seen, arm_seen; } ArmBoost;
+
+static uint32_t arm_frame_targets(ArmBoost *bs, uint32_t t, int start, int haze)
+{
+    int live;
+    uint32_t fx;
+    if (start) { bs->arm = bs->frame; bs->arm_seen = 1; }
+    live = dk_ws_boost_live(bs->frame, bs->last, bs->seen)
+        || dk_ws_boost_armed(bs->frame, bs->arm, bs->arm_seen);
+    fx = t ? dk_ws_fx_size(t, t, 1, live) : 0;
+    if (dk_ws_haze_sig(1, haze, 128, 128, 6)) {
+        bs->last = bs->frame;
+        bs->seen = 1;
+    }
+    bs->frame++;
+    return fx;
+}
+
+static void test_boost_arm(void)
+{
+    ArmBoost bs = { 0, 0, 0, 0, 0 };
+    ArmBoost s2 = { 0, 0, 0, 0, 0 };
+    uint32_t i;
+
+    check(!dk_ws_boost_armed(5, 5, 0), "no start noticed is never armed");
+    check(dk_ws_boost_armed(5, 5, 1) && dk_ws_boost_armed(11, 5, 1),
+          "armed for six frames after the start");
+    check(!dk_ws_boost_armed(12, 5, 1), "the arm is over seven frames after the start");
+    check(dk_ws_boost_armed(1u, 0xFFFFFFFFu, 1), "armed across a wrapped frame counter");
+
+    /* The editor, never armed: 300 frames of canvas, never squeezed. */
+    for (i = 0; i < 300; i++)
+        check(!arm_frame_targets(&bs, (i & 1) ? 512u : 128u, 0, 0),
+              "an editor canvas was squeezed under the arm rule");
+
+    /* A boost: the start is noticed on its first frame, whose targets
+     * render before its haze -- they count from that very frame. */
+    check(arm_frame_targets(&bs, 512u, 1, 1) == 512u,
+          "a boost's first frame is not squeezed under the arm");
+    for (i = 1; i < 20; i++)
+        check(arm_frame_targets(&bs, 512u, 0, 1) == 512u,
+              "a boost frame left unsqueezed under the arm");
+    /* The haze rule holds it two frames past the end, as before. */
+    check(arm_frame_targets(&bs, 128u, 0, 0) == 128u, "first frame after the last haze (arm)");
+    check(arm_frame_targets(&bs, 128u, 0, 0) == 128u, "second frame after the last haze (arm)");
+    check(!arm_frame_targets(&bs, 128u, 0, 0), "third frame after the last haze (arm)");
+
+    /* A start noticed but no haze ever (a boost too short to paste):
+     * the arm alone covers six frames past the start, then frees. */
+    check(arm_frame_targets(&s2, 512u, 1, 0) == 512u, "the arm alone: the start's frame");
+    for (i = 1; i < 6; i++)
+        check(arm_frame_targets(&s2, 512u, 0, 0) == 512u, "the arm alone: inside the window");
+    check(arm_frame_targets(&s2, 512u, 0, 0) == 512u, "the arm alone: sixth frame after the start");
+    check(!arm_frame_targets(&s2, 512u, 0, 0), "the arm alone: seventh frame is free");
 }
 
 /* ---- 2. the 4:3 band ------------------------------------------------------- */
@@ -324,6 +388,7 @@ static void test_chain(void)
 int main(void)
 {
     test_boost();
+    test_boost_arm();
     test_band();
     test_forms();
     test_chain();

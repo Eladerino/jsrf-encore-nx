@@ -510,6 +510,12 @@ static uint32_t s_ws_fx_nsig, s_ws_fx_sig_overflow;
  * targets left unsqueezed because no boost was live. */
 static uint32_t s_ws_haze_frame;
 static int      s_ws_haze_seen;
+/* dk_ws_43.h: the frame the last boost start was noticed at, and
+ * the port's count of boost starts then (xbox_boost_starts). */
+static uint32_t s_ws_boost_arm_frame;
+static int      s_ws_boost_arm_seen;
+static unsigned s_ws_boost_arm_seq;
+extern unsigned xbox_boost_starts(void);
 static uint32_t s_ws_fx_idle;
 /* The 4:3 band's counters (ws_band_apply). */
 static uint32_t s_ws_band_cut, s_ws_band_hud, s_ws_band_log_frame = 0xFFFFFFFFu;
@@ -3064,7 +3070,19 @@ static int ws_fx_boost_only(void)
 }
 static int ws_fx_live(void)
 {
-    return !ws_fx_boost_only() || dk_ws_boost_live(s_frames, s_ws_haze_frame, s_ws_haze_seen);
+    if (!ws_fx_boost_only()) return 1;
+    /* A boost the port's watcher saw begin arms the window from
+     * its start (dk_ws_43.h), so its first frame's targets count
+     * as the boost's too; the haze rule sustains it from the
+     * first paste on. */
+    { unsigned starts = xbox_boost_starts();
+      if (starts != s_ws_boost_arm_seq) {
+          s_ws_boost_arm_seq = starts;
+          s_ws_boost_arm_frame = s_frames;
+          s_ws_boost_arm_seen = 1;
+      } }
+    return dk_ws_boost_live(s_frames, s_ws_haze_frame, s_ws_haze_seen)
+        || dk_ws_boost_armed(s_frames, s_ws_boost_arm_frame, s_ws_boost_arm_seen);
 }
 static uint32_t ws_fx_target(const Nv2aRawBatch *b)
 {
