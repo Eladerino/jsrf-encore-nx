@@ -40,12 +40,16 @@
 #   ENCORE_KEYSTORE_PASS  that keystore's password
 #
 # The keystore's alias must be "jsrf" (launcher/android/build_apk.sh
-# signs with that alias). With the secrets absent the APK job still
-# succeeds: the APK it builds (build_apk.sh signs it with a throwaway
-# key, as it does for any test build) is kept as a workflow artifact
-# only and is NEVER attached to a release, and the job summary says
-# the signing secrets are not configured. No key material is ever
-# committed or generated here beyond that throwaway test key.
+# signs with that alias). Before anything is signed, the job checks
+# the decoded keystore's certificate against the keeper's SHA-256
+# fingerprint (e700500f...) and fails the run if it is a different
+# key: a wrong key must never sign a release. With the secrets absent
+# the APK job still succeeds: the APK it builds (build_apk.sh signs
+# it with a throwaway key, as it does for any test build) is kept as
+# a workflow artifact only and is NEVER attached to a release, and
+# the job summary says the signing secrets are not configured. No
+# key material is ever committed or generated here beyond that
+# throwaway test key.
 name: Release builds
 
 on:
@@ -241,24 +245,44 @@ jobs:
             echo "no generated code on this runner: toolchain and engine compile check only"
           fi
 
+      # Runs on every run, full build or not: decoding the keystore and
+      # checking its certificate is the part that must never be wrong,
+      # and it needs no game files. The password is read from its file
+      # for keytool (whose :file form does not read this keystore's
+      # password file) and never printed.
       - name: Signing setup (keeper keystore from secrets, if configured)
         id: signing
-        if: steps.game.outputs.full == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.ENCORE_KEYSTORE_B64 }}
           KEYSTORE_PASS: ${{ secrets.ENCORE_KEYSTORE_PASS }}
         run: |
-          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keeper.keystore"
-            printf '%s' "$KEYSTORE_PASS" > "$RUNNER_TEMP/keeper.pass"
-            echo "JSRF_KEYSTORE=$RUNNER_TEMP/keeper.keystore" >> "$GITHUB_ENV"
-            echo "JSRF_KEYSTORE_PASS=$RUNNER_TEMP/keeper.pass" >> "$GITHUB_ENV"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-            echo "keeper keystore configured: the APK will be signed with it"
-          else
+          KEEPER="e700500f4d721ef9e6440161dfb17fe41582543abf51ce802508d530210aec5b"
+          if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEYSTORE_PASS:-}" ]; then
             echo "signed=false" >> "$GITHUB_OUTPUT"
-            echo "signing secrets are not configured: the APK will carry a throwaway test key and stay a workflow artifact"
+            echo "signing secrets are not configured: a full build's APK would carry a throwaway test key and stay a workflow artifact"
+            {
+              echo "## APK signing: secrets not configured"
+              echo "ENCORE_KEYSTORE_B64 / ENCORE_KEYSTORE_PASS are absent or empty"
+              echo "on this repository, so no keeper signing is possible from CI."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keeper.keystore"
+          printf '%s' "$KEYSTORE_PASS" > "$RUNNER_TEMP/keeper.pass"
+          PASS1="$(head -n 1 "$RUNNER_TEMP/keeper.pass")"
+          FP="$(keytool -list -v -keystore "$RUNNER_TEMP/keeper.keystore" \
+                  -storepass "$PASS1" -alias jsrf \
+                | grep -i 'SHA256:' | head -n 1 \
+                | sed 's/.*SHA256://' | tr -d ':[:space:]' | tr 'A-F' 'a-f')"
+          echo "decoded keystore certificate SHA-256: $FP"
+          if [ "$FP" != "$KEEPER" ]; then
+            echo "::error title=Wrong keystore::ENCORE_KEYSTORE_B64 does not hold the keeper keystore (certificate $FP, not $KEEPER). Refusing to sign anything with it."
+            exit 1
+          fi
+          echo "JSRF_KEYSTORE=$RUNNER_TEMP/keeper.keystore" >> "$GITHUB_ENV"
+          echo "JSRF_KEYSTORE_PASS=$RUNNER_TEMP/keeper.pass" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "keeper keystore verified: certificate matches e700500f...; builds sign with it"
 
       - name: Full build (needs the generated code)
         if: steps.game.outputs.full == 'true'
@@ -293,6 +317,35 @@ jobs:
         with:
           name: android-apk
           path: ${{ runner.temp }}/apk-out/JSRF-Encore-android-arm64.apk
+
+      # No generated code, but the signing secrets are in: prove the
+      # whole signing path anyway, on a minimal APK made with aapt2 --
+      # the keeper key signs it (the same apksigner call build_apk.sh
+      # makes) and the signer's certificate must be the keeper's.
+      - name: Prove the signing path (no generated code on this runner)
+        if: steps.game.outputs.full != 'true' && steps.signing.outputs.signed == 'true'
+        run: |
+          set -euo pipefail
+          KEEPER="e700500f4d721ef9e6440161dfb17fe41582543abf51ce802508d530210aec5b"
+          BT="$(ls -d "$ENCORE_SDK"/build-tools/* | sort -V | tail -1)"
+          JAR="$(ls -d "$ENCORE_SDK"/platforms/android-* | sort -V | tail -1)/android.jar"
+          W="$RUNNER_TEMP/sign-probe"; mkdir -p "$W"
+          printf '%s\n' '<?xml version="1.0" encoding="utf-8"?>' \
+            '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.eladerino.jsrfencore.probe">' \
+            '<application/>' '</manifest>' > "$W/AndroidManifest.xml"
+          "$BT/aapt2" link -o "$W/probe.apk" -I "$JAR" --manifest "$W/AndroidManifest.xml" \
+            --min-sdk-version 29 --target-sdk-version 36 --version-code 1 --version-name 0.0.0
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/keeper.keystore" --ks-key-alias jsrf \
+            --ks-pass "file:$RUNNER_TEMP/keeper.pass" \
+            --out "$W/probe-signed.apk" "$W/probe.apk" < /dev/null
+          DIGEST="$("$BT/apksigner" verify --print-certs "$W/probe-signed.apk" \
+            | grep 'SHA-256 digest' | head -n 1 | sed 's/.*digest: //' | tr -d '[:space:]')"
+          echo "probe APK signer certificate SHA-256: $DIGEST"
+          if [ "$DIGEST" != "$KEEPER" ]; then
+            echo "::error title=Signing path broken::The probe APK was signed with certificate $DIGEST, not the keeper's."
+            exit 1
+          fi
+          echo "signing path proven: apksigner signs with the keeper key and the certificate matches"
 
       # No generated code: the same proof the Mac and Switch checks make,
       # in build_apk.sh's own shape -- SDL2 built for Android with the
