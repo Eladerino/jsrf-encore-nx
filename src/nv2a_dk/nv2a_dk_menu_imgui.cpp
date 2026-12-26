@@ -178,6 +178,101 @@ int g_choice_row = -1;   // the row whose choice popup is open or opening
 bool g_choice_fresh = false;
 ImVec2 g_choice_anchor;
 float g_choice_w = 0.0f;
+
+/* ── The choice list's preview plate ─────────────────────────────
+ * The GRAFFITI lists show the design they are talking about (the
+ * core's dk_menu_choice_preview): one ImGui user texture, the
+ * phone front-end's own pattern (dk_phone_imgui.cpp), re-uploaded
+ * only when the focused item's picture changes. The pixels arrive
+ * premultiplied and are straightened on the way in, as ImGui
+ * blends straight alpha. While a design is still being read, or
+ * there is none to read, nothing is uploaded and nothing drawn --
+ * the popup only reserves the strip. */
+static ImTextureData *g_pv_td = nullptr;
+static int g_pv_idle = 0;                /* frames the texture has waited to go */
+static const uint8_t *g_pv_px = nullptr; /* the picture the texture now holds */
+static int g_pv_w = 0, g_pv_h = 0, g_pv_solid = -1;
+static int g_pv_room_w = 0, g_pv_room_h = 0;
+
+static void pv_tex_changed(int x, int y, int w, int h)
+{
+    ImTextureData *td = g_pv_td;
+    if (!td || td->Status == ImTextureStatus_WantCreate) return;   /* all of it goes up anyway */
+    ImTextureRect r = { (unsigned short)x, (unsigned short)y, (unsigned short)w, (unsigned short)h };
+    if (td->Status != ImTextureStatus_WantUpdates) { td->Updates.resize(0); td->UpdateRect = r; }
+    else {
+        const int x1 = ImMax(td->UpdateRect.x + td->UpdateRect.w, x + w), y1 = ImMax(td->UpdateRect.y + td->UpdateRect.h, y + h);
+        td->UpdateRect.x = (unsigned short)ImMin(int(td->UpdateRect.x), x);
+        td->UpdateRect.y = (unsigned short)ImMin(int(td->UpdateRect.y), y);
+        td->UpdateRect.w = (unsigned short)(x1 - td->UpdateRect.x);
+        td->UpdateRect.h = (unsigned short)(y1 - td->UpdateRect.y);
+    }
+    td->Updates.push_back(r);
+    td->SetStatus(ImTextureStatus_WantUpdates);
+}
+
+/* The renderer has let go of the texture. False while it is still
+ * being waited out, the phone front-end's tex_drop shape. */
+static bool pv_tex_drop(void)
+{
+    if (!g_pv_td) return true;
+    if (g_pv_td->TexID != ImTextureID_Invalid) {
+        if (g_pv_td->Status != ImTextureStatus_WantDestroy) {
+            if (++g_pv_idle < 4) return false;
+            g_pv_td->WantDestroyNextFrame = true;
+            g_pv_td->UnusedFrames = 1;
+            g_pv_td->SetStatus(ImTextureStatus_WantDestroy);
+        }
+        return false;
+    }
+    g_pv_idle = 0;
+    ImGui::UnregisterUserTexture(g_pv_td);
+    IM_DELETE(g_pv_td);
+    g_pv_td = nullptr;
+    g_pv_px = nullptr;
+    return true;
+}
+
+static void pv_upload(const DkPreview &pv)
+{
+    /* A bigger room than the texture was made for: let it go and
+     * make a new one. (The two rooms are fixed sizes and the big
+     * one holds the small one, so this can only be a first-sizes-
+     * then-designs session's one rebuild.) */
+    if (g_pv_td && (pv.room_w > g_pv_room_w || pv.room_h > g_pv_room_h) && !pv_tex_drop())
+        return;                          /* still going: the picture waits a few frames */
+    if (!g_pv_td) {
+        g_pv_td = IM_NEW(ImTextureData)();
+        g_pv_td->Create(ImTextureFormat_RGBA32, pv.room_w, pv.room_h);
+        memset(g_pv_td->Pixels, 0, size_t(pv.room_w) * pv.room_h * 4);
+        g_pv_td->SetStatus(ImTextureStatus_WantCreate);
+        ImGui::RegisterUserTexture(g_pv_td);
+        g_pv_room_w = pv.room_w;
+        g_pv_room_h = pv.room_h;
+        g_pv_px = nullptr;
+    }
+    if (pv.px == g_pv_px && pv.w == g_pv_w && pv.h == g_pv_h && pv.solid == g_pv_solid)
+        return;                          /* the texture already holds this picture */
+    uint8_t *dst = (uint8_t *)g_pv_td->Pixels;
+    const int tw = g_pv_td->Width, th = g_pv_td->Height;
+    memset(dst, 0, size_t(tw) * th * 4);
+    for (int y = 0; y < pv.h; y++)
+        for (int x = 0; x < pv.w; x++) {
+            const uint8_t *s = pv.px + 4 * (y * pv.w + x);
+            uint8_t *d = dst + 4 * (y * tw + x);
+            const int a = s[3];
+            if (!a) continue;
+            d[0] = (uint8_t)ImMin(255, s[0] * 255 / a);
+            d[1] = (uint8_t)ImMin(255, s[1] * 255 / a);
+            d[2] = (uint8_t)ImMin(255, s[2] * 255 / a);
+            d[3] = (uint8_t)a;
+        }
+    pv_tex_changed(0, 0, tw, th);
+    g_pv_px = pv.px;
+    g_pv_w = pv.w;
+    g_pv_h = pv.h;
+    g_pv_solid = pv.solid;
+}
 int g_modal_shown = DK_ACT_NONE;
 bool g_modal_fresh = false;
 float g_hold_l = 0.0f, g_hold_r = 0.0f;  // slider keys' hold time, for the step size
@@ -2743,7 +2838,22 @@ void build_menu(int fb_w, int fb_h)
         ImGui::PushFont(nullptr, 17.0f * u);
         const float line_h = ImGui::GetTextLineHeight();
         ImGui::PopFont();
-        const float list_h = 2.0f * 10.0f * u + 2.0f * u
+        /* A list that carries pictures (the GRAFFITI page's two)
+         * reserves its picture strip in the height too, so the
+         * popup is one size whether the focused design has been
+         * read yet or not. The strip is sized off the pick the
+         * list opens on; every item in a list shares its kind. */
+        const unsigned pv_flags = dk_menu_row_flags(r);
+        const int pv_open = pv_flags & DK_ROW_F_MUSIC ? dk_menu_music_stage()
+                          : pv_flags & DK_ROW_F_TRACK ? dk_menu_track_stage()
+                          : pv_flags & DK_ROW_F_CUSTOM ? dk_menu_custom_stage()
+                          : pv_flags & DK_ROW_F_TRKRM ? dk_menu_trkrm_stage()
+                          : pv_flags & DK_ROW_F_DISTRICT ? dk_menu_district_stage(r)
+                          : r->get(r->arg);
+        DkPreview pv0;
+        const bool pv_row = dk_menu_choice_preview(r, pv_open, &pv0) != 0;
+        const float pv_strip = pv_row ? pv0.room_h * u + 8.0f * u : 0.0f;
+        const float list_h = 2.0f * 10.0f * u + 2.0f * u + pv_strip
                            + (nc0 > 0 ? nc0 * line_h + (nc0 - 1) * ImGui::GetStyle().ItemSpacing.y : 0.0f);
         const ChoiceBox box = choice_box(g_choice_row_y0, g_choice_anchor.y, list_h,
                                          g_body_y0, g_body_y1, 2.0f * u);
@@ -2776,6 +2886,17 @@ void build_menu(int fb_w, int fb_h)
                     : flags & DK_ROW_F_TRKRM ? dk_menu_trkrm_stage()
                     : flags & DK_ROW_F_DISTRICT ? dk_menu_district_stage(r)
                     : r->get(r->arg);
+            /* The picture strip, at the list's head: reserved
+             * whether or not the focused design's picture is in
+             * yet, so the list below it never moves. */
+            ImVec2 pv_min(0, 0);
+            float pv_w_avail = 0.0f;
+            int pv_focus = cur;
+            if (pv_row) {
+                pv_min = ImGui::GetCursorScreenPos();
+                pv_w_avail = ImGui::GetContentRegionAvail().x;
+                ImGui::Dummy(ImVec2(1.0f, pv_strip));
+            }
             for (int j = 0; j < nc; j++) {
                 bool sel = j == cur;
                 if (sel) {
@@ -2789,6 +2910,7 @@ void build_menu(int fb_w, int fb_h)
                     g_restore_age = 0;
                     g_choice_row = -1;
                 }
+                if (pv_row && ImGui::IsItemFocused()) pv_focus = j;
                 if (sel) {
                     ImGui::PopStyleColor(2);
                     if (g_choice_fresh) {
@@ -2798,6 +2920,25 @@ void build_menu(int fb_w, int fb_h)
                          * away. */
                         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleCenterY |
                                             ImGuiScrollFlags_NoScrollParent);
+                    }
+                }
+            }
+            /* The focused item's picture, on its plate in the
+             * strip: the design itself, or nothing -- while it is
+             * being read the strip just stays empty. */
+            if (pv_row) {
+                DkPreview pv;
+                if (dk_menu_choice_preview(r, pv_focus, &pv) && pv.state == DK_PREVIEW_READY) {
+                    pv_upload(pv);
+                    if (g_pv_td) {
+                        ImDrawList *pdl = ImGui::GetWindowDrawList();
+                        const float pw2 = pv.room_w * u, ph2 = pv.room_h * u;
+                        const ImVec2 c(pv_min.x + (pv_w_avail - pw2) * 0.5f, pv_min.y + 4.0f * u);
+                        pdl->AddRectFilled(c, ImVec2(c.x + pw2, c.y + ph2), u32(graffiti ? kHkInk : kChipFace));
+                        pdl->AddRect(c, ImVec2(c.x + pw2, c.y + ph2), u32(graffiti ? kHkEmpty : kChipEdge), 0.0f, 1.0f * u, 0);
+                        const ImVec2 ip(c.x + (pw2 - pv.w * u) * 0.5f, c.y + (ph2 - pv.h * u) * 0.5f);
+                        pdl->AddImage(g_pv_td->GetTexRef(), ip, ImVec2(ip.x + pv.w * u, ip.y + pv.h * u),
+                                      ImVec2(0, 0), ImVec2(float(pv.w) / g_pv_td->Width, float(pv.h) / g_pv_td->Height));
                     }
                 }
             }
