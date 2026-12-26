@@ -2881,11 +2881,9 @@ static int  np_get(intptr_t a) { (void)a; if (s_np_cache < 0) s_np_cache = cfg_g
 static void np_set(intptr_t a, int on)
 { (void)a; on = !!on; cfg_set("now_playing", on); xbox_now_playing_enable(on); }
 /* ── Audio (D5) ────────────────────────────────────────────────────
- * The SOUND section of the Music page. The pre-check the
- * plan asked for -- does the game's own Options screen already have
- * music and effects levels? -- is inconclusive from this tree: no
- * code, doc or comment here names guest-side levels, so all three
- * rows are built as planned. VOLUME, MUSIC WHILE MENU OPEN and MUTE
+ * The SOUND section of the Music page. The game's own Options
+ * screen has a music and an effects level, kept in the save; what
+ * is set here comes on top. VOLUME, MUSIC WHILE MENU OPEN and MUTE
  * IN BACKGROUND live in the settings file and are pushed live into
  * the APU's gain stage (apu_core.c) by their setters; MUTE keeps its
  * options.txt line as the next start's seed, but is a live gain of 0
@@ -2901,6 +2899,17 @@ static int  vol_get(intptr_t a) { (void)a; return (vol_value() + 2) / 5; }
 static void vol_set(intptr_t a, int i)
 { (void)a; if (i < 0) i = 0; if (i > 20) i = 20; s_vol_cache = i * 5; cfg_set("volume", s_vol_cache);
   if (encore_audio_set_volume) encore_audio_set_volume(s_vol_cache); }
+/* MUSIC, EFFECTS and VOICE VOLUME (port/volume_mixer.h): the row's
+ * argument is the level. They lower the volumes the game sets, in
+ * port/recomp_manual.c, before the sound is made. */
+__attribute__((weak)) void recomp_mix_set(int level, int percent);
+static int s_mix_cache[3] = { -1, -1, -1 };
+static const char *const k_mix_keys[3] = { "vol_music", "vol_effects", "vol_voice" };
+static int  mix_value(intptr_t a) { int v = s_mix_cache[a]; if (v < 0) { v = cfg_get(k_mix_keys[a], 100); s_mix_cache[a] = v = v < 0 ? 0 : v > 100 ? 100 : v; } return v; }
+static int  mix_get(intptr_t a) { return (mix_value(a) + 2) / 5; }
+static void mix_set(intptr_t a, int i)
+{ if (i < 0) i = 0; if (i > 20) i = 20; s_mix_cache[a] = i * 5; cfg_set(k_mix_keys[a], i * 5);
+  if (recomp_mix_set) recomp_mix_set((int)a, i * 5); }
 static const char *k_duck_choices[] = { "FULL", "HALF", "OFF" };
 static int  duck_get(intptr_t a) { (void)a; if (s_duck_cache < 0) s_duck_cache = cfg_get("menu_duck", 1); return s_duck_cache < 0 ? 0 : s_duck_cache > 2 ? 2 : s_duck_cache; }
 static void duck_set(intptr_t a, int i)
@@ -2926,6 +2935,7 @@ static void audio_seed(void)
     if (encore_audio_set_duck) encore_audio_set_duck(duck_get(0));
     if (encore_audio_set_mute_background) encore_audio_set_mute_background(mbg_get(0));
     if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
+    if (recomp_mix_set) for (int i = 0; i < 3; i++) recomp_mix_set(i, mix_value(i));
 }
 /* ── Yoyo and NT 3000 voices (D3) ──────────────────────────────────
  * One row in the SOUND section of the Music page. On
@@ -3073,9 +3083,12 @@ static const DkRow k_music_rows[] = {
     CHOICEA("REMOVE CUSTOM TRACK", "Delete one of your songs. It asks first, and backs up the folder before it deletes. A song that is playing or waiting can't be removed.", trkrm_get, trkrm_set, s_custom_names, 0, custom_avail),
     INFO("CUSTOM STATUS", "How many of your songs are ready, and any files that were left out.", custom_folder),
     SECTION("SOUND"),
-    CHOICE("VOLUME", "How loud the game is, music and effects together.", vol_get, vol_set, k_vol_choices),
+    CHOICE("VOLUME", "How loud the game is, all of it together.", vol_get, vol_set, k_vol_choices),
+    CHOICEA("MUSIC VOLUME", "The game's songs, DJ mixes, jingles and your own songs.", mix_get, mix_set, k_vol_choices, 0, NULL),
+    CHOICEA("EFFECTS VOLUME", "Skates, spray, steps, crashes, the menus' sounds and the street's.", mix_get, mix_set, k_vol_choices, 1, NULL),
+    CHOICEA("VOICE VOLUME", "Everyone who speaks or shouts: the people in the street, skaters, police, DJ K and the story scenes.", mix_get, mix_set, k_vol_choices, 2, NULL),
     CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open.", duck_get, duck_set, k_duck_choices),
-    CHECK("MUTE", "Silence all music and effects.", mute_get, mute_set),
+    CHECK("MUTE", "Silence everything.", mute_get, mute_set),
     CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front. It changes nothing on the Switch.", mbg_get, mbg_set),
     CHECK("HEADPHONES 3D SOUND", "For headphones: places the game's 3D voices around you, behind you too. Off, they play in plain stereo. It uses some extra processor time.", hrtf_get, hrtf_set),
     CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 borrows Yoyo's voice, and Yoyo goes silent after chapter 7. On, both keep their voices. From the next start.", vfix_get, vfix_set),
@@ -3937,6 +3950,7 @@ static void reset_apply(void)
     if (recomp_mission_redirect_state()) recomp_mission_redirect_toggle();
     /* Audio (D5): the rows' own defaults, through their setters. */
     vol_set(0, 20);         /* VOLUME 100 */
+    for (int i = 0; i < 3; i++) mix_set(i, 20);     /* MUSIC, EFFECTS and VOICE VOLUME 100 */
     duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
     mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */

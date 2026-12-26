@@ -153,6 +153,9 @@ Testing state, stated plainly:
   the `custom_tracks` folder. Each new song is named on the Deck HUD's
   tape. On Android you can pick `.adx` files or a zip, name each song,
   and take songs back out again.
+- **Volume mixer** (after 0.7.0). Music, effects and voices each have a
+  volume of their own, so the shouting in the street can go down and the
+  music can stay up.
 - **Mods folder.** Packs in `mods/` beside the game folder stand in for
   the game's own files, read-only, so graffiti and song packs need no
   change to your game folder. See [docs/mods.md](docs/mods.md).
@@ -556,7 +559,8 @@ No code from these projects is in Encore.
 - **[Jet2Decomp](https://github.com/2Jet2Set/Jet2Decomp)** by 2Jet2Set and
   **[jsrf-decomp](https://github.com/andrewnakas/jsrf-decomp)** by
   andrewnakas, two decompilations of the game, for how some of its data is
-  laid out, including what changing skater anywhere needs.
+  laid out, including what changing skater anywhere and the volume mixer
+  need.
 - **[FrightWorks](https://github.com/FrightWorks/FrightWorks-no100f)** by
   Loneranger419 and its contributors, for the way pressing a button sets it
   on the Controller page.

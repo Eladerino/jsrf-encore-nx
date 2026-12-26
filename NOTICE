@@ -162,7 +162,8 @@ Reference material (no code taken)
   (https://github.com/andrewnakas/jsrf-decomp), two decompilations of the
   game, both released under CC0, were read for the layout of the game's
   draw list (port/draw_sort.h), of its trick scoring
-  (port/recomp_manual.c) and of what changing skater anywhere needs
+  (port/recomp_manual.c), of its sound files and what asks for each sound
+  (port/volume_mixer.h) and of what changing skater anywhere needs
   (port/skater_swap.c). The code here is this project's own.
 
   Shadow-nx (https://github.com/FurryLilManChild/Shadow-nx, GPL-3.0) is

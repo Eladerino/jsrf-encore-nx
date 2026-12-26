@@ -21,6 +21,15 @@ Not in any build yet: tested on a computer only.
   each size, so the tags of that size you've already sprayed change with it,
   as they did after a reload. It no longer waits for you to be on your feet
   with every button up; only a wall being sprayed is finished first.
+- **Volume mixer.** MUSIC VOLUME, EFFECTS VOLUME and VOICE VOLUME, under
+  VOLUME on the Music page, each from 0 to 100 and all at 100 to begin with.
+  VOICE VOLUME is for everyone who speaks or shouts: the people in the
+  street, the skaters, the police and the rival gangs, DJ K and the story
+  scenes. The game keeps no voice level of its own, so the enemies' shouts
+  are told from their noises by what the game asks each sound for. A
+  cutscene's effects are on EFFECTS VOLUME, your own songs on MUSIC VOLUME,
+  and the Phone's keys only on VOLUME. At 100 the sound is the game's own,
+  and the levels work on top of the two in its Options.
 - **Mods folder on the phone.** The phone's graffiti pictures and maps come
   from a pack in `mods/` when there is one, as the game's own do.
 - **CANS FROM TRICKS** pays for every trick done during a grind or chained

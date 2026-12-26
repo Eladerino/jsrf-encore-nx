@@ -81,6 +81,7 @@ typedef void (*recomp_func_t)(void);
 #include "xbox_memory_layout.h"   /* xbox_guest_span / xbox_guest_ram: bound by the run's RAM */
 #include "stick_feel.h"             /* D2: the stick shaping and its runtime (src/input/xinput_device.c) */
 #include "voice_fix.h"              /* D3: Yoyo and NT 3000 voices -- the routing and join */
+#include "volume_mixer.h"           /* MUSIC, EFFECTS and VOICE VOLUME: the levels */
 #include "voice_stop_wait.h"     /* G1/G2 (row 988): the DirectSound stop-pending wait */
 #include "brightness.h"             /* D4: BRIGHTNESS and the game gamma ramp -- the curve and tables */
 #include "fov_scale.h"              /* D8: FIELD OF VIEW -- the tan scale (the runtime below) */
@@ -7258,6 +7259,86 @@ static int voice_log_on(void)
     return on;
 }
 static uint32_t s_sndmgr;   /* the sound manager (task 5), seen by its update */
+
+/* ---- MUSIC, EFFECTS and VOICE VOLUME (port/volume_mixer.h) ----------------
+ *
+ * sub_00168850(device, bank, item, low, high), stdcall, sets the volume of a
+ * bank's sound; the game calls it as it starts one (0x1191D0) and nowhere
+ * else. Item is the sound's number and one; high is the volume, low stays at
+ * -10000. sub_0013A980(stream, volume), cdecl, is ADXT_SetOutVol, which the
+ * manager's update calls for its four streams every frame. Both keep the
+ * number they are given, so it is lowered on the stack before they see it and
+ * no other volume is ever set, not even for a moment. */
+static volatile int s_mix_level[MIX_LEVELS] = { -1, -1, -1 };   /* -1: not read yet */
+static volatile int s_mix_change;       /* counts the changes */
+static MixSounds s_mix;                 /* the game's own thread's alone, as all below */
+static uint32_t s_mix_device, s_mix_streams;
+static int s_mix_done, s_mix_at = -1;
+
+void recomp_mix_set(int level, int percent);
+void recomp_mix_set(int level, int percent)
+{
+    if (level < 0 || level >= MIX_LEVELS) return;
+    percent = percent < 0 ? 0 : percent > 100 ? 100 : percent;
+    if (__atomic_exchange_n(&s_mix_level[level], percent, __ATOMIC_ACQ_REL) != percent)
+        __atomic_fetch_add(&s_mix_change, 1, __ATOMIC_ACQ_REL);
+}
+static int mix_percent(int level)
+{
+    static const char *const key[MIX_LEVELS] = { "vol_music", "vol_effects", "vol_voice" };
+    int v = __atomic_load_n(&s_mix_level[level], __ATOMIC_ACQUIRE), unread = -1;
+    if (v >= 0) return v;
+    v = lazy_cfg_int(NULL, key[level], 100);
+    v = v < 0 ? 0 : v > 100 ? 100 : v;
+    /* a row moved meanwhile has the last word */
+    return __atomic_compare_exchange_n(&s_mix_level[level], &unread, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? v : unread;
+}
+extern void sub_00168850_gen(void);
+void sub_00168850(void)
+{
+    const uint32_t bank = GARG(2), sound = GARG(3) - 1;
+    const int asked = (int32_t)GARG(5), level = mix_bank_level(bank, sound), percent = mix_percent(level);
+    s_mix_device = GARG(1);
+    /* While a level is down, each sound's first start is named, so one that is
+     * on the wrong level can be found from a log. */
+    if (mix_remember(&s_mix, bank, sound, asked) && percent < 100)
+        fprintf(stderr, "[MIX] t=%.1f bank %u sound %u: %s at %d%%\n", pad_now(), bank, sound,
+                level == MIX_VOICE ? "voice" : "effects", percent);
+    if (percent < 100) GARG(5) = (uint32_t)mix_bank_volume(asked, percent);
+    sub_00168850_gen();
+}
+extern void sub_0013A980_gen(void);
+void sub_0013A980(void)
+{
+    if (s_mix_streams) {
+        const uint8_t *mgr = (const uint8_t *)g_xbox_mem_offset + s_mix_streams;
+        int i;
+        for (i = 0; i < 4; i++)
+            if (*(const uint32_t *)(mgr + 0x68 + 4 * i) == GARG(1)) {
+                const int percent = mix_percent(mix_stream_level(i, *(const uint32_t *)(mgr + 0xCC) != 0,
+                                                                 *(const uint32_t *)(mgr + 0xC4) != 0));
+                if (percent < 100) GARG(2) = (uint32_t)mix_stream_volume((int32_t)GARG(2), percent);
+                break;
+            }
+    }
+    sub_0013A980_gen();
+}
+/* After a change: every sound that has been started gets its volume again, a
+ * few a frame. One that has ended, or whose bank has gone, takes no harm. */
+static void mix_resend(void)
+{
+    const int change = __atomic_load_n(&s_mix_change, __ATOMIC_ACQUIRE);
+    uint32_t bank, sound;
+    int n, volume;
+    if (change != s_mix_done) { s_mix_done = change; s_mix_at = 0; }
+    if (s_mix_at < 0 || !s_mix_device) return;
+    for (n = 0; n < 32; n++) {
+        if (!mix_next(&s_mix, &s_mix_at, &bank, &sound, &volume)) { s_mix_at = -1; return; }
+        { const uint32_t a[5] = { s_mix_device, bank, sound + 1, (uint32_t)-10000, (uint32_t)volume };
+          guest_call_cdecl(sub_00168850, 0x00168850u, 5, a); }
+    }
+}
+
 extern void sub_00116E30_gen(void);
 void sub_00116E30(void)
 {
@@ -7270,7 +7351,10 @@ void sub_00116E30(void)
     uint32_t o = g_ecx;
     int k;
     s_game_frames++;
+    s_mix_streams = xbox_guest_readable(o, 0xD0u) ? o : 0;
     sub_00116E30_gen();
+    s_mix_streams = 0;
+    mix_resend();
     bgm_watch(o);
     npw_watch(o);
     grfi_boot_check();

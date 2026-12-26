@@ -101,8 +101,19 @@ for line_txt in ("switch_reset(&k_sw[SW_GRFI_REMOVE], 0);",
     check(pos > tf, f"{line_txt} is not inside reset_apply's Encore "
                     f"block after touch_forget()")
 
+# ---- the SOUND section: every row but the phone's is put back too ------
+m0 = menu.index("static const DkRow k_music_rows[]")
+s0 = menu.index('SECTION("SOUND")', m0)
+sound = menu[s0:menu.index('SECTION("DISTRICT SOUNDTRACKS")', s0)]
+names = re.findall(r'^\s+(?:CHECK|CHOICEA?)\("([^"]+)".*?\b([a-z_0-9]+_set)\b', sound, re.M)
+check(len(names) == sum(sound.count(k + '("') for k in ("CHECK", "CHOICE", "CHOICEA")), "a SOUND row was not parsed")
+for label, setter in names:
+    check(f"{setter}(" in reset, f"{label} ({setter}) is not reset by reset_apply")
+check("for (int i = 0; i < 3; i++) mix_set(i, 20);" in reset, "a level is not reset to 100")
+check(len(re.findall(r"\bmix_set\b", sound)) == 3, "not three levels in SOUND")
+
 if fails:
     for f in fails:
         print(f"FAIL: {f}", file=sys.stderr)
     sys.exit(1)
-print("reset_coverage: the GRAFFITI page's persisted toggles are all reset")
+print("reset_coverage: the GRAFFITI page's persisted toggles and the SOUND rows are all reset")
