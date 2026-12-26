@@ -88,6 +88,7 @@ extern void recomp_map_jump_request(uint32_t mission);
 extern int  recomp_mission_redirect_state(void);
 extern int  recomp_grfi_tag_count(void);
 extern int  recomp_grfi_tag_label(int idx, char *buf, size_t n);
+extern int  recomp_grfi_tag_key(int idx, PhoneTagKey *k);
 extern int  recomp_grfi_tag_hash(int idx, char *buf, size_t n);
 extern void recomp_grfi_remove_request(const char *hash_hex);
 extern void recomp_grfi_change_seed(void);
@@ -3435,6 +3436,102 @@ static const DkRow k_graffiti_rows[] = {
 };
 #endif
 
+/* The GRAFFITI lists' pictures, the phone's arrangement carried to
+ * the overlay (dk_menu_choice_preview, nv2a_dk_menu_state.h). The
+ * designs come through the phone's own reader over the change
+ * machine's keys -- for REMOVE IMPORTED TAG, the ledger's own key
+ * (recomp_grfi_tag_key) -- so a picture is the design itself or
+ * nothing: while it is being read, and when there is none to read,
+ * the answer is WAIT and the front-end reserves the strip and
+ * draws nothing in it. Defined in every build the front-end is,
+ * as the front-end calls it unconditionally; the lists themselves
+ * only exist in the Encore menu builds, and elsewhere there is
+ * simply nothing to show. */
+int dk_menu_choice_preview(const DkRow *r, int idx, DkPreview *out)
+{
+    memset(out, 0, sizeof *out);
+    out->state = DK_PREVIEW_WAIT;
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    {
+        PhoneTagKey k;
+        const PhTag *t;
+        int state = PH_TAG_NONE, size = -1, design = -1, pic = PH_TAG_BIG;
+
+        if (!r || idx < 0) return 0;
+        if (r->choices == s_grfi_chg_choices) {
+            if (s_grfi_chg_stage == 0) {
+                if (idx >= PH_SIZES) return 0;
+                size = idx;
+                design = recomp_grfi_change_design_current(size);
+                pic = PH_TAG_ROW;
+            } else {
+                if (idx == 0) {          /* BACK TO SIZES: no picture, the same strip */
+                    out->pic = PH_TAG_BIG;
+                    ph_tag_room(PH_TAG_BIG, &out->room_w, &out->room_h);
+                    return 1;
+                }
+                size = s_grfi_chg_size;
+                design = idx - 1;
+                if (design >= recomp_grfi_change_design_count(size)) return 0;
+                pic = PH_TAG_BIG;
+            }
+            out->pic = pic;
+            ph_tag_room(pic, &out->room_w, &out->room_h);
+            if (design < 0 || !recomp_grfi_change_design_key(size, design, &k))
+                return 1;                /* nothing to read for this one */
+            t = phone_tags_get(&k, &state);
+            if (state == PH_TAG_READY && t && t->pic[pic].px) {
+                out->state = DK_PREVIEW_READY;
+                out->px = t->pic[pic].px;
+                out->w = t->pic[pic].w;
+                out->h = t->pic[pic].h;
+                out->solid = t->solid;
+            }
+            return 1;
+        }
+        if (r->choices == s_grfi_tag_choices) {
+            out->pic = PH_TAG_BIG;
+            ph_tag_room(PH_TAG_BIG, &out->room_w, &out->room_h);
+            if (s_grfi_tag_empty || idx >= s_grfi_tag_nchoices) return 1;
+            if (!recomp_grfi_tag_key(idx, &k)) return 1;
+            t = phone_tags_get(&k, &state);
+            if (state == PH_TAG_READY && t && t->pic[PH_TAG_BIG].px) {
+                out->state = DK_PREVIEW_READY;
+                out->px = t->pic[PH_TAG_BIG].px;
+                out->w = t->pic[PH_TAG_BIG].w;
+                out->h = t->pic[PH_TAG_BIG].h;
+                out->solid = t->solid;
+            }
+            return 1;
+        }
+        return 0;
+    }
+#else
+    (void)r;
+    (void)idx;
+    return 0;
+#endif
+}
+
+/* CHANGE GRAFFITI's closed chip named whichever list entry its
+ * pick index happened to sit on -- a size's label at one step, a
+ * design's name at the other -- never a state of the row. The row
+ * is a two-step pick, so its chip says so. */
+int dk_menu_row_closed_value(const DkRow *r, char *buf, size_t n)
+{
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    if (r && r->choices == s_grfi_chg_choices) {
+        snprintf(buf, n, "PICK");
+        return 1;
+    }
+#else
+    (void)r;
+    (void)buf;
+    (void)n;
+#endif
+    return 0;
+}
+
 /* Developer */
 static double menu_now(void)
 {
@@ -4300,6 +4397,9 @@ unsigned dk_menu_row_flags(const DkRow *r)
     if (r->set == map_set) f |= DK_ROW_F_MAP;
     if (r->set == vol_set || r->set == mix_set) f |= DK_ROW_F_NOWRAP;
     if (r->enabled == tp_ready) f |= DK_ROW_F_TPGATE;
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    if (r->get == grfi_rand_pool_get) f |= DK_ROW_F_SUB;
+#endif
     return f;
 }
 
