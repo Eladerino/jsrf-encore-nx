@@ -2082,6 +2082,10 @@ void build_menu(int fb_w, int fb_h)
                 draw_band(i, fh);
                 ImVec2 rp = ImGui::GetCursorScreenPos();
                 float rw = ImGui::GetContentRegionAvail().x;
+                /* A sub-row (a setting of the row above it) draws
+                 * indented under its parent; the band and the
+                 * button keep the row's full width. */
+                if (flags & DK_ROW_F_SUB) { rp.x += 14.0f * u; rw -= 14.0f * u; }
                 /* EnableNav: in this ImGui, InvisibleButton is
                  * NoNav unless asked (imgui_widgets.cpp) -- without
                  * it the row can neither take the pad's focus nor be
@@ -2091,7 +2095,12 @@ void build_menu(int fb_w, int fb_h)
                 note_focus(i, en);
                 int nc = dk_menu_row_nchoices(r);
                 int cur = r->get(r->arg);
-                const char *val = cur >= 0 && cur < nc ? r->choices[cur] : "";
+                /* A row whose choices[cur] is no state of the row
+                 * (CHANGE GRAFFITI) names its own closed chip. */
+                char closed_buf[48];
+                const char *val = dk_menu_row_closed_value(r, closed_buf, sizeof closed_buf)
+                                ? closed_buf
+                                : (cur >= 0 && cur < nc ? r->choices[cur] : "");
                 float vw = ImGui::CalcTextSize(val).x;
                 float chw = vw + (dk_menu_skin_ok() ? 16.0f : 20.0f) * u, chh = fh - 2.0f * u;
                 /* Skin rows give the chip a right margin (build
