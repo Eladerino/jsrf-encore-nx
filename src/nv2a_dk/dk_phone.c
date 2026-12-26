@@ -75,7 +75,7 @@ int ph_last_app(const Phone *p) { return p->sel[S_MENU]; }
 
 /* ---- the rows ------------------------------------------------------------------ */
 
-enum { R_NEXT, R_RANDOM, R_TRACKS, R_OWN, R_AREAS, R_FULL, R_PLACE, R_SW = 100 };
+enum { R_NEXT, R_RANDOM, R_TRACKS, R_OWN, R_AREAS, R_FULL, R_PLACE, R_SHUFFLE, R_SW = 100 };
 
 static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s) : NULL; }
 
@@ -89,6 +89,7 @@ static int page_rows(const PhHost *h, int s, int *id)
         if (h->track_next) id[n++] = R_NEXT;
         if (h->track_random) id[n++] = R_RANDOM;
         if (sw(h, PH_SW_SHUFFLE)) id[n++] = R_SW + PH_SW_SHUFFLE;
+        if (h->track_shuffle) id[n++] = R_SHUFFLE;
         if (h->tracks) id[n++] = R_TRACKS;
         if (h->own) id[n++] = R_OWN;
         if (h->areas) id[n++] = R_AREAS;
@@ -171,7 +172,7 @@ static const char *caption(const Phone *p, const PhHost *h, int s)
     n = page_rows(h, s, id);
     if (p->sel[s] >= n) return "";
     switch (id[p->sel[s]]) {
-    case R_NEXT: case R_RANDOM: return "PLAY";
+    case R_NEXT: case R_RANDOM: case R_SHUFFLE: return "PLAY";
     case R_TRACKS: case R_OWN: case R_AREAS: case R_FULL: case R_PLACE: return "OPEN";
     default: return "CHANGE";
     }
@@ -336,7 +337,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
             else if (s == S_SKATERS) { name = h->skater(at); val = h->skater_now() == at ? "NOW" : ""; }
             else if (id[at] >= R_SW) { name = sw_name[id[at] - R_SW]; val = sw(h, id[at] - R_SW); }
             else {
-                static const char *const nm[] = { "NEXT TRACK", "RANDOM TRACK", "PLAY A TRACK", "CUSTOM TRACKS", "DISTRICTS", "FULL MENU", "PLACE" };
+                static const char *const nm[] = { "NEXT TRACK", "RANDOM TRACK", "PLAY A TRACK", "CUSTOM TRACKS", "DISTRICTS", "FULL MENU", "PLACE", "SHUFFLE" };
                 name = nm[id[at]];
                 val = id[at] >= R_TRACKS ? ">" : "";
             }
@@ -448,6 +449,7 @@ static void act(Phone *p, const PhHost *h, const PhInfo *in)
     switch (id[at]) {
     case R_NEXT:   h->track_next(); return;
     case R_RANDOM: h->track_random(); return;
+    case R_SHUFFLE: h->track_shuffle(); return;
     case R_TRACKS:
         if (h->track_now && h->track_now() >= 0) p->sel[S_TRACKS] = h->track_now(), p->top[S_TRACKS] = p->sel[S_TRACKS] - 4;
         enter(p, h, in, S_TRACKS);

@@ -16,6 +16,8 @@ static int track_now(void) { return now_track; }
 static void track_play(int i) { now_track = i; }
 static void track_next(void) { nexts++; }
 static void track_random(void) { randoms++; }
+static int shuffles;
+static void track_shuffle(void) { shuffles++; }
 static int own_n;
 static int own(void) { return own_n; }
 static const char *own_name(int i) { static char b[16]; snprintf(b, sizeof b, "Mine %d", i); return b; }
@@ -74,7 +76,7 @@ static float place(void) { return stands; }
 static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
     areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
     grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks,
-    track_restart, track_back, zoom_now, zoom_set, garage, place };
+    track_restart, track_back, zoom_now, zoom_set, garage, place, track_shuffle };
 static const PhHost bare = { 0 };
 static const PhHost *H = &host;
 
@@ -92,7 +94,7 @@ static void reset(void)
     can = 0; read_ok = 1; designs = 12; res = 0; opened = fresh = 0; set_size = set_to = -1;
     on_it[0] = 1; on_it[1] = 2; on_it[2] = 6; on_it[3] = -1; on_it[4] = -1; tag_state = PH_TAG_READY; tag_asked = 0;
     me = 2; met = 12; picked = -1; skaters = home = 0; map_is = PH_MAPS_NONE; map_asked = 0; marks_ok = 1;
-    nexts = restarts = backs = zoomed = 0;
+    nexts = restarts = backs = zoomed = shuffles = 0;
     H = &host; ready = 1; own_n = 3; vol = 80; now_track = -1;
     f = ph_step(&p, H, &in, 1 / 60.f);
 }
@@ -158,6 +160,7 @@ static void t_nav(void)
     tap(PH_RIGHT); CHECK(nexts == 1);
     tap(PH_DOWN); tap(PH_RIGHT); CHECK(randoms == 1);
     tap(PH_DOWN); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_SHUFFLE] == 1 && p.depth == 2);
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(shuffles == 1 && p.depth == 2);      /* the setting's own action, under it */
     tap(PH_DOWN); now_track = 20; tap(PH_RIGHT); CHECK(p.depth == 3);
     tap(PH_DOWN); tap(PH_RIGHT); CHECK(now_track == 21);
     tap(PH_LEFT); CHECK(p.depth == 2);
@@ -355,7 +358,7 @@ static void t_hold(void)
 {
     unsigned char d = PH_DOWN;
     int was;
-    reset(); open_it(); tap(PH_RIGHT); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT);
+    reset(); open_it(); tap(PH_RIGHT); tap(PH_RIGHT); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT);
     was = p.sel[3];
     in.press = &d; in.presses = 1; in.held = PH_DOWN; run(1); in.presses = 0; run(12);
     CHECK(p.sel[3] == was + 1);

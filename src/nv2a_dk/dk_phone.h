@@ -79,6 +79,7 @@ typedef struct {
     void (*zoom_set)(int z);
     int  (*garage)(void);                       /* the Garage: there Roboy's menu is what changes skaters */
     float (*place)(void);                       /* PLACE: how far across it stands, 0 to 1; below 0, it can't be moved */
+    void (*track_shuffle)(void);                /* a shuffle pick now, over the SHUFFLE row's pool */
 } PhHost;
 
 enum { PH_MAPS_NONE, PH_MAPS_READING, PH_MAPS_READY };

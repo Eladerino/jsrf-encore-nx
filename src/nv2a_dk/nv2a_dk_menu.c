@@ -4345,7 +4345,8 @@ const PhHost *dk_menu_phone_host(void)
         recomp_grfi_change_can, phone_grfi_open, recomp_grfi_change_ready, recomp_grfi_change_design_count,
         phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
         recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get,
-        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage, dk_phone_place_now };
+        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage, dk_phone_place_now,
+        phone_track_random };   /* SHUFFLE: the pool draw itself, under its own name */
     if (!h.version) h.version = recomp_version();
     return &h;
 }
