@@ -266,6 +266,16 @@ option(JSRF_PGO_USE "Build the generated TUs against a collected profile" OFF)
 if(JSRF_PGO_GENERATE AND JSRF_PGO_USE)
     message(FATAL_ERROR "JSRF_PGO_GENERATE and JSRF_PGO_USE are mutually exclusive")
 endif()
+if(JSRF_PGO_GENERATE)
+    # The training build's own surfaces key off the same macro the
+    # start call in switch/jsrf_switch.c compiles with: the menu's
+    # RECORD PGO PROFILE row is the one that needs it beyond the
+    # glue. This file is the build's top level and the runtime is
+    # added below, so defining it here puts it on every TU of the
+    # training build and on nothing else: OFF and USE builds define
+    # nothing.
+    add_compile_definitions(JSRF_PGO_GENERATE=1)
+endif()
 
 # The runtime: everything in this repository outside port/ and launcher/.
 add_subdirectory("${JSRF_REPO}" "${CMAKE_BINARY_DIR}/xboxrecomp")

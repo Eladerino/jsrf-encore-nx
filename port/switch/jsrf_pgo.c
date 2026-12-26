@@ -12,7 +12,9 @@
  * load-bearing) and logs a heartbeat line per tick. A bonus dump
  * hangs off the normal exit path where the platform glue provides
  * one. The flush is serialized on a spin flag: __gcov_dump is not
- * reentrant.
+ * reentrant. The INFO page's RECORD PGO PROFILE row is the tester's
+ * hand on the thread: jsrf_pgo_record_set(0) makes one last dump
+ * and stops the thread's dumps; jsrf_pgo_record_set(1) resumes.
  */
 
 #include <stdio.h>
@@ -20,6 +22,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <switch.h>
+
+#include "jsrf_pgo.h"
 
 extern void __gcov_dump(void);
 extern void __gcov_reset(void);
@@ -33,6 +37,13 @@ extern void __gcov_reset(void);
 static volatile int s_pgo_flushing;
 static Thread s_pgo_thread;
 static char s_pgo_stack[64 * 1024] __attribute__((aligned(0x1000)));
+
+/* The menu row's state: recording starts armed (a training build
+ * that waited to be told would lose the boot and the title screen,
+ * which are part of what the profile is for), and jsrf_pgo_start
+ * latches s_pgo_started once the flush thread is up. */
+static volatile int s_pgo_started;
+static volatile int s_pgo_armed = 1;
 
 /* One flush: dump the counters gathered since the last flush, then
  * reset.  The reset is load-bearing, not hygiene: this libgcov
@@ -73,7 +84,7 @@ static void jsrf_pgo_flush_thread(void *arg)
          * printed only after the flush returns, so a boot log alone
          * separates "flushes recurred" from "the first flush never
          * returned" and from "later flushes were skipped". */
-        if (jsrf_pgo_flush_once())
+        if (s_pgo_armed && jsrf_pgo_flush_once())
             fprintf(stderr, "[pgo] tick %u dumped\n", tick);
         else
             fprintf(stderr, "[pgo] tick %u skipped\n", tick);
@@ -98,6 +109,38 @@ void jsrf_pgo_start(const char *base)
 
     rc = threadCreate(&s_pgo_thread, jsrf_pgo_flush_thread, NULL,
                       s_pgo_stack, sizeof s_pgo_stack, 0x2C, -2);
-    if (R_SUCCEEDED(rc))
+    if (R_SUCCEEDED(rc)) {
         threadStart(&s_pgo_thread);
+        s_pgo_started = 1;
+        fprintf(stderr, "[pgo] recording on (INFO page: RECORD PGO PROFILE)\n");
+        fflush(stderr);
+    }
+}
+
+/* The menu row's pair (INFO page, training builds only: the row
+ * itself is compiled in only when JSRF_PGO_GENERATE reaches the
+ * menu). Turning recording off makes one last dump first, so what
+ * was played up to the flip is in the files; turning it back on
+ * just resumes the thread's dumps. */
+int jsrf_pgo_record_get(void)
+{
+    return s_pgo_armed;
+}
+
+void jsrf_pgo_record_set(int on)
+{
+    if (!s_pgo_started)
+        return;
+    on = !!on;
+    if (on == s_pgo_armed)
+        return;
+    if (!on) {
+        jsrf_pgo_flush_once();
+        s_pgo_armed = 0;
+        fprintf(stderr, "[pgo] recording off (menu): final dump done\n");
+    } else {
+        s_pgo_armed = 1;
+        fprintf(stderr, "[pgo] recording on (menu)\n");
+    }
+    fflush(stderr);
 }
