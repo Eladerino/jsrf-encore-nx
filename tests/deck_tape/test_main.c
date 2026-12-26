@@ -108,6 +108,18 @@ int main(void)
             hk_draw_deck(&b, &st, 1280, 720);
             if (k < 3) printf("full deck, mission line %d: %d verts\n", k, b.n);
             if (b.dropped) fail("a full deck drops pieces");
+            /* and in motion, with a trick's can just in: the count flashes, once */
+            { HkDeckAnim an; int still, on, later;
+              memset(&an, 0, sizeof an); st.anim = &an;
+              st.trick_cans = 7; hk_deck_step(&an, &st, 0.016f); hk_deck_step(&an, &st, 0.016f);
+              b.n = 0; hk_draw_deck(&b, &st, 1280, 720); still = b.n;
+              st.trick_cans = 8; hk_deck_step(&an, &st, 0.016f);
+              b.n = 0; hk_draw_deck(&b, &st, 1280, 720); on = b.n;
+              for (i = 0; i < 40; i++) hk_deck_step(&an, &st, 0.016f);
+              b.n = 0; hk_draw_deck(&b, &st, 1280, 720); later = b.n;
+              if (k < 3) printf("  moving %d, a can %d, after %d\n", still, on, later);
+              if (on <= still || on - still > 2000 || an.can_age < 0.6f) fail("a trick's can does not flash the count");
+              if (b.dropped) fail("a moving deck drops pieces"); }
         }
     }
     printf("deck_tape: ok\n");

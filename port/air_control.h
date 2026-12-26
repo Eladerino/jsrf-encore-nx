@@ -1,13 +1,22 @@
-/* AIR CONTROL (port/recomp_manual.c, sub_0009A170): what the menu's
- * STEERING and STEERING + DASH change about a jump.
+/* AIR STEERING, AIR DASH and BOOST STEERING (port/recomp_manual.c,
+ * sub_0009A170 and sub_000A0F10): what the menu's three rows change about a
+ * jump and a boost.
  *
  * In the air the game turns the skater toward the stick by a fixed step a
  * frame, half a degree for most, so a whole jump bends by about a twelfth
- * of a turn. STEERING makes the step three times that and leaves the rest:
- * the stick has to be past half, ten degrees off counts as straight on, and
- * pulling straight back brakes. A dash is new to this game: the boost
- * button pressed in the air, once until something is touched, throws the
- * skater the way the stick is held.
+ * of a turn. AIR STEERING multiplies the skater's own step, so the light
+ * ones still turn faster than the heavy, and leaves the rest: the stick has
+ * to be past half, ten degrees off counts as straight on, and pulling
+ * straight back brakes. The dash is new to this game: the boost button
+ * pressed in the air, once until something is touched, throws the skater
+ * the way the stick is held.
+ *
+ * Skating, the game turns (1 - speed / most) * spread + base a frame, of ten
+ * degrees. At an ordinary 1.62 that is 2.8 degrees for most; a boost has a
+ * spread and a base of its own, and at its full speed is left with the base,
+ * 0.6 degrees. BOOST STEERING multiplies that base alone, so it turns up
+ * the hold a boost has at speed and not the already quick turn of its
+ * start. 4.7 times it is ordinary skating.
  *
  * This is the part with no guest memory in it, so it can be checked on a
  * computer (tests/air_control). */
@@ -16,9 +25,10 @@
 
 #include <stdint.h>
 
-#define AIR_STEER_TIMES 3
-/* While a dash pushes, so that it can be bent and doesn't run on a rail. */
-#define AIR_DASH_STEER_TIMES 5
+/* How much more the skater turns while a dash pushes, so that it can be bent
+ * and does not run on a rail: by 5/3, which is 2.5 degrees a frame at 3X for
+ * most. */
+#define AIR_DASH_STEER(pct) ((pct) * 5 / 3)
 /* The dash at full speed, how much longer the button held down keeps it
  * there, and the frames it takes to ease out of it. The first one was a
  * straight fade over 20 frames: "stiff and ending too quick". */
@@ -31,13 +41,14 @@
 #define AIR_PRESS_HELD 20
 #define AIR_BURST_AFTER 12
 
-/* The turn a frame, of 65536 to a circle. A step wider than the game's
- * straight-on band would swing from side to side of the stick. */
-static inline int32_t air_steer_step(int32_t step, int32_t band, int times)
+/* The turn a frame, of 65536 to a circle, at pct hundredths of the
+ * skater's own. A step wider than the game's straight-on band would swing
+ * from side to side of the stick. */
+static inline int32_t air_steer_step(int32_t step, int32_t band, int pct)
 {
     int32_t s;
     if (step < 1 || step > 0x2000) return step;     /* not a turn: left as it is */
-    s = step * times;
+    s = step * pct / 100;
     if (band > 0 && s > band) s = band > step ? band : step;
     return s;
 }

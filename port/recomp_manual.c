@@ -11995,7 +11995,7 @@ void xbox_hud_rider(char *out, size_t n)
                      s_rider_seen, jsrf_now(), out, n);
 }
 
-/* ---- BOOST: HOLD, and CANS FROM GRIND TRICKS -------------------------------
+/* ---- BOOST: HOLD, and CANS FROM TRICKS -------------------------------------
  *
  * The press goes through the game's own item button (sub_0009C690), so what
  * a boost does at its start is all still done there: the dash at a locked-on
@@ -12017,8 +12017,9 @@ void xbox_hud_rider(char *out, size_t n)
 #include "air_control.h"
 __attribute__((weak)) int nv_window_pref_boost_hold(void);
 __attribute__((weak)) int nv_window_pref_boost_hold(void) { return 0; }
-__attribute__((weak)) int nv_window_pref_boost_grind_cans(void);
-__attribute__((weak)) int nv_window_pref_boost_grind_cans(void) { return 0; }
+/* CANS FROM TRICKS: 1 on rails, 2 in the air, 3 both */
+__attribute__((weak)) int nv_window_pref_trick_cans(void);
+__attribute__((weak)) int nv_window_pref_trick_cans(void) { return 0; }
 #define CHR_PARAMS        0x2A0u    /* +0x20: how long its boost runs, in frames */
 #define CHR_STATS         0xC90u    /* +0x4C: what its boost costs, in cans */
 #define CHR_BOOST_TIMER   0xE60u
@@ -12026,6 +12027,7 @@ __attribute__((weak)) int nv_window_pref_boost_grind_cans(void) { return 0; }
 #define CHR_CANS_CAP      0xFA4u
 #define CHR_ITEM          0xFB4u    /* below 0: no pickup held */
 #define CHR_GRIND_TRICKS  0x10CCu
+#define CHR_AIR_TRICKS    0x10D0u   /* each trick chained on to another in one jump */
 #define DRV_BUTTONS       0x8C4u    /* this frame's buttons, as the game maps them */
 #define BUTTON_DASH       2u
 #define BUTTON_DASH_NEW   0x20000u  /* pressed this frame */
@@ -12036,7 +12038,7 @@ __attribute__((weak)) int nv_window_pref_boost_grind_cans(void) { return 0; }
 #define ACT_TABLE         0x98u
 static BoostHold s_boost_hold;
 /* Frames the boost button has been down since it was pressed in the air for
- * AIR CONTROL's dash; 0 once it is let go. That press is the dash's: it takes
+ * AIR DASH; 0 once it is let go. That press is the dash's: it takes
  * no paint and starts no boost of its own. Kept down a third of a second
  * and onto the ground (or a rail) it is holding the button like any other,
  * so with HOLD the boost starts there. CLASSIC, ten cans at once, wants a
@@ -12047,7 +12049,7 @@ static unsigned s_air_press;
 static int boost_hold_skater(const uint8_t *m, uint32_t who)
 {
     uint32_t drv, mgr, i;
-    if (!xbox_guest_span(who, CHR_GRIND_TRICKS + 4u) || !cam_pad_steered(m, who)) return 0;
+    if (!xbox_guest_span(who, CHR_AIR_TRICKS + 4u) || !cam_pad_steered(m, who)) return 0;
     drv = *(const uint32_t *)(m + who + CHR_DRIVER);
     if (*(const uint32_t *)(m + drv + DRV_CONTROL) != DRV_PAD_PLAYS) return 0;
     mgr = *(const uint32_t *)(m + ACT_MGR);
@@ -12111,9 +12113,17 @@ void sub_0009C690(void)
     }
 }
 
+/* A can a trick has earned: the game's own can sound (a can lying in the
+ * street has its picture as well, but a trick is already a picture), and a
+ * count for the Deck HUD to flash its cans on. */
+static int32_t air_sound_call(uint32_t va, uint32_t self, int nargs, const uint32_t *args);
+static volatile unsigned s_trick_cans;
+unsigned xbox_hud_trick_cans(void);
+unsigned xbox_hud_trick_cans(void) { return s_trick_cans; }
+
 static void boost_hold_frame(uint32_t cam, uint32_t who)
 {
-    static uint32_t tricks_of, tricks;
+    static uint32_t tricks_of, tricks[2];
     static int said;
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const int on = nv_window_pref_boost_hold();
@@ -12141,31 +12151,39 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
         }
     }
     {
-        const uint32_t now = *(const uint32_t *)(m + who + CHR_GRIND_TRICKS);
-        if (on && nv_window_pref_boost_grind_cans() && tricks_of == who) {
-            const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
-            const int got = boost_grind_cans(tricks, now, *cans, cap);
-            if (got) {
-                static int told;
-                *cans += got;
-                if (told < 8) {
-                    told++;
-                    fprintf(stderr, "[BOOSTHOLD] grind trick %u: %d can(s), now %d/%d\n", now, got, *cans, cap);
+        const int from = on ? nv_window_pref_trick_cans() : 0;
+        int k;
+        for (k = 0; k < 2; k++) {
+            const uint32_t now = *(const uint32_t *)(m + who + (k ? CHR_AIR_TRICKS : CHR_GRIND_TRICKS));
+            if ((from >> k & 1) && tricks_of == who) {
+                const int32_t cap = *(const int32_t *)(m + who + CHR_CANS_CAP);
+                const int got = boost_trick_cans(tricks[k], now, *cans, cap);
+                if (got) {
+                    static int told;
+                    *cans += got;
+                    s_trick_cans++;
+                    air_sound_call(0x000A2350u, who, 0, NULL);
+                    if (told < 8) {
+                        told++;
+                        fprintf(stderr, "[BOOSTHOLD] %s trick %u: %d can(s), now %d/%d\n",
+                                k ? "air" : "grind", now, got, *cans, cap);
+                    }
                 }
             }
+            tricks[k] = now;
         }
         tricks_of = who;
-        tricks = now;
     }
 }
 
-/* ---- AIR CONTROL ------------------------------------------------------------
+/* ---- AIR STEERING, AIR DASH, BOOST STEERING ----------------------------------
  *
  * The game's own air step (sub_0009A170, once a frame while a skater is in
- * the air) with, for STEERING, a wider turn in the skater's table for the
+ * the air) with, for AIR STEERING, a wider turn in the skater's table for the
  * length of the call, and for the dash a look at the boost button after it
  * (port/air_control.h has the rules). The table is shared and is put back
- * at once. For the same skater as BOOST: HOLD, so versus, computer skaters
+ * at once. BOOST STEERING does the same round the skating step
+ * (sub_000A0F10) while a boost runs. For the same skater as BOOST: HOLD, so versus, computer skaters
  * and recorded runs are untouched; half pipes and wall rides have steps of
  * their own. A boost flying at its target is left alone too.
  *
@@ -12182,8 +12200,13 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
  * is put back: nothing else sees a boost, no paint goes, and what a boost
  * knocks down is not knocked down. The sound is the boost's own, started by
  * the game's own call and stopped by it (air_burst_tick). */
-__attribute__((weak)) int nv_window_pref_air_control(void);
-__attribute__((weak)) int nv_window_pref_air_control(void) { return 0; }
+/* the two steerings in hundredths of the skater's own, 100 for ORIGINAL */
+__attribute__((weak)) int nv_window_pref_air_steer(void);
+__attribute__((weak)) int nv_window_pref_air_steer(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_boost_steer(void);
+__attribute__((weak)) int nv_window_pref_boost_steer(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_air_dash(void);
+__attribute__((weak)) int nv_window_pref_air_dash(void) { return 0; }
 #define CHR_AIR_FRAMES    0xAACu
 #define CHR_AIR_PHASE     0xAA0u    /* 2 once falling */
 #define CHR_YAW           0xCC0u
@@ -12197,6 +12220,7 @@ __attribute__((weak)) int nv_window_pref_air_control(void) { return 0; }
 #define STATS_MOVE(inv)   (0xA8u + ((inv) ? 0x98u : 0u))
 #define MOVE_BOOST_SPEED  0x04u
 #define MOVE_SKATE_SPEED  0x08u
+#define MOVE_BOOST_TURN   0x64u     /* the turn a boost has left at its full speed */
 #define MOVE_AIR_BAND     0x7Cu
 #define MOVE_AIR_TURN     0x80u
 #define DRV_STICK_ANGLE   0x8BCu
@@ -12281,10 +12305,10 @@ void sub_0009A170(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
-    const int mode = nv_window_pref_air_control();
+    const int steer = nv_window_pref_air_steer(), dash = nv_window_pref_air_dash();
     uint32_t drv, stats, mv, frames;
     int32_t *turn, was;
-    if (!mode || !xbox_guest_span(who, CHR_AIR_SPAN) || !boost_hold_skater(m, who)
+    if ((steer == 100 && !dash) || !xbox_guest_span(who, CHR_AIR_SPAN) || !boost_hold_skater(m, who)
         || (*(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
             && *(const int32_t *)(m + who + CHR_BOOST_TARGET) != -1)
         || *(const int32_t *)(m + who + CHR_RAM) > 0 || *(const int32_t *)(m + who + CHR_TIRED) > 0) {
@@ -12299,10 +12323,10 @@ void sub_0009A170(void)
     turn = (int32_t *)(m + mv + MOVE_AIR_TURN);
     was = *turn;
     *turn = air_steer_step(was, *(const int32_t *)(m + mv + MOVE_AIR_BAND),
-                           s_air_dash.left > 0 ? AIR_DASH_STEER_TIMES : AIR_STEER_TIMES);
+                           s_air_dash.left > 0 ? AIR_DASH_STEER(steer) : steer);
     sub_0009A170_gen();
     *turn = was;
-    if (mode < 2) return;
+    if (!dash) return;
 
     /* a jump off something sets the frame count back, so that counts as
      * touching it even when no frame was seen on it (air_dash_frame) */
@@ -12348,6 +12372,29 @@ void sub_0009A170(void)
     }
 }
 
+/* One frame of skating. The table is the skater's, so the turn is put back
+ * at once. */
+extern void sub_000A0F10_gen(void);
+void sub_000A0F10(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    const int pct = nv_window_pref_boost_steer();
+    uint32_t stats;
+    if (pct != 100 && boost_hold_skater(m, who) && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
+        && xbox_guest_span(stats = *(const uint32_t *)(m + who + CHR_STATS), 0x1D8u)) {
+        float *turn = (float *)(m + stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0) + MOVE_BOOST_TURN);
+        const float was = *turn;
+        if (was > 0 && was < 1) {
+            *turn = was * (float)pct / 100.0f;
+            sub_000A0F10_gen();
+            *turn = was;
+            return;
+        }
+    }
+    sub_000A0F10_gen();
+}
+
 /* Once a frame from the camera, whatever the skater is doing: on anything
  * but air the dash comes back. */
 static void air_dash_frame(uint32_t who)
@@ -12359,7 +12406,7 @@ static void air_dash_frame(uint32_t who)
     s_air_item = *(const int32_t *)(m + who + CHR_ITEM) >= 0;
     if (!s_air_press) return;
     drv = *(const uint32_t *)(m + who + CHR_DRIVER);
-    if (nv_window_pref_air_control() < 2 || !boost_hold_skater(m, who)
+    if (!nv_window_pref_air_dash() || !boost_hold_skater(m, who)
         || !(*(const uint32_t *)(m + drv + DRV_BUTTONS) & BUTTON_DASH)) s_air_press = 0;
     else if (s_air_press < 0xFFFFu) s_air_press++;
 }
@@ -12956,7 +13003,7 @@ void sub_000A2960(void)
 {
     const uint32_t cam = g_ecx;
     jsrf_camcnt[1]++;
-    /* AIR CONTROL's dash: the boost's blur for its burst */
+    /* AIR DASH: the boost's blur for its burst */
     air_burst_seen(s_air_burst && xbox_guest_span(cam, 0x240u)
                    ? *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + cam + CAM_FOLLOWS) : 0,
                    sub_000A2960_gen);

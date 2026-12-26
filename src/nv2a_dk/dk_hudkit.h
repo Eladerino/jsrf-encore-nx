@@ -51,6 +51,8 @@ typedef struct {
     float heal_from, heal_age;
     float hit_age, hit_size;
     float boost_age;        /* since BOOST! was tagged */
+    float can_age;          /* since a trick earned a can */
+    unsigned trick_cans;    /* HkState's, at the last step */
     float lamp_age[4];      /* since each lamp filled */
     int   was_ready, lamps_lit;
     float soul_age;         /* since the soul piece last popped in */
@@ -67,6 +69,7 @@ typedef struct {
     int   cans, cans_cap;   /* cap 0: not known, one arrow per 10 cans held */
     int   item_known;       /* item is the game's item stat; 0: BOOST! counts cans instead */
     int   item;             /* -1 nothing, 0 a boost ready, 1-8 a pickup (whose slot stays the game's) */
+    unsigned trick_cans;    /* goes up each time a trick earns a can: Deck flashes the count */
     int   boost_hold;       /* BOOST: HOLD drains cans one at a time: Deck shows them as one level, not lamps of ten */
     int   show_speed;
     float speed;            /* 0..1 */

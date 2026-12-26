@@ -17,7 +17,7 @@ ptrdiff_t g_xbox_mem_offset;
 RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 static uint8_t *M;
 static int fails, checks;
-extern int mode, hold;      /* prefs.c */
+extern int mode, hold, air, bsteer;     /* prefs.c: mode 1 is AIR STEERING at 3X, 2 the dash too */
 uint32_t nv2a_gl_flips(void) { return 0; }
 const char *encore_env_get(const char *k) { return getenv(k); }
 
@@ -73,6 +73,15 @@ void sub_0009C690_gen(void)
         if (button && press && !*U(WHO + 0xE60) && start_ok && *I(WHO + 0xFA0) >= 10) { *I(WHO + 0xFA0) -= 10; *U(WHO + 0xE60) = 180; }
     } else if (press) { used++; *I(WHO + 0xFB4) = -1; }
 }
+/* the skating step's turn at a speed, as the game works it out */
+static float skated;
+void sub_000A0F10_gen(void)
+{
+    const uint32_t mv = STATS + (*U(WHO + 0x1168) ? 0x140u : 0xA8u);
+    skated = *U(WHO + 0xE60) ? (1 - SPEED / *F(mv + 4)) * *F(mv + 0x68) + *F(mv + 0x64) : (1 - SPEED / 2.3148f) * *F(mv + 0x60) + *F(mv + 0x5C);
+    g_eax = 3;
+}
+static float skate(void) { g_ecx = WHO; g_eax = 0; sub_000A0F10(); EQ(g_eax, 3); return skated; }
 void sub_00013A80_gen(void) {}
 int kernel_flipq_on(void) { return 0; }
 static int was, item_first;
@@ -107,6 +116,7 @@ static void fresh(int m)
     for (inv = 0; inv < 2; inv++) {
         const uint32_t mv = STATS + 0xA8 + inv * 0x98;
         *F(mv + 4) = TOP; *F(mv + 8) = SKATE;
+        *F(mv + 0x5C) = 0.1f; *F(mv + 0x60) = 0.6f; *F(mv + 0x64) = 0.06f; *F(mv + 0x68) = 0.3f;
         *I(mv + 0x7C) = 0x71C; *I(mv + 0x80) = inv ? 0x6D : 0x5B; *I(mv + 0x84) = 0x6AAA;
     }
     memset(&s_air_dash, 0, sizeof s_air_dash); s_air_who = s_air_frames = 0;
@@ -115,7 +125,7 @@ static void fresh(int m)
     *U(WHO + 0x2A0) = PARAMS; *I(PARAMS + 0x20) = 180; *I(STATS + 0x4C) = 10;
     memset(&s_boost_hold, 0, sizeof s_boost_hold); s_air_press = s_air_burst = 0; s_air_sound = -1; s_air_item = 0;
     playing = starts = stops = moves = used = item_first = no_sounds = 0; start_ok = 1; hold = 0;
-    mode = m; was = 0; wall = 0; SPEED = SKATE;
+    mode = m; air = m ? 300 : 100; bsteer = 100; was = 0; wall = 0; SPEED = SKATE;
     leap();
 }
 static double turned(void) { return (int16_t)(uint16_t)YAW * 360.0 / 65536; }
@@ -137,8 +147,27 @@ int main(void)
     /* under half a push nothing; straight back brakes and does not turn */
     fresh(1); stick(90, 0.4f); run(60); NEAR(turned(), 0, 0); NEAR(SPEED, SKATE, 0);
     fresh(1); stick(180, 1); run(20); NEAR(turned(), 0, 0); NEAR(SPEED, SKATE - 20 * 0.0154, 0.001);
-    EQ(air_steer_step(0x5B, 0x71C, 3), 0x111); EQ(air_steer_step(0x400, 0x71C, 3), 0x71C); EQ(air_steer_step(0x800, 0x71C, 3), 0x800);
-    EQ(air_steer_step(0, 0x71C, 3), 0); EQ(air_steer_step(-5, 0x71C, 3), -5); EQ(air_steer_step(0x5B, 0, 3), 0x111);
+    EQ(air_steer_step(0x5B, 0x71C, 300), 0x111); EQ(air_steer_step(0x400, 0x71C, 300), 0x71C); EQ(air_steer_step(0x800, 0x71C, 300), 0x800);
+    EQ(air_steer_step(0, 0x71C, 300), 0); EQ(air_steer_step(-5, 0x71C, 300), -5); EQ(air_steer_step(0x5B, 0, 300), 0x111);
+
+    /* every step of the row, for a light skater and a heavy one: the same
+     * share of their own, never past the straight-on band */
+    { static const int pct[] = { 150, 200, 250, 300, 400, 500, 600 }; static const int own[] = { 54, 91, 127 }; int j;
+      for (k = 0; k < 7; k++) for (j = 0; j < 3; j++) {
+          fresh(1); air = pct[k]; *I(STATS + 0x128) = own[j]; *I(STATS + 0x12C) = 0x7FFF; stick(179, 1); run(20);
+          NEAR(turned(), 20.0 * (own[j] * pct[k] / 100) * 360 / 65536, 0.01); EQ(*I(STATS + 0x128), own[j]);
+      } }
+    /* the dash without the steering: a push, and only its own bend */
+    fresh(2); air = 100; run(10); frame(1); NEAR(SPEED, TOP, 0.001); stick(120, 1); run(10); NEAR(turned(), 10 * (0x5B * 166 / 100) * 360.0 / 65536, 0.1);
+    fresh(2); air = 100; stick(120, 1); run(60); NEAR(turned(), 30, 0.2);
+
+    /* boosting: the turn at full speed by the row's step, less of a change
+     * the slower it is, the table put back, ordinary skating left alone */
+    fresh(0); *U(WHO + 0xE60) = 60; SPEED = TOP; NEAR(skate(), 0.06, 0.0001); bsteer = 200; NEAR(skate(), 0.12, 0.0001); bsteer = 600; NEAR(skate(), 0.36, 0.0001);
+    NEAR(*F(STATS + 0x10C), 0.06f, 0); bsteer = 500; NEAR(skate(), 0.30, 0.0001); SPEED = SKATE; NEAR(skate(), 0.425, 0.001);
+    *U(WHO + 0xE60) = 0; NEAR(skate(), 0.28, 0.001);        /* what 5X at full speed is held against */
+    *U(WHO + 0xE60) = 60; *U(WHO + 0x1168) = 1; SPEED = TOP; NEAR(skate(), 0.30, 0.0001); NEAR(*F(STATS + 0x1A4), 0.06f, 0);
+    fresh(0); bsteer = 500; *U(WHO + 0xE60) = 60; SPEED = TOP; *U(DRV + 0x8B4) = 4; NEAR(skate(), 0.06, 0.0001);
 
     /* the dash: STEERING alone has none, and the press it left the ground with is not one */
     fresh(1); run(10); frame(1); NEAR(SPEED, SKATE, 0);

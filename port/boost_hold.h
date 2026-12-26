@@ -82,11 +82,12 @@ end:
     return 0;
 }
 
-/* CANS FROM GRIND TRICKS: the game counts the tricks landed in a grind and
- * goes back to 0 on a miss or a new grind. A can for each one landed since
+/* CANS FROM TRICKS: the game counts the tricks landed in a grind and goes
+ * back to 0 on a miss or a new grind, and in the same way the tricks chained
+ * in a jump. A can for each one landed since
  * the last look, up to the cap. A jump no grind could make in one look is
  * another skater or a new area, not tricks. */
-static inline int boost_grind_cans(uint32_t was, uint32_t now, int32_t cans, int32_t cap)
+static inline int boost_trick_cans(uint32_t was, uint32_t now, int32_t cans, int32_t cap)
 {
     uint32_t got = now > was ? now - was : 0;
     if (got == 0 || got > 4 || cans < 0 || cans >= cap) return 0;

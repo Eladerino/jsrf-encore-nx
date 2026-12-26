@@ -14,6 +14,9 @@ RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 static uint8_t *M;
 static int fails, checks;
 extern int hold, grind;     /* prefs.c */
+static int can_sounds;
+static void game_can_sound(void) { can_sounds++; g_esp += 4; }
+recomp_func_t recomp_lookup(uint32_t va) { return va == 0xA2350u ? game_can_sound : 0; }
 uint32_t nv2a_gl_flips(void) { return 0; }
 const char *encore_env_get(const char *k) { return getenv(k); }
 
@@ -126,8 +129,18 @@ int main(void)
     fresh(5); grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 6); *U(WHO + 0x10CC) = 2; run(0, 3); EQ(CANS, 7);
     *U(WHO + 0x10CC) = 0; run(0, 3); EQ(CANS, 7); *U(WHO + 0x10CC) = 1; run(0, 1); EQ(CANS, 8);
     fresh(5); hold = 0; grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 5);
+    /* in the air: from 2 on, and only then; each can is heard once and counted
+     * for the HUD; a new jump's count of 0 is nothing */
+    { const unsigned c0 = xbox_hud_trick_cans(); can_sounds = 0;
+      fresh(5); grind = 1; *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 5); EQ(can_sounds, 0);
+      fresh(5); grind = 2; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 5);
+      *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 6); *U(WHO + 0x10D0) = 2; run(0, 3); EQ(CANS, 7); EQ(can_sounds, 2);
+      *U(WHO + 0x10D0) = 0; run(0, 9); EQ(CANS, 7); *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 8);
+      fresh(5); grind = 3; *U(WHO + 0x10D0) = 1; run(0, 3); *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 7); EQ(can_sounds, 5);
+      EQ(xbox_hud_trick_cans() - c0, 5);
+      fresh(30); grind = 3; *U(WHO + 0x10D0) = 1; run(0, 3); EQ(CANS, 30); EQ(can_sounds, 5); }
     fresh(30); grind = 1; *U(WHO + 0x10CC) = 1; run(0, 3); EQ(CANS, 30);
-    EQ(boost_grind_cans(0, 3, 28, 30), 2); EQ(boost_grind_cans(0, 500, 5, 30), 0); EQ(boost_grind_cans(3, 0, 5, 30), 0);
+    EQ(boost_trick_cans(0, 3, 28, 30), 2); EQ(boost_trick_cans(0, 500, 5, 30), 0); EQ(boost_trick_cans(3, 0, 5, 30), 0);
 
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;

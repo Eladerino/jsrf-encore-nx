@@ -115,10 +115,33 @@ int main(int argc, char **argv)
       CHECK(nv2a_dk_menu_rstick_on_mode() == 2);
       k_pages[c].rows[turn].set(0, 0); CHECK(nv_window_pref_rstick_camera() == 1 && nv2a_dk_menu_rstick_on_mode() == 1);
       remove(path); }
+    /* AIR CONTROL from the first 0.7.0 test builds reads as the three rows
+     * that took its place, and CANS FROM GRIND TRICKS as RAILS. */
+    { static const struct { const char *file; int steer, dash, boost, cans; } old[] = {
+          { "", 0, 0, 0, 0 }, { "air_control=1\n", 4, 0, 0, 0 }, { "air_control=2\n", 4, 1, 0, 0 }, { "air_control=0\nboost_grind_cans=1\n", 0, 0, 0, 1 },
+          { "air_control=2\nair_steering=100\nair_dash=0\n", 0, 0, 0, 0 }, { "air_steering=600\nboost_steering=500\nair_dash=1\nboost_grind_cans=3\n", 7, 1, 6, 3 },
+          { "air_steering=260\nboost_steering=9999\nboost_grind_cans=9\n", 3, 0, 7, 0 }, { "air_steering=-5\nboost_steering=0\n", 0, 0, 0, 0 } };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int c = page_find("CONTROLLER"), row[4] = { row_find(c, "AIR STEERING"), row_find(c, "AIR DASH"), row_find(c, "BOOST STEERING"), row_find(c, "CANS FROM TRICKS") };
+      CHECK(row[0] >= 0 && row[1] >= 0 && row[2] >= 0 && row[3] >= 0);
+      for (int i = 0; i < (int)(sizeof old / sizeof *old); i++) {
+          FILE *f = fopen(path, "w"); fputs(old[i].file, f); fclose(f);
+          s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1;
+          CHECK(k_pages[c].rows[row[0]].get(0) == old[i].steer); CHECK(k_pages[c].rows[row[1]].get(0) == old[i].dash);
+          CHECK(k_pages[c].rows[row[2]].get(0) == old[i].boost); CHECK(k_pages[c].rows[row[3]].get(0) == old[i].cans);
+      }
+      /* every step is kept and read back; ORIGINAL is the game's own */
+      for (int i = 0; i < STEER_STEPS; i++) {
+          k_pages[c].rows[row[0]].set(0, i); k_pages[c].rows[row[2]].set(0, i); s_air_steer = s_boost_steer = -1;
+          CHECK(k_pages[c].rows[row[0]].get(0) == i && k_pages[c].rows[row[2]].get(0) == i);
+      }
+      k_pages[c].rows[row[0]].set(0, 0); CHECK(nv_window_pref_air_steer() == 100);
+      CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
+      remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    /* TOUCH shows the same five, the same value behind each. */
+    /* TOUCH shows the same six, the same value behind each. */
     { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN" };
-      for (int i = 0; i < 5; i++) {
+      for (int i = 0; i < 6; i++) {
           const int a = row_find(PG_CONTROLLER, both[i]), t = row_find(PG_TOUCH, both[i]);
           CHECK(a >= 0 && t >= 0 && k_pages[PG_CONTROLLER].rows[a].set == k_pages[PG_TOUCH].rows[t].set
                 && k_pages[PG_CONTROLLER].rows[a].get == k_pages[PG_TOUCH].rows[t].get);

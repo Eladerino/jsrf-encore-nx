@@ -495,8 +495,8 @@ static const DkSwitch k_dk_sw[DK_SW_COUNT] = {
 static volatile int s_rcam_mode = -1;   /* 0 off, 1 on, 2 look only */
 static volatile int s_rcam_stays = -1;  /* WHEN YOU LET GO: 1 STAYS PUT */
 static volatile int s_cam_close = -1;   /* CAMERA FEEL: 1 CLOSE */
-static volatile int s_air_control = -1;
-static volatile int s_boost_hold = -1, s_boost_grind = -1;   /* BOOST: 1 HOLD; CANS FROM GRIND TRICKS */
+static volatile int s_air_steer = -1, s_boost_steer = -1, s_air_dash_on = -1;
+static volatile int s_boost_hold = -1, s_trick_cans = -1;   /* BOOST: 1 HOLD; CANS FROM TRICKS */
 static volatile int s_layout = -1;
 
 int nv_window_pref_rstick_camera(void)
@@ -535,7 +535,7 @@ int nv_window_pref_camera_close(void)
     return s_cam_close;
 }
 
-/* BOOST and CANS FROM GRIND TRICKS (port/recomp_manual.c, boost_hold):
+/* BOOST and CANS FROM TRICKS (port/recomp_manual.c, boost_hold):
  * asked on every update, so cached. */
 int nv_window_pref_boost_hold(void);
 int nv_window_pref_boost_hold(void)
@@ -543,21 +543,47 @@ int nv_window_pref_boost_hold(void)
     if (s_boost_hold < 0) s_boost_hold = cfg_get("boost_hold", 0) != 0;
     return s_boost_hold;
 }
-/* AIR CONTROL (port/air_control.h): 0 ORIGINAL, 1 STEERING, 2 STEERING + DASH. */
-int nv_window_pref_air_control(void);
-int nv_window_pref_air_control(void)
+/* AIR STEERING and BOOST STEERING (port/air_control.h), in hundredths of the
+ * skater's own turn: only the steps the rows offer, 100 for ORIGINAL. A
+ * file from the first 0.7.0 test builds has AIR CONTROL instead, 1 for
+ * STEERING, which was 3X, and 2 for STEERING + DASH: read that way until
+ * the new rows are set. */
+static const int k_steer_pct[] = { 100, 150, 200, 250, 300, 400, 500, 600 };
+#define STEER_STEPS ((int)(sizeof k_steer_pct / sizeof k_steer_pct[0]))
+static int steer_step(int pct)
 {
-    if (s_air_control < 0) {
-        const int v = cfg_get("air_control", 0);
-        s_air_control = v < 0 || v > 2 ? 0 : v;
-    }
-    return s_air_control;
+    int i = STEER_STEPS - 1;
+    while (i > 0 && pct < k_steer_pct[i]) i--;
+    return i;
 }
-int nv_window_pref_boost_grind_cans(void);
-int nv_window_pref_boost_grind_cans(void)
+int nv_window_pref_air_steer(void);
+int nv_window_pref_air_steer(void)
 {
-    if (s_boost_grind < 0) s_boost_grind = cfg_get("boost_grind_cans", 0) != 0;
-    return s_boost_grind;
+    if (s_air_steer < 0)
+        s_air_steer = k_steer_pct[steer_step(cfg_get("air_steering", cfg_get("air_control", 0) > 0 ? 300 : 100))];
+    return s_air_steer;
+}
+int nv_window_pref_boost_steer(void);
+int nv_window_pref_boost_steer(void)
+{
+    if (s_boost_steer < 0) s_boost_steer = k_steer_pct[steer_step(cfg_get("boost_steering", 100))];
+    return s_boost_steer;
+}
+int nv_window_pref_air_dash(void);
+int nv_window_pref_air_dash(void)
+{
+    if (s_air_dash_on < 0) s_air_dash_on = cfg_get("air_dash", cfg_get("air_control", 0) == 2) != 0;
+    return s_air_dash_on;
+}
+/* 0 OFF, 1 RAILS, 2 AIR, 3 BOTH; the key is from when it was rails or none. */
+int nv_window_pref_trick_cans(void);
+int nv_window_pref_trick_cans(void)
+{
+    if (s_trick_cans < 0) {
+        const int v = cfg_get("boost_grind_cans", 0);
+        s_trick_cans = v < 0 || v > 3 ? 0 : v;
+    }
+    return s_trick_cans;
 }
 
 int nv_window_pref_nintendo_layout(void)
@@ -1358,12 +1384,17 @@ static const char *k_feel_choices[] = { "ORIGINAL", "CLOSE" };
 static const char *k_boost_choices[] = { "CLASSIC", "HOLD" };
 static int  boost_get(intptr_t a) { (void)a; return nv_window_pref_boost_hold(); }
 static void boost_set(intptr_t a, int i) { (void)a; s_boost_hold = i == 1; cfg_set("boost_hold", s_boost_hold); }
-static const char *k_air_choices[] = { "ORIGINAL", "STEERING", "STEERING + DASH" };
-static int  air_get(intptr_t a) { (void)a; return nv_window_pref_air_control(); }
-static void air_set(intptr_t a, int i) { (void)a; s_air_control = i < 0 || i > 2 ? 0 : i; cfg_set("air_control", s_air_control); }
+static const char *k_steer_choices[] = { "ORIGINAL", "1.5X", "2X", "2.5X", "3X", "4X", "5X", "6X" };
+static int  asteer_get(intptr_t a) { (void)a; return steer_step(nv_window_pref_air_steer()); }
+static void asteer_set(intptr_t a, int i) { (void)a; s_air_steer = k_steer_pct[i < 0 || i >= STEER_STEPS ? 0 : i]; cfg_set("air_steering", s_air_steer); }
+static int  bsteer_get(intptr_t a) { (void)a; return steer_step(nv_window_pref_boost_steer()); }
+static void bsteer_set(intptr_t a, int i) { (void)a; s_boost_steer = k_steer_pct[i < 0 || i >= STEER_STEPS ? 0 : i]; cfg_set("boost_steering", s_boost_steer); }
+static int  adash_get(intptr_t a) { (void)a; return nv_window_pref_air_dash(); }
+static void adash_set(intptr_t a, int on) { (void)a; s_air_dash_on = !!on; cfg_set("air_dash", s_air_dash_on); }
+static const char *k_tcans_choices[] = { "OFF", "RAILS", "AIR", "BOTH" };
 static int  boost_is_hold(intptr_t a) { (void)a; return nv_window_pref_boost_hold(); }
-static int  bgrind_get(intptr_t a) { (void)a; return nv_window_pref_boost_grind_cans(); }
-static void bgrind_set(intptr_t a, int on) { (void)a; s_boost_grind = !!on; cfg_set("boost_grind_cans", s_boost_grind); }
+static int  tcans_get(intptr_t a) { (void)a; return nv_window_pref_trick_cans(); }
+static void tcans_set(intptr_t a, int i) { (void)a; s_trick_cans = i < 0 || i > 3 ? 0 : i; cfg_set("boost_grind_cans", s_trick_cans); }
 static int  feel_get(intptr_t a) { (void)a; return nv_window_pref_camera_close(); }
 static void feel_set(intptr_t a, int i) { (void)a; s_cam_close = i == 1; cfg_set("cam_close", s_cam_close); }
 /* Shown on first; the settings count 0 off, 1 on, 2 look only. */
@@ -1699,8 +1730,10 @@ static const DkRow k_controller_rows[] = {
     SECTION("SKATER"),
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
     CHOICE("BOOST", "CLASSIC: 10 cans for one set boost. HOLD: boost while you hold the button, a can at a time. Versus and recorded runs stay CLASSIC.", boost_get, boost_set, k_boost_choices),
-    { "CANS FROM GRIND TRICKS", R_CHECK, "With HOLD, every trick you land on a rail gives you a can.", 0, boost_is_hold, bgrind_get, bgrind_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
-    CHOICE("AIR CONTROL", "STEERING turns you three times as fast in the air. DASH: boost in the air for a push the way you hold, longer if you hold it. Not in versus.", air_get, air_set, k_air_choices),
+    CHOICEA("CANS FROM TRICKS", "With HOLD, a trick gives you a can: each one you land on a rail, each one you chain in the air, or both.", tcans_get, tcans_set, k_tcans_choices, 0, boost_is_hold),
+    CHOICE("BOOST STEERING", "How sharply you turn while you boost. The original turns far less than skating; 5X is about the same as skating. Not in versus.", bsteer_get, bsteer_set, k_steer_choices),
+    CHOICE("AIR STEERING", "How sharply you turn in the air. The original bends a whole jump by about 30 degrees; 3X makes that 90. Not in versus.", asteer_get, asteer_set, k_steer_choices),
+    CHECK("AIR DASH", "Press boost in the air for a push the way you hold the stick, longer if you hold the button. Once a jump, no cans. Not in versus.", adash_get, adash_set),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -3880,8 +3913,10 @@ static void reset_apply(void)
     /* Controller */
     feel_set(0, 0);         /* CAMERA FEEL: ORIGINAL */
     boost_set(0, 0);        /* BOOST: CLASSIC */
-    bgrind_set(0, 0);       /* CANS FROM GRIND TRICKS: off */
-    air_set(0, 0);          /* AIR CONTROL: ORIGINAL */
+    tcans_set(0, 0);        /* CANS FROM TRICKS: off */
+    bsteer_set(0, 0);       /* BOOST STEERING: ORIGINAL */
+    asteer_set(0, 0);       /* AIR STEERING: ORIGINAL */
+    adash_set(0, 0);        /* AIR DASH: off */
     rcam_set_mode(1);       /* TURN THE CAMERA: ON */
     rcam_set_stays(0);      /* WHEN YOU LET GO: BACK AS YOU SKATE */
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
