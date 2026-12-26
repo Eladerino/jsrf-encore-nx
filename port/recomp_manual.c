@@ -6601,6 +6601,7 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * headers. No thumbnails: the game's pictures ride action 0x18,
  * which this feature does not touch. */
 #include "grfi_change.h"
+#include "grfi_random.h"
 #include "grfi_live.h"
 #include "nv2a_rewritten.h"
 
@@ -7045,6 +7046,12 @@ void recomp_grfi_change_request(int cls, int idx)
 #define GRFIC_PAUSE_FULL   0x80000000u
 #define GRFIC_PAUSE_RACE   0x40000000u
 
+/* RANDOM GRAFFITI's shuffle service (Phase 1), defined with the
+ * change's wiring below: it arms on an area entry and lands its
+ * classes around the change, never against it. */
+static void grfi_random_step(uint32_t flow, double now, int scene_ok,
+                             int in_play, const grfi_change_env *env);
+
 static int grfi_change_scene(uint32_t *gm_out, uint32_t *player_out)
 {
     uint32_t gm = MEM32(0x0022FCE0u), drv, port, id, player;
@@ -7264,6 +7271,11 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
         }
     }
 
+    /* RANDOM GRAFFITI's shuffle (Phase 1), on this thread under
+     * the same snapshot and gates: it arms on an area entry and
+     * lands its classes around the change, never against it. */
+    grfi_random_step(flow, now, scene_ok, in_play, &env);
+
     if (!__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) return;
 
     /* The landing takes the importer's lock for its probe and
@@ -7332,6 +7344,280 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
         if (held)
             __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
     }
+}
+
+
+/* ---- RANDOM GRAFFITI, Phase 1: the Slot Shuffle ------------------
+ * (RANDOM-GRAFFITI-SPEC-2026-12-26.md section 5; the pure half is
+ * grfi_random.h, host-tested.) At each area load, one design is
+ * drawn from the player's pool for each size and landed through
+ * the change's own road: the cell writes, then the design into
+ * the live sheet, under the change's gates and its importer lock.
+ * One design per size per area -- every spot of a size shows the
+ * area's pick, sprayed spots included, and the picks become the
+ * player's, kept when the game saves. The per-spot deal is
+ * Phase 2 of the spec and is not this.
+ *
+ * The service runs inside grfi_change_step, on the flow thread,
+ * over the change's snapshot: an area entry arms it, a fresh scan
+ * of the saved designs follows (the menu's own seed), the plan
+ * is drawn from the snapshot, and the classes land one at a
+ * time. A manual CHANGE GRAFFITI always goes first: its ask
+ * takes the design reader ahead of this service every step, and
+ * the shuffle waits with its hands off the reader until the
+ * change retires, then resumes where it stopped. The whole
+ * shuffle is bounded by the change's patient limit
+ * (GRFI_CHANGE_LIMIT); what has not landed by then is given up,
+ * and what already landed stays -- each class's landing is
+ * whole, like a change's. */
+
+enum { GRFI_RAND_IDLE, GRFI_RAND_SCAN, GRFI_RAND_LAND, GRFI_RAND_PAUSED };
+
+typedef struct {
+    int phase;
+    uint32_t area;          /* the mission word this shuffle belongs to */
+    int src;                /* the POOL setting, taken at the arm */
+    int cls;                /* the class being landed */
+    int asked;              /* this class's design read is under way */
+    int landed;             /* classes put on the walls so far */
+    double deadline;        /* arm + GRFI_CHANGE_LIMIT */
+    double checked;         /* the last settings re-read while busy */
+    grfi_pick want[GRFI_CHANGE_CLASSES];
+    int change[GRFI_CHANGE_CLASSES];
+} grfi_rand_state;
+
+static grfi_rand_state s_grfi_rand;
+static uint32_t s_grfi_rand_area;   /* the area the last arm belongs to */
+static uint32_t s_grfi_rand_lcg;    /* the draw state, across areas */
+static int s_grfi_rand_seeded;
+
+/* The rows' settings, resolved the removal switch's way: the
+ * RECOMP_ variable first, then the settings file. */
+static int grfi_random_on(void)
+{
+    return lazy_cfg_int("RECOMP_GRFI_RANDOM", "grfi_random", 0) != 0;
+}
+
+static int grfi_random_src(void)
+{
+    int v = lazy_cfg_int("RECOMP_GRFI_RANDOM_POOL", "grfi_random_pool",
+                         GRFI_RANDOM_BOTH);
+    return v < 0 || v > 2 ? GRFI_RANDOM_BOTH : v;
+}
+
+static void grfi_random_seed_once(double now)
+{
+    if (s_grfi_rand_seeded) return;
+    s_grfi_rand_seeded = 1;
+    s_grfi_rand_lcg = shuffle_seed_from_clock(
+        (uint32_t)time(NULL),
+        (uint32_t)((now - (double)(uint32_t)now) * 1000000.0));
+}
+
+/* Give the shuffle up: its read, if one is out and finished, is
+ * dropped (a read still running is the next ask's to drop, the
+ * reader's own rule), and nothing more lands for this area. */
+static void grfi_random_abandon(const char *why)
+{
+    if (s_grfi_rand.asked && grfi_live_state() != GRFI_LIVE_BUSY)
+        grfi_live_drop();
+    s_grfi_rand.asked = 0;
+    s_grfi_rand.phase = GRFI_RAND_IDLE;
+    fprintf(stderr, "[GRFI] random: given up: %s\n", why);
+}
+
+/* The next class that changes, or the end of the shuffle. */
+static void grfi_random_advance(void)
+{
+    grfi_rand_state *r = &s_grfi_rand;
+    r->cls++;
+    while (r->cls < GRFI_CHANGE_CLASSES && !r->change[r->cls]) r->cls++;
+    if (r->cls < GRFI_CHANGE_CLASSES) return;
+    if (r->landed > 0) {
+        /* The menu's lists read the snapshot: put the new cells
+         * in it, the change landing's way. (The once-a-second
+         * refresh would catch them anyway.) */
+        if (!__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL)) {
+            static grfi_change_snap snap;
+            snap = s_grfi_change_snap;
+            grfi_change_read_now(&snap);
+            grfi_change_publish(&snap);
+            __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+        }
+        fprintf(stderr, "[GRFI] random: the area's shuffle is on: "
+                        "%d size%s changed\n",
+                r->landed, r->landed == 1 ? "" : "s");
+    }
+    r->phase = GRFI_RAND_IDLE;
+}
+
+/* One class's landing, the change's own shape: the design read
+ * first, then -- at a moment every gate allows -- the two cell
+ * writes and the design into the live sheet and its cache file,
+ * under the importer's lock. A class whose design has gone, or
+ * whose moment never comes, is skipped whole; nothing is ever
+ * half-applied. */
+static void grfi_random_land(const grfi_change_env *env)
+{
+    grfi_rand_state *r = &s_grfi_rand;
+    const int c = r->cls;
+    if (!r->asked) {
+        PhoneTagKey k;
+        uint32_t whole;
+        if (!grfi_change_key(&s_grfi_change_snap, r->want[c], c,
+                             &k, &whole)) {
+            fprintf(stderr, "[GRFI] random: %s: the drawn design is "
+                            "no longer there to take; skipped\n",
+                    grfi_kind_label[c]);
+            grfi_random_advance();
+            return;
+        }
+        r->asked = grfi_live_ask(&k, whole);
+        if (!r->asked) return;      /* the reader is busy: next step */
+    }
+    {
+        grfi_change_env e2 = *env;
+        int st;
+        e2.design_read = r->asked &&
+                         grfi_live_state() != GRFI_LIVE_BUSY;
+        if (grfi_change_gates_missing(&e2)) return;   /* not the moment */
+        st = grfi_live_state();
+        if (st == GRFI_LIVE_BAD) {
+            fprintf(stderr, "[GRFI] random: %s: the design could not "
+                            "be read (%s); skipped\n",
+                    grfi_kind_label[c], grfi_live_why());
+            grfi_live_drop();
+            r->asked = 0;
+            grfi_random_advance();
+            return;
+        }
+        if (st != GRFI_LIVE_READY) return;
+    }
+    /* The landing takes the importer's lock, like a change's; if
+     * the importer holds it, this step simply waits. */
+    if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL))
+        return;
+    if (!grfi_live_canvas() || !grfi_change_revalidate(r->want[c], c)) {
+        fprintf(stderr, "[GRFI] random: %s: the drawn design is no "
+                        "longer there to take; skipped\n",
+                grfi_kind_label[c]);
+        grfi_live_drop();
+    } else {
+        grfi_pick from;
+        from.value = grfi_slot_value_guest(NULL, 0, 0, c);
+        from.custom = grfi_slot_custom_guest(NULL, 0, 0, c);
+        if (grfi_random_pick_equal(from, r->want[c])) {
+            grfi_live_drop();   /* the cell already holds the draw */
+        } else {
+            char from_desc[48], to_tail[48];
+            int shown;
+            grfi_slot_restore_guest(NULL, 0, 0, c, r->want[c].value);
+            grfi_slot_setflag_guest(NULL, 0, 0, c, r->want[c].custom);
+            shown = grfi_live_show(c);
+            grfi_live_keep();
+            grfi_change_pick_describe(from, c, from_desc,
+                                      sizeof from_desc);
+            grfi_change_pick_tail(r->want[c], c, to_tail,
+                                  sizeof to_tail);
+            fprintf(stderr, "[GRFI] random: %s: %s -> %s; %s\n",
+                    grfi_kind_label[c], from_desc, to_tail,
+                    shown ? "on the walls now"
+                          : "it shows once the game next rebuilds "
+                            "its graffiti");
+            r->landed++;
+        }
+    }
+    __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+    r->asked = 0;
+    grfi_random_advance();
+}
+
+static void grfi_random_step(uint32_t flow, double now, int scene_ok,
+                             int in_play, const grfi_change_env *env)
+{
+    grfi_rand_state *r = &s_grfi_rand;
+    uint32_t area = scene_ok ? MEM32(flow + GRFIC_FLOW_MISSION) : 0;
+
+    /* The title is a leaving: the next entry into the same area
+     * is a new load there, and shuffles again. */
+    if (scene_ok && area == GRFIC_MISSION_TITLE) s_grfi_rand_area = 0;
+
+    /* A shuffle still working belongs to its area, to its time
+     * box, and to the switch staying on. */
+    if (r->phase != GRFI_RAND_IDLE && scene_ok && area &&
+        area != r->area)
+        grfi_random_abandon("the area changed under it");
+    if (r->phase != GRFI_RAND_IDLE && now > r->deadline)
+        grfi_random_abandon("no safe moment came");
+    if (r->phase != GRFI_RAND_IDLE && now - r->checked >= 1.0) {
+        r->checked = now;
+        if (!grfi_random_on())
+            grfi_random_abandon("switched off");
+    }
+    if (r->phase == GRFI_RAND_LAND &&
+        __atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) {
+        /* A manual change takes the reader: the shuffle waits,
+         * hands off it, until the change retires. Its own read,
+         * if one is out, is the change's ask to drop or wait out;
+         * the class is re-asked on resume. */
+        r->phase = GRFI_RAND_PAUSED;
+        r->asked = 0;
+    }
+    if (r->phase == GRFI_RAND_PAUSED &&
+        !__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s_grfi_change_post, __ATOMIC_ACQUIRE))
+        r->phase = GRFI_RAND_LAND;
+
+    /* The arm: a new in-play area, the feature on, nothing else
+     * landing. An entry seen while a change is live is let go --
+     * the player's own pick is not shuffled over. */
+    if (r->phase == GRFI_RAND_IDLE && scene_ok && in_play && area &&
+        area != GRFIC_MISSION_TITLE && area != s_grfi_rand_area &&
+        !__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s_grfi_change_post, __ATOMIC_ACQUIRE) &&
+        grfi_random_on()) {
+        memset(r, 0, sizeof *r);
+        r->phase = GRFI_RAND_SCAN;
+        r->area = area;
+        r->src = grfi_random_src();
+        r->deadline = now + GRFI_CHANGE_LIMIT;
+        r->checked = now;
+        grfi_random_seed_once(now);
+        s_grfi_rand_area = area;
+        __atomic_store_n(&s_grfi_change_seed_want, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "[GRFI] random: a new area: a shuffle "
+                        "is drawn\n");
+    }
+
+    if (r->phase == GRFI_RAND_SCAN) {
+        static grfi_pick poolbuf[GRFI_RANDOM_POOL_MAX];
+        static grfi_pick scratch[GRFI_RANDOM_POOL_MAX];
+        int n;
+        if (s_grfi_change_scan_slot >= 0 || !s_grfi_change_snap.ready)
+            return;                 /* the scan is still walking */
+        n = grfi_random_plan(&s_grfi_rand_lcg,
+                             s_grfi_change_snap.bits,
+                             s_grfi_change_snap.saved,
+                             s_grfi_change_snap.nsaved, r->src,
+                             s_grfi_change_snap.current,
+                             r->want, r->change, poolbuf, scratch);
+        if (n <= 0) {
+            fprintf(stderr, "[GRFI] random: the draw kept every "
+                            "size as it was\n");
+            r->phase = GRFI_RAND_IDLE;
+            return;
+        }
+        r->cls = 0;
+        while (r->cls < GRFI_CHANGE_CLASSES && !r->change[r->cls])
+            r->cls++;
+        r->asked = 0;
+        r->landed = 0;
+        r->phase = GRFI_RAND_LAND;
+        fprintf(stderr, "[GRFI] random: %d size%s to change\n",
+                n, n == 1 ? "" : "s");
+    }
+    if (r->phase == GRFI_RAND_LAND)
+        grfi_random_land(env);
 }
 
 
