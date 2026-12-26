@@ -914,7 +914,7 @@ static void banner_rules(void)
     printf("banner_rules: appear, change, end and race rules hold\n");
 }
 
-/* The banner's band across the upper middle (the corner strip lives at
+/* The banner's band across the middle of the frame (the corner strip lives at
  * the bottom, so the band is the banner's alone): how many vertices sit
  * in it, their mean x, their top alpha, and the band's own box. */
 static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb)
@@ -925,7 +925,7 @@ static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb)
     *bb = (Box){ 1e9f, 1e9f, -1e9f, -1e9f, 0 };
     for (i = 0; i < b->n; i++) {
         const HkVert *v = &b->v[i];
-        if (v->y < 30.0f || v->y > 200.0f) continue;
+        if (v->y < 190.0f || v->y > 320.0f) continue;
         n++;
         sx += v->x;
         if ((v->col >> 24) > *amax) *amax = v->col >> 24;
@@ -976,6 +976,8 @@ static void banner_draw(void)
     if (!band_verts(&b, &cx, &amax, &settled)) fail("banner_draw: an empty band in the hold");
     if (fabsf((settled.x0 + settled.x1) / 2 - 320.0f) > 6.0f) fail("banner_draw: not centred across");
     if (amax != 255) fail("banner_draw: not at full alpha in the hold");
+    if ((settled.y0 + settled.y1) / 2 < 245.0f || (settled.y0 + settled.y1) / 2 > 275.0f)
+        fail("banner_draw: not settled around the middle, a touch below centre");
     if (!(mid.y1 - mid.y0 > settled.y1 - settled.y0 + 4.0f))
         fail("banner_draw: the slap is no taller than the settle");
     /* the mission ends: the banner leaves faded, then nothing is drawn */

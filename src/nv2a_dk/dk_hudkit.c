@@ -3059,8 +3059,10 @@ static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
-/* The mission's line across the upper middle, on a wide strip of the
- * same masking tape as the corner strip's, with the yellow MISSION chip
+/* The mission's line across the middle of the frame, a touch below
+ * centre (lowered on the owner's word, Dec 26, 2026), on a wide strip
+ * of the same masking tape as the corner strip's, with the yellow
+ * MISSION chip
  * on its top edge (mockup A v3's composition; the owner's tape slap,
  * Dec 26, 2026). It slaps on when the line appears or changes: in
  * tilted and travelling, a wobble past level as it lands, then settled.
@@ -3075,7 +3077,7 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
     const float out_at = DK_BANNER_IN_S + DK_BANNER_HOLD_S, total = out_at + DK_BANNER_OUT_S;
     const float pad = 24 * u, room = w * 0.92f;
     char row[2][sizeof s->mission + 4];
-    float size = 22 * u, tw = 0, th, x, y = 80 * u, dx = 0, dy = 0, ang = -0.015f, alpha = 1;
+    float size = 22 * u, tw = 0, th, x, y = 0, dx = 0, dy = 0, ang = -0.015f, alpha = 1;
     int n = 0, pass, n0;
     if (!an || !an->banner_line[0] || an->banner_age >= total) return 0;
     /* the line at full size if it fits, shrunk to the room if not, and
@@ -3111,6 +3113,11 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
     }
     if (!n) return 0;
     th = n * size + (n - 1) * 5 * u + 20 * u;
+    /* settled around the frame's vertical middle, a touch below it:
+     * the frame stands 480u tall by the kit's own measure (u = h/480),
+     * and the middle is clear of the score at the top and of the
+     * corner strip and combo tape at the bottom */
+    y = (480.0f * u - th) / 2 + 20.0f * u;
     x = (w - (tw + 2 * pad)) / 2;
     n0 = b->n;
     masking_tape(b, x, y, tw + 2 * pad, th, u, 79);
