@@ -9,7 +9,7 @@ uint8_t g_xbox_page_taken[XBOX_GUEST_MAX_PAGES / 8u];
 RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 static uint8_t *M;
 static int fails, checks;
-extern int saved[3], asked_file;
+extern int saved[4], saved_voice, asked_file;
 uint32_t nv2a_gl_flips(void) { return 0; }
 const char *encore_env_get(const char *k) { return getenv(k); }
 DWORD GetCurrentThreadId(void) { return 1; }
@@ -94,24 +94,25 @@ static void stock(void)
     }
     n = sets; for (i = 0; i < 200; i++) frame(); EQ(sets, n);      /* and nothing is sent again */
     /* Which level a sound is on. */
-#define V(b, s) EQ(mix_bank_level(b, s), MIX_VOICE)
+#define C(b, s) EQ(mix_bank_level(b, s), MIX_CHARACTER)
+#define N(b, s) EQ(mix_bank_level(b, s), MIX_NPC)
 #define E(b, s) EQ(mix_bank_level(b, s), MIX_EFFECTS)
-    for (bank = 11; bank <= 33; bank++) for (i = 0; i < 26; i++) V(bank, i);
-    for (i = 0; i < 31; i++) { V(50, i); E(10, i); E(34, i); E(44, i); E(48, i); E(51, i); E(52, i); E(8, i); E(130, i); E(150, i); }
-    V(57, 0); V(56, 43);
-    V(35, 0); V(35, 14); V(35, 24); V(35, 27); E(35, 28); E(35, 29);
-    V(36, 2); E(36, 8); E(36, 9); V(36, 11); E(36, 12);
-    V(37, 0); V(37, 11); E(37, 12); E(37, 16); V(38, 12); E(38, 13);
-    V(39, 0); V(39, 19); E(39, 20); E(39, 24);
-    E(43, 0); E(43, 5); V(43, 6); V(43, 8); E(43, 9);
-    V(46, 12); E(46, 13); E(46, 14); V(47, 11); E(47, 12); E(47, 13);
-    V(49, 2); V(49, 3); V(49, 4); V(49, 5); V(49, 8); V(49, 9); V(49, 12); V(49, 14);
+    for (bank = 11; bank <= 33; bank++) for (i = 0; i < 26; i++) C(bank, i);
+    for (i = 0; i < 31; i++) { N(50, i); E(10, i); E(34, i); E(44, i); E(48, i); E(51, i); E(52, i); E(8, i); E(130, i); E(150, i); }
+    C(57, 0); C(56, 43); C(9, 0); C(9, 20);
+    N(35, 0); N(35, 14); N(35, 24); N(35, 27); E(35, 28); E(35, 29);
+    N(36, 2); E(36, 8); E(36, 9); N(36, 11); E(36, 12);
+    N(37, 0); N(37, 11); E(37, 12); E(37, 16); N(38, 12); E(38, 13);
+    N(39, 0); N(39, 19); E(39, 20); E(39, 24);
+    E(43, 0); E(43, 5); N(43, 6); N(43, 8); E(43, 9);
+    N(46, 12); E(46, 13); E(46, 14); N(47, 11); E(47, 12); E(47, 13);
+    N(49, 2); N(49, 3); N(49, 4); N(49, 5); N(49, 8); N(49, 9); N(49, 12); N(49, 14);
     E(49, 0); E(49, 1); E(49, 6); E(49, 7); E(49, 10); E(49, 11); E(49, 13); E(49, 15);
     E(50, 64); E(35, 0xFFFFFFFFu);
-    /* and a stream */
+    /* and a stream: streamed speech rides CHARACTER, DJ K being its voice */
     EQ(mix_stream_level(0, 0, 0), MIX_MUSIC); EQ(mix_stream_level(0, 1, 1), MIX_MUSIC);
-    EQ(mix_stream_level(1, 0, 0), MIX_MUSIC); EQ(mix_stream_level(1, 0, 1), MIX_VOICE); EQ(mix_stream_level(1, 1, 1), MIX_MUSIC);
-    EQ(mix_stream_level(2, 0, 0), MIX_VOICE); EQ(mix_stream_level(3, 0, 1), MIX_EFFECTS);
+    EQ(mix_stream_level(1, 0, 0), MIX_MUSIC); EQ(mix_stream_level(1, 0, 1), MIX_CHARACTER); EQ(mix_stream_level(1, 1, 1), MIX_MUSIC);
+    EQ(mix_stream_level(2, 0, 0), MIX_CHARACTER); EQ(mix_stream_level(3, 0, 1), MIX_EFFECTS);
     /* How far down: half is 6 dB, as VOLUME counts it; 0 is the game's own silence. */
     for (i = -9999; i <= 0; i += 37) {
         int p, last = -9999;
@@ -125,11 +126,12 @@ static void stock(void)
 
 static void from_file(void)
 {
-    saved[MIX_MUSIC] = 50; saved[MIX_EFFECTS] = 250; saved[MIX_VOICE] = -3;     /* out of range too */
+    saved[MIX_MUSIC] = 50; saved[MIX_EFFECTS] = 250; saved[MIX_NPC] = -3;     /* out of range too */
+    saved[MIX_CHARACTER] = -1000; saved_voice = -3;   /* CHARACTER's own key was never written: VOICE's word stands */
     EQ(start(50, 4), -9999); EQ(start(11, 7), -9999); EQ(start(35, 20), -9999); EQ(start(35, 29), 0); EQ(start(10, 1), 0);
     EQ(start(50, 4), -9999); EQ(start(37, 0), -9999);
     OUT(-60, -60, -999, 0);
-    EQ(asked_file, 3);                          /* read once, not at every sound */
+    EQ(asked_file, 6);                          /* read once a level (the voice rows ask the old key too), not at every sound */
     *U(MGR + 0xC4) = 1; OUT(-60, -999, -999, 0);        /* an event's line is made ready, then speaks */
     *U(MGR + 0xC4) = 2; OUT(-60, -999, -999, 0);
     *U(MGR + 0xCC) = 1; OUT(-60, -60, -999, 0);         /* a jingle takes the stream */
@@ -149,15 +151,20 @@ static void live(void)
     game_sfx = 0.5f;
     EQ(start(10, 3), -625); EQ(start(50, 9), -625); EQ(start(140, 2), -625); EQ(start(12, 5), -625);
     frame(); n = sets;
-    recomp_mix_set(MIX_VOICE, 50); frame();     /* what is playing follows, at once */
-    EQ(snd[50][9].volume, -1227); EQ(snd[12][5].volume, -1227); EQ(snd[10][3].volume, -625); EQ(snd[140][2].volume, -625);
+    recomp_mix_set(MIX_NPC, 50); frame();     /* what is playing follows, at once -- its own row only */
+    EQ(snd[50][9].volume, -1227); EQ(snd[12][5].volume, -625); EQ(snd[10][3].volume, -625); EQ(snd[140][2].volume, -625);
     EQ(sets, n + 4);
     for (i = 0; i < 50; i++) frame();
     EQ(sets, n + 4);                            /* once */
-    recomp_mix_set(MIX_VOICE, 50); frame(); EQ(sets, n + 4);        /* the menu opening says it again */
+    recomp_mix_set(MIX_NPC, 50); frame(); EQ(sets, n + 4);        /* the menu opening says it again */
+    recomp_mix_set(MIX_CHARACTER, 50); frame();
+    EQ(snd[12][5].volume, -1227); EQ(snd[50][9].volume, -1227); EQ(sets, n + 8);
+    recomp_mix_set(MIX_CHARACTER, 100); frame();
+    EQ(snd[12][5].volume, -625); EQ(sets, n + 12);
     recomp_mix_set(MIX_EFFECTS, 0); frame();
     EQ(snd[10][3].volume, -9999); EQ(snd[140][2].volume, -9999); EQ(snd[50][9].volume, -1227);
-    recomp_mix_set(MIX_EFFECTS, 100); recomp_mix_set(MIX_VOICE, 0); recomp_mix_set(MIX_VOICE, 100); frame();
+    recomp_mix_set(MIX_EFFECTS, 100); recomp_mix_set(MIX_NPC, 0); recomp_mix_set(MIX_CHARACTER, 0);
+    recomp_mix_set(MIX_NPC, 100); recomp_mix_set(MIX_CHARACTER, 100); frame();
     EQ(snd[10][3].volume, -625); EQ(snd[50][9].volume, -625); EQ(snd[12][5].volume, -625); EQ(snd[140][2].volume, -625);
     /* A bank that has gone answers with its error, and a new scene's sounds replace the old one's. */
     snd[12][5].on = 0; EQ(start(141, 7), -625); snd[140][2].on = 0; n = sets;
@@ -170,13 +177,13 @@ static void live(void)
     for (i = 0; i < 31; i++) start(35, i);
     for (i = 0; i < 31; i++) start(50, i);
     n = sets; recomp_mix_set(MIX_MUSIC, 40); frame(); EQ(sets, n + 32);
-    recomp_mix_set(MIX_MUSIC, 100); recomp_mix_set(MIX_VOICE, 25); recomp_mix_set(MIX_EFFECTS, 50);
+    recomp_mix_set(MIX_MUSIC, 100); recomp_mix_set(MIX_CHARACTER, 25); recomp_mix_set(MIX_NPC, 25); recomp_mix_set(MIX_EFFECTS, 50);
     for (i = 0; i < 5; i++) frame();
     EQ(sets, n + 32 + 36 + 31 + 31 + 2);
     for (i = 0; i < 36; i++) EQ(snd[10][i].volume, -602);
     for (i = 0; i < 31; i++) { EQ(snd[50][i].volume, -1204); EQ(snd[35][i].volume, i < 28 ? -1204 : -602); }
     OUT(0, 0, -120, -60 + tenths(1));
-    recomp_mix_set(MIX_VOICE, 100); recomp_mix_set(MIX_EFFECTS, 100); for (i = 0; i < 5; i++) frame();
+    recomp_mix_set(MIX_CHARACTER, 100); recomp_mix_set(MIX_NPC, 100); recomp_mix_set(MIX_EFFECTS, 100); for (i = 0; i < 5; i++) frame();
     recomp_mix_set(7, 0); recomp_mix_set(-1, 0);
     OUT(0, 0, 0, 0);
     for (i = 0; i < 31; i++) EQ(snd[35][i].volume, 0);

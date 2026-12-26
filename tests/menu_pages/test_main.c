@@ -15,7 +15,7 @@ const char *recomp_graffiti_import_dir(void) { return "/storage/emulated/0/Andro
 int xbox_music_mix_override(void) { return 0; }
 void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf(out, n, "%s", leaf ? leaf : ""); }
 
-static int g_mix[3];
+static int g_mix[4];
 void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
 
 static int fails, checks;
@@ -141,14 +141,14 @@ int main(int argc, char **argv)
       k_pages[c].rows[row[0]].set(0, 0); CHECK(nv_window_pref_air_steer() == 100);
       CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
       remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
-    /* The three levels: after VOLUME, 100 until moved, kept, and sent on. */
-    { static const char *const name[3] = { "MUSIC VOLUME", "EFFECTS VOLUME", "VOICE VOLUME" };
-      static const char *const key[3] = { "vol_music", "vol_effects", "vol_voice" };
+    /* The four levels: after VOLUME, 100 until moved, kept, and sent on. */
+    { static const char *const name[4] = { "MUSIC VOLUME", "EFFECTS VOLUME", "CHARACTER VOLUME", "NPC VOLUME" };
+      static const char *const key[4] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
       const char *path = getenv("JSRF_SETTINGS_FILE");
       const int at = row_find(music, "VOLUME");
       CHECK(at > 0);
       remove(path);
-      for (int k = 0; k < 3; k++) {
+      for (int k = 0; k < 4; k++) {
           const DkRow *r = &k_pages[music].rows[at + 1 + k];
           CHECK(!strcmp(r->label, name[k]) && r->arg == k && r->nchoices == 21);
           CHECK(r->get(k) == 20);
@@ -159,12 +159,12 @@ int main(int argc, char **argv)
           r->set(k, 99); CHECK(r->get(k) == 20); r->set(k, -4); CHECK(r->get(k) == 0);
           r->set(k, 5 * (k + 1));
       }
-      CHECK(cfg_get("vol_music", 0) == 25 && cfg_get("vol_effects", 0) == 50 && cfg_get("vol_voice", 0) == 75 && cfg_get("volume", 100) == 100);
+      CHECK(cfg_get("vol_music", 0) == 25 && cfg_get("vol_effects", 0) == 50 && cfg_get("vol_character", 0) == 75 && cfg_get("vol_npc", 0) == 100 && cfg_get("vol_voice", -1) == -1 && cfg_get("volume", 100) == 100);
       { FILE *f = fopen(path, "w"); fputs("vol_music=900\nvol_effects=-20\nvol_voice=33\n", f); fclose(f); }
-      s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = -1;
-      audio_seed();                             /* the menu opening: a value typed in by hand holds as it is */
-      CHECK(g_mix[0] == 100 && g_mix[1] == 0 && g_mix[2] == 33 && mix_get(2) == 7);
-      remove(path); s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = -1; }
+      s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = s_mix_cache[3] = -1;
+      audio_seed();                             /* the menu opening: a value typed in by hand holds as it is, and the old VOICE key seeds both rows that took its place */
+      CHECK(g_mix[0] == 100 && g_mix[1] == 0 && g_mix[2] == 33 && g_mix[3] == 33 && mix_get(2) == 7 && mix_get(3) == 7);
+      remove(path); s_mix_cache[0] = s_mix_cache[1] = s_mix_cache[2] = s_mix_cache[3] = -1; }
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* TOUCH shows the same eight, the same value behind each. */
     { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",

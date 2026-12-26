@@ -109,8 +109,8 @@ names = re.findall(r'^\s+(?:CHECK|CHOICEA?)\("([^"]+)".*?\b([a-z_0-9]+_set)\b', 
 check(len(names) == sum(sound.count(k + '("') for k in ("CHECK", "CHOICE", "CHOICEA")), "a SOUND row was not parsed")
 for label, setter in names:
     check(f"{setter}(" in reset, f"{label} ({setter}) is not reset by reset_apply")
-check("for (int i = 0; i < 3; i++) mix_set(i, 20);" in reset, "a level is not reset to 100")
-check(len(re.findall(r"\bmix_set\b", sound)) == 3, "not three levels in SOUND")
+check("for (int i = 0; i < 4; i++) mix_set(i, 20);" in reset, "a level is not reset to 100")
+check(len(re.findall(r"\bmix_set\b", sound)) == 4, "not four levels in SOUND")
 
 if fails:
     for f in fails:

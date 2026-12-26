@@ -1,24 +1,32 @@
-/* volume_mixer.h -- MUSIC, EFFECTS and VOICE VOLUME: which level a sound is
- * on, and what a level does to the volume the game asks for. The hooks are in
- * port/recomp_manual.c; what is here is checked by tests/volume_mixer.
+/* volume_mixer.h -- MUSIC, EFFECTS, CHARACTER and NPC VOLUME: which level
+ * a sound is on, and what a level does to the volume the game asks for.
+ * The hooks are in port/recomp_manual.c; what is here is checked by
+ * tests/volume_mixer.
  *
- * The game has no level for voices. Its own Options screen has two, music and
- * sound effects, and everything that is not music follows the second. But it
- * keeps the sounds apart well enough to add the third:
+ * The game has no level for voices. Its own Options screen has two, music
+ * and sound effects, and everything that is not music follows the second.
+ * But it keeps the sounds apart well enough to add two more, one for the
+ * cast and one for everyone else (the two took a single VOICE level's
+ * place; a settings file that only has the old key seeds both):
  *
  *  - Streams (the ADX manager, 0x116E30): 0 plays music; 1 plays the other
  *    song of a change, a jingle or an event's speech, and its states tell
  *    which; 2 plays speech (DJ K, events, talk boxes); 3 the ambience.
- *  - Everything else is a numbered sound of a numbered bank, one bank a file
- *    of Media/Sounds/SE (the names are the table at 0x2227D0). The skaters
- *    have a file each (pv_*), and so have the people in the street (se_pple:
- *    what they shout when you run into them). The enemies' files mix shouts
- *    and noises. There the split is by number, from the event each number is
- *    asked for: seeing you, taunting, attacking, being hit and being beaten
- *    are shouts; steps, landings and weapons are not.
+ *    Streamed speech cannot be told apart by speaker where its volume is
+ *    set, so it rides CHARACTER, DJ K being its standing voice.
+ *  - Everything else is a numbered sound of a numbered bank, one bank a
+ *    file of Media/Sounds/SE (the names are the table at 0x2227D0). The
+ *    skaters have a file each (pv_*), DJ K has his (se_djk) and so have
+ *    the people in the street (se_pple: what they shout when you run into
+ *    them). The enemies' files mix shouts and noises. There the split is
+ *    by number, from the event each number is asked for: seeing you,
+ *    taunting, attacking, being hit and being beaten are shouts; steps,
+ *    landings and weapons are not.
  *
- * Banks and events from the public decompilation Jet2Decomp (NOTICE). Which
- * numbers are speech was worked out from what asks for them, not by ear.
+ * Banks and events from the public decompilation Jet2Decomp (NOTICE).
+ * Which numbers are speech was worked out from what asks for them, not by
+ * ear -- and bank 49's set from the census of the files themselves
+ * (sound_level_check), which found the first table's set wrong.
  *
  * Every volume passes one of two doors, in hundredths (banks) or tenths
  * (streams) of a decibel. A level only lowers the number on its way through:
@@ -30,23 +38,18 @@
 #include <math.h>
 #include <stdint.h>
 
-enum { MIX_MUSIC, MIX_EFFECTS, MIX_VOICE, MIX_LEVELS };
+enum { MIX_MUSIC, MIX_EFFECTS, MIX_CHARACTER, MIX_NPC, MIX_LEVELS };
 
 #define MIX_BANK_EVENTS 100     /* from here up: a cutscene's own effects */
 #define MIX_BANK_SILENT (-9999) /* what the game itself sends at 0; at -10000 its mixer's range is empty */
 #define MIX_STREAM_SILENT (-999)
 
-/* The speech in a bank, a bit for each sound. */
+/* The speech in an enemy bank, a bit for each sound. The cast's banks and
+ * the people's are speech whole and are not here: mix_bank_level has them. */
 static inline uint64_t mix_voices_in(uint32_t bank)
 {
-    const uint64_t all = ~(uint64_t)0;
 #define MIX_BITS(a, b) ((((uint64_t)1 << ((b) - (a) + 1)) - 1) << (a))
-    if (bank >= 11 && bank <= 33) return all;   /* pv_*: the skaters */
     switch (bank) {
-    case 9:                                     /* se_djk */
-    case 50:                                    /* se_pple: the people in the street */
-    case 56:                                    /* se_grg: who you pick in the Garage */
-    case 57: return all;                        /* pv_yoyob (port/voice_fix.h) */
     case 35: return MIX_BITS(0, 27);            /* e_police */
     case 36: return MIX_BITS(0, 7) | MIX_BITS(10, 11);      /* e_search; 8 and 9 are its light */
     case 37: return MIX_BITS(0, 11);            /* e_haya_g */
@@ -63,16 +66,26 @@ static inline uint64_t mix_voices_in(uint32_t bank)
 
 static inline int mix_bank_level(uint32_t bank, uint32_t sound)
 {
-    return sound < 64 && (mix_voices_in(bank) >> sound & 1) ? MIX_VOICE : MIX_EFFECTS;
+    if (sound >= 64) return MIX_EFFECTS;        /* past the table: not a sound */
+    if (bank >= 11 && bank <= 33) return MIX_CHARACTER;   /* pv_*: the skaters */
+    switch (bank) {
+    case 9:                                     /* se_djk: DJ K */
+    case 56:                                    /* se_grg: who you pick in the Garage */
+    case 57: return MIX_CHARACTER;              /* pv_yoyob (port/voice_fix.h) */
+    case 50: return MIX_NPC;                    /* se_pple: the people in the street */
+    }
+    return (mix_voices_in(bank) >> sound & 1) ? MIX_NPC : MIX_EFFECTS;
 }
 
 /* Stream 1 is the other song's, a jingle's or an event's. A jingle takes it
- * over without clearing the speech's state, so it is asked first. */
+ * over without clearing the speech's state, so it is asked first. Streamed
+ * speech rides CHARACTER: nothing where a stream's volume is set says who
+ * is speaking, and DJ K is its standing voice. */
 static inline int mix_stream_level(int stream, int jingle, int event_speech)
 {
     if (stream == 3) return MIX_EFFECTS;
-    if (stream == 2) return MIX_VOICE;
-    return stream == 1 && event_speech && !jingle ? MIX_VOICE : MIX_MUSIC;
+    if (stream == 2) return MIX_CHARACTER;
+    return stream == 1 && event_speech && !jingle ? MIX_CHARACTER : MIX_MUSIC;
 }
 
 /* A volume at a level: percent of the amplitude, as VOLUME counts. unit is

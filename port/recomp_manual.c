@@ -7260,7 +7260,7 @@ static int voice_log_on(void)
 }
 static uint32_t s_sndmgr;   /* the sound manager (task 5), seen by its update */
 
-/* ---- MUSIC, EFFECTS and VOICE VOLUME (port/volume_mixer.h) ----------------
+/* ---- MUSIC, EFFECTS, CHARACTER and NPC VOLUME (port/volume_mixer.h) -------
  *
  * sub_00168850(device, bank, item, low, high), stdcall, sets the volume of a
  * bank's sound; the game calls it as it starts one (0x1191D0) and nowhere
@@ -7269,7 +7269,7 @@ static uint32_t s_sndmgr;   /* the sound manager (task 5), seen by its update */
  * manager's update calls for its four streams every frame. Both keep the
  * number they are given, so it is lowered on the stack before they see it and
  * no other volume is ever set, not even for a moment. */
-static volatile int s_mix_level[MIX_LEVELS] = { -1, -1, -1 };   /* -1: not read yet */
+static volatile int s_mix_level[MIX_LEVELS] = { -1, -1, -1, -1 };   /* -1: not read yet */
 static volatile int s_mix_change;       /* counts the changes */
 static MixSounds s_mix;                 /* the game's own thread's alone, as all below */
 static uint32_t s_mix_device, s_mix_streams;
@@ -7285,10 +7285,12 @@ void recomp_mix_set(int level, int percent)
 }
 static int mix_percent(int level)
 {
-    static const char *const key[MIX_LEVELS] = { "vol_music", "vol_effects", "vol_voice" };
+    static const char *const key[MIX_LEVELS] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
     int v = __atomic_load_n(&s_mix_level[level], __ATOMIC_ACQUIRE), unread = -1;
     if (v >= 0) return v;
-    v = lazy_cfg_int(NULL, key[level], 100);
+    /* CHARACTER and NPC took VOICE's place: a file that only has the old
+     * key reads as it did until one of the new rows is moved. */
+    v = lazy_cfg_int(NULL, key[level], level >= MIX_CHARACTER ? lazy_cfg_int(NULL, "vol_voice", 100) : 100);
     v = v < 0 ? 0 : v > 100 ? 100 : v;
     /* a row moved meanwhile has the last word */
     return __atomic_compare_exchange_n(&s_mix_level[level], &unread, v, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? v : unread;
@@ -7303,7 +7305,7 @@ void sub_00168850(void)
      * on the wrong level can be found from a log. */
     if (mix_remember(&s_mix, bank, sound, asked) && percent < 100)
         fprintf(stderr, "[MIX] t=%.1f bank %u sound %u: %s at %d%%\n", pad_now(), bank, sound,
-                level == MIX_VOICE ? "voice" : "effects", percent);
+                level == MIX_MUSIC ? "music" : level == MIX_CHARACTER ? "character" : level == MIX_NPC ? "npc" : "effects", percent);
     if (percent < 100) GARG(5) = (uint32_t)mix_bank_volume(asked, percent);
     sub_00168850_gen();
 }

@@ -2916,13 +2916,16 @@ static int  vol_get(intptr_t a) { (void)a; return (vol_value() + 2) / 5; }
 static void vol_set(intptr_t a, int i)
 { (void)a; if (i < 0) i = 0; if (i > 20) i = 20; s_vol_cache = i * 5; cfg_set("volume", s_vol_cache);
   if (encore_audio_set_volume) encore_audio_set_volume(s_vol_cache); }
-/* MUSIC, EFFECTS and VOICE VOLUME (port/volume_mixer.h): the row's
- * argument is the level. They lower the volumes the game sets, in
- * port/recomp_manual.c, before the sound is made. */
+/* MUSIC, EFFECTS, CHARACTER and NPC VOLUME (port/volume_mixer.h):
+ * the row's argument is the level (0 to 3, in the header's order).
+ * They lower the volumes the game sets, in port/recomp_manual.c,
+ * before the sound is made. The two voice rows took VOICE's place;
+ * a settings file that only has the old key seeds both until one of
+ * them is moved. */
 __attribute__((weak)) void recomp_mix_set(int level, int percent);
-static int s_mix_cache[3] = { -1, -1, -1 };
-static const char *const k_mix_keys[3] = { "vol_music", "vol_effects", "vol_voice" };
-static int  mix_value(intptr_t a) { int v = s_mix_cache[a]; if (v < 0) { v = cfg_get(k_mix_keys[a], 100); s_mix_cache[a] = v = v < 0 ? 0 : v > 100 ? 100 : v; } return v; }
+static int s_mix_cache[4] = { -1, -1, -1, -1 };
+static const char *const k_mix_keys[4] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
+static int  mix_value(intptr_t a) { int v = s_mix_cache[a]; if (v < 0) { v = cfg_get(k_mix_keys[a], a >= 2 ? cfg_get("vol_voice", 100) : 100); s_mix_cache[a] = v = v < 0 ? 0 : v > 100 ? 100 : v; } return v; }
 static int  mix_get(intptr_t a) { return (mix_value(a) + 2) / 5; }
 static void mix_set(intptr_t a, int i)
 { if (i < 0) i = 0; if (i > 20) i = 20; s_mix_cache[a] = i * 5; cfg_set(k_mix_keys[a], i * 5);
@@ -2952,7 +2955,7 @@ static void audio_seed(void)
     if (encore_audio_set_duck) encore_audio_set_duck(duck_get(0));
     if (encore_audio_set_mute_background) encore_audio_set_mute_background(mbg_get(0));
     if (encore_audio_set_muted) encore_audio_set_muted(mute_get(0));
-    if (recomp_mix_set) for (int i = 0; i < 3; i++) recomp_mix_set(i, mix_value(i));
+    if (recomp_mix_set) for (int i = 0; i < 4; i++) recomp_mix_set(i, mix_value(i));
 }
 /* ── Yoyo and NT 3000 voices (D3) ──────────────────────────────────
  * One row in the SOUND section of the Music page. On
@@ -3103,7 +3106,8 @@ static const DkRow k_music_rows[] = {
     CHOICE("VOLUME", "How loud the game is, all of it together.", vol_get, vol_set, k_vol_choices),
     CHOICEA("MUSIC VOLUME", "The game's songs, DJ mixes, jingles and your own songs.", mix_get, mix_set, k_vol_choices, 0, NULL),
     CHOICEA("EFFECTS VOLUME", "Skates, spray, steps, crashes, the menus' sounds and the street's.", mix_get, mix_set, k_vol_choices, 1, NULL),
-    CHOICEA("VOICE VOLUME", "Everyone who speaks or shouts: the people in the street, skaters, police, DJ K and the story scenes.", mix_get, mix_set, k_vol_choices, 2, NULL),
+    CHOICEA("CHARACTER VOLUME", "The skaters' own voices, DJ K, and the speech in the story scenes and talk boxes.", mix_get, mix_set, k_vol_choices, 2, NULL),
+    CHOICEA("NPC VOLUME", "Everyone else who shouts: the people in the street, the police and the enemies.", mix_get, mix_set, k_vol_choices, 3, NULL),
     CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open.", duck_get, duck_set, k_duck_choices),
     CHECK("MUTE", "Silence everything.", mute_get, mute_set),
     CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front. It changes nothing on the Switch.", mbg_get, mbg_set),
@@ -3970,7 +3974,7 @@ static void reset_apply(void)
     if (recomp_mission_redirect_state()) recomp_mission_redirect_toggle();
     /* Audio (D5): the rows' own defaults, through their setters. */
     vol_set(0, 20);         /* VOLUME 100 */
-    for (int i = 0; i < 3; i++) mix_set(i, 20);     /* MUSIC, EFFECTS and VOICE VOLUME 100 */
+    for (int i = 0; i < 4; i++) mix_set(i, 20);     /* MUSIC, EFFECTS, CHARACTER and NPC VOLUME 100 */
     duck_set(0, 1);         /* MUSIC WHILE MENU OPEN: HALF */
     mute_set(0, 0);         /* MUTE off (also rewrites its options.txt seed) */
     mbg_set(0, 1);          /* MUTE IN BACKGROUND on */
