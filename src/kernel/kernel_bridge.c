@@ -4443,6 +4443,27 @@ static void timer_loop_sleep(void)
     Sleep(1);
 }
 
+static void kernel_freeze_watch(void);
+/* The freeze watch on a thread of its own.
+ *
+ * It ran in the timer thread's loop, which also takes the guest lock to
+ * deliver vertical blanks and the APU's interrupt. A guest thread that never
+ * lets that lock go -- the Load Game freeze on 0.7.0 test 241 (Sheet row
+ * 1327), main thread inside KfLowerIrql with the lock held -- stops the
+ * timer thread at its next take, and with it the one report that would have
+ * named the holder: that log has no [FROZEN] line at all. This thread takes
+ * no guest lock, so it reports whatever the others are doing. Four looks a
+ * second; the watch itself decides when there is anything to say. */
+static DWORD WINAPI kernel_freeze_thread(LPVOID unused)
+{
+    (void)unused;
+    for (;;) {
+        kernel_freeze_watch();
+        Sleep(250);
+    }
+    return 0;
+}
+
 static DWORD WINAPI kernel_timer_thread(LPVOID unused)
 {
     int slot = xbox_worker_stack_alloc();
@@ -4553,7 +4574,8 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
                 prev_valid = 1;
             }
         }
-        kernel_freeze_watch(); /* has the picture stopped? */
+        /* The freeze watch has its own thread now (kernel_freeze_thread):
+         * this one takes the guest lock below and stops with whoever holds it. */
         kernel_vblank_tick();  /* the GPU's frame clock */
         kernel_pgraph_tick();  /* the GPU's software methods */
         kernel_apu_tick();     /* the APU's interrupt line */
@@ -4597,6 +4619,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
         InitializeCriticalSection(&g_timer_lock);
         g_timer_started = 1;
         CloseHandle(CreateThread(NULL, 0, kernel_timer_thread, NULL, 0, NULL));
+        CloseHandle(CreateThread(NULL, 0, kernel_freeze_thread, NULL, 0, NULL));
     }
 
     EnterCriticalSection(&g_timer_lock);
@@ -9501,7 +9524,10 @@ static void freeze_where_all(void)
     for (look = 1; look <= 3; look++) {
         for (i = 0; i < n && i < KTHREAD_SLOTS; i++) {
             const KThreadState *k = &g_kthreads[i];
-            if (!k->left_ms) continue;          /* parked in a call: the record says where */
+            /* Parked in a call that waits: the record says where. One that
+             * never waits (KfLowerIrql, say) and has not come back is running
+             * somewhere the record cannot see, so it is looked at too. */
+            if (!k->left_ms && kernel_call_blocks((ULONG)k->ordinal)) continue;
             if (k->tid == (unsigned long long)(uintptr_t)GetCurrentThreadId()) continue;
             thread_where_linux(k, look);
         }
