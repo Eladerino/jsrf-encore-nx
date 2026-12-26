@@ -428,7 +428,7 @@ enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
        SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
        SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
-       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_COUNT };
+       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_GRFI_RANDOM, SW_COUNT };
 static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOG]       = { "JSRF_LOG",              "log",            1, 0, 0 },
     [SW_SAMPLE]    = { "JSRF_SAMPLE",           "sample",         0, 0, 0 },
@@ -461,6 +461,11 @@ static const DkSwitch k_sw[SW_COUNT] = {
      * in the first build that carries the redo. The engine resolves
      * the same key lazily and refuses a removal while it is off. */
     [SW_GRFI_REMOVE] = { "RECOMP_GRFI_REMOVE", "grfi_remove", 0, 0, 0 },
+    /* RANDOM GRAFFITI's master switch (Phase 1, the Slot Shuffle):
+     * default OFF, the feature being experimental; the engine
+     * resolves the same key lazily and draws a shuffle per area
+     * while it is on. */
+    [SW_GRFI_RANDOM] = { "RECOMP_GRFI_RANDOM", "grfi_random", 0, 0, 0 },
 };
 
 /* The Deko3D page's own switches, all read by the renderer at start. */
@@ -3386,6 +3391,23 @@ static void grfi_chg_set(intptr_t a, int i)
 static int grfi_chg_avail(intptr_t a)
 { (void)a; return recomp_grfi_change_ready(); }
 
+/* RANDOM GRAFFITI's POOL (Phase 1): where the shuffle's designs
+ * come from, the SHUFFLE POOL row's shape -- a cache over the
+ * settings file, written through cfg_set. The engine reads the
+ * same key lazily (grfi_random_pool). BOTH is the default. The
+ * row is live only while the master switch is on. */
+static const char *k_grfi_rand_pool_choices[] = { "UNLOCKED", "OWN", "BOTH" };
+static int s_grfi_rand_pool_cache = -1;
+static int grfi_rand_pool_get(intptr_t a)
+{ (void)a; if (s_grfi_rand_pool_cache < 0) {
+    s_grfi_rand_pool_cache = cfg_get("grfi_random_pool", 2);
+    if (s_grfi_rand_pool_cache < 0 || s_grfi_rand_pool_cache > 2) s_grfi_rand_pool_cache = 2; }
+  return s_grfi_rand_pool_cache; }
+static void grfi_rand_pool_set(intptr_t a, int i)
+{ (void)a; s_grfi_rand_pool_cache = i; cfg_set("grfi_random_pool", i); }
+static int grfi_rand_avail(intptr_t a)
+{ (void)a; return switch_get(&k_sw[SW_GRFI_RANDOM]); }
+
 /* The GRAFFITI page: ADD GRAFFITI and its own help. The page leaves
  * room for more rows of its own (a count of imported tags is the
  * obvious next one); the import plumbing is shared with ADD CUSTOM
@@ -3393,6 +3415,8 @@ static int grfi_chg_avail(intptr_t a)
 static const DkRow k_graffiti_rows[] = {
     SECTION("DESIGN"),
     CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. It goes on the walls as you get back to play, on your tags of that size you've already sprayed too. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
+    CHECKA("RANDOM GRAFFITI", "Each time you come into an area, a random design you have fills each size, instead of the Garage pick. Every spot of a size shows that area's design, and the area's picks become your picks, kept when the game saves. Experimental.", sw_get, sw_set, SW_GRFI_RANDOM),
+    CHOICEA("POOL", "Where RANDOM GRAFFITI's designs come from: the stock designs you have unlocked, your own saved and imported designs, or both.", grfi_rand_pool_get, grfi_rand_pool_set, k_grfi_rand_pool_choices, 0, grfi_rand_avail),
     SECTION("IMPORT"),
     BUTTON("ADD GRAFFITI", "Pick pictures on your phone to turn into tags. They join the game's list the next time it starts.", graffiti_import_run, NULL),
     CHECK("GRAFFITI IMPORT", "On: your pictures and .egt files become tags when the game starts. Off: nothing is brought in, and tags you already have stay.", grfirow_get, grfirow_set),
@@ -3981,9 +4005,12 @@ static void reset_apply(void)
         cfg_set(k_touch_keys[i].key, k_touch_keys[i].def);
     touch_forget();
     /* The GRAFFITI page (row 1090): the removal master switch back to
-     * its shipped OFF, the importer back on. */
+     * its shipped OFF, the importer back on, RANDOM GRAFFITI back
+     * off with its pool at BOTH. */
     switch_reset(&k_sw[SW_GRFI_REMOVE], 0);
     grfirow_set(0, 1);
+    switch_reset(&k_sw[SW_GRFI_RANDOM], 0);
+    grfi_rand_pool_set(0, 2);   /* POOL: BOTH */
 #endif
     /* Graphics */
     wide_set(0, 1);         /* STRETCH: widescreen=1, stretch=1, the shipped file's filled screen */
