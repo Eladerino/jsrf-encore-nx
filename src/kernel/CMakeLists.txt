@@ -26,6 +26,7 @@ set(KERNEL_SOURCES
     recomp_trace.c
     recomp_guest_regs.c
     nv2a_pb_scan.c
+    nv2a_rewritten.c
 )
 
 if(SWITCH AND XBOXRECOMP_DEKO3D)

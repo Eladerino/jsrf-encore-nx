@@ -5043,6 +5043,28 @@ static void tcache_verify(void)
     }
 }
 
+/* Once a frame, before that: textures the port's own code changed in place
+ * (nv2a_rewritten.h), dropped without waiting for their turn above. The
+ * graffiti sheets are 1 MB with the sample's bytes all down one edge, clear
+ * in most designs, so a design put into one could go unseen for as long as
+ * the whole comparison takes to come round to it. */
+static void tcache_rewritten(void)
+{
+    extern int nv2a_rewritten_take(uint32_t *, uint32_t *) __attribute__((weak));
+    uint32_t va, bytes, k;
+    while (nv2a_rewritten_take && nv2a_rewritten_take(&va, &bytes))
+        for (k = 0; k < TEX_CACHE; k++) {
+            uint64_t size;
+            if (!g_tcache[k].tex) continue;
+            size = tex_bytes(g_tcache[k].format, g_tcache[k].w, g_tcache[k].h);
+            if (size < (uint64_t)g_tcache[k].pitch * g_tcache[k].h) size = (uint64_t)g_tcache[k].pitch * g_tcache[k].h;
+            if (va < g_tcache[k].va + size && (uint64_t)va + bytes > g_tcache[k].va) {
+                tcache_drop(k);
+                g_prof.n_tex_rewritten++;
+            }
+        }
+}
+
 /* How a texture is sampled, from its stage's registers: filtering and
  * wrapping, for `nlev` levels of the title's chain (tex_title_levels). */
 static void tex_sampler(const TexStage *t, uint32_t nlev, Nv2aSampler *out)
@@ -12627,7 +12649,7 @@ static void present(int is_frame)
 #endif
 #endif
     if (is_frame) { S.frames++; g_frame_clock = mono_now();
-                    prof_report(); tcache_sweep(); tcache_verify();
+                    prof_report(); tcache_sweep(); tcache_rewritten(); tcache_verify();
                     /* the census counts one frame, not everything since the
                      * last dump -- otherwise it measures the gap, not the
                      * picture next to it */

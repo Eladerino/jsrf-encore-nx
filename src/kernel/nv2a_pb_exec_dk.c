@@ -25,6 +25,7 @@
  * Morton order, not a second one that can disagree with it. */
 #include "d3d8_swizzle.h"
 #include "nv2a_backend.h"
+#include "nv2a_rewritten.h"
 #include "nv2a_ae16_neon.h"   /* NEON ARRAY_ELEMENT16 unpack (RECOMP_PB_NEONIDX) */
 #include "nv2a_perf_defaults.h" /* default for the campaign's perf switches */
 
@@ -2611,6 +2612,14 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
             nv2a_backend_queue_call(xbox_Nv2aFrameCounterFlip);
         else
             xbox_Nv2aFrameCounterFlip();
+        /* Textures the port changed in place since the last frame
+         * (nv2a_rewritten.h): made again at their next use. */
+        {
+            uint32_t va, bytes;
+            while (nv2a_rewritten_take(&va, &bytes))
+                if (s_backend && s_backend->written)
+                    s_backend->written(va, bytes);
+        }
         if (s_backend && s_backend->flip)
             s_backend->flip();
         if (pb_verbose()) {
