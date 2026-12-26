@@ -1236,6 +1236,13 @@ static int  pdepth_get(intptr_t a)
 { (void)a; const char *e = encore_env_get("RECOMP_DK_PRECISE_DEPTH"); return e && e[0] == '1'; }
 static void pdepth_set(intptr_t a, int on)
 { (void)a; encore_env_set("RECOMP_DK_PRECISE_DEPTH", on ? "1" : "0"); options_set("precise_depth", on ? "1" : "0"); }
+/* The see-through fix (dk_seethru.h): the renderer's own switch,
+ * read at every draw, so the row is live. On by default, as a fix
+ * ships; RECOMP_DK_SEETHRU in options.txt is its store. */
+static int  seethru_get(intptr_t a) { (void)a; return dk_ui_seethru(); }
+static void seethru_set(intptr_t a, int on)
+{ (void)a; dk_ui_request_seethru(on);
+  encore_env_set("RECOMP_DK_SEETHRU", on ? "1" : "0"); options_set("RECOMP_DK_SEETHRU", on ? "1" : "0"); }
 /* Read once by the renderer at start, so the row only stores it. */
 static int s_dxtfix = -1;
 static int  dxtfix_get(intptr_t a)
@@ -1381,6 +1388,7 @@ static const DkRow k_graphics_rows[] = {
 #else
     CHOICE_NS("TEXTURE ANISOTROPY (RESTART)", "Sharper textures at glancing angles, up to the chosen level. The renderer's samplers are built with it, so it applies from the next start. Kept in options.txt. Your options.txt aniso choice is honoured until you change this.", aniso_get, aniso_set, k_aniso_choices),
 #endif
+    CHECK("SEE-THROUGH FIX", "Characters and moving objects show through glass and water instead of being hidden by them: a see-through surface that writes depth is drawn without depth writes, so what is behind it is drawn through it, tinted where the surface was drawn first. Draws with no alpha test are left as the game draws them. On by default. Applies at once; kept in options.txt.", seethru_get, seethru_set),
     CHECK_NS("PRECISE DEPTH (RESTART)", "Keep the picture's depth far more precisely than the Xbox's 24 bits, for distant windows, signs and panels that flicker against the wall they sit on as the camera moves. It doubles the memory the depth takes, and what it costs the console's GPU is not measured yet, so it is off by default. The depth is set up at start, so it applies from the next start. Kept in options.txt.", pdepth_get, pdepth_set),
     CHOICE("BRIGHTNESS", "How bright the picture is: a curve over the whole picture that keeps black at black and white at white and lifts or drops everything between. 1.00 is the game as it has always looked. The game's own gamma ramp, if it ever asks for one that is not the plain ramp, is applied under this. Applies at once; kept in the settings file.", bright_get, bright_set, k_bright_choices),
     SECTION("POST-PROCESSING"),
@@ -3927,6 +3935,7 @@ static void reset_apply(void)
     wsmenus_set(0, 0);      /* wide menus: opt-in, off unless RECOMP_WIDE_MENUS=1 */
     aniso_set(0, 2);        /* 4X: the shipped aniso=4 */
     pdepth_set(0, 0);       /* precise depth: the shipped precise_depth=0 */
+    seethru_set(0, 1);      /* the see-through fix: on, its default */
     dxtfix_set(0, 0);       /* cut-outs as the disc has them */
     postcrt_set(0, 0);       /* post-processing off: the shipped defaults */
     postvig_set(0, 0);

@@ -74,6 +74,8 @@ int  dk_ui_trace(void);
 void dk_ui_request_trace(int on);
 int  dk_ui_at_prove(void);
 void dk_ui_request_at_prove(int on);
+int  dk_ui_seethru(void);          /* the see-through fix is on */
+void dk_ui_request_seethru(int on);
 int  dk_ui_ez_test(void);
 void dk_ui_request_ez_test(int on);
 
