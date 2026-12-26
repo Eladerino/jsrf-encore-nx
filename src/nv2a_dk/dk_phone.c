@@ -546,7 +546,9 @@ static void move(Phone *p, const PhHost *h, int d)
     }
     if (s == S_STANDBY) { first(p, h, d); return; }
     if (s == S_MAP || n < 1) return;
-    p->sel[s] = (was + d + n) % n;              /* round the ends */
+    if (s == S_LEVEL) {                         /* a column of values stops at its ends: round would put 0 one step past 100 */
+        p->sel[s] = was + d < 0 ? 0 : was + d >= n ? n - 1 : was + d;
+    } else p->sel[s] = (was + d + n) % n;       /* round the ends */
     settle(p, h, s);
     if (p->sel[s] != was) { p->grow_t = 0; p->row_t = 0; p->tones |= 1u << PH_TONE_MOVE; }
 }

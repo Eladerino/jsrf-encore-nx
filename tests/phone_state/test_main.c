@@ -325,6 +325,22 @@ static void t_setup_values(void)
     CHECK(kept);                                                               /* and on no other level row */
 }
 
+/* The value column stops at its ends: up from the top stays at the top
+ * and down from 100 stays at 100, instead of going round to the other end
+ * (a step past 100 used to land on 0). */
+static void t_column_ends(void)
+{
+    int i;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 16);   /* VOLUME's column, on 80 */
+    for (i = 0; i < 25; i++) tap(PH_UP);
+    CHECK(p.sel[p.screen[3]] == 0);
+    for (i = 0; i < 25; i++) tap(PH_DOWN);
+    CHECK(p.sel[p.screen[3]] == 20);
+    tap(PH_LEFT); CHECK(p.depth == 2 && vol == 80 && !vol_sets);                     /* out again, nothing set */
+}
+
 static void t_switches(void)
 {
     int i;
@@ -577,7 +593,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_column_ends(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
