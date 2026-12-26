@@ -6629,6 +6629,24 @@ static void grfi_slot_setflag_guest(void *ctx, int page, int row,
     grfi_slot_call(sub_0003A840, 0x0003A840u, 4, a);
 }
 
+/* RANDOM GRAFFITI's settings (Phase 1): the rows' settings,
+ * resolved the removal switch's way -- the RECOMP_ variable
+ * first, then the settings file; the shipped defaults are OFF
+ * and BOTH. The shuffle service below the change's step reads
+ * them through these; they are defined here, with the section's
+ * helpers, and declared beside the step. */
+static int grfi_random_on(void)
+{
+    return lazy_cfg_int("RECOMP_GRFI_RANDOM", "grfi_random", 0) != 0;
+}
+
+static int grfi_random_src(void)
+{
+    int v = lazy_cfg_int("RECOMP_GRFI_RANDOM_POOL", "grfi_random_pool",
+                         GRFI_RANDOM_BOTH);
+    return v < 0 || v > 2 ? GRFI_RANDOM_BOTH : v;
+}
+
 static uint32_t grfi_obj7_ptr(void)
 {
     uint32_t game = MEM32(0x0022FCE0u), o;
@@ -7046,12 +7064,6 @@ void recomp_grfi_change_request(int cls, int idx)
 #define GRFIC_PAUSE_FULL   0x80000000u
 #define GRFIC_PAUSE_RACE   0x40000000u
 
-/* RANDOM GRAFFITI's shuffle service (Phase 1), defined with the
- * change's wiring below: it arms on an area entry and lands its
- * classes around the change, never against it. */
-static void grfi_random_step(uint32_t flow, double now, int scene_ok,
-                             int in_play, const grfi_change_env *env);
-
 static int grfi_change_scene(uint32_t *gm_out, uint32_t *player_out)
 {
     uint32_t gm = MEM32(0x0022FCE0u), drv, port, id, player;
@@ -7134,6 +7146,15 @@ static int grfi_live_show(int cls)
     fprintf(stderr, "[GRFI] live: %s put into sheet %d at %08X\n", grfi_kind_label[cls], p.sheet, va);
     return 1;
 }
+
+/* RANDOM GRAFFITI's settings and shuffle service (Phase 1): the
+ * accessors are defined with the section's helpers above, the
+ * service itself below the step; both are declared here so the
+ * step can call the service and the service can read them. */
+static int grfi_random_on(void);
+static int grfi_random_src(void);
+static void grfi_random_step(uint32_t flow, double now, int scene_ok,
+                             int in_play, const grfi_change_env *env);
 
 static void grfi_change_step(uint32_t flow, double now, int pad_down)
 {
@@ -7391,26 +7412,15 @@ static uint32_t s_grfi_rand_area;   /* the area the last arm belongs to */
 static uint32_t s_grfi_rand_lcg;    /* the draw state, across areas */
 static int s_grfi_rand_seeded;
 
-/* The rows' settings, resolved the removal switch's way: the
- * RECOMP_ variable first, then the settings file. */
-static int grfi_random_on(void)
-{
-    return lazy_cfg_int("RECOMP_GRFI_RANDOM", "grfi_random", 0) != 0;
-}
-
-static int grfi_random_src(void)
-{
-    int v = lazy_cfg_int("RECOMP_GRFI_RANDOM_POOL", "grfi_random_pool",
-                         GRFI_RANDOM_BOTH);
-    return v < 0 || v > 2 ? GRFI_RANDOM_BOTH : v;
-}
+/* The rows' settings are read through grfi_random_on and
+ * grfi_random_src, defined with the section's helpers above. */
 
 static void grfi_random_seed_once(double now)
 {
     if (s_grfi_rand_seeded) return;
     s_grfi_rand_seeded = 1;
     s_grfi_rand_lcg = shuffle_seed_from_clock(
-        (uint32_t)time(NULL),
+        (uint32_t)now,
         (uint32_t)((now - (double)(uint32_t)now) * 1000000.0));
 }
 
