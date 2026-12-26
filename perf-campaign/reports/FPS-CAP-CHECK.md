@@ -3,7 +3,7 @@
 Desk source check, read-only. Trees: candidate lineage `~/jsrf-nx-rc042`
 @ 53a83f2; shipped lineage `~/jsrf-nx` @ 5b0e0ec (v0.4.1).
 
-**Brandon's firsthand verdict (settles the artifact question):** when the
+**Firsthand verdict (settles the artifact question):** when the
 counter goes past 60 in light gameplay, skating actually gets way faster —
 the game speed itself increases. A pure counter artifact is dead. This
 report therefore answers: what the number counts, what was supposed to
@@ -42,7 +42,7 @@ get the grid-locked 30 mode. The shipped 60 mode does not have the hole.
   (`present(1)`, :3925) and those bump `s_frames` too, but the overlay
   is suppressed while `show_loading`, and the loader runs before
   gameplay. Sustained in-game readings are game presents.
-- The number is real: presents genuinely exceed 60/s. Brandon's
+- The number is real: presents genuinely exceed 60/s. The firsthand
   speed-up observation and the code agree.
 
 ## 2. What was supposed to gate fps=60, and the escape

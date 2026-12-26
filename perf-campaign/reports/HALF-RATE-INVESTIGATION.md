@@ -1,8 +1,8 @@
 # Half-rate investigation — where 30 fps goes wrong in JSRF NX
 
 Desk/source-level investigation, Nov 5, 2026. **Zero console contact.**
-Commissioned by Brandon: the DISPLAY page's FRAME CAP 30 idea is gated on
-real half-rate pacing support, and he wants to know *where* it goes wrong
+Commissioned: the DISPLAY page's FRAME CAP 30 idea is gated on
+real half-rate pacing support, and the open question is *where* it goes wrong
 before anyone builds the fix.
 
 **Tree read:** `~/jsrf-nx` on the LOQ, at main **5b0e0ec** exactly (the
@@ -302,7 +302,7 @@ mode does not recur through this path.
 
 *Status note:* the campaign's frozen options held `fps=60`
 throughout, so **the current 30 has no hardware signature on
-record** — Brandon's judder report is firsthand, and §3 is the
+record** — The judder report is firsthand, and §3 is the
 source-level explanation of it. Capturing the real signature is
 step 0 of the fix work (§4).
 

@@ -22,15 +22,14 @@ timestamp-reported, with a strong prior that true GPU time is
   load Game Data 1, garage departure, then in 99th Street the patrol
   pattern FWD 14 s / BACK 28 s / FWD 14 s × 4 cycles (no jump tokens,
   per the coordinator decision recorded pre-campaign), executed at the
-  99th entry plaza facing the big tower. Brandon, watching live,
+  99th entry plaza facing the big tower. Watching live, it was
   confirmed that plaza back-and-forth is a legitimate heavy-load
   segment ("that tower view is the worst (heaviest) part of 99th") —
   it is not run 56's street route, and same-night comparisons are
   internal to this pattern (buckets condition on draws/frame).
 - Motion probes: base-r1 (only) carried a per-cycle motion probe —
   the first 2.5 s of each FWD leg skated between two captures — added
-  when a fall was reported mid-calibration. Brandon then corrected
-  that report (the character was upright on a plain line the whole
+  when a fall was reported mid-calibration. That report was then corrected firsthand (the character was upright on a plain line the whole
   time; see the calibration section), the probe machinery was removed
   from the driver for base-r2 onward, and no segment in this campaign
   is discounted for any fall. The probes are ordinary forward skating
@@ -68,7 +67,7 @@ Purpose: driver proof + route calibration. Baseline options.
   270 s ceiling, and the run used the pre-trim 5-burst departure —
   the route script's discovery-run rule also designates it discarded.
   Its numbers above stand as calibration data. (A mid-run report that
-  the skater had fallen was corrected by Brandon afterwards: he was
+  the skater had fallen was corrected afterwards firsthand: the skater was
   upright, skating a plain line back and forth facing the tower —
   valid heavy dwell, as approved. Nothing in this run is discounted
   for any fall.)
@@ -89,7 +88,7 @@ attempt 1 is VOID (see Voided). The campaign resumes at base-r3.
 
 ## Schedule note — recorder blueprint run this evening (Nov 5)
 
-Brandon will play a recorded blueprint run of 99th Street this
+A recorded blueprint run of 99th Street will be played this
 evening on a separate recorder build (being built from
 RECORDER-SCOPE-2026-11-05.md by another worker). It needs one
 console claim window this evening to swap its NRO in and let him
@@ -406,9 +405,9 @@ baseline — no drift; base-d2 pools in.** The campaign closes
 its LIVE COMPARE set with five baseline points (r1/r2/r3/d1/d2)
 all at 33.0 ms across two shipped builds.
 
-## YIELD — console handed to Brandon's recorder window, 2026-11-05 12:15–12:21 NST
+## YIELD — console handed to the recorder window, 2026-11-05 12:15–12:21 NST
 
-At 12:15 NST Brandon took a break between classes to record his
+At 12:15 NST a break between classes was taken to record the
 blueprint-run inputs (JSRF first, then SPM) and the campaign was
 directed to yield. State at the yield: Batch B3 had completed
 f4-tex8 r1–r3 (all VALID); f4-tex8-r3 was the slot in flight.
@@ -423,7 +422,7 @@ Console handed over: game closed, shipped NRO resident
 options = tonight's baseline manifest (52ed87b4…), settings
 246 B / 92e6aa90…. Not yet run at the yield: F4c, base-d1, F1,
 F5, F6, base-d2, C1, C2, C3, S2. The campaign resumes when the
-claim is handed back after Brandon's recording sessions.
+claim is handed back after the recording sessions.
 
 ## Successor #2 stint — COLLISION STOP, 2026-11-05 ~14:00–14:04 NST
 
@@ -480,7 +479,7 @@ C2, C3, S2, then the upstream-queue tail task.
 ## Coordinator #3 takeover — 2026-11-05 ~15:19 NST (card clock)
 
 Successor #2's stint ended at the collision stop; the console was
-then used by SPM's session close-out, Brandon's own recorder and
+then used by SPM's session close-out, the recorder and
 SMATRS/DBI windows, the build-H menu proof, and finally the
 v0.4.1-switch landing smoke (claim `jsrf-landing-v041-smoke`,
 15:14:46, released before 15:39). Coordinator #3 probed read-only
@@ -708,11 +707,11 @@ pack-clean. (The missing uam patches 6/7/8 are a real
 codegen risk for future first-run pack builds; fixing
 them is a separate commission, not campaign work.)
 
-## Replay verification pass (Brandon addendum, 2026-11-05 16:19 NST)
+## Replay verification pass (addendum, 2026-11-05 16:19 NST)
 
 Method per the addendum: recorder build (44,869,829 B,
 9484e735…, swapped in and verified byte-exact; landed
-build restored and verified after), Brandon's blueprint
+build restored and verified after), the blueprint
 recording replayed with zero live input (single A launch,
 no input at all thereafter), per-run options = the patrol
 config + `JSRF_PAD_REPLAY=pad-record.bin` (anchor file
@@ -737,7 +736,7 @@ buckets 200: 25, 300: 26, 400: 29, 500: 34, 600: 37,
 700: 40, 800: 44, 900: 48, 1000: 51, 1100: 54. Scale
 mixed x1.25 (22 blocks) / x1.50 dynamic. **Patrol-vs-replay
 anchor delta: −2.0 ms** — priced and explained: the replay
-segment is Brandon's whole-run play (median ~465
+segment is whole-run play (median ~465
 draws/frame across mixed 99th Street) against the patrol's
 sustained tower-facing plaza loop (~815 draws/frame); the
 delta is route/population, not input method. All reads
@@ -781,7 +780,7 @@ Pack hygiene for this pass: all eight replay logs report
 0 runtime shader builds in every block — same frozen
 pack as the patrol arms (see the S2 hygiene note).
 
-## Walk attribution dwell (final matrix item, Brandon commission 2026-11-05 ~20:55 NST)
+## Walk attribution dwell (final matrix item, commissioned 2026-11-05 ~20:55 NST)
 
 Full deliverable: **WALK-ATTRIBUTION-2026-11-05.md** in this
 folder. Headline: on the landed v0.4.1 build (no new build —
@@ -868,7 +867,7 @@ the two valid captures):
   60 fps-timed load chain desyncs at fps=30 — the menus
   advance at half rate and the chain fired one step ahead
   of the prompts; captures show the game left sitting at
-  the "Pick a Game Data" picker (Brandon saw this live
+  the "Pick a Game Data" picker (Seen live
   ~21:57 NST and flagged it). No load ever completed; no
   Stg00 data exists in these logs. void1 and void3 were
   stock-clock boots, void2 was a 307 boot — all three are

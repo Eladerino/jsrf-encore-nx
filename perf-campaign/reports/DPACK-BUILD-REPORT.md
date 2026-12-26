@@ -6,8 +6,7 @@ audit closed §1.1), A.5 (§2.4), plus Surgery 1's NOTE_TRIM (study
 §0.3, decode-classed, owned by Surgery 1's patch).
 
 - **Tree:** LOQ fork `~/jsrf-nx-dpack`, copied from `~/jsrf-nx-rc042`
-  @ 53a83f2. Five commits, all local, author Eladerino
-  <glynnbrandon59@gmail.com>:
+  @ 53a83f2. Five commits, all local, author Eladerino:
 
   | Commit | Item |
   |---|---|

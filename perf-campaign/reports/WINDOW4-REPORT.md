@@ -6,7 +6,7 @@
 
 ## Window condition — read this before comparing across windows
 
-Brandon's as-found options.txt pins **scale=1** (fps=60, log=0, scale=1). All 131 segment blocks in every W4 arm ran at a static **x1.00 (640×480)** — no dynamic scaling anywhere in the window. W2/W3 ran scale=auto (x1.25/1.50 dynamic). Within-window comparisons are exact; cross-window and pooled comparisons carry this caveat. The W4 control's walk (19.706 µs/draw) and combined bucket (33.0 ms) still land in the historical family, so the patrol itself was the same work.
+The as-found options.txt pins **scale=1** (fps=60, log=0, scale=1). All 131 segment blocks in every W4 arm ran at a static **x1.00 (640×480)** — no dynamic scaling anywhere in the window. W2/W3 ran scale=auto (x1.25/1.50 dynamic). Within-window comparisons are exact; cross-window and pooled comparisons carry this caveat. The W4 control's walk (19.706 µs/draw) and combined bucket (33.0 ms) still land in the historical family, so the patrol itself was the same work.
 
 ## Builds
 
@@ -67,7 +67,7 @@ All other boots were one-shot: dialog via the raw D-pad chain, patrol, clean clo
 ## Brief vs documents — disagreements on record
 
 1. **A.5-pack's control did not exist.** The brief listed A.5-pack as an arm of the DPACK NRO; DPACK-BUILD-REPORT §5/§6 defines the A.5 read against the campaign-base build of commit `99c15fb`, which had never been built. Documents win: the base was built at window start under the build PC's build lock (noted in the shared build log with its hash, `70409d04…`) and run as arm 5.
-2. **As-found options.txt.** The brief expected 6,054 B / `07012c00…` with fps=30. The actual card file was **6,093 B / `5db84c89…`** (fps=60, log=0, scale=1 — Brandon had played since the brief was written). The actual file was snapshotted before any arm and restored byte-exact at close.
+2. **As-found options.txt.** The brief expected 6,054 B / `07012c00…` with fps=30. The actual card file was **6,093 B / `5db84c89…`** (fps=60, log=0, scale=1 — the console had been played since the brief was written). The actual file was snapshotted before any arm and restored byte-exact at close.
 
 ## Incident note (tooling, not console)
 

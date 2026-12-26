@@ -12,7 +12,7 @@ unchanged after every run. The save was never written.
 as-found rule):** the resident options at claim time were **6,055 B /
 `60968312…`**, not the prenight `1c2a2772…` — the candidate build had
 appended its own two lines (`RECOMP_DK_POST_CRT=0`,
-`RECOMP_DK_POST_VIGNETTE=0`, LF endings) during Brandon's play /
+`RECOMP_DK_POST_VIGNETTE=0`, LF endings) during play /
 the install verification boot. That as-found file was snapshotted
 (`~/flip/w1-options-asfound.txt` on the LOQ) and used as both the
 run-options base and the restore target; it is back on the card

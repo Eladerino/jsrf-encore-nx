@@ -29,7 +29,7 @@ below matches those reads. Two baseline facts that matter:
   share × the ~16 ms walk wall (total elimination); **sampled** =
   share × ~10 ms sampled active compute. Estimates below are
   fractions of ceilings, stated as ranges. Nothing here is a frame
-  claim: per Brandon's bar, a change counts only as a measured
+  claim: per the standing bar, a change counts only as a measured
   back-to-back A/B (spec in §3.0).
 
 ---

@@ -144,7 +144,7 @@ test: the §4 NRO. Reads:
 1. **60-mode light scenes (the fix's target):** title → garage →
    character select, plus a light gameplay area. Pass: overlay
    never reads above 60 anywhere; skating speed normal by eye in
-   the light gameplay area (Brandon's original symptom was speed,
+   the light gameplay area (the original symptom was speed,
    not just the number); [perf] **t_pace > 0** in these scenes
    (it reads 0 there on the unfixed candidate).
 2. **60-mode heavy regression:** tower patrol — median frame time
@@ -155,5 +155,5 @@ test: the §4 NRO. Reads:
    99.0% at 33–34 ms), CUSTOM (n) display unchanged. This path's
    code is untouched and desk-proven identical, so this is a
    confirmation, not a search.
-4. Restore Brandon's candidate build and as-found options/settings
+4. Restore the candidate build and as-found options/settings
    byte-exact at close, pack untouched, claim released.

@@ -17,7 +17,7 @@ line numbers hold; where they are re-cited they were re-read here.
 Pricing convention is the dwell's own: share of active compute × the
 ~16 ms [perf] walk. Ceilings are total-elimination upper bounds;
 "realistic" figures are this study's honest reach estimates.
-Brandon's bar stands: nothing here is a result — every item carries
+The bar stands: nothing here is a result — every item carries
 the patrol A/B that would make it one (pooled baseline 33.0 ms,
 frame buckets + [perf] walk µs/draw, stock-clock gate per run,
 shader pack frozen, frame-exact replay where correctness is claimed).

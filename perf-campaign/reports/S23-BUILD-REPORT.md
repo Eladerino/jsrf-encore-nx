@@ -7,7 +7,7 @@ Spec: STATE-STUDY.md §3 (S-2, S-3) + the STATE_TRIM addition
 stacked onto STATE_TRIM's fraction twice, the value-gated shadow
 (§2.1) untouched as a mechanism.
 
-## Commits (local only, Eladerino <glynnbrandon59@gmail.com>)
+## Commits (local only, Eladerino)
 
 | Commit | Item | Diff |
 |---|---|---|

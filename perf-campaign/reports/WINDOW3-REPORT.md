@@ -109,9 +109,9 @@ bit-identical between base and fix (34.000 ms grid lock, 13/13 checks);
 Leg 6 on the pre-fix RC build; (iii) Boot B's segment t_pace ~ 0 shows the
 new hold does not leak into the heavy path. Not a hardware re-proof.
 
-### Live symptom — audio distortion on the title menu (Brandon, ~17:29 NST)
+### Live symptom — audio distortion on the title menu (reported firsthand, ~17:29 NST)
 
-Brandon, listening to the console firsthand at ~17:29 NST: "Whatever is
+Listening to the console firsthand at ~17:29 NST: "Whatever is
 running right now has significant audio distortion on the title menu."
 Recorded against the boot live at that minute, identified from the
 drive/game log timestamps:
@@ -143,10 +143,10 @@ the title-phase estimate):
   show a regular held cadence; nothing in the timing evidence shows
   steady-state jitter. What the counters cannot show is how the held
   ~34 ms cadence itself sounds against the unfixed build's free-running
-  title menu — that is an ears-only comparison, and Brandon is the only
+  title menu — that is an ears-only comparison, and the player's ears are the only
   audio instrument available.
 
-**Audio control check: PENDING Brandon's listen.** Control = the
+**Audio control check: PENDING a firsthand listen.** Control = the
 candidate build (`084455ca…`, unfixed) at the title menu under the same
 conditions (the symptom boot ran fps=30). The candidate is the resident
 build on the card now (restored at close-out), so the control listen is
@@ -162,7 +162,7 @@ baseline; the 30-mode leg is desk/prior-hardware supported only, see above.)
 **The pass is conditional on the audio comparison above**: visuals and
 counters pass, but if the candidate's title menu is clean under the same
 conditions and the fpsfix title menu is not, the fps-cap fix does not
-ship as-is. That check is pending Brandon's listen.
+ship as-is. That check is pending a firsthand listen.
 
 ---
 
@@ -239,7 +239,7 @@ frame buckets.) Window 2's -0.34 µs/draw is confirmed, not refuted.
 
 ## Attempt accounting (all boots, all preserved)
 
-**Dialog method — scope note (Brandon's firsthand correction, Nov 6):**
+**Dialog method — scope note (firsthand correction, Nov 6):**
 the physical controller's D-pad works fine for him in save select. Every
 dialog finding in this report and in Windows 1-2 — in particular any
 "D-pad does not move the dialog" observation behind the method — covers
@@ -347,8 +347,8 @@ Data 1 — no save operation exists in any driver used).
 
 ## Notes for the parent
 
-- **Job 1's verdict is CONDITIONAL on an audio A/B only Brandon can
-  run** (see the live-symptom section): Brandon reported significant
+- **Job 1's verdict is CONDITIONAL on an audio A/B only the player can
+  run** (see the live-symptom section): significant
   audio distortion on the title menu at ~17:29 NST during a fpsfix
   fps=30 boot. Control = the candidate (`084455ca…`, unfixed) title
   menu under the same conditions; the candidate is resident on the
