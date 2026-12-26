@@ -139,9 +139,10 @@ int main(int argc, char **argv)
       CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
       remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    /* TOUCH shows the same six, the same value behind each. */
-    { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN" };
-      for (int i = 0; i < 6; i++) {
+    /* TOUCH shows the same eight, the same value behind each. */
+    { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",
+        "KEEP OUT OF WALLS (EXPERIMENTAL)", "GRAFFITI CAMERA" };
+      for (int i = 0; i < 8; i++) {
           const int a = row_find(PG_CONTROLLER, both[i]), t = row_find(PG_TOUCH, both[i]);
           CHECK(a >= 0 && t >= 0 && k_pages[PG_CONTROLLER].rows[a].set == k_pages[PG_TOUCH].rows[t].set
                 && k_pages[PG_CONTROLLER].rows[a].get == k_pages[PG_TOUCH].rows[t].get);

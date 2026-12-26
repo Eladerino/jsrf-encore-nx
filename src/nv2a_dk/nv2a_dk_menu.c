@@ -1703,13 +1703,13 @@ static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xb
     { "INVERT LEFT AND RIGHT", R_CHECK, CAM_TIP("Push right to look left.", \
         "Push or swipe right to look left. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, cix_get, cix_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }, \
     { "INVERT UP AND DOWN", R_CHECK, CAM_TIP("Push up to look down.", \
-        "Push or swipe up to look down. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, ciy_get, ciy_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }
+        "Push or swipe up to look down. The CONTROLLER and TOUCH pages share this."), 0, rcam_on, ciy_get, ciy_set, NULL, 0, NULL, NULL, NULL, NULL, 0 }, \
+    CHECK("KEEP OUT OF WALLS (EXPERIMENTAL)", "Moves the camera when a wall would cut into the picture, your own turns included. Matters most in widescreen.", camwalls_get, camwalls_set), \
+    CHECK("GRAFFITI CAMERA", "Cut to the spot while you spray, as on the Xbox. Off, the view stays with you.", grafcam_get, grafcam_set)
 
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
     CAMERA_SHARED_ROWS,
-    CHECK("KEEP OUT OF WALLS (EXPERIMENTAL)", "Moves the camera when a wall would cut into the picture, your own turns included. Matters most in widescreen.", camwalls_get, camwalls_set),
-    CHECK("GRAFFITI CAMERA", "Cut to the spot while you spray, as on the Xbox. Off, the view stays with you.", grafcam_get, grafcam_set),
     SECTION("PAD"),
     CHECK("NINTENDO LAYOUT (A/B, X/Y)", "The face buttons by their printed names: A does what A says, and B what B says. The game's own prompts are drawn for an Xbox pad and do not move. Applies at once; kept in the settings file and options.txt.", layout_get, layout_set_row),
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
