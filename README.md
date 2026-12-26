@@ -1,145 +1,222 @@
+# JSRF Encore
+
 <p align="center">
   <img src="docs/branding/jsrf-encore-banner.png" width="800" alt="JSRF Encore: Jet Set Radio Future for Nintendo Switch">
 </p>
 
 <p align="center">
-  <a href="https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.6.0"><b>Download v0.6.0</b></a> ·
+  <a href="https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.7.0"><b>Download v0.7.0</b></a> ·
   <a href="#install">Install</a> ·
   <a href="#features">Features</a> ·
-  <a href="#jsrf-encore-v060">v0.6.0</a> ·
-  <a href="#v069-in-development">v0.6.9 (in development)</a> ·
+  <a href="#what-is-new-in-v070">What is new in v0.7.0</a> ·
   <a href="docs/switch-port.md">Port notes</a> ·
   <a href="#credits">Credits</a>
 </p>
 
 **JSRF Encore** runs *Jet Set Radio Future* natively on a modded Nintendo
-Switch. It is the Switch port of [JSRF Unleashed](https://github.com/JuMatt/JetSetRadioFuture-Unleashed)
+Switch, and on Android phones. It is the Switch port of [JSRF Unleashed](https://github.com/JuMatt/JetSetRadioFuture-Unleashed)
 by JuMatt, a static recompilation of the Xbox game, and everything here
-builds on his work. It runs as a homebrew `.nro` under Atmosphère and uses
-the files from your own copy of the game, the standalone US disc. No game
-data is in this repository or in the downloads. This is an unofficial fan
-project, not affiliated with or endorsed by SEGA or Smilebit; see the
-[legal notice](#legal-notice).
+builds on his work. On the Switch it runs as a homebrew `.nro` under
+Atmosphère. Both builds use the files from your own copy of the game, the
+standalone US disc. No game data is in this repository or in the downloads.
+This is an unofficial fan project, not affiliated with or endorsed by SEGA
+or Smilebit; see the [legal notice](#legal-notice).
 
 Up to v0.5.7 the port was called JSRF Unleashed NX. An older install moves
 itself over on the first launch, see [Coming from JSRF Unleashed NX](#coming-from-jsrf-unleashed-nx).
 
-## Status
+![Status](docs/branding/headers/A-status.png)
 
-Encore v0.6.0 is an EXPERIMENTAL pre-release, and it is the newest download.
-Work since then is in the source only; it is listed under
-[v0.6.9 (in development)](#v069-in-development), and anything in Features marked *(new in v0.6.9)*
-is not in that download.
+Encore v0.7.0 is the current release. It takes in everything that was
+gathered for v0.6.9, which never came out on its own.
 
-It boots and plays on real hardware: logos, title, saving and loading,
-character select and gameplay all work. The port aims at stock clocks
-(CPU 1020 MHz, GPU 384 MHz handheld and 768 MHz docked). There is no
-60 frames a second claim for v0.6.0. The last full measurement was
-v0.5.5, where the heaviest route we measure, the 99th Street tower
-patrol, ran at 36 to 38 frames a second; that number does not describe
-v0.6.0. Nobody has played it from start to finish yet,
-so expect bugs in later areas. Open issues and the testing setup are in the
-[port notes](docs/switch-port.md) and the [testing notes](docs/switch-testing-notes.md).
+Testing state, stated plainly:
 
-## Features
+- **Android** is the tested platform for this release. The 0.7.0 feature
+  set was played by hand on a phone through the test builds, the final
+  feature build passed that testing, and a long session closed out the
+  Garage freeze described below.
+- **Switch** builds of this exact source are compile verified only. The
+  project's test console is out of action, so v0.7.0 has not run on a
+  Switch. Treat the Switch build as untested: it should behave like the
+  Android build, since the game code is the same, but nobody has played
+  it on the console. Sleep and wake and docked play are untested.
+- There is no frame rate claim for v0.7.0 on any platform, and no
+  performance claim of any kind.
+- Nobody has played it from start to finish yet, so expect bugs in later
+  areas. Open issues and the testing setup are in the
+  [port notes](docs/switch-port.md) and the [testing notes](docs/switch-testing-notes.md).
 
-- **Native on Switch.** The game's own code, recompiled to native code, on
-  a Deko3D renderer built for the console's GPU. The game's shaders are
-  compiled on the console from your own disc and kept on the SD card.
-- **In-game menu.** Hold or tap Minus (or press L+R and Minus together) for
-  seven pages: Display, Graphics, Controller, Cheats, Music, Developer and
-  Info, with help text for the selected row. Choices are saved and survive
-  restarts unless a row says it lasts one session.
+![Features](docs/branding/headers/A-features.png)
+
+- **Native, from your own disc.** The game's own code, recompiled to
+  native code. On Switch, a Deko3D renderer built for the console's GPU;
+  the game's shaders are compiled on the console from your own disc and
+  kept on the SD card. Fonts, textures and music all come from your own
+  files at run time. A single `.iso` of the disc works too: the first
+  launch unpacks it.
+- **In-game menu.** Hold or tap Minus (or press L+R and Minus together).
+  Pages: Display, Graphics, Controller, Cheats, Music, Developer and
+  Info, with help text for the selected row. Choices are saved and
+  survive restarts unless a row says it lasts one session. The Music
+  page is one page: Play, Custom Tracks, Sound, District Soundtracks
+  and Help.
 - **Picture.** Widescreen stretch (on by default), true widescreen as an
   option, or the original 4:3. Wide culling is a separate option, off by
-  default, and the extra scenery it draws costs performance.
-  Internal resolution from 1x to 4x, anisotropic filtering,
-  a frame rate counter, and optional CRT, vignette, anti-aliasing and
-  sharpening filters, all off by default. Precise Depth and Smooth
-  Cut-out Edges *(new in v0.6.9)* are two more options, both off by default.
-- **Camera.** The right-stick camera eases back when you let go, with an
-  option to hold its view, and the Xbox's graffiti camera cuts are on by
-  default. An experimental option *(new in v0.6.9)* keeps the stick's turns
-  out of walls.
-- **Button remapping** *(new in v0.6.9)*. The Controller page's BUTTONS
-  section sets each of the game's seven jobs (jump, boost dash, trick, turn
-  round, camera, spray and pause) to one or two buttons: pick a row, press
-  the button. A button that is already busy trades places, so nothing can be
-  left without one, and RESET BUTTONS puts them all back. The game's own
-  prompts are pictures of an Xbox pad and do not change. On a phone these
-  rows are for a connected controller.
-- **Cutscene skip** *(new in v0.6.9)*. Hold + during a cutscene to skip it,
-  even one you have not seen yet; a small prompt at the bottom right shows
-  the hold filling. A tap still does only what it did on the Xbox.
-- **Change skater anywhere** *(new in v0.6.9)*. CHANGE SKATER on the
-  Controller page opens the game's own Change Player page where you stand.
-  It lists the skaters you have unlocked, and the area starts again with
-  your pick where you were standing. Not in races, Test Runs or scenes.
-- **Achievements** *(new in v0.6.9)*. Forty tracks on a mixtape, kept in a
-  file beside your saves. Off until you turn them on.
-- **Quick Start** *(new in v0.6.9)*. An option on the Controller page, off by
-  default: Start or A hurries the graffiti warning before the title instead
-  of waiting it out (from the next start).
-- **Music.** Play any track or whole DJ mix, set a soundtrack for each
-  free-skate area, and add your own `.ADX` files in the `custom_tracks`
-  folder. Each new song is named on screen: by a banner in v0.6.0, on the
-  Deck HUD's tape since.
-- **Mods folder** *(new in v0.6.9)*. Packs in `mods/` beside the game folder
-  stand in for the game's own files, read-only, so graffiti and song packs
-  need no change to your game folder. Song and graffiti packs have both
-  worked on a Switch in development builds. See [docs/mods.md](docs/mods.md).
-- **Cheats and map select.** Session-only effects are kept apart from map
-  jumps that can affect your save. The 14 free-skate destinations follow
-  JuMatt's 0.6.6 selector.
-- **Your game, read at run time.** Fonts, textures and music all come from
-  your own files. A single `.iso` of the disc works too: the first launch
-  unpacks it.
+  default, and the extra scenery it draws costs performance. Internal
+  resolution from 1x to 4x, anisotropic filtering, a frame rate counter,
+  and optional CRT, vignette, anti-aliasing and sharpening filters, all
+  off by default. Precise Depth and Smooth Cut-out Edges are two more
+  options, both off by default. **Wide Menus** (off by default) lays the
+  pause, loading, result and title screens out for the wide screen in
+  true widescreen.
+- **HUD, two styles.** Deck, a cassette deck labelled SIDE B, with health
+  along the tape, a spray can counter shown as a level, boost lamps, a
+  sprayed speed band, its own score, combo and trick count, the graffiti
+  soul popup, the area tag count, and race timer, place and lap. Classic
+  is the game's own display. Those are the two HUD styles offered. The
+  mission's line stays up on a strip of tape above the area's name
+  (Show Mission). Deck names the area you are in, bottom left
+  (Show Location), and its tape label shows the song playing.
+- **Camera, one section.** The right stick turns the game's own camera,
+  on foot, on walls and on rails. Turn the Camera is On, Look Only or
+  Off. When You Let Go is Back As You Skate, where the view trails in
+  behind you as you move, or Stays Put. **Camera Feel** is Original or
+  Close, nearer and lower. Speed and both inverts are one set of values
+  for the stick and, on Android, the swipe, and Camera Feel is settable
+  from the Touch page as well, the same value as on the Controller page.
+  The Xbox's graffiti camera cuts are on by default. **Keep Out of
+  Walls** (experimental, off by default) shifts or brings in the camera
+  when a wall would cut into the edge of the picture, your own turns
+  included. Half pipe, scene and graffiti cameras are left as they are.
+- **Boost, classic or held.** The Xbox takes ten spray cans for one
+  three-second boost; that stays the default (Boost: Classic). Set
+  **Boost** to Hold and it runs for as long as you hold the button, a
+  can at a time at the same rate, from a single can up. The Deck HUD
+  shows the cans left as one level while it drains; the Classic HUD's
+  count goes down.
+- **Steering you can tune.** Air Steering and Boost Steering, each at
+  Original by default and each in steps: Original, 1.5x, 2x, 2.5x, 3x,
+  4x, 5x, 6x. The original bends a whole jump by only about 30 degrees, and at
+  full boost speed turns you about a fifth as sharply as skating, so 5x
+  boost steering is about skating's turn. Every skater keeps their own
+  feel, since the steps multiply the skater's own value: the roster's
+  air turn comes in five grades, and the steps keep their proportions.
+- **Air dash**, on its own On/Off row. Press boost in the air for a push
+  the way you hold the stick, once a jump: 34 frames, the first 8 at
+  full speed, then an ease out, and holding the button adds up to 20
+  more frames. It has a short burst of the boost's own flames, blur and
+  sound and takes no spray cans. With Boost on Hold, keep the button
+  down and it turns into a boost when you land.
+- **Cans from tricks.** Off, Rails, Air or Both, with Boost on Hold. A
+  can for each trick landed on a rail, each trick chained in the air, or
+  both. A can earned this way plays the game's own can sound and flashes
+  the count on the Deck HUD. One known gap: on some rail types a landed
+  trick does not pay out yet, and widening the payout to every grind
+  trick is a follow-up already in hand. Versus games and recorded runs
+  keep the original rules for boost, steering, the dash and the cans.
+- **Encore Phone.** A 2002 flip phone in the bottom left corner, off by
+  default (Graphics page). Up on the D-pad opens it and the game carries
+  on. It plays songs, sets and your own tracks with shuffle, shows the
+  area's map with you, the souls and the spots left, changes skater
+  without the game's change screen, and picks the graffiti design for
+  each size from pictures of them. Four covers and four charms. On
+  Android it stands beside the on-screen stick and works by touch. In
+  the Garage it shows the Garage's own map, and says to ask Roboy for a
+  change of skater.
+- **Achievements.** Forty tracks on a mixtape, kept in a file beside
+  your saves. Off until you turn them on. Pressing X on a card returns
+  to the menu.
+- **Graffiti, yours included.** Change graffiti from the phone or the
+  menu: the game's designs you have unlocked and your own saved ones.
+  Import your own designs into `mods/graffiti-import/`; the game signs
+  them itself, and a pick shows once the game next loads its graffiti
+  (save and reload, or the next chapter). The graffiti counter's tile
+  shows the marker's own shape, read from its picture, with the count of
+  spots done against the total.
+- **Music, yours included.** Play any track or whole DJ mix, set a
+  soundtrack for each free-skate area, and add your own `.ADX` files in
+  the `custom_tracks` folder. Each new song is named on the Deck HUD's
+  tape. On Android you can pick `.adx` files or a zip, name each song,
+  and take songs back out again.
+- **Mods folder.** Packs in `mods/` beside the game folder stand in for
+  the game's own files, read-only, so graffiti and song packs need no
+  change to your game folder. See [docs/mods.md](docs/mods.md).
+- **Button remapping.** The Controller page's Buttons section sets each
+  of the game's seven jobs (jump, boost dash, trick, turn round,
+  camera, spray and pause) to one or two buttons: pick a row, press the
+  button. A button that is already busy trades places, so nothing can
+  be left without one, and Reset Buttons puts them all back. The game's
+  own prompts are pictures of an Xbox pad and do not change. On a phone
+  these rows are for a connected controller.
+- **Cutscene skip.** Hold + during a cutscene to skip it, even one you
+  have not seen yet; a small prompt at the bottom right shows the hold
+  filling. A tap still does only what it did on the Xbox.
+- **Change skater anywhere.** Change Skater on the Controller page
+  opens the game's own Change Player page where you stand. It lists the
+  skaters you have unlocked, and the area starts again with your pick
+  where you were standing. Not in races, Test Runs or scenes.
+- **Rumble.** The controller vibrates when the game asks, for as long
+  as it asks (up to 10 seconds), as the Xbox pad did. The Controller
+  page's Rumble row turns it off, and it follows the game's own
+  Vibration setting.
+- **Quick Start** (off by default). Start or A hurries the graffiti
+  warning before the title instead of waiting it out (from the next
+  start).
+- **Cheats and map select.** Session-only effects are kept apart from
+  map jumps that can affect your save. The 14 free-skate destinations
+  follow JuMatt's 0.6.6 selector. More cheats, all for one session: No
+  Damage, Full Health, Full Spray Cans, Restart to Title, four position
+  slots, and Unlock All Stages, which blocks saving until you load a
+  save.
 - **Plain text settings.** `options.txt` beside the `.nro` holds every
-  boot-time setting with a note on each line. Info > Reset All Settings puts
-  everything back to the defaults without touching your save.
+  boot-time setting with a note on each line. Info, Reset All Settings
+  puts everything back to the defaults without touching your save.
+- **Save backups on Android.** Each start can copy the saves and
+  imported tags into a `save-backups` folder, keeping the newest five.
 
-## JSRF Encore v0.6.0
+![What is new in v0.7.0](docs/branding/headers/A-what-is-new-in-v070.png)
 
-v0.6.0 is an EXPERIMENTAL pre-release, from 17 December 2026. The work below
-is in the v0.6.0 download unless a line says it is not. A hands on sitting
-was not done for this pre-release, so the rows named NOT TESTED below are
-exactly that, and no claim is made for them. Do not rename your working
-`sdmc:/switch/jsrf-unleashed/` folder by hand; the first launch moves it.
+Everything gathered for v0.6.9 is in this release, with the steering and
+dash work finished on top:
 
-In v0.6.0, with bounded hardware testing in development builds:
+- **Steering steps** for air and boost, **an air dash that lasts longer,
+  eases out and goes on while you hold the button**, **cans from air
+  tricks** as well as rail tricks, and **Camera Feel on the Touch page**.
+- **Boost on Hold**, with the Deck HUD's can level, and cans from tricks.
+- **The Encore Phone**: music with shuffle, the area map, skater change,
+  graffiti picks from pictures, covers and charms, and the Garage's own
+  map.
+- **One page for Music**, one camera section, and shorter help throughout
+  the menu.
+- **Deck HUD finished out**: its own score, combo, trick count, soul
+  popup, tag count and race pieces, the tape label naming the song, and
+  the area name.
+- **Achievements**, forty tracks on a mixtape.
+- **Wide Menus** for true widescreen.
+- **Button remapping, cutscene skip, change skater anywhere, rumble and
+  Quick Start.**
+- **Sound fixes.** One-shot sounds play to their last sample. Every
+  finished voice is reported to the game in turn.
+- **The Garage freeze is fixed.** Sound commands sent while the sound
+  chip was reporting a finished voice waited in a queue, and the game's
+  list of voices and the chip's fell out of step; the chip's list looped
+  on itself and the game waited forever. Commands now run as they
+  arrive. Three phone test builds froze in the Garage; the fixed build
+  was then played hard in the Garage in a long session, over 191,000
+  frames presented, with no freeze and the sound accounting balanced to
+  the last voice.
+- **A build gate.** The build now stops when the generated game code was
+  made without its yield points, a mistake that had Load Game hang in
+  one test build. The freeze report also runs on a thread of its own,
+  so a stuck game can still say where it stuck.
 
-- **True widescreen.** Gameplay fills 16:9 with a wider view instead of a
-  stretched picture, with the health, spray cans and boost display moved to
-  the screen edges. The boost effect has been fixed so it covers the full
-  width without seams. Stretch stays the default, and true widescreen
-  is an option. Some scenes still need testing, including
-  dialogue, split screen and versus.
-- **Wide culling.** The option is built and off by default. Test captures
-  show scenery at the far edges of the wider view that the game would
-  otherwise skip, and that extra scenery costs performance. A stacked
-  development build has had a bounded hardware pass for this option. That
-  is not a performance claim.
-- **A new HUD.** Deck is the new look: a cassette deck labelled SIDE B,
-  with health along the tape, a spray can counter and boost lamps, plus a
-  sprayed speed band. Deck is the default, and it
-  is what resetting the settings returns to. Classic, the game's own
-  display, is the other option. Those are the two HUD styles offered.
-  Both have been captured on real hardware. In v0.6.0 the score, combo,
-  trick, timer, race and soul pieces stay the game's own. Damage and low
-  health, split screen and dialogue are NOT TESTED hands on in this
-  pre-release. [ReJet](https://github.com/Rossybergg/ReJet) by Rossybergg
-  set the bar for presentation here, and earlier HUD exploration in this
-  project was heavily inspired by its Velocity and other HUD work. Full
-  credit to ReJet for that inspiration. Deck is drawn from scratch in
-  this project's own code, with its own lettering. No ReJet code, art,
-  fonts or sprites are used.
+![Pictures](docs/branding/headers/A-pictures.png)
 
-### Before and after
-
-Each pair below is the same place and route in Shibuya Terminal, on
-the same Switch, with the named setting as the change being shown. They
-come from separate boots, so traffic and idle poses can vary. These are
-development build captures, not captures of the exact v0.6.0 download,
+Each pair below is the same place and route in Shibuya Terminal, on the
+same Switch, with the named setting as the change being shown. They come
+from separate boots, so traffic and idle poses can vary. These are
+development build captures, not captures of the exact v0.7.0 download,
 and the frame rate counter is off. Nothing here is a performance claim.
 
 **HUD.** Classic, the game's own display, then Deck (SIDE B). Health,
@@ -148,8 +225,15 @@ game's.
 
 <p>
   <img src="docs/images/encore-compare-hud-classic.jpg" width="49%" alt="Real hardware capture with the Classic HUD">
-  <img src="docs/images/encore-compare-hud-bside.jpg" width="49%" alt="The same place with the Deck HUD, labelled SIDE B">
 </p>
+
+> **CAPTURE NEEDED (Brandon):** the Deck side of this pair needs an
+> updated shot, since the Deck was finished out in v0.7.0: the same
+> Shibuya Terminal spot and framing as the Classic shot above, on the
+> phone, HUD style DECK, with the mission strip up, the area name
+> bottom left and the song named on the tape label; frame rate counter
+> off. Save as `docs/images/encore-compare-hud-bside.jpg`, replacing
+> the older Deck capture.
 
 **Picture.** Original 4:3, stretched 16:9, then true widescreen, all
 with Deck. True widescreen shows more at the sides instead of pulling
@@ -162,6 +246,18 @@ the picture wider. Stretch is still the default.
 
 ![The same place in true widescreen, with more scenery at the sides](docs/images/encore-compare-picture-truewide.jpg)
 
+**Wide culling.** True widescreen with Wide Culling off, then on. On
+draws the extra scenery at the edges of the wider view, and that extra
+scenery costs performance.
+
+> **CAPTURE NEEDED (Brandon):** Shibuya Terminal, the same spot and
+> framing as the Picture set above, on the phone: picture set to true
+> widescreen, frame rate counter off, WIDE CULLING OFF shot, then the
+> identical framing with WIDE CULLING ON (the scenery cluster at the
+> left edge is the tell). Pair: OFF shot + ON shot. Save as
+> `docs/images/encore-compare-culling-off.jpg` and
+> `docs/images/encore-compare-culling-on.jpg`.
+
 **Settings menu.** The same Display page in the Classic look, then
 Graffiti. Graffiti art and fonts load at run time from your own copy of
 the game.
@@ -171,177 +267,86 @@ the game.
   <img src="docs/images/encore-compare-menu-graffiti.jpg" width="49%" alt="The same Display settings page in the Graffiti look">
 </p>
 
+**New in v0.7.0.** The pieces below are new or changed in this
+release and still need their own pictures. Each placeholder says
+exactly what to shoot; the checklist that goes with this draft lists
+them in the order to take them.
+
+> **CAPTURE NEEDED (Brandon):** the Encore Phone open in game:
+> Shibuya Terminal, free skate, phone on (Menu -> Graphics -> ENCORE
+> PHONE: ON), D-pad Up to open it, the MAP screen showing the area map
+> with your arrow, the souls and the spots left, the game running
+> behind it; frame rate counter off. Save as
+> `docs/images/encore-phone-map.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** the Phone's MUSIC screen: phone open
+> as above, MUSIC screen showing a set or your own tracks with
+> shuffle; on the phone build it stands beside the on-screen stick.
+> Save as `docs/images/encore-phone-music.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** the one-page Music menu: Menu
+> (Minus) -> MUSIC, one shot of the page showing its sections (Play,
+> Custom Tracks, Sound, District Soundtracks, Help). Save as
+> `docs/images/encore-music-page.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** the Skater settings rows: Menu ->
+> Controller -> Skater, the section showing BOOST STEERING, AIR
+> STEERING, AIR DASH and CANS FROM TRICKS, with the steering rows set
+> to a step (3X) so the steps show. Save as
+> `docs/images/encore-skater-settings.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** Boost on Hold, mid-drain: Menu ->
+> Controller -> Skater -> BOOST: HOLD, HUD style DECK, then in game
+> hold boost and capture while the Deck's can level is part drained,
+> neither full nor empty. Save as `docs/images/encore-boost-hold.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** an air dash mid-burst: Menu ->
+> Controller -> Skater -> AIR DASH: ON, jump, press boost in the air
+> and capture the first frames of the burst, flames and blur showing,
+> stick held the way you are pushing. Save as
+> `docs/images/encore-air-dash.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** a trick-earned can landing: Menu ->
+> Controller -> Skater -> CANS FROM TRICKS: BOTH and BOOST: HOLD, HUD
+> style DECK; land a rail trick (or a chained air trick) and capture
+> the moment the can count flashes on the Deck HUD. Timing shot: a
+> frame either side is fine. Save as
+> `docs/images/encore-cans-flash.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** Camera Feel pair: the same spot and
+> framing in Shibuya Terminal, standing still, Menu -> Controller ->
+> Camera -> CAMERA FEEL: ORIGINAL shot, then the identical framing
+> with CAMERA FEEL: CLOSE (nearer and lower). Pair: ORIGINAL shot +
+> CLOSE shot. Save as `docs/images/encore-compare-camera-original.jpg`
+> and `docs/images/encore-compare-camera-close.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** the Achievements mixtape:
+> achievements turned on, the achievements page showing the
+> forty-track mixtape cards. Save as
+> `docs/images/encore-achievements.jpg`. If an unlock popup shows
+> during the session, grab that too, as
+> `docs/images/encore-achievements-popup.jpg`.
+
+> **CAPTURE NEEDED (Brandon):** Wide Menus pair: picture set to true
+> widescreen, the pause screen with Menu -> Display -> WIDE MENUS:
+> OFF, then the same screen with WIDE MENUS: ON, laid out for the wide
+> screen. Pair: OFF shot + ON shot. Save as
+> `docs/images/encore-compare-widemenus-off.jpg` and
+> `docs/images/encore-compare-widemenus-on.jpg`.
+
 The paired layout here was prompted by how clearly
 [ReJet](https://github.com/Rossybergg/ReJet) shows its own changes. The
 words, captures and code on this page are this project's own.
 
-More of v0.6.0, its limits, and what is not in it:
+![Install](docs/branding/headers/A-install.png)
 
-- **The Encore rename.** New name, icon and folder, with an automatic move
-  from the old folder on first launch. The scripted end to end migration
-  test passed on real hardware, including the real folder move, loading an
-  existing save to the starting pad, and exact rollback.
-- **A clock floor.** Some handheld boots start the GPU at 307 MHz
-  instead of the stock 384 MHz and stay there. The floor, on by default,
-  raises a below-stock clock back to stock; the floor itself never
-  raises a clock above stock and never lowers one, so a sys-clk
-  overclock is left alone. Set `clock_floor=0` in `options.txt` to turn
-  it off. The registered clock gate is UNMET: in eight measured boots the
-  GPU drew the low clock every time and the floor corrected it to stock,
-  with no clean stock boot to compare against. Sleep and wake and docked
-  play are NOT TESTED. This is not a performance claim.
-- **Enemy camera with the graffiti camera off.** The fix is in this
-  pre-release. In a Dec 19 hands-on run of a development build with the
-  graffiti camera off,
-  locking on to Rokkaku still worked, so turning the graffiti camera off
-  no longer takes enemy lock-on with it.
-- **The Graffiti settings menu.** The new menu look is in v0.6.0, using
-  art and fonts loaded at run time from your own
-  copy of the game. Classic remains an option. It has been captured on real
-  hardware, all seven pages in both looks, and fixes for the scroll and
-  popup issues found in that test have had a bounded hardware pass.
-- **A clean missing game screen.** Missing and multiple game images now
-  get a plain screen naming the folder to fix, tested on real hardware in
-  a development build. A single wrong build is not covered yet.
-- **Rumble.** A test build exists, but it has not passed the hardware and
-  hands on tests it needs. It is not in v0.6.0.
-
-<p>
-  <img src="docs/images/encore-overlay-graffiti-display.jpg" width="49%" alt="Real hardware capture of the Graffiti settings menu Display page in a development build, over gameplay, with the frame rate counter off">
-  <img src="docs/images/encore-overlay-graffiti-graphics.jpg" width="49%" alt="Real hardware capture of the Graffiti settings menu Graphics page in a development build, over gameplay, with the frame rate counter off">
-</p>
-<p>
-  <img src="docs/images/encore-overlay-graffiti-controller.jpg" width="49%" alt="Real hardware capture of the Graffiti settings menu Controller page in a development build, over gameplay, with the frame rate counter off">
-  <img src="docs/images/encore-overlay-graffiti-music.jpg" width="49%" alt="Real hardware capture of the Graffiti settings menu Music page in a development build, over gameplay, with the frame rate counter off">
-</p>
-
-*Real hardware captures from a development build, not the exact v0.6.0
-download. Display, Graphics, Controller and Music in the Graffiti look,
-over gameplay in the stretched picture, frame rate counter off. This
-is not a performance claim.*
-
-- **Performance.** Profiling is ongoing. There is no 60 frames a second
-  claim here, and no performance number for v0.6.0 will be added without
-  a verified stock clock measurement of the exact build.
-
-Known issues being carried openly: the minimap can go stale or rotate
-wrongly, and the rank column can appear late after a mission. Later areas
-are still lightly tested.
-
-NOT TESTED hands on in this pre-release: enemy lock, HUD damage, low
-health and healing, true widescreen dialogue, letterbox cutscenes, the
-trick name picture, split screen and versus, general feel, sleep and
-wake, and docked play.
-
-## v0.6.9 (in development)
-
-This work is in the source and comes together as v0.6.9, which is in development and not released. Build it from your own disc; there is no download. Treat it as untested on a
-Switch unless a line says otherwise. What was tried on a phone, and what was
-not, is under [Android test builds](#android-test-builds).
-
-- **Deck HUD.** The tape's label shows the song playing (TAPE LABEL and SHOW
-  TRACK NAMES), and reads SIDE B until a song is named. Deck names the area
-  you are in, bottom left (SHOW LOCATION). It also draws its own score,
-  combo, trick count, graffiti soul popup and area tag count and, in races,
-  the timer, place and lap.
-- **Flip phone**, off by default (Graphics page). A 2002 flip phone in the
-  bottom left corner: Up on the D-pad opens it and the game carries on.
-  It plays songs, sets and your own tracks with shuffle, shows the area's
-  map with you, the souls and the spots left, changes skater without the
-  game's change screen, and picks the graffiti design for each size from
-  pictures of them. Four covers and four charms. On Android it stands
-  beside the on-screen stick and works by touch.
-- **Change graffiti** from the phone, the game's designs you have unlocked
-  and your own saved ones. A pick shows once the game next loads its
-  graffiti (save and reload, or the next chapter).
-- **Graffiti counter logo.** The counter's tile shows the marker's own
-  shape, read from its picture, and keeps its ring when no picture gives a
-  usable shape.
-- **Mods folder**, for graffiti and song packs. Both kinds have worked on a
-  Switch in development builds. See [docs/mods.md](docs/mods.md).
-- **WIDE MENUS**, off by default: in true widescreen the pause, loading,
-  result and title screens are laid out for the wide screen. They have been
-  looked over on a phone, and not yet on a Switch.
-- **Save backups on Android.** Each start can copy the saves and imported
-  tags into a `save-backups` folder, keeping the newest five.
-- **While the menu is open** the game can pause, and the music can play at
-  full, at half or not at all.
-- **More to set.** Brightness, volume, field of view, stick feel, camera
-  speed and 3D sound for headphones.
-- **Your own songs and tags on Android.** Pick `.adx` files or a zip, name
-  each song, and take songs back out again. Read the known issue with
-  REMOVE CUSTOM TRACK [below](#android-test-builds) first.
-- **Song names.** A text file beside a custom or replaced track gives its
-  title and artist; without one the file or pack name is shown.
-- **More cheats, all for one session.** NO DAMAGE, FULL HEALTH, FULL SPRAY
-  CANS, RESTART TO TITLE, four position slots, and UNLOCK ALL STAGES, which
-  blocks saving until you load a save.
-- **Picture options, off by default.** PRECISE DEPTH keeps depth as 32-bit
-  floating point, so distant windows and signs should stop flickering
-  against their walls. SMOOTH CUT-OUT EDGES removes the dark outline leaves
-  and fences can show above 1x.
-- **TURNS KEPT OUT OF WALLS**, experimental and off by default: the right
-  stick turns the game's own camera, so the game's wall test applies to
-  every turn.
-- **QUICK START**, off by default: hurry past the graffiti warning.
-- **Sound.** One-shot sounds play to their last sample, and a sound command
-  no longer overwrites one that is still being handled. Both fixes come from
-  JSRF-PC. Every finished voice is now reported to the game in turn, which
-  ends a freeze where the game waited forever for one of them.
-- **Android source.** The Android tree is on the main branch: Encore's menu
-  and Deck HUD, touch controls with a layout editor, and pictures turned
-  into graffiti. You build it from your own disc
-  ([launcher/android](launcher/android/README.md)). There is no Encore APK
-  to download.
-
-### Android test builds
-
-The work for v0.6.9 has been tried out in a run of Android test builds,
-0.2.28 to 0.2.36 (22 to 25 December 2026). Their numbers are their own
-count, separate from the release numbers. The [changelog](CHANGELOG.md)
-says what each one changed and what was checked. Each was installed on one
-phone and played by hand. They are not releases and are not offered for
-download.
-
-Run on a phone: the flip phone with its songs, covers, charms, map and
-skater change (0.2.34 and 0.2.35), WIDE MENUS, the custom songs and tags,
-the save backups and the button rows.
-
-New in 0.2.36, first run on a phone in a short session on 25 December:
-the sound freeze fix, the counter logo from its picture, the phone's map
-from edge to edge, the street names in CLOSER, the GRAFFITI pictures and
-your saved designs in its lists. A long session has not been played yet.
-
-NOT TESTED in these builds:
-
-- **The Switch.** The same source was only compile checked for it. None of
-  these builds has run on a console, so sleep and wake and docked play are
-  untested too.
-- **Split screen and versus**, on any platform.
-- **The Mac.** Encore's source has been packaged for a first Mac build, made
-  on your own Mac from your own disc, but it has not been run on one yet.
-  The Encore menu and the Deck HUD are not on the Mac: it shows the game's
-  own HUD and keeps its settings in the menu bar.
-- **Each achievement.** They unlock in play, but nobody has gone through all
-  forty against what each one asks for.
-- **A full playthrough**, and speed. There is no frame rate claim for these
-  builds.
-
-The three known issues of 0.2.33 are fixed in the source since 0.2.34:
-REMOVE CUSTOM TRACK backs up only the track's own files and checks the free
-space first, REMOVE IMPORTED TAG reads the tags the game really saves, and
-the true widescreen rules follow WIDE MENUS. The phone's map names and design
-pictures have had one short run so far.
-
-## Install
+### Switch
 
 You need a Switch running Atmosphère with title takeover, and the
 standalone US *Jet Set Radio Future* disc.
 
-1. Download `jsrf-encore-v0.6.0.zip` from the
-   [v0.6.0 release](https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.6.0).
-   It is marked as a pre-release, so GitHub's "Latest" label still points at
-   v0.5.7, from before the rename.
+1. Download `jsrf-encore-v0.7.0.zip` from the
+   [v0.7.0 release](https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.7.0).
 2. Extract it at the root of the SD card. It makes the folder
    `sdmc:/switch/jsrf-encore/` with `jsrf-encore.nro`, `options.txt`,
    `READ-ME-FIRST.txt`, the licence files and an empty `game/` folder.
@@ -352,8 +357,17 @@ standalone US *Jet Set Radio Future* disc.
    then pick JSRF Encore in the homebrew menu. Applet mode (the Album) does
    not give homebrew enough memory, and the game says so on screen.
 
-Saves live in `save/` beside the `.nro`; copy that folder to
-back them up.
+Saves live in `save/` beside the `.nro`; copy that folder to back them up.
+
+Read the Status section before you play: this Switch build is compile
+verified only and has not run on a console.
+
+### Android
+
+Build the app from source with your own disc
+([launcher/android](launcher/android/README.md)), or use the APK from the
+release page. Updates install in place over the build you have; your
+saves and settings carry over.
 
 ### Updating
 
@@ -379,7 +393,7 @@ Up to v0.5.7 the folder was `sdmc:/switch/jsrf-unleashed/` and the file was
 - The old folder gets a `MOVED-TO-JSRF-ENCORE.txt` note listing anything
   that stayed behind. If a move is cut short, the next launch finishes it.
 
-## Settings
+![Settings](docs/branding/headers/A-settings.png)
 
 The in-game menu's choices are kept in the `settings` file beside the
 `.nro`. `options.txt` holds the boot-time settings in plain text, with a
@@ -389,26 +403,31 @@ diagnostic off. Render scale above 1x is the setting that costs the most.
 The port is tuned for stock clocks, so overclocking is not needed; if you
 choose to, it is at your own risk.
 
-## Reporting bugs
+![Reporting bugs](docs/branding/headers/A-reporting-bugs.png)
 
 Open an [issue](https://github.com/Eladerino/jsrf-encore-nx/issues) with the
 run's log attached. The log is off by default: set `log=1` in
 `options.txt`, play up to the problem, and attach
 `sdmc:/switch/jsrf-encore/Logs/last-run.log` (the run before it is kept as
-`previous-run.log`).
+`previous-run.log`). On Android, the app can export the log from its own
+menu.
 
-## Building from source
+![Building from source](docs/branding/headers/A-building-from-source.png)
 
-[`tools/switch/build.sh`](tools/switch/build.sh) does the whole build on
-Linux or WSL2: it installs devkitPro if it is missing, recompiles your own
-disc image or extracted folder, checks that it is the standalone US build,
-builds the engine and lays out a folder ready for `sdmc:/switch/jsrf-encore/`.
-The generated code, the game files and the built `.nro` stay on your
-machine and must never be added to this repository.
+[`tools/switch/build.sh`](tools/switch/build.sh) does the whole Switch
+build on Linux or WSL2: it installs devkitPro if it is missing, recompiles
+your own disc image or extracted folder, checks that it is the standalone
+US build, builds the engine and lays out a folder ready for
+`sdmc:/switch/jsrf-encore/`. The generated code, the game files and the
+built `.nro` stay on your machine and must never be added to this
+repository. The build stops if the generated code has no back-edge yield
+points; `tools/regen/check_back_edge.sh` is that check.
 
 On a Mac, [`tools/macos/build.sh`](tools/macos/build.sh) makes the app from
 your own disc the same way; [docs/mac.md](docs/mac.md) has the steps. It has
-not been run on a Mac yet.
+not been run on a Mac yet: the Encore menu and the Deck HUD are not on the
+Mac build, which shows the game's own HUD and keeps its settings in the
+menu bar.
 
 - To match the shipped generated code exactly, run passes 1 to 3 of the
   [regen chain](tools/regen/README.md) over `port/recomp/gen` after the
@@ -424,8 +443,7 @@ logging, crash report) and `src/platform/switch_mem.c`, plus `__SWITCH__`
 branches in the shared code. Where the Switch build differs from the
 desktop defaults, the difference is a runtime option.
 
-
-## Credits
+![Credits](docs/branding/headers/A-credits.png)
 
 JSRF Encore stands on other people's work. [NOTICE](NOTICE) has the licence
 and the files for each part, and [CONTRIBUTORS.md](CONTRIBUTORS.md) has the
@@ -557,7 +575,7 @@ If your work is here and you are not, or a line is wrong, please
 [open an issue](https://github.com/Eladerino/jsrf-encore-nx/issues) and it
 will be put right.
 
-## License
+![License](docs/branding/headers/A-license.png)
 
 JSRF Encore is a fork. The program as a whole is distributed
 under the GNU General Public License, version 3 only (GPL-3.0-only;
@@ -568,7 +586,7 @@ published under MIT and keeps that notice
 audio-processor and NV2A code extracted from xemu stays LGPL-2.1-or-later. See
 [NOTICE](NOTICE) for every third-party part and its licence.
 
-## Legal notice
+![Legal notice](docs/branding/headers/A-legal-notice.png)
 
 The releases contain the engine: the runtime (the kernel layer and the
 graphics and audio hardware models) and the game's own code, machine-translated
@@ -583,7 +601,8 @@ machine from your own disc. It is the same approach as
 affiliated with or endorsed by SEGA. If you represent a rights holder and have
 a concern, please open an issue.
 
-## AI assistance
+![AI assistance](docs/branding/headers/A-ai-assistance.png)
 
 This project is developed with help from AI coding tools. Testing limits
 for a release are named on this page and in its release notes.
+
