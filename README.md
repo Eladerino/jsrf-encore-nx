@@ -26,7 +26,7 @@ or Smilebit; see the [legal notice](#legal-notice).
 Up to v0.5.7 the port was called JSRF Unleashed NX. An older install moves
 itself over on the first launch, see [Coming from JSRF Unleashed NX](#coming-from-jsrf-unleashed-nx).
 
-<img src="docs/branding/headers/A-status.png" width="520" alt="Status">
+<a id="status" name="status"></a><img src="docs/branding/headers/A-status.png" width="520" alt="Status">
 
 Encore v0.7.0 is the current release. It takes in everything that was
 gathered for v0.6.9, which never came out on its own.
@@ -48,7 +48,7 @@ Testing state, stated plainly:
   areas. Open issues and the testing setup are in the
   [port notes](docs/switch-port.md) and the [testing notes](docs/switch-testing-notes.md).
 
-<img src="docs/branding/headers/A-features.png" width="520" alt="Features">
+<a id="features" name="features"></a><img src="docs/branding/headers/A-features.png" width="520" alt="Features">
 
 ### The basics
 
@@ -191,7 +191,7 @@ Testing state, stated plainly:
 - **Save backups on Android.** Each start can copy the saves and
   imported tags into a `save-backups` folder, keeping the newest five.
 
-<img src="docs/branding/headers/A-what-is-new-in-v070.png" width="520" alt="What is new in v0.7.0">
+<a id="what-is-new-in-v070" name="what-is-new-in-v070"></a><img src="docs/branding/headers/A-what-is-new-in-v070.png" width="520" alt="What is new in v0.7.0">
 
 Everything gathered for v0.6.9 is in this release, with the steering and
 dash work finished on top:
@@ -228,7 +228,7 @@ dash work finished on top:
   one test build. The freeze report also runs on a thread of its own,
   so a stuck game can still say where it stuck.
 
-<img src="docs/branding/headers/A-pictures.png" width="520" alt="Pictures">
+<a id="pictures" name="pictures"></a><img src="docs/branding/headers/A-pictures.png" width="520" alt="Pictures">
 
 Each pair below is the same place and route in Shibuya Terminal, on the
 same Switch, with the named setting as the change being shown. They come
@@ -374,7 +374,7 @@ The paired layout here was prompted by how clearly
 [ReJet](https://github.com/Rossybergg/ReJet) shows its own changes. The
 words, captures and code on this page are this project's own.
 
-<img src="docs/branding/headers/A-install.png" width="520" alt="Install">
+<a id="install" name="install"></a><img src="docs/branding/headers/A-install.png" width="520" alt="Install">
 
 ### Switch
 
@@ -431,7 +431,7 @@ Up to v0.5.7 the folder was `sdmc:/switch/jsrf-unleashed/` and the file was
 - The old folder gets a `MOVED-TO-JSRF-ENCORE.txt` note listing anything
   that stayed behind. If a move is cut short, the next launch finishes it.
 
-<img src="docs/branding/headers/A-settings.png" width="520" alt="Settings">
+<a id="settings" name="settings"></a><img src="docs/branding/headers/A-settings.png" width="520" alt="Settings">
 
 The in-game menu's choices are kept in the `settings` file beside the
 `.nro`.
@@ -445,7 +445,7 @@ Render scale above 1x is the setting that costs the most. The port is tuned
 for stock clocks, so overclocking is not needed; if you choose to, it is at
 your own risk.
 
-<img src="docs/branding/headers/A-reporting-bugs.png" width="520" alt="Reporting bugs">
+<a id="reporting-bugs" name="reporting-bugs"></a><img src="docs/branding/headers/A-reporting-bugs.png" width="520" alt="Reporting bugs">
 
 Open an [issue](https://github.com/Eladerino/jsrf-encore-nx/issues) with the
 run's log attached. The log is off by default: set `log=1` in
@@ -454,7 +454,7 @@ run's log attached. The log is off by default: set `log=1` in
 `previous-run.log`). On Android, the app can export the log from its own
 menu.
 
-<img src="docs/branding/headers/A-building-from-source.png" width="520" alt="Building from source">
+<a id="building-from-source" name="building-from-source"></a><img src="docs/branding/headers/A-building-from-source.png" width="520" alt="Building from source">
 
 **Switch build.** [`tools/switch/build.sh`](tools/switch/build.sh) does the whole Switch
 build on Linux or WSL2: it installs devkitPro if it is missing, recompiles
@@ -485,7 +485,7 @@ logging, crash report) and `src/platform/switch_mem.c`, plus `__SWITCH__`
 branches in the shared code. Where the Switch build differs from the
 desktop defaults, the difference is a runtime option.
 
-<img src="docs/branding/headers/A-credits.png" width="520" alt="Credits">
+<a id="credits" name="credits"></a><img src="docs/branding/headers/A-credits.png" width="520" alt="Credits">
 
 JSRF Encore stands on other people's work. [NOTICE](NOTICE) has the licence
 and the files for each part, and [CONTRIBUTORS.md](CONTRIBUTORS.md) has the
@@ -617,7 +617,7 @@ If your work is here and you are not, or a line is wrong, please
 [open an issue](https://github.com/Eladerino/jsrf-encore-nx/issues) and it
 will be put right.
 
-<img src="docs/branding/headers/A-license.png" width="520" alt="License">
+<a id="license" name="license"></a><img src="docs/branding/headers/A-license.png" width="520" alt="License">
 
 JSRF Encore is a fork. The program as a whole is distributed
 under the GNU General Public License, version 3 only (GPL-3.0-only;
@@ -628,7 +628,7 @@ published under MIT and keeps that notice
 audio-processor and NV2A code extracted from xemu stays LGPL-2.1-or-later. See
 [NOTICE](NOTICE) for every third-party part and its licence.
 
-<img src="docs/branding/headers/A-legal-notice.png" width="520" alt="Legal notice">
+<a id="legal-notice" name="legal-notice"></a><img src="docs/branding/headers/A-legal-notice.png" width="520" alt="Legal notice">
 
 The releases contain the engine: the runtime (the kernel layer and the
 graphics and audio hardware models) and the game's own code, machine-translated
@@ -645,7 +645,7 @@ your own disc. It is the same approach as
 affiliated with or endorsed by SEGA. If you represent a rights holder and have
 a concern, please open an issue.
 
-<img src="docs/branding/headers/A-ai-assistance.png" width="520" alt="AI assistance">
+<a id="ai-assistance" name="ai-assistance"></a><img src="docs/branding/headers/A-ai-assistance.png" width="520" alt="AI assistance">
 
 This project is developed with help from AI coding tools. Testing limits
 for a release are named on this page and in its release notes.
