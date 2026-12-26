@@ -33,6 +33,7 @@ Z(recomp_cheat_full_cans) Z(recomp_cheat_full_health) Z(recomp_cheat_no_damage_s
 Z(recomp_cheat_no_damage_toggle) Z(recomp_cheat_player_pose) Z(recomp_cheat_position_restore)
 Z(recomp_cheat_restart_request) Z(recomp_cheat_stage_unlock_state) Z(recomp_cheat_stage_unlock_toggle)
 Z(xbox_current_stage) Z(menu_pause_notify) Z(menu_pause_set_enabled)
+Z(xbox_cutscene_live)   /* the menu toggle's cutscene fence (issue #80): no cutscene in this world */
 Z(recomp_grfi_tag_count) Z(recomp_grfi_tag_label) Z(recomp_grfi_tag_hash) Z(recomp_grfi_remove_request)
 Z(recomp_grfi_change_seed) Z(recomp_grfi_change_ready) Z(recomp_grfi_change_size_name)
 Z(recomp_grfi_change_size_label) Z(recomp_grfi_change_design_count)
