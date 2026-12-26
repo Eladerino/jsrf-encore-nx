@@ -45,6 +45,7 @@
 #include "../../port/menu_pause.h" /* D1: the hold's runtime (kernel_bridge.c) */
 #include "../../port/save_protect.h" /* item 17: PROTECT SAVE AFTER A JUMP's runtime (kernel_file.c) */
 #include "../../port/audio_gain.h" /* D5: the gain stage's runtime (apu_core.c) */
+#include "../../port/switch/jsrf_pgo.h" /* GEN PGO: the RECORD PGO PROFILE row's runtime */
 #include "../../port/voice_fix.h"  /* D3: the voice fix's runtime (recomp_manual.c) */
 #include "../../port/shuffle_pool.h" /* item 39, cross-pool: the shuffle pick's pool draw */
 #include "../../port/stick_feel.h" /* D2: the stick shaping's runtime (xinput_device.c) */
@@ -910,6 +911,15 @@ static void log_export_run(intptr_t a)
 static int  sw_get(intptr_t a);
 static void sw_set(intptr_t a, int on);
 
+#if defined(JSRF_PGO_GENERATE)
+/* RECORD PGO PROFILE (GEN PGO): the training build's row. The pgo
+ * runtime (port/switch/jsrf_pgo.c) starts recording at boot; this
+ * row is the tester's hand on it. Row and hooks exist only in the
+ * training build, so no other build's menu changes. */
+static int  pgo_get(intptr_t a) { (void)a; return jsrf_pgo_record_get(); }
+static void pgo_set(intptr_t a, int on) { (void)a; jsrf_pgo_record_set(on); }
+#endif
+
 static const DkRow k_file_rows[] = {
     SECTION("THIS BUILD"),
     INFO("BUILD", "The build you are running. The letters after the version are the source revision it was made from.", file_build_value),
@@ -928,6 +938,9 @@ static const DkRow k_file_rows[] = {
     SECTION("SESSION"),
 #if defined(__ANDROID__)
     BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
+#endif
+#if defined(JSRF_PGO_GENERATE)
+    CHECK("RECORD PGO PROFILE", "Training build only: while this is on, the game counts which of its own code runs as you play, and writes the counts into the pgo folder inside the jsrf-encore folder on the card: once a minute, and once more when you turn this off. The counts are used to build a faster version of the game. Recording is on from the start in this build; turn it off when you are done playing. This row is only in the training build.", pgo_get, pgo_set),
 #endif
 #if defined(XBOXRECOMP_ENCORE_MENU)
     BUTTON("CLOSE MENU", "Close the menu and go back to the game.", close_run, NULL),
