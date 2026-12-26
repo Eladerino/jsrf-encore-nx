@@ -59,6 +59,9 @@ typedef struct {
     int   was_soul, soul_no;
     float tag_age;          /* since a tag was last done */
     int   tag_done;
+    float banner_age;       /* since the centre banner's line last changed */
+    char  banner_line[200]; /* the line the centre banner is showing */
+    int   banner_cut;       /* the line going away cut the banner's hold short */
 } HkDeckAnim;
 
 typedef struct {

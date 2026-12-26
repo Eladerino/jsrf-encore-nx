@@ -859,6 +859,164 @@ static void live_draw_case(void)
     printf("soul_live_draw: the badge in all three HUD styles, red when failing\n");
 }
 
+/* Only the mission pieces: every other piece's flag off. */
+static void banner_state(HkState *s, const char *line)
+{
+    memset(s, 0, sizeof *s);
+    s->group = ',';
+    if (line) {
+        s->show_mission = 1;
+        snprintf(s->mission, sizeof s->mission, "%s", line);
+    }
+}
+
+static void banner_rules(void)
+{
+    HkState s;
+    HkDeckAnim an;
+    memset(&an, 0, sizeof an);
+    banner_state(&s, NULL);
+    hk_deck_step(&an, &s, 1.0f / 60);            /* primes, no mission */
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (an.banner_line[0]) fail("banner_rules: a banner with no mission");
+    if (an.banner_age < 90.0f) fail("banner_rules: the age moved with no mission");
+    banner_state(&s, "TAG ALL FIVE WALLS BY THE CANAL!");
+    hk_deck_step(&an, &s, 1.0f / 60);            /* the line appears */
+    if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the line was not taken");
+    if (an.banner_age != 0.0f) fail("banner_rules: the slap did not start");
+    hk_deck_step(&an, &s, 0.05f);
+    hk_deck_step(&an, &s, 0.05f);
+    if (near(an.banner_age, 0.0f)) fail("banner_rules: the age stuck");
+    if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the line was lost");
+    banner_state(&s, "NOW TAG THE ROOF!");
+    hk_deck_step(&an, &s, 0.05f);                /* the line changes */
+    if (an.banner_age != 0.0f) fail("banner_rules: a change did not slap again");
+    if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the new line was not taken");
+    banner_state(&s, NULL);
+    hk_deck_step(&an, &s, 0.05f);                /* the mission ends mid-hold */
+    if (an.banner_age < 3.9f) fail("banner_rules: the end did not start the exit");
+    if (strcmp(an.banner_line, "NOW TAG THE ROOF!")) fail("banner_rules: the exit lost its line");
+    {
+        int i;
+        for (i = 0; i < 10; i++) hk_deck_step(&an, &s, 0.1f);
+    }
+    if (an.banner_line[0]) fail("banner_rules: the copy was kept past the exit");
+    banner_state(&s, "NOW TAG THE ROOF!");
+    hk_deck_step(&an, &s, 0.05f);                /* the same line, a new mission */
+    if (an.banner_age != 0.0f) fail("banner_rules: a returned line did not slap");
+    /* a race keeps the banner down */
+    memset(&an, 0, sizeof an);
+    banner_state(&s, "RACE THE TRAIN!");
+    s.show_race = 1;
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (an.banner_line[0]) fail("banner_rules: it slapped during a race");
+    printf("banner_rules: appear, change, end and race rules hold\n");
+}
+
+/* The banner's band across the upper middle (the corner strip lives at
+ * the bottom, so the band is the banner's alone): how many vertices sit
+ * in it, their mean x, their top alpha, and the band's own box. */
+static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb)
+{
+    int i, n = 0;
+    float sx = 0;
+    *amax = 0;
+    *bb = (Box){ 1e9f, 1e9f, -1e9f, -1e9f, 0 };
+    for (i = 0; i < b->n; i++) {
+        const HkVert *v = &b->v[i];
+        if (v->y < 30.0f || v->y > 200.0f) continue;
+        n++;
+        sx += v->x;
+        if ((v->col >> 24) > *amax) *amax = v->col >> 24;
+        if (v->x < bb->x0) bb->x0 = v->x;
+        if (v->y < bb->y0) bb->y0 = v->y;
+        if (v->x > bb->x1) bb->x1 = v->x;
+        if (v->y > bb->y1) bb->y1 = v->y;
+    }
+    *cx = n ? sx / n : 0;
+    return n;
+}
+
+static void banner_draw(void)
+{
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    Box mid, settled;
+    float cx;
+    unsigned amax;
+    int corner, i;
+    banner_state(&s, "TAG ALL FIVE WALLS BY THE CANAL!");
+    /* the corner strip alone: the banner long gone under the same line */
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (i = 0; i < 80; i++) hk_deck_step(&an, &s, 0.1f);
+    s.anim = &an;
+    corner = draw(&b, &s);
+    if (!corner) fail("banner_draw: the corner strip drew nothing");
+    if (b.dropped) fail("banner_draw: vertices dropped");
+    if (band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: a banner after its time");
+    /* no anim, no banner */
+    s.anim = NULL;
+    draw(&b, &s);
+    if (band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: a banner with no anim");
+    /* mid-slap: the band fills, swung taller than it settles */
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);            /* prime */
+    hk_deck_step(&an, &s, 1.0f / 60);            /* the slap starts */
+    hk_deck_step(&an, &s, 0.06f);
+    hk_deck_step(&an, &s, 0.06f);                /* age 0.12: still travelling, still tilted */
+    s.anim = &an;
+    if (draw(&b, &s) <= corner) fail("banner_draw: nothing extra mid-slap");
+    if (!band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: an empty band mid-slap");
+    /* settled in the hold: centred across the frame, at full alpha */
+    for (i = 0; i < 12; i++) hk_deck_step(&an, &s, 0.1f);
+    draw(&b, &s);
+    if (!band_verts(&b, &cx, &amax, &settled)) fail("banner_draw: an empty band in the hold");
+    if (fabsf((settled.x0 + settled.x1) / 2 - 320.0f) > 6.0f) fail("banner_draw: not centred across");
+    if (amax != 255) fail("banner_draw: not at full alpha in the hold");
+    if (!(mid.y1 - mid.y0 > settled.y1 - settled.y0 + 4.0f))
+        fail("banner_draw: the slap is no taller than the settle");
+    /* the mission ends: the banner leaves faded, then nothing is drawn */
+    banner_state(&s, NULL);
+    s.anim = &an;
+    hk_deck_step(&an, &s, 0.1f);                 /* the exit starts */
+    hk_deck_step(&an, &s, 0.2f);                 /* and is under way */
+    draw(&b, &s);
+    if (!band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: the exit drew nothing");
+    if (amax >= 255) fail("banner_draw: the exit did not fade");
+    for (i = 0; i < 10; i++) hk_deck_step(&an, &s, 0.1f);
+    if (draw(&b, &s)) fail("banner_draw: something left after the exit");
+    /* a line too long for one row still draws, on two, nothing dropped */
+    banner_state(&s, "GO BACK TO THE GARAGE AND TALK TO THE PROFESSOR THEN MEET EVERYONE BACK AT THE CANAL YARD BEFORE THE SUN GOES DOWN ON THE DISTRICT TODAY");
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (i = 0; i < 10; i++) hk_deck_step(&an, &s, 0.1f);
+    s.anim = &an;
+    if (!draw(&b, &s)) fail("banner_draw: a long line drew nothing");
+    if (b.dropped) fail("banner_draw: a long line dropped vertices");
+    if (!band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: a long line has no banner");
+    /* the fullest deck there is, with the banner on top: nothing drops
+     * (the banner gives its room back; the strip still shows the line) */
+    banner_state(&s, "FIND COMBO BY THE BUS STATION, THEN FOLLOW HIM OVER THE ROOFTOPS TO THE OLD TERMINAL AND DOWN INTO THE SEWER BEFORE THE POLICE GET THERE AND SHUT THE GATE");
+    s.show_health = s.show_cans = s.show_speed = s.show_score = s.show_combo = 1;
+    s.show_tricks = s.show_name = s.show_tags = s.show_soul = s.show_area = 1;
+    s.boosting = 1; s.speed = s.health = 1; s.cans = s.cans_cap = 30;
+    s.score = 123456789; s.combo_base = s.combo_accum = 9999999; s.combo_mult = 99; s.combo_fade = 1;
+    s.tricks = 999; s.name_fade = s.name_slide = 1; s.tags_done = 38; s.tags_total = 40; s.soul_no = 99;
+    s.deck_fx = HK_FX_RAMP | HK_FX_HOTTIP | HK_FX_STREAKS | HK_FX_GLOW;
+    snprintf(s.area, sizeof s.area, "ROKKAKU EXPO STADIUM");
+    snprintf(s.name, sizeof s.name, "BACKSIDE ROYALE GRIND TRICK X");
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    s.anim = &an;
+    if (!draw(&b, &s)) fail("banner_draw: the full deck drew nothing");
+    if (b.dropped) fail("banner_draw: the full deck dropped pieces");
+    printf("banner_draw: slap, hold, exit and the long line hold\n");
+}
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -874,6 +1032,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "race_rules")) race_rules();
     else if (!strcmp(argv[1], "race_draw")) race_draw();
     else if (!strcmp(argv[1], "name_draw")) name_draw();
+    else if (!strcmp(argv[1], "banner_rules")) banner_rules();
+    else if (!strcmp(argv[1], "banner_draw")) banner_draw();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();
     else if (!strcmp(argv[1], "soul_live_state")) live_state_case();
     else if (!strcmp(argv[1], "soul_live_draw")) live_draw_case();
