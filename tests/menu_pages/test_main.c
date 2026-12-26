@@ -23,6 +23,10 @@ void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
 static int g_vol_push, g_vol_pushes;
 void encore_audio_set_volume(int pct) { g_vol_push = pct; g_vol_pushes++; }
 
+/* The same catch for the stick bridge's camera-speed setter. */
+static int g_cspd_push, g_cspd_pushes;
+void encore_stick_set_cam_speed(int pct) { g_cspd_push = pct; g_cspd_pushes++; }
+
 static int fails, checks;
 #define CHECK(x) do { checks++; if (!(x)) { fails++; printf("line %d: %s\n", __LINE__, #x); } } while (0)
 
@@ -185,6 +189,20 @@ int main(int argc, char **argv)
       v->set(0, 20); CHECK(g_vol_push == 100);
       v->set(0, 0);  CHECK(g_vol_push == 0 && g_vol_pushes == 3);
       remove(path); s_vol_cache = -1; }
+    /* CAMERA SPEED is the same shape: cfg_set clears s_cspd_cache on
+     * its way through, and the push read the cache after it -- -1,
+     * which the bridge clamps to its 50 minimum until the next seed. */
+    { const int c = page_find("CONTROLLER"), at = row_find(c, "CAMERA SPEED");
+      const DkRow *r = &k_pages[c].rows[at];
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      CHECK(at >= 0 && r->set == cspd_set);
+      remove(path); s_cspd_cache = -1; g_cspd_push = -1; g_cspd_pushes = 0;
+      r->set(0, 10);
+      CHECK(g_cspd_pushes == 1 && g_cspd_push == 100);
+      CHECK(r->get(0) == 10 && cfg_get("cam_speed", -1) == 100);
+      r->set(0, 0);  CHECK(g_cspd_push == 50);
+      r->set(0, 30); CHECK(g_cspd_push == 200 && g_cspd_pushes == 3);
+      remove(path); s_cspd_cache = -1; }
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* TOUCH shows the same eight, the same value behind each. */
     { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",

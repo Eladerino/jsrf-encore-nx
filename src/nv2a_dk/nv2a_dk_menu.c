@@ -1514,7 +1514,7 @@ static int  cspd_value(void) { if (s_cspd_cache < 0) s_cspd_cache = cfg_get("cam
 static int  cspd_get(intptr_t a) { (void)a; return (cspd_value() - 50) / 5; }
 static void cspd_set(intptr_t a, int i)
 { (void)a; if (i < 0) i = 0; if (i > 30) i = 30; s_cspd_cache = 50 + 5 * i; cfg_set("cam_speed", s_cspd_cache);
-  if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(s_cspd_cache); }
+  if (encore_stick_set_cam_speed) encore_stick_set_cam_speed(50 + 5 * i); }
 static int  cix_value(void) { if (s_cix_cache < 0) s_cix_cache = cfg_get("cam_invert_x", 0) != 0; return s_cix_cache; }
 static int  ciy_value(void) { if (s_ciy_cache < 0) s_ciy_cache = cfg_get("cam_invert_y", 0) != 0; return s_ciy_cache; }
 static void cinv_push(void) { if (encore_stick_set_cam_invert) encore_stick_set_cam_invert(cix_value(), ciy_value()); }
