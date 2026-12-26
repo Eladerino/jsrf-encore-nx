@@ -3071,20 +3071,22 @@ static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
  * all of it inside a few frames. It holds, then slides up and fades. The corner strip keeps the line
  * for as long as the mission runs. The text is the anim's own copy of
  * the line, so the banner can finish leaving after the mission ends.
- * With no anim there is no banner. Returns the vertices written. */
+ * With no anim there is no banner. Returns the vertices written.
+ * (Drawn a touch smaller since the owner's first hands-on with it,
+ * Dec 26, 2026: the same banner at about seven eighths the size.) */
 static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
 {
     const HkDeckAnim *an = s->anim;
     const int start = b->n;
     const float out_at = DK_BANNER_IN_S + DK_BANNER_HOLD_S, total = out_at + DK_BANNER_OUT_S;
-    const float pad = 24 * u, room = w * 0.92f;
+    const float pad = 21 * u, room = w * 0.92f;
     char row[2][sizeof s->mission + 4];
-    float size = 22 * u, tw = 0, th, x, y = 0, dx = 0, dy = 0, ang = -0.015f, alpha = 1, scl = 1;
+    float size = 19.5f * u, tw = 0, th, x, y = 0, dx = 0, dy = 0, ang = -0.015f, alpha = 1, scl = 1;
     int n = 0, pass, n0;
     if (!an || !an->banner_line[0] || an->banner_age >= total) return 0;
     /* the line at full size if it fits, shrunk to the room if not, and
      * over two rows past that (the corner strip's own way with it) */
-    for (pass = 0; pass < 2 && !n; pass++, size = 15 * u) {
+    for (pass = 0; pass < 2 && !n; pass++, size = 13 * u) {
         const char *p = an->banner_line;
         int rows = 0;
         tw = 0;
@@ -3114,7 +3116,7 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
         }
     }
     if (!n) return 0;
-    th = n * size + (n - 1) * 5 * u + 20 * u;
+    th = n * size + (n - 1) * 5 * u + 17 * u;
     /* settled around the frame's vertical middle, a touch below it:
      * the frame stands 480u tall by the kit's own measure (u = h/480),
      * and the middle is clear of the score at the top and of the
@@ -3136,8 +3138,8 @@ static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
     /* the chip: yellow with an ink keyline, MISSION in block capitals,
      * straddling the tape's top edge at the left (the sheet's label) */
     {
-        const float cs = 9.5f * u, cw = text_width("MISSION", cs) + 13 * u, ch = 16.5f * u;
-        const float cx = x + 15 * u, cy = y - 6.5f * u;
+        const float cs = 8.5f * u, cw = text_width("MISSION", cs) + 11.5f * u, ch = 14.5f * u;
+        const float cx = x + 13 * u, cy = y - 5.5f * u;
         rect(b, cx + 2 * u, cy + 2.5f * u, cx + cw + 2 * u, cy + ch + 2.5f * u, C_SHADOW, C_SHADOW);
         rect(b, cx - 1.3f * u, cy - 1.3f * u, cx + cw + 1.3f * u, cy + ch + 1.3f * u, C_INK, C_INK);
         rect(b, cx, cy, cx + cw, cy + ch, C_YEL_T, C_YEL_B);
