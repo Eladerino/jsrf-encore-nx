@@ -2079,10 +2079,13 @@ void build_menu(int fb_w, int fb_h)
                         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true))
                             dk_menu_district_stage_step(r, +1);
                     } else if (!(flags & DK_ROW_F_MAP) && nc > 0) {
+                        /* The volume rows stop at the ends: past 100 a
+                         * press used to wrap to 0, one stray press into
+                         * silence. Everything else wraps as it always has. */
                         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadLeft, true))
-                            r->set(r->arg, (cur + nc - 1) % nc);
+                            r->set(r->arg, flags & DK_ROW_F_NOWRAP ? (cur > 0 ? cur - 1 : 0) : (cur + nc - 1) % nc);
                         if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true))
-                            r->set(r->arg, (cur + 1) % nc);
+                            r->set(r->arg, flags & DK_ROW_F_NOWRAP ? (cur < nc - 1 ? cur + 1 : nc - 1) : (cur + 1) % nc);
                     }
                 }
                 break;

@@ -4191,6 +4191,7 @@ unsigned dk_menu_row_flags(const DkRow *r)
     if (r->set == trkrm_set) f |= DK_ROW_F_TRKRM;
     if (r->set == district_set) f |= DK_ROW_F_DISTRICT;
     if (r->set == map_set) f |= DK_ROW_F_MAP;
+    if (r->set == vol_set || r->set == mix_set) f |= DK_ROW_F_NOWRAP;
     if (r->enabled == tp_ready) f |= DK_ROW_F_TPGATE;
     return f;
 }
@@ -4302,7 +4303,7 @@ static void phone_sw_next(int sw)
     case PH_SW_DRAWS:      fpsdrw_set(0, !fpsdrw_get(0)); break;
     case PH_SW_TAPE:       tape_set(0, !tape_get(0)); break;
     case PH_SW_LOCATION:   loc_set(0, !loc_get(0)); break;
-    case PH_SW_VOLUME:     vol_set(0, vol_get(0) >= 20 ? 0 : vol_get(0) + 1); break;
+    case PH_SW_VOLUME:     vol_set(0, vol_get(0) >= 20 ? 20 : vol_get(0) + 1); break;   /* stops at 100, as the overlay row does */
     case PH_SW_MUTE:       mute_set(0, !mute_get(0)); break;
     case PH_SW_MENU_MUSIC: duck_set(0, (duck_get(0) + 1) % 3); break;
     case PH_SW_COVER:      cfg_set("phone_cover", (dk_menu_phone_cover() + 1) % PH_COVERS); break;
