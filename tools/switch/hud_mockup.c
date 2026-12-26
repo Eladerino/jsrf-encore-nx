@@ -302,6 +302,43 @@ int main(int argc, char **argv)
         free(img);
         return r;
     }
+    if (!strcmp(scene, "deck-banner")) {
+        /* The centre mission banner (Dec 26, 2026): the play scene's
+         * mission line is up from the first frame, so the banner slaps
+         * on at once. Two stills are written next to the output path:
+         * <out>-slap.ppm a few frames in, <out>-settled.ppm in the hold. */
+        static HkVert bverts[HK_MAX_VERTS];
+        HkDeckAnim an;
+        float t = 0;
+        int shot;
+        memset(&an, 0, sizeof an);
+        for (shot = 0; shot < 2; shot++) {
+            const float until = shot ? 1.30f : 0.19f;
+            HkBuf bb = { bverts, 0, HK_MAX_VERTS, 0 };
+            HkState bs;
+            char path[512], *dot;
+            while (t < until) {
+                state_for(&bs, "play");
+                hk_deck_step(&an, &bs, 1.0f / 60);
+                t += 1.0f / 60;
+            }
+            state_for(&bs, "play");
+            bs.anim = &an;
+            backdrop(0);
+            hk_draw_deck(&bb, &bs, (float)W, (float)H);
+            for (i = 0; i + 2 < bb.n; i += 3)
+                raster(&bb.v[i]);
+            snprintf(path, sizeof path, "%s", argv[1]);
+            dot = strstr(path, ".ppm");
+            if (dot) *dot = 0;
+            strncat(path, shot ? "-settled.ppm" : "-slap.ppm", sizeof path - strlen(path) - 1);
+            write_ppm(path);
+            fprintf(stderr, "banner %s at age %.2f, %d triangles, %d dropped\n",
+                    shot ? "settled" : "slap", an.banner_age, bb.n / 3, bb.dropped);
+        }
+        free(img);
+        return 0;
+    }
     if (!strcmp(scene, "deck-clip")) {
         int r;
         clip_fx = HK_FX_RAMP | HK_FX_HOTTIP | HK_FX_STREAKS | HK_FX_GLOW;  /* as in game */
