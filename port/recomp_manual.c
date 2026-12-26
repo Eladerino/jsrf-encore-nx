@@ -12037,7 +12037,7 @@ __attribute__((weak)) int nv_window_pref_boost_grind_cans(void) { return 0; }
 static BoostHold s_boost_hold;
 /* Frames the boost button has been down since it was pressed in the air for
  * AIR CONTROL's dash; 0 once it is let go. That press is the dash's: it takes
- * no paint and starts no boost of its own. Kept down past the dash's length
+ * no paint and starts no boost of its own. Kept down a third of a second
  * and onto the ground (or a rail) it is holding the button like any other,
  * so with HOLD the boost starts there. CLASSIC, ten cans at once, wants a
  * new press, as the game has it. */
@@ -12085,7 +12085,7 @@ void sub_0009C690(void)
     }
     {
         uint32_t *press = NULL;
-        if (s_air_press > AIR_DASH_FRAMES && *(const uint32_t *)(m + who + CHR_STATE) != 2u) {
+        if (s_air_press > AIR_PRESS_HELD && *(const uint32_t *)(m + who + CHR_STATE) != 2u) {
             press = (uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS);
             if (*press & BUTTON_DASH_NEW) press = NULL;     /* a press of its own */
             else *press |= BUTTON_DASH_NEW;
@@ -12174,7 +12174,8 @@ static void boost_hold_frame(uint32_t cam, uint32_t who)
  * is the dash's unless a pickup is held. No faster than a boost, so what stops one stops this, and gates and drops are found by the
  * line from the last place to this one, which a fast skater does not skip.
  *
- * The burst: for AIR_DASH_FRAMES the game's own boost look and sound. The
+ * The burst: while the dash is at full speed, and a little on, the game's
+ * own boost look and sound. The
  * flames at the skates and the camera's blur are kept up by code that asks
  * whether the boost timer is running, each frame (sub_00094AB0,
  * sub_000A2960), so the timer reads 1 for the length of those two calls and
@@ -12236,7 +12237,7 @@ static void air_burst_sound_off(void)
 static void air_burst_begin(uint32_t who, int boosting)
 {
     air_burst_sound_off();
-    s_air_burst = AIR_DASH_FRAMES;
+    s_air_burst = AIR_DASH_FULL + AIR_BURST_AFTER;
     if (!boosting) s_air_sound = air_sound_call(0x000A21C0u, who, 0, NULL);     /* the boost's own start of its sound */
     if (s_air_sound == 0) s_air_sound = -1;         /* no sound manager */
 }
@@ -12297,7 +12298,8 @@ void sub_0009A170(void)
     mv = stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0);
     turn = (int32_t *)(m + mv + MOVE_AIR_TURN);
     was = *turn;
-    *turn = air_steer_step(was, *(const int32_t *)(m + mv + MOVE_AIR_BAND));
+    *turn = air_steer_step(was, *(const int32_t *)(m + mv + MOVE_AIR_BAND),
+                           s_air_dash.left > 0 ? AIR_DASH_STEER_TIMES : AIR_STEER_TIMES);
     sub_0009A170_gen();
     *turn = was;
     if (mode < 2) return;
@@ -12335,8 +12337,10 @@ void sub_0009A170(void)
                             frames, going & 0xFFFFu, to & 0xFFFFu, s_air_dash.set, s_air_dash.base, s_air_sound);
                 }
             }
-        } else if (s_air_dash.left > 0)
-            *speed = air_dash_step(&s_air_dash, *speed);
+        } else if (s_air_dash.left > 0) {
+            *speed = air_dash_step(&s_air_dash, *speed, (*(const uint32_t *)(m + drv + DRV_BUTTONS) & (AIR_DASH_PRESS >> 16)) != 0);
+            if (s_air_dash.left == AIR_DASH_EASE && s_air_burst < AIR_BURST_AFTER) s_air_burst = AIR_BURST_AFTER;
+        }
         if (s_air_sound >= 0) {
             uint32_t a[2] = { (uint32_t)s_air_sound, who + CHR_POSITION };
             air_sound_call(0x00118BD0u, 0, 2, a);   /* SetSoundPosition3D(handle, where) */

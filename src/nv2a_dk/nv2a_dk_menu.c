@@ -1662,6 +1662,7 @@ static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xb
 #define CAM_TIP(sw, both) sw
 #endif
 #define CAMERA_SHARED_ROWS \
+    CHOICE("CAMERA FEEL", "ORIGINAL is the game's own camera. CLOSE sits nearer and lower, and rises less when you jump.", feel_get, feel_set, k_feel_choices), \
     CHOICE("TURN THE CAMERA", CAM_TIP("What the right stick does. ON: the view and your steering turn. LOOK ONLY: just the view turns. OFF: the game's own first-person look.", \
         "What a swipe or the right stick does. ON: the view and your steering turn. LOOK ONLY: just the view turns. OFF: the game's own first-person look."), rcam_get, rcam_set, k_rcam_choices), \
     CHOICEA("WHEN YOU LET GO", CAM_TIP("BACK AS YOU SKATE: the view trails in behind you as you move. STAYS PUT: it holds until you turn it. L puts it behind you.", \
@@ -1675,7 +1676,6 @@ static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xb
 
 static const DkRow k_controller_rows[] = {
     SECTION("CAMERA"),
-    CHOICE("CAMERA FEEL", "ORIGINAL is the game's own camera. CLOSE sits nearer and lower, and rises less when you jump.", feel_get, feel_set, k_feel_choices),
     CAMERA_SHARED_ROWS,
     CHECK("KEEP OUT OF WALLS (EXPERIMENTAL)", "Moves the camera when a wall would cut into the picture, your own turns included. Matters most in widescreen.", camwalls_get, camwalls_set),
     CHECK("GRAFFITI CAMERA", "Cut to the spot while you spray, as on the Xbox. Off, the view stays with you.", grafcam_get, grafcam_set),
@@ -1700,7 +1700,7 @@ static const DkRow k_controller_rows[] = {
     BUTTON("CHANGE SKATER", "Closes this menu and opens the game's own Change Player page where you stand, without going to a change spot. Pick a skater you have unlocked and the area starts again with them, back where you were standing; anything half done in it starts over. Back out and nothing changes. Dimmed where the game has no change spot, and in races, Test Runs and scenes.", skater_run, skater_ready),
     CHOICE("BOOST", "CLASSIC: 10 cans for one set boost. HOLD: boost while you hold the button, a can at a time. Versus and recorded runs stay CLASSIC.", boost_get, boost_set, k_boost_choices),
     { "CANS FROM GRIND TRICKS", R_CHECK, "With HOLD, every trick you land on a rail gives you a can.", 0, boost_is_hold, bgrind_get, bgrind_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
-    CHOICE("AIR CONTROL", "STEERING turns you three times as fast in the air. DASH: press boost in the air for a push the way you hold, once a jump, no cans. Not in versus.", air_get, air_set, k_air_choices),
+    CHOICE("AIR CONTROL", "STEERING turns you three times as fast in the air. DASH: boost in the air for a push the way you hold, longer if you hold it. Not in versus.", air_get, air_set, k_air_choices),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)

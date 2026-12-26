@@ -137,17 +137,29 @@ int main(void)
     /* under half a push nothing; straight back brakes and does not turn */
     fresh(1); stick(90, 0.4f); run(60); NEAR(turned(), 0, 0); NEAR(SPEED, SKATE, 0);
     fresh(1); stick(180, 1); run(20); NEAR(turned(), 0, 0); NEAR(SPEED, SKATE - 20 * 0.0154, 0.001);
-    EQ(air_steer_step(0x5B, 0x71C), 0x111); EQ(air_steer_step(0x400, 0x71C), 0x71C); EQ(air_steer_step(0x800, 0x71C), 0x800);
-    EQ(air_steer_step(0, 0x71C), 0); EQ(air_steer_step(-5, 0x71C), -5); EQ(air_steer_step(0x5B, 0), 0x111);
+    EQ(air_steer_step(0x5B, 0x71C, 3), 0x111); EQ(air_steer_step(0x400, 0x71C, 3), 0x71C); EQ(air_steer_step(0x800, 0x71C, 3), 0x800);
+    EQ(air_steer_step(0, 0x71C, 3), 0); EQ(air_steer_step(-5, 0x71C, 3), -5); EQ(air_steer_step(0x5B, 0, 3), 0x111);
 
     /* the dash: STEERING alone has none, and the press it left the ground with is not one */
     fresh(1); run(10); frame(1); NEAR(SPEED, SKATE, 0);
     fresh(0); run(10); frame(1); NEAR(SPEED, SKATE, 0); EQ(s_air_dash.spent, 0);
     fresh(2); frame(1); frame(1); NEAR(SPEED, SKATE, 0); EQ(s_air_dash.spent, 0);
     fresh(2); run(10); buttons(1); buttons(0); NEAR(SPEED, SKATE, 0); EQ(s_air_dash.spent, 0);    /* jump is not it */
-    /* straight on: boost speed at once, fading to what they had */
-    fresh(2); run(10); frame(1); NEAR(SPEED, TOP, 0.001); NEAR(turned(), 0, 0); run(10); NEAR(SPEED, (TOP + SKATE) / 2, 0.001);
-    run(10); NEAR(SPEED, SKATE, 0.001); run(20); NEAR(SPEED, SKATE, 0.001);
+    /* straight on: boost speed at once, for 8 frames, then easing over 26 to
+     * what they had, never by a jolt: not at the start of it, nor at the end */
+    fresh(2); run(10); frame(1); NEAR(SPEED, TOP, 0.001); NEAR(turned(), 0, 0); run(8); NEAR(SPEED, TOP, 0.001); run(13); NEAR(SPEED, (TOP + SKATE) / 2, 0.001);
+    run(13); NEAR(SPEED, SKATE, 0.001); run(20); NEAR(SPEED, SKATE, 0.001);
+    { float v, most = 0, first = 0, last = 0; fresh(2); run(10); frame(1); run(8);
+      for (k = 0; k < 26; k++) { v = SPEED; run(1); v -= SPEED; if (v > most) most = v; if (!k) first = v; last = v; }
+      checks += 3; if (most > 0.07f) fails++; if (first > 0.01f) fails++; if (last > 0.01f) fails++; }
+    /* held down: 20 frames more at the top; let go on the way, it eases from there */
+    fresh(2); run(10); for (k = 0; k < 29; k++) frame(1); NEAR(SPEED, TOP, 0.001); frame(1); checks++; if (SPEED >= TOP) fails++;
+    for (k = 0; k < 25; k++) frame(1); NEAR(SPEED, SKATE, 0.001); EQ(s_air_dash.left, 0);
+    fresh(2); run(10); for (k = 0; k < 15; k++) frame(1); NEAR(SPEED, TOP, 0.001); run(26); NEAR(SPEED, SKATE, 0.001);
+    /* let go and pressed again is not held */
+    fresh(2); run(10); frame(1); run(2); for (k = 0; k < 6; k++) frame(1); NEAR(SPEED, TOP, 0.001); for (k = 0; k < 26; k++) frame(1); NEAR(SPEED, SKATE, 0.001);
+    /* it can be bent while it pushes: 2.5 degrees a frame, then 1.5 again */
+    fresh(2); run(10); frame(1); stick(170, 1); *I(STATS + 0x12C) = 0x7FFF; run(20); NEAR(turned(), 50, 0.6); run(15); { double t = turned(); run(10); NEAR(turned() - t, 15, 0.2); } EQ(*I(STATS + 0x128), 0x5B);
     /* once a jump */
     frame(1); NEAR(SPEED, SKATE, 0.001); run(1); frame(1); NEAR(SPEED, SKATE, 0.001);
     /* back after a landing, a rail, or a new jump no frame was seen before */
@@ -155,21 +167,21 @@ int main(void)
     *U(WHO + 0xE50) = 3; run(1); leap(); run(5); SPEED = SKATE; frame(1); NEAR(SPEED, TOP, 0.001);
     run(8); leap(); run(5); SPEED = SKATE; frame(1); NEAR(SPEED, TOP, 0.001);
     /* the way the stick is held, whatever that is; the sharper, the slower after */
-    fresh(2); run(10); stick(90, 1); frame(1); NEAR(turned(), 90, 0.5); run(30); NEAR(SPEED, SKATE * 0.75, 0.01);
-    fresh(2); run(10); stick(180, 1); frame(1); NEAR(fabs(turned()), 180, 0.1); NEAR(SPEED, TOP, 0.02); stick(180, 1); run(30); NEAR(SPEED, SKATE * 0.75, 0.02);
+    fresh(2); run(10); stick(90, 1); frame(1); NEAR(turned(), 90, 0.5); run(36); NEAR(SPEED, SKATE * 0.75, 0.01);
+    fresh(2); run(10); stick(180, 1); frame(1); NEAR(fabs(turned()), 180, 0.1); NEAR(SPEED, TOP, 0.02); stick(180, 1); run(36); NEAR(SPEED, SKATE * 0.75, 0.02);
     fresh(2); run(10); stick(90, 0.3f); frame(1); NEAR(turned(), 0, 0);
     /* skating backwards: on the way they are going, or the way held */
     fresh(2); SPEED = -SKATE; run(10); frame(1); NEAR(fabs(turned()), 180, 0.1); NEAR(SPEED, TOP, 0.001);
     /* from a standing jump; and never slower than they were */
-    fresh(2); SPEED = 0; run(10); frame(1); NEAR(SPEED, TOP, 0.001); run(30); NEAR(SPEED, SKATE * 0.75, 0.001);
-    fresh(2); SPEED = 4; run(10); frame(1); NEAR(SPEED, 4, 0.001); run(30); NEAR(SPEED, 4, 0.001);
+    fresh(2); SPEED = 0; run(10); frame(1); NEAR(SPEED, TOP, 0.001); run(36); NEAR(SPEED, SKATE * 0.75, 0.001);
+    fresh(2); SPEED = 4; run(10); frame(1); NEAR(SPEED, 4, 0.001); run(36); NEAR(SPEED, 4, 0.001);
     /* a fall starts over, a rise is left alone */
     fresh(2); run(10); frame(1); NEAR(RISE, 1, 0);
     fresh(2); run(50); checks++; if (RISE > 0.3f) fails++; RISE = -0.8f; frame(1); NEAR(RISE, 0, 0); run(1); NEAR(RISE, -0.043, 0.0001);
     /* a wall on the way ends the push at the speed the game made of it */
-    fresh(2); run(10); frame(1); run(3); wall = 1; run(1); { float v = SPEED; checks++; if (v > 1) fails++; run(15); NEAR(SPEED, v, 0); }
+    fresh(2); run(10); frame(1); run(3); wall = 1; run(1); { float v = SPEED; checks++; if (v > 1) fails++; run(30); NEAR(SPEED, v, 0); }
     /* pulled back during it: the game's own brake still counts */
-    fresh(2); run(10); frame(1); stick(180, 1); run(20); NEAR(SPEED, SKATE - 20 * 0.0154, 0.01);
+    fresh(2); run(10); frame(1); stick(180, 1); run(34); NEAR(SPEED, SKATE - 34 * 0.0154, 0.01);
 
     /* versus, a recorded run, a computer's skater, a boost at its target, a hit */
     fresh(2); *U(MGR + 0x98 + 4 * 0xD) = DRV2; *U(DRV2) = DRV_CLASS; *U(DRV2 + 0x8AC) = 1; stick(120, 1); run(59); frame(1); NEAR(turned(), 30, 0.2); NEAR(SPEED, SKATE, 0);
@@ -179,13 +191,15 @@ int main(void)
     /* a boost with no target: both work */
     fresh(2); *U(WHO + 0xE60) = 50; run(10); frame(1); NEAR(SPEED, TOP, 0.001);
 
-    /* the burst: flames, blur and the boost's sound for 20 passes, and
+    /* the burst: flames, blur and the boost's sound for a third of a second, and
      * nothing of a boost but that */
     fresh(2); run(10); EQ(flames | blur | starts, 0); *F(WHO + 0xCA4) = 12; frame(1);
     EQ(flames, 1); EQ(blur, 1); EQ(starts, 1); EQ(playing, 1); NEAR(heard[0], 12, 0); EQ(*U(WHO + 0xE60), 0); EQ(*I(WHO + 0xFA0), 20);
     EQ(air_burst_on(WHO), 1);
-    for (k = 0; k < 18; k++) { *F(WHO + 0xCA4) += 1; frame(0); EQ(flames & blur & playing, 1); }
-    NEAR(heard[0], 30, 0); run(1); EQ(playing, 0); EQ(stops, 1); run(1); EQ(flames | blur, 0); EQ(moves, 20);
+    for (k = 0; k < 17; k++) { *F(WHO + 0xCA4) += 1; frame(0); EQ(flames & blur & playing, 1); }
+    NEAR(heard[0], 29, 0); run(2); EQ(playing, 0); EQ(stops, 1); run(1); EQ(flames | blur, 0); EQ(moves, 20);
+    /* held, it lasts as long as the full speed and a little on */
+    fresh(2); run(10); for (k = 0; k < 29; k++) { frame(1); EQ(flames & blur & playing, 1); } for (k = 0; k < 11; k++) { frame(1); EQ(flames & blur, 1); } for (k = 0; k < 3; k++) frame(1); EQ(flames | blur | playing, 0); EQ(starts, 1); EQ(stops, 1);
     /* it ends by itself in a scene that stops every other step */
     fresh(2); run(10); frame(1); for (k = 0; k < 20; k++) sub_00013A80(); EQ(playing, 0); EQ(stops, 1); EQ(s_air_burst, 0);
     /* without the game's sound calls it is only silent */
