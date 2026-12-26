@@ -421,14 +421,17 @@ static void enter(Phone *p, const PhHost *h, const PhInfo *in, int s)
     p->screen[++p->depth] = s;
     settle(p, h, s);
     push_to(p, h, in, 0);
+    if (s == S_LEVEL) { p->push_t = -1; p->dirty = 1; }   /* the value column cuts in: a slide on every open and set read as a glitch */
 }
 
 static void back(Phone *p, const PhHost *h, const PhInfo *in)
 {
     if (!p->depth) { go(p, PHS_SHUTTING); return; }
     p->from = p->lcd;
+    int was_level = here(p) == S_LEVEL;
     p->depth--;
     push_to(p, h, in, 1);
+    if (was_level) { p->push_t = -1; p->dirty = 1; }      /* and cuts back out, the same */
 }
 
 /* Right, once the row has flashed. */

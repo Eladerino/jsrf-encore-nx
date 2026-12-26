@@ -341,6 +341,27 @@ static void t_column_ends(void)
     tap(PH_LEFT); CHECK(p.depth == 2 && vol == 80 && !vol_sets);                     /* out again, nothing set */
 }
 
+/* Into the value column and back out of it there is no slide: on the step
+ * the column opens, and on the step it shuts, no push is under way. Other
+ * hops keep theirs. */
+static void press_until(int k, int depth)
+{
+    unsigned char b = (unsigned char)k;
+    int i;
+    in.press = &b; in.presses = 1; in.held = (unsigned)k;
+    for (i = 0; i < 40 && p.depth != depth; i++) { f = ph_step(&p, H, &in, 1 / 60.f); in.presses = 0; }
+    in.held = 0;
+}
+static void t_level_cut(void)
+{
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    press_until(PH_RIGHT, 2); CHECK(p.depth == 2 && p.push_t >= 0);   /* into SETUP: the slide, as ever */
+    press_until(PH_RIGHT, 3); CHECK(p.depth == 3 && p.push_t < 0);    /* into the column: a cut */
+    run(4);
+    press_until(PH_LEFT, 2); CHECK(p.depth == 2 && p.push_t < 0);     /* back out of it: a cut */
+}
+
 static void t_switches(void)
 {
     int i;
@@ -593,7 +614,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_column_ends(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_column_ends(); t_level_cut(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
