@@ -4294,6 +4294,10 @@ static const char *phone_sw_text(int sw)
     case PH_SW_SOUNDS:     return ONOFF(dk_menu_phone_sounds());
     case PH_SW_HOME:       return dk_menu_phone_home() ? "MAP" : "TAPE";
     case PH_SW_SHUFFLE:    return k_phone_pools[shufflepool_get(0)];
+    case PH_SW_MUSIC:      snprintf(vol, sizeof vol, "%d", mix_value(0)); return vol;
+    case PH_SW_EFFECTS:    snprintf(vol, sizeof vol, "%d", mix_value(1)); return vol;
+    case PH_SW_CHARACTER:  snprintf(vol, sizeof vol, "%d", mix_value(2)); return vol;
+    case PH_SW_NPC:        snprintf(vol, sizeof vol, "%d", mix_value(3)); return vol;
     }
 #undef ONOFF
     return NULL;
@@ -4315,7 +4319,45 @@ static void phone_sw_next(int sw)
     case PH_SW_SOUNDS:     cfg_set("phone_sounds", !dk_menu_phone_sounds()); break;
     case PH_SW_HOME:       cfg_set("phone_home", !dk_menu_phone_home()); break;
     case PH_SW_SHUFFLE:    shufflepool_set(0, (shufflepool_get(0) + 1) % 3); break;
+    case PH_SW_MUSIC:      mix_set(0, mix_get(0) >= 20 ? 20 : mix_get(0) + 1); break;   /* the column is the road; this is only its fallback */
+    case PH_SW_EFFECTS:    mix_set(1, mix_get(1) >= 20 ? 20 : mix_get(1) + 1); break;
+    case PH_SW_CHARACTER:  mix_set(2, mix_get(2) >= 20 ? 20 : mix_get(2) + 1); break;
+    case PH_SW_NPC:        mix_set(3, mix_get(3) >= 20 ? 20 : mix_get(3) + 1); break;
     }
+}
+/* The column of values a volume row opens on the phone: Right opens it,
+ * Up and Down step through it, Left goes back, Right sets. The values are
+ * VOLUME's own, 0 to 100 by 5, and the setters are the rows' own, so the
+ * phone and the overlay keep one value between them. */
+static int phone_level_of(int sw)
+{
+    switch (sw) {
+    case PH_SW_MUSIC: return 0;
+    case PH_SW_EFFECTS: return 1;
+    case PH_SW_CHARACTER: return 2;
+    case PH_SW_NPC: return 3;
+    }
+    return -1;
+}
+static int phone_sw_values(int sw)
+{
+    return sw == PH_SW_VOLUME || phone_level_of(sw) >= 0 ? 21 : 0;
+}
+static const char *phone_sw_value(int sw, int i)
+{
+    (void)sw;
+    return i >= 0 && i < 21 ? k_vol_choices[i] : "";
+}
+static int phone_sw_at(int sw)
+{
+    const int lv = phone_level_of(sw);
+    return lv >= 0 ? mix_get(lv) : vol_get(0);
+}
+static void phone_sw_set(int sw, int i)
+{
+    const int lv = phone_level_of(sw);
+    if (lv >= 0) mix_set(lv, i);
+    else if (sw == PH_SW_VOLUME) vol_set(0, i);
 }
 /* A size's designs, by CHANGE GRAFFITI's own lists: the game's by number,
  * your own by the name the game saves them under. */
@@ -4346,7 +4388,8 @@ const PhHost *dk_menu_phone_host(void)
         phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
         recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get,
         recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage, dk_phone_place_now,
-        phone_track_random };   /* SHUFFLE: the pool draw itself, under its own name */
+        phone_track_random,     /* SHUFFLE: the pool draw itself, under its own name */
+        phone_sw_values, phone_sw_value, phone_sw_at, phone_sw_set };
     if (!h.version) h.version = recomp_version();
     return &h;
 }

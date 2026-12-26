@@ -28,7 +28,8 @@ enum { PH_COVER_PEARL, PH_COVER_DECK, PH_COVER_SPRAY, PH_COVER_CYAN, PH_COVERS }
 /* Switches the HUD and SETUP rows turn over. */
 enum {
     PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION,
-    PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_COVER, PH_SW_CHARM, PH_SW_SOUNDS, PH_SW_SHUFFLE, PH_SW_HOME, PH_SW_COUNT
+    PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_COVER, PH_SW_CHARM, PH_SW_SOUNDS, PH_SW_SHUFFLE, PH_SW_HOME,
+    PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC, PH_SW_COUNT
 };
 
 /* The world outside. Any function may be missing: its row shows grey. */
@@ -80,6 +81,14 @@ typedef struct {
     int  (*garage)(void);                       /* the Garage: there Roboy's menu is what changes skaters */
     float (*place)(void);                       /* PLACE: how far across it stands, 0 to 1; below 0, it can't be moved */
     void (*track_shuffle)(void);                /* a shuffle pick now, over the SHUFFLE row's pool */
+    /* A switch with a column of values (the volumes): Right on its row
+     * opens the column, Up and Down step through it, Left goes back and
+     * Right sets. sw_values is how many values; 0, the switch just turns
+     * over through sw_next as the rest do. */
+    int  (*sw_values)(int sw);
+    const char *(*sw_value)(int sw, int i);     /* a value's text, by its place */
+    int  (*sw_at)(int sw);                      /* the place of the value it is on */
+    void (*sw_set)(int sw, int i);              /* put it on the value at a place */
 } PhHost;
 
 enum { PH_MAPS_NONE, PH_MAPS_READING, PH_MAPS_READY };
@@ -139,6 +148,7 @@ typedef struct {
     int  screen[PH_DEPTH], depth;               /* the screens gone into; screen[0] is standby */
     int  sel[16], top[16];                      /* the picked row and the first shown, by screen */
     int  area;                                  /* the area whose soundtrack is being picked */
+    int  level_sw;                              /* the switch whose column of values is open */
     int  size, want;                            /* GRAFFITI: the size, and the design being set on it */
     int  grfi, grfi_t;                          /* how that stands: PH_GRFI_*, and steps left to say how it ended */
     int  yours_y;                               /* where the line over the player's own is; past the end for none */

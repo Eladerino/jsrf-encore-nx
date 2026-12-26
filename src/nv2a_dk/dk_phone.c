@@ -7,7 +7,7 @@
 #include <string.h>
 
 enum { PHS_SHUT, PHS_PEEK, PHS_OPENING, PHS_OPEN, PHS_SHUTTING, PHS_SNAP };
-enum { S_STANDBY, S_MENU, S_MUSIC, S_TRACKS, S_OWN, S_AREAS, S_CHOICES, S_HUD, S_SETUP, S_SIZES, S_DESIGNS, S_MAP, S_SKATERS, S_PLACE };
+enum { S_STANDBY, S_MENU, S_MUSIC, S_TRACKS, S_OWN, S_AREAS, S_CHOICES, S_HUD, S_SETUP, S_SIZES, S_DESIGNS, S_MAP, S_SKATERS, S_PLACE, S_LEVEL };
 static const char *const k_size[PH_SIZES] = { "SS", "S", "M", "L", "XL" };
 
 /* A run of drawings and how many steps each is held. */
@@ -76,6 +76,7 @@ int ph_last_app(const Phone *p) { return p->sel[S_MENU]; }
 /* ---- the rows ------------------------------------------------------------------ */
 
 enum { R_NEXT, R_RANDOM, R_TRACKS, R_OWN, R_AREAS, R_FULL, R_PLACE, R_SHUFFLE, R_SW = 100 };
+#define ROWS_MAX 16     /* a page's rows, whole: PH_ROWS is only how many show at once */
 
 static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s) : NULL; }
 
@@ -83,7 +84,8 @@ static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s
 static int page_rows(const PhHost *h, int s, int *id)
 {
     static const int hud[] = { PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION };
-    static const int set[] = { PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_COVER, PH_SW_CHARM };
+    static const int set[] = { PH_SW_VOLUME, PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC,
+                               PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_COVER, PH_SW_CHARM };
     int n = 0, i;
     if (s == S_MUSIC) {
         if (h->track_next) id[n++] = R_NEXT;
@@ -96,7 +98,7 @@ static int page_rows(const PhHost *h, int s, int *id)
     } else if (s == S_HUD) {
         for (i = 0; i < 6; i++) if (sw(h, hud[i])) id[n++] = R_SW + hud[i];
     } else if (s == S_SETUP) {
-        for (i = 0; i < 7; i++) {
+        for (i = 0; i < (int)(sizeof set / sizeof set[0]); i++) {
             if (sw(h, set[i])) id[n++] = R_SW + set[i];
             if (set[i] == PH_SW_HOME && h->place && h->place() >= 0) id[n++] = R_PLACE;
         }
@@ -107,7 +109,7 @@ static int page_rows(const PhHost *h, int s, int *id)
 
 static int count(const Phone *p, const PhHost *h, int s)
 {
-    int id[PH_ROWS];
+    int id[ROWS_MAX];
     switch (s) {
     case S_MENU:    return PH_APPS;
     case S_TRACKS:  return h->tracks ? h->tracks() : 0;
@@ -118,6 +120,7 @@ static int count(const Phone *p, const PhHost *h, int s)
     case S_DESIGNS: return h->grfi_count ? h->grfi_count(p->size) : 0;
     case S_MAP: return 1;
     case S_SKATERS: return h->skaters ? h->skaters() : 0;
+    case S_LEVEL:   return h->sw_values ? h->sw_values(p->level_sw) : 0;
     default:        return page_rows(h, s, id);
     }
 }
@@ -159,7 +162,7 @@ static int can_change(const Phone *p, const PhHost *h)
 /* What Right would do on this screen, for its caption; "" is nothing. */
 static const char *caption(const Phone *p, const PhHost *h, int s)
 {
-    int id[PH_ROWS], n;
+    int id[ROWS_MAX], n;
     switch (s) {
     case S_TRACKS: case S_OWN: return count(p, h, s) ? "PLAY" : "";
     case S_AREAS:   return "CHANGE";
@@ -168,13 +171,14 @@ static const char *caption(const Phone *p, const PhHost *h, int s)
     case S_DESIGNS: return can_pick(p, h) ? "SET" : "";
     case S_MAP:     return maps(h) != PH_MAPS_READY ? "" : p->map_close ? "WHOLE" : "CLOSER";
     case S_SKATERS: return can_change(p, h) ? "CHANGE" : "";
+    case S_LEVEL:   return "SET";
     }
     n = page_rows(h, s, id);
     if (p->sel[s] >= n) return "";
     switch (id[p->sel[s]]) {
     case R_NEXT: case R_RANDOM: case R_SHUFFLE: return "PLAY";
     case R_TRACKS: case R_OWN: case R_AREAS: case R_FULL: case R_PLACE: return "OPEN";
-    default: return "CHANGE";
+    default: return id[p->sel[s]] >= R_SW && h->sw_values && h->sw_values(id[p->sel[s]] - R_SW) > 0 ? "OPEN" : "CHANGE";
     }
 }
 
@@ -209,7 +213,8 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     static const char *const dow[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
     static const char *const sw_name[PH_SW_COUNT] = { "HUD", "FRAME RATE", "FRAME TIME", "DRAWS", "TAPE LABEL", "LOCATION",
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
-                                                      "KEY SOUNDS", "SHUFFLE", "HOME" };
+                                                      "KEY SOUNDS", "SHUFFLE", "HOME",
+                                                      "MUSIC", "EFFECTS", "CHARACTER", "NPC" };
     char clock[16], day[16], text[PH_ROWS][80], foot[32], title[12], note[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
@@ -316,9 +321,32 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         ph_lcd_designs(out, &a);
         return;
     }
+    if (s == S_LEVEL) {
+        PhList a = { 0 };
+        const int n = count(p, h, s), v = shown(s), cur = h->sw_at ? h->sw_at(p->level_sw) : -1;
+        int at;
+        char head[24];
+        settle(p, h, s);
+        a.clock = clock; a.keys = keys; a.grow = grow; a.flash = flash; a.frames = p->row_t;
+        a.right = caption(p, h, s);
+        a.sel = p->sel[s] - p->top[s];
+        a.more_up = p->top[s] > 0;
+        a.more_down = p->top[s] + v < n;
+        snprintf(head, sizeof head, "%s", sw_name[p->level_sw]);
+        a.title = head;
+        for (i = 0; i < v && (at = p->top[s] + i) < n; i++) {
+            const char *val = h->sw_value ? h->sw_value(p->level_sw, at) : "";
+            ph_text(text[i], sizeof text[i], val ? val : "", 0);
+            a.row[i] = text[i];
+            a.val[i] = at == cur ? "NOW" : "";
+        }
+        a.rows = i;
+        ph_lcd_list(out, &a);
+        return;
+    }
     {
         PhList a = { 0 };
-        int n = count(p, h, s), id[PH_ROWS], v = shown(s), at;
+        int n = count(p, h, s), id[ROWS_MAX], v = shown(s), at;
         settle(p, h, s);
         a.clock = clock; a.keys = keys; a.grow = grow; a.flash = flash; a.frames = p->row_t;
         a.right = caption(p, h, s);
@@ -405,7 +433,7 @@ static void back(Phone *p, const PhHost *h, const PhInfo *in)
 /* Right, once the row has flashed. */
 static void act(Phone *p, const PhHost *h, const PhInfo *in)
 {
-    int s = here(p), at = p->sel[s], id[PH_ROWS], n;
+    int s = here(p), at = p->sel[s], id[ROWS_MAX], n;
     switch (s) {
     case S_STANDBY: enter(p, h, in, S_MENU); return;
     case S_MENU:
@@ -443,6 +471,7 @@ static void act(Phone *p, const PhHost *h, const PhInfo *in)
         enter(p, h, in, S_CHOICES);
         return;
     case S_CHOICES: h->area_set(p->area, at); back(p, h, in); return;
+    case S_LEVEL:   if (h->sw_set) h->sw_set(p->level_sw, at); back(p, h, in); return;
     }
     n = page_rows(h, s, id);
     if (at >= n) return;
@@ -458,7 +487,16 @@ static void act(Phone *p, const PhHost *h, const PhInfo *in)
     case R_AREAS:  enter(p, h, in, S_AREAS); return;
     case R_PLACE:  enter(p, h, in, S_PLACE); return;
     case R_FULL:   go(p, PHS_SNAP); h->full_menu(); return;
-    default:       if (h->sw_next) h->sw_next(id[at] - R_SW); return;
+    default:
+        if (id[at] >= R_SW && h->sw_values && h->sw_values(id[at] - R_SW) > 0) {
+            p->level_sw = id[at] - R_SW;         /* a column of its values, to pick from */
+            p->sel[S_LEVEL] = h->sw_at ? h->sw_at(p->level_sw) : 0;
+            p->top[S_LEVEL] = p->sel[S_LEVEL] - 4;
+            enter(p, h, in, S_LEVEL);
+            return;
+        }
+        if (h->sw_next) h->sw_next(id[at] - R_SW);
+        return;
     }
 }
 

@@ -18,6 +18,11 @@ static void track_next(void) { nexts++; }
 static void track_random(void) { randoms++; }
 static int shuffles;
 static void track_shuffle(void) { shuffles++; }
+static int mix_at[4], mix_sets[4], vol_sets;
+static int sw_values(int s) { return s == PH_SW_VOLUME || (s >= PH_SW_MUSIC && s <= PH_SW_NPC) ? 21 : 0; }
+static const char *sw_value(int s, int i) { static char b[8]; (void)s; snprintf(b, sizeof b, "%d", i * 5); return b; }
+static int sw_at(int s) { return s == PH_SW_VOLUME ? vol / 5 : mix_at[s - PH_SW_MUSIC]; }
+static void sw_set(int s, int i) { if (s == PH_SW_VOLUME) { vol = i * 5; vol_sets++; } else { mix_at[s - PH_SW_MUSIC] = i; mix_sets[s - PH_SW_MUSIC]++; } }
 static int own_n;
 static int own(void) { return own_n; }
 static const char *own_name(int i) { static char b[16]; snprintf(b, sizeof b, "Mine %d", i); return b; }
@@ -76,7 +81,7 @@ static float place(void) { return stands; }
 static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
     areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
     grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks,
-    track_restart, track_back, zoom_now, zoom_set, garage, place, track_shuffle };
+    track_restart, track_back, zoom_now, zoom_set, garage, place, track_shuffle, sw_values, sw_value, sw_at, sw_set };
 static const PhHost bare = { 0 };
 static const PhHost *H = &host;
 
@@ -94,7 +99,7 @@ static void reset(void)
     can = 0; read_ok = 1; designs = 12; res = 0; opened = fresh = 0; set_size = set_to = -1;
     on_it[0] = 1; on_it[1] = 2; on_it[2] = 6; on_it[3] = -1; on_it[4] = -1; tag_state = PH_TAG_READY; tag_asked = 0;
     me = 2; met = 12; picked = -1; skaters = home = 0; map_is = PH_MAPS_NONE; map_asked = 0; marks_ok = 1;
-    nexts = restarts = backs = zoomed = shuffles = 0;
+    nexts = restarts = backs = zoomed = shuffles = vol_sets = 0; memset(mix_at, 0, sizeof mix_at); memset(mix_sets, 0, sizeof mix_sets);
     H = &host; ready = 1; own_n = 3; vol = 80; now_track = -1;
     f = ph_step(&p, H, &in, 1 / 60.f);
 }
@@ -235,7 +240,7 @@ static void t_map(void)
     map_is = PH_MAPS_NONE; tap(PH_RIGHT); CHECK(p.depth == 1);
     map_is = PH_MAPS_READY; tap(PH_RIGHT); CHECK(p.depth == 2 && !p.map_close);          /* the whole of it again */
     tap(PH_LEFT); while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
-    tap(PH_RIGHT); { int i; for (i = 0; i < 4; i++) tap(PH_DOWN); } tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HOME] == 1 && !home);
+    tap(PH_RIGHT); { int i; for (i = 0; i < 8; i++) tap(PH_DOWN); } tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HOME] == 1 && !home);
 }
 
 static void finger(float x0, float y0, float x1, float y1);
@@ -303,9 +308,14 @@ static void t_switches(void)
     reset(); open_it(); tap(PH_RIGHT);
     while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
     tap(PH_RIGHT); CHECK(p.depth == 2);
-    tap(PH_RIGHT); CHECK(vol == 85);
-    for (i = 0; i < 8; i++) tap(PH_DOWN);
-    CHECK(p.top[p.screen[2]] == 1);             /* FULL MENU is a row past what shows over the version */
+    tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 16);   /* VOLUME opens its column, on the value it has */
+    tap(PH_DOWN); CHECK(p.sel[p.screen[3]] == 17);
+    tap(PH_RIGHT); CHECK(p.depth == 2 && vol == 85 && vol_sets == 1); /* Right sets it, and back */
+    tap(PH_RIGHT); tap(PH_DOWN); tap(PH_LEFT); CHECK(p.depth == 2 && vol == 85 && vol_sets == 1);  /* Left goes back, setting nothing */
+    tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 3 && p.sel[p.screen[3]] == 0);  /* a mixer's column, from its own value */
+    tap(PH_DOWN); tap(PH_DOWN); tap(PH_RIGHT); CHECK(p.depth == 2 && mix_at[0] == 2 && mix_sets[0] == 1);
+    for (i = 0; i < 11; i++) tap(PH_DOWN);
+    CHECK(p.top[p.screen[2]] == 5);             /* FULL MENU is a row past what shows over the version */
     tap(PH_RIGHT); run(6); CHECK(fulls == 1 && f->drawing == -1);
     open_it(); tap(PH_RIGHT); tap(PH_UP); tap(PH_RIGHT); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HUD] == 1);
 }
@@ -321,7 +331,7 @@ static void place_page(void)
     int i;
     reset(); open_it(); tap(PH_RIGHT);
     while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
-    tap(PH_RIGHT); for (i = 0; i < 5; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); for (i = 0; i < 9; i++) tap(PH_DOWN);
     tap(PH_RIGHT); CHECK(p.depth == 3);
     slid = 0; settled = keeps = 0;
 }
@@ -335,7 +345,7 @@ static void t_place(void)
     /* held, it goes on and faster; Down held goes back once and no further */
     in.held = PH_RIGHT; press_place(PH_RIGHT); run_place(30); CHECK(slid > 15); { const float was = slid; run_place(60); CHECK(slid - was > 200 && slid - was <= 240); } in.held = 0; run_place(2);
     { const float was = slid; run_place(20); CHECK(slid == was); }
-    press_place(PH_DOWN); CHECK(p.depth == 2 && keeps == 1 && ph_is_up(&p)); run_place(30); CHECK(keeps == 1 && p.sel[p.screen[2]] == 5);
+    press_place(PH_DOWN); CHECK(p.depth == 2 && keeps == 1 && ph_is_up(&p)); run_place(30); CHECK(keeps == 1 && p.sel[p.screen[2]] == 9);
     /* hit, sprayed or shut while on it */
     for (i = 0; i < 2; i++) { place_page(); press_place(PH_RIGHT); if (i) ph_shut(&p); else in.hit = 1; run_place(30); in.hit = 0; CHECK(!ph_is_up(&p) && keeps == 1); }
     /* a finger: dragged by how far it has come from where it took hold, a small wobble is still a tap */
@@ -350,7 +360,7 @@ static void t_place(void)
     /* nothing asks for a move anywhere else, and with no way to move it there is no row */
     reset(); open_it(); slid = 0; for (i = 0; i < 4; i++) press_place(i & 1 ? PH_LEFT : PH_RIGHT); CHECK(slid == 0 && !f->settle);
     stands = -1; reset(); open_it(); tap(PH_RIGHT); while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
-    tap(PH_RIGHT); for (i = 0; i < 5; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); for (i = 0; i < 9; i++) tap(PH_DOWN);
     tap(PH_RIGHT); CHECK(p.depth == 2 && sw_hits[PH_SW_COVER] == 1); stands = .3f;
 }
 
