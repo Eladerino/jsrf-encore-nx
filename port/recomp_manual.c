@@ -8650,21 +8650,31 @@ float xbox_cutscene_prompt(float *fill, int *seen)
 
 /* 1 while the Encore phone may be up: in play (phone_gate_step), with none of
  * the game's own list menus up and no cutscene running. Any thread. */
+/* 1 while a cutscene is live: its task updated within the last
+ * 250 ms, the freshness test the phone is fenced with below. Any
+ * thread. The settings menu's toggle asks it too (issue #80: a
+ * menu opened over a cutscene rendered invisibly, and its pause
+ * hold could engage against the scene's updates). */
+int xbox_cutscene_live(void)
+{
+    const uint32_t scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
+    return scene && (int32_t)((uint32_t)(jsrf_now() * 1000.0) - scene) < 250;
+}
+
 int xbox_phone_in_play(void)
 {
     const uint32_t at = __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
-    const uint32_t now = (uint32_t)(jsrf_now() * 1000.0), scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
+    const uint32_t now = (uint32_t)(jsrf_now() * 1000.0);
     if (!at || (int32_t)(now - at) > 250) return 0;
-    if (scene && (int32_t)(now - scene) < 250) return 0;
+    if (xbox_cutscene_live()) return 0;
     return !xbox_guest_list_menu_open();
 }
 
 /* Why not, for the log: 1 not in play, 2 a cutscene, 3 one of the game's list menus; 0 in play. */
 int xbox_phone_out_why(void)
 {
-    const uint32_t scene = __atomic_load_n(&s_scene_ms, __ATOMIC_ACQUIRE);
     if (xbox_phone_in_play()) return 0;
-    if (scene && (int32_t)((uint32_t)(jsrf_now() * 1000.0) - scene) < 250) return 2;
+    if (xbox_cutscene_live()) return 2;
     return xbox_guest_list_menu_open() ? 3 : 1;
 }
 
