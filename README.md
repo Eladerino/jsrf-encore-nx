@@ -1,8 +1,7 @@
-# JSRF Encore
-
 <p align="center">
   <img src="docs/branding/jsrf-encore-banner.png" width="800" alt="JSRF Encore: Jet Set Radio Future for Nintendo Switch">
 </p>
+
 
 <p align="center">
   <a href="https://github.com/Eladerino/jsrf-encore-nx/releases/tag/v0.7.0"><b>Download v0.7.0</b></a> ·
@@ -12,6 +11,7 @@
   <a href="docs/switch-port.md">Port notes</a> ·
   <a href="#credits">Credits</a>
 </p>
+
 
 **JSRF Encore** runs *Jet Set Radio Future* natively on a modded Nintendo
 Switch, and on Android phones. It is the Switch port of [JSRF Unleashed](https://github.com/JuMatt/JetSetRadioFuture-Unleashed)
