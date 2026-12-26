@@ -428,7 +428,7 @@ enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
        SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
        SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
-       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_GRFI_RANDOM, SW_COUNT };
+       SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_GRFI_RANDOM, SW_GRFI_KEEP_TAGS, SW_COUNT };
 static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOG]       = { "JSRF_LOG",              "log",            1, 0, 0 },
     [SW_SAMPLE]    = { "JSRF_SAMPLE",           "sample",         0, 0, 0 },
@@ -466,6 +466,12 @@ static const DkSwitch k_sw[SW_COUNT] = {
      * resolves the same key lazily and draws a shuffle per area
      * while it is on. */
     [SW_GRFI_RANDOM] = { "RECOMP_GRFI_RANDOM", "grfi_random", 0, 0, 0 },
+    /* KEEP TAGS (Phase 2, per-spot designs): default ON, per the
+     * design record's recommendation -- a finished tag re-skinning
+     * itself reads as a bug, keeping is the behaviour that reads
+     * as correct. The engine resolves the same key lazily; the row
+     * only bites while RANDOM GRAFFITI is on. */
+    [SW_GRFI_KEEP_TAGS] = { "RECOMP_GRFI_KEEP_TAGS", "grfi_keep_tags", 1, 0, 0 },
 };
 
 /* The Deko3D page's own switches, all read by the renderer at start. */
@@ -3417,6 +3423,7 @@ static const DkRow k_graffiti_rows[] = {
     CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. It goes on the walls as you get back to play, on your tags of that size you've already sprayed too. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
     CHECKA("RANDOM GRAFFITI", "Each time you come into an area, a random design you have fills each size, instead of the Garage pick. Every spot of a size shows that area's design, and the area's picks become your picks, kept when the game saves. Experimental.", sw_get, sw_set, SW_GRFI_RANDOM),
     CHOICEA("POOL", "Where RANDOM GRAFFITI's designs come from: the stock designs you have unlocked, your own saved and imported designs, or both.", grfi_rand_pool_get, grfi_rand_pool_set, k_grfi_rand_pool_choices, 0, grfi_rand_avail),
+    CHECKA("KEEP TAGS", "Tags you spray keep the design you sprayed them with. Change the pick for a size -- in the Garage, with CHANGE GRAFFITI, or with the shuffle above -- and only the next tags of that size change; the ones already on the wall stay as they are. Needs RANDOM GRAFFITI on. Experimental.", sw_get, sw_set, SW_GRFI_KEEP_TAGS),
     SECTION("IMPORT"),
     BUTTON("ADD GRAFFITI", "Pick pictures on your phone to turn into tags. They join the game's list the next time it starts.", graffiti_import_run, NULL),
     CHECK("GRAFFITI IMPORT", "On: your pictures and .egt files become tags when the game starts. Off: nothing is brought in, and tags you already have stay.", grfirow_get, grfirow_set),
@@ -4010,6 +4017,7 @@ static void reset_apply(void)
     switch_reset(&k_sw[SW_GRFI_REMOVE], 0);
     grfirow_set(0, 1);
     switch_reset(&k_sw[SW_GRFI_RANDOM], 0);
+    switch_reset(&k_sw[SW_GRFI_KEEP_TAGS], 1);   /* KEEP TAGS: ON */
     grfi_rand_pool_set(0, 2);   /* POOL: BOTH */
 #endif
     /* Graphics */

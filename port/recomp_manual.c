@@ -6602,6 +6602,7 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * which this feature does not touch. */
 #include "grfi_change.h"
 #include "grfi_random.h"
+#include "grfi_spots.h"
 #include "grfi_live.h"
 #include "nv2a_rewritten.h"
 
@@ -7156,6 +7157,11 @@ static int grfi_random_src(void);
 static void grfi_random_step(uint32_t flow, double now, int scene_ok,
                              int in_play, const grfi_change_env *env);
 
+/* PER-SPOT TAGS' per-frame step (RANDOM GRAFFITI Phase 2): defined
+ * with its section, below; called from the change step beside the
+ * shuffle, under the same snapshot and gates. */
+static void grfi_spots_step(uint32_t flow, double now, int scene_ok,
+                            int in_play, const grfi_change_env *env);
 static void grfi_change_step(uint32_t flow, double now, int pad_down)
 {
     grfi_change_env env;
@@ -7296,6 +7302,7 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
      * the same snapshot and gates: it arms on an area entry and
      * lands its classes around the change, never against it. */
     grfi_random_step(flow, now, scene_ok, in_play, &env);
+    grfi_spots_step(flow, now, scene_ok, in_play, &env);
 
     if (!__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) return;
 
@@ -10470,6 +10477,673 @@ void sub_0006C680(void)
 }
 
 
+/* ---- PER-SPOT TAGS (RANDOM GRAFFITI Phase 2) --------------------
+ * A sprayed spot keeps the design it was sprayed with. The model
+ * is the one settled when Phase 1 landed (Dec 26): nothing ever
+ * re-skins a finished spot; the per-size pick current at the
+ * moment of a spray -- the garage pick, a shuffle's area pick, a
+ * CHANGE GRAFFITI pick -- is recorded against the spot, and the
+ * spot shows that design from then on, across pick changes, area
+ * loads and restarts. Two spots of a size sprayed under different
+ * picks hold both designs at once. The pure half (the record
+ * table, the capture arithmetic, the residency plan, the kept
+ * file's bytes) is port/grfi_spots.h, host-tested in
+ * tests/grfi_spots, the file against dummy data included. Design
+ * by spriteice/JSRF-PC, re-implemented here in Encore's own code;
+ * the design record is RANDOM-GRAFFITI-SPEC-2026-12-26.md, with
+ * the deal-at-area-load model replaced by this spray-time one.
+ *
+ * How a recorded design reaches the wall: a level's spots resolve
+ * their picture at every draw through the texture manager (the
+ * mesh's texture list names a key; sub_0006E130 looks the key up),
+ * so Encore holds ONE extra sheet set of its own -- a pair of
+ * 1024 x 1024 DXT3 textures in contiguous memory, registered
+ * under its own keys (0x52470002/3, spriteice's scheme) through
+ * the manager's own registration (sub_0006E1C0, the call every
+ * texture load makes) with a descriptor cloned from the game's
+ * sheet texture. The set's four rows a size hold the recorded
+ * designs the game's own sheet does not (the current pick lives
+ * there, in row 0, as stock). The designs are composed into the
+ * set on this thread from the game's own reader, the same road
+ * CHANGE GRAFFITI reads by. At a spot's draw (the sub_00042EE0
+ * catch), a spot whose recorded design sits in the set, and whose
+ * parts are all the player's with nothing underneath, is pointed
+ * at the set and at its design's row for that one call; anything
+ * else draws exactly as stock. A spot carrying a rival's layer,
+ * or one mid-cover, is never substituted in v1 -- the spec's
+ * two-pass treatment of shared spots is the refinement this
+ * stands in for, taken on the safe side.
+ *
+ * The capture rides the spot update's catch (sub_0003FEC0): the
+ * descriptor's design word is read before and after the update,
+ * and a part turning to the player's is a spray. The step below,
+ * on the flow thread beside CHANGE GRAFFITI's, drains the
+ * sightings: a spray records the size's cell as it stands at that
+ * moment; a rival's cover ends the record. The table persists in
+ * ENCORE_KEPT_TAGS, Encore's own file beside the settings file
+ * (the import ledger's home), written whole through
+ * safe_write_bytes and stamped with a fingerprint of the save --
+ * the unlock set and the saved-design census as the snapshot
+ * holds them, terms that name the save and do not move when a
+ * pick changes. A file that is another save's, corrupt or short
+ * reads as an empty table. Nothing here writes the game's save,
+ * its sheets, or the cells: CHANGE GRAFFITI remains the only
+ * writer of those.
+ *
+ * Everything is gated on the menu's two switches (RANDOM
+ * GRAFFITI on, KEEP TAGS on) and arms only in play; with either
+ * off, the catches cost one atomic load and the step returns at
+ * once. JSRF_GRFI_WATCH=1 logs the sightings, the registrations,
+ * the fills and the file's verdicts. What only a device can prove
+ * is listed in the introducing change: the registration's device
+ * call, the on-screen two-designs shot, shared spots, the works.
+ */
+#include "grfi_spots.h"
+#include "safe_write.h"
+
+extern void sub_0006E1C0(void);   /* the texture manager's registration */
+#pragma weak sub_0006E1C0
+
+#define GRFI_SPOTS_MGR     0x00252790u  /* the texture manager object */
+#define GRFI_SPOTS_KEY_A   0x52470002u  /* the extra set: SS/S/M/L */
+#define GRFI_SPOTS_KEY_B   0x52470003u  /* the extra set: XL */
+#define GRFI_SPOTS_STAGE_TABLE 0x001EFC88u  /* a stage code's save number */
+
+static int grfi_spots_on(void)
+{
+    return lazy_cfg_int("RECOMP_GRFI_RANDOM", "grfi_random", 0) != 0 &&
+           lazy_cfg_int("RECOMP_GRFI_KEEP_TAGS", "grfi_keep_tags", 1) != 0;
+}
+
+static int s_spots_armed;               /* the catches capture and patch */
+static grfi_spots_table s_spots_table;  /* the play's kept tags */
+static int s_spots_loaded;              /* the kept file has been read */
+static int s_spots_dirty;               /* the table moved since the write */
+static uint32_t s_spots_stage_hint;     /* the stage the spots say we are in */
+
+/* The current area's residency: the fills the extra set holds and
+ * the picks they were planned against, published whole when the
+ * last fill lands. */
+static grfi_pick s_spots_current[GRFI_CHANGE_CLASSES];
+static grfi_spot_fill s_spots_fills[GRFI_CHANGE_CLASSES * GRFI_SPOTS_ROWS];
+static int s_spots_nfill;
+static int s_spots_ready_stage;         /* the stage the residency serves */
+static int s_spots_plan_stage;          /* the stage being built, 0 for none */
+static grfi_pick s_spots_plan_current[GRFI_CHANGE_CLASSES];
+static grfi_spot_fill s_spots_plan_fills[GRFI_CHANGE_CLASSES * GRFI_SPOTS_ROWS];
+static int s_spots_plan_nfill, s_spots_plan_at;
+static int s_spots_reading;             /* a fill's design is being read */
+static int s_spots_stale;               /* the table moved since the plan */
+
+/* The extra set itself. */
+static int s_spots_sheets;              /* 0 not tried, 1 up, -1 given up */
+static uint32_t s_spots_mem;            /* the contiguous block */
+static uint32_t s_spots_sheet_va[2];    /* its two sheets' data */
+
+/* ---- sightings ---------------------------------------------------
+ * The update catch notes every armed spot here: the track (for
+ * the draw) and, on a change of hands, an event (for the step). */
+typedef struct {
+    uint32_t spot, mesh, desc;
+    int stage, number, size, parts;
+} grfi_spots_track;
+#define GRFI_SPOTS_TRACK 256
+static grfi_spots_track s_spots_track[GRFI_SPOTS_TRACK];
+
+typedef struct { int stage, number, size, parts, sprayed; } grfi_spots_event;
+#define GRFI_SPOTS_RING 128
+static grfi_spots_event s_spots_ring[GRFI_SPOTS_RING];
+static unsigned s_spots_ring_in, s_spots_ring_out;
+
+static void grfi_spots_ring_push(const grfi_spots_event *e)
+{
+    unsigned in = __atomic_load_n(&s_spots_ring_in, __ATOMIC_ACQUIRE);
+    if (in - __atomic_load_n(&s_spots_ring_out, __ATOMIC_ACQUIRE) >= GRFI_SPOTS_RING)
+        return;                 /* full: the sighting is lost, never a stall */
+    s_spots_ring[in % GRFI_SPOTS_RING] = *e;
+    __atomic_store_n(&s_spots_ring_in, in + 1, __ATOMIC_RELEASE);
+}
+
+static int grfi_spots_ring_pop(grfi_spots_event *e)
+{
+    unsigned out = __atomic_load_n(&s_spots_ring_out, __ATOMIC_ACQUIRE);
+    if (out == __atomic_load_n(&s_spots_ring_in, __ATOMIC_ACQUIRE)) return 0;
+    *e = s_spots_ring[out % GRFI_SPOTS_RING];
+    __atomic_store_n(&s_spots_ring_out, out + 1, __ATOMIC_RELEASE);
+    return 1;
+}
+
+/* A stage code's number in the save, 1 to 15, or 0 for none: the
+ * game's own table, by the code's two digits. */
+static int grfi_spots_stage_of(uint32_t code)
+{
+    uint32_t at = GRFI_SPOTS_STAGE_TABLE +
+                  (((code >> 16) % 10u) * 10u + (code & 0xFFFFu) % 10u) * 4u;
+    uint32_t stage;
+    if (!xbox_guest_readable(at, 4u)) return 0;
+    stage = MEM32(at);
+    return stage >= 1 && stage < GRFI_SPOTS_STAGES ? (int)stage : 0;
+}
+
+/* Called from the spot update's catch on every armed update: the
+ * track is refreshed (mesh, descriptor, the spot's key and size)
+ * and a change of hands in the design words becomes an event. */
+static void grfi_spots_capture(uint32_t spot, uint32_t de, uint32_t was, uint32_t now)
+{
+    grfi_spots_track *tr;
+    int sprayed = 0, covered = 0;
+    if (!de || !xbox_guest_span(spot, 0x94u) || !xbox_guest_span(de, 0xACu)) return;
+    tr = &s_spots_track[(MEM32(spot + 0x90u) >> 4) & (GRFI_SPOTS_TRACK - 1)];
+    tr->spot = spot;
+    tr->mesh = MEM32(spot + 0x90u);
+    tr->desc = de;
+    tr->number = (int)MEM32(spot + 0x5Cu);
+    tr->stage = grfi_spots_stage_of(MEM32(spot + 0x48u));
+    tr->parts = (int)MEM32(de + 0x98u);
+    tr->size = -1;
+    { uint32_t shape = MEM32(spot + 0x8Cu);
+      if (xbox_guest_span(shape, 0x0Cu)) tr->size = (int)MEM32(shape + 8u); }
+    if (tr->stage) __atomic_store_n(&s_spots_stage_hint, (uint32_t)tr->stage,
+                                    __ATOMIC_RELEASE);
+    if (was == now) return;
+    if (!grfi_spots_events(was, now, tr->parts, &sprayed, &covered)) return;
+    if (tr->stage < 1 || tr->number < 0 || tr->number >= GRFI_SPOTS_PER ||
+        tr->size < 0 || tr->size >= GRFI_CHANGE_CLASSES)
+        return;                 /* not a story spot the save keeps */
+    { grfi_spots_event e;
+      e.stage = tr->stage; e.number = tr->number; e.size = tr->size;
+      e.parts = tr->parts; e.sprayed = sprayed;
+      grfi_spots_ring_push(&e); }
+    if (grfi_watch_on())
+        fprintf(stderr, "[SPOTS] t=%.1f stage %d spot %d size %d: %s\n",
+                pad_now(), tr->stage, tr->number, tr->size,
+                sprayed ? "sprayed" : "covered");
+}
+
+/* ---- the draw ------------------------------------------------------
+ * The mesh draw's catch calls patch before the game's own draw
+ * and unpatch after: for that one call the mesh names the extra
+ * set's keys and the player's parts sit at the recorded design's
+ * row. Everything patched is restored, so the game's own state is
+ * never left holding the substitution. */
+static int s_spots_patch_on;
+static uint32_t s_spots_patch_mesh, s_spots_patch_list;
+static uint32_t s_spots_patch_keys[8];
+static int s_spots_patch_nkeys;
+static uint32_t s_spots_patch_off[10];
+static int s_spots_patch_idx[10];
+static int s_spots_patch_noff;
+
+static void grfi_spots_patch(uint32_t mesh)
+{
+    const grfi_spots_track *tr;
+    uint32_t designs, under, tl;
+    int row, i, n;
+    static const uint32_t row_float[GRFI_SPOTS_ROWS] =
+        { 0x00000000u, 0x3E800000u, 0x3F000000u, 0x3F400000u };
+    s_spots_patch_on = 0;
+    if (!__atomic_load_n(&s_spots_armed, __ATOMIC_ACQUIRE)) return;
+    if (s_spots_sheets != 1 || !s_spots_ready_stage) return;
+    if (!xbox_guest_span(mesh, 0xC0u)) return;
+    tr = &s_spots_track[(mesh >> 4) & (GRFI_SPOTS_TRACK - 1)];
+    if (tr->mesh != mesh || tr->desc == 0 || tr->stage != s_spots_ready_stage)
+        return;
+    if (!xbox_guest_span(tr->desc, 0xACu)) return;
+    row = grfi_spots_place(&s_spots_table, tr->stage, tr->number,
+                           s_spots_current, s_spots_fills, s_spots_nfill);
+    if (row < 0) return;
+    designs = MEM32(tr->desc + 0xA4u);
+    under = MEM32(tr->desc + 0xA8u);
+    if (!grfi_spots_drawable(designs, under, tr->parts)) return;
+    tl = MEM32(mesh + 8u);
+    if (!xbox_guest_span(tl, 4u)) return;
+    n = (int)MEM32(tl);
+    if (n < 1 || n > 8 || !xbox_guest_span(tl, 4u + 4u * (uint32_t)n)) return;
+    s_spots_patch_list = tl;
+    s_spots_patch_nkeys = n;
+    for (i = 0; i < n; i++) {
+        uint32_t key = MEM32(tl + 4u + 4u * (uint32_t)i);
+        s_spots_patch_keys[i] = key;
+        if (key == GRFI_SHEET_KEY) MEMW32(tl + 4u + 4u * (uint32_t)i, GRFI_SPOTS_KEY_A);
+        else if (key == GRFI_SHEET_KEY + 1u) MEMW32(tl + 4u + 4u * (uint32_t)i, GRFI_SPOTS_KEY_B);
+    }
+    s_spots_patch_noff = 0;
+    for (i = 0; i < tr->parts && i < 10; i++) {
+        if (grfi_spots_part(designs, i) != 0) continue;
+        s_spots_patch_idx[s_spots_patch_noff] = i;
+        s_spots_patch_off[s_spots_patch_noff] = MEM32(mesh + 0x68u + 8u * (uint32_t)i);
+        s_spots_patch_noff++;
+        MEMW32(mesh + 0x68u + 8u * (uint32_t)i, row_float[row]);
+    }
+    s_spots_patch_mesh = mesh;
+    s_spots_patch_on = 1;
+}
+
+static void grfi_spots_unpatch(void)
+{
+    int i;
+    if (!s_spots_patch_on) return;
+    s_spots_patch_on = 0;
+    for (i = 0; i < s_spots_patch_nkeys; i++)
+        MEMW32(s_spots_patch_list + 4u + 4u * (uint32_t)i, s_spots_patch_keys[i]);
+    for (i = 0; i < s_spots_patch_noff; i++)
+        MEMW32(s_spots_patch_mesh + 0x68u + 8u * (uint32_t)s_spots_patch_idx[i],
+               s_spots_patch_off[i]);
+}
+
+/* ---- the kept file ------------------------------------------------ */
+
+static const char *grfi_spots_path(void)
+{
+#if defined(__SWITCH__)
+    return "sdmc:/switch/jsrf-encore/ENCORE_KEPT_TAGS";
+#else
+    static char dir[512];
+    static volatile int state;
+    int expected = 0;
+    if (__atomic_load_n(&state, __ATOMIC_ACQUIRE) == 2)
+        return dir;
+    if (__atomic_compare_exchange_n(&state, &expected, 1, 0,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        const char *e = getenv("JSRF_KEPT_TAGS"), *f = getenv("JSRF_SETTINGS_FILE");
+        const char *slash = f ? strrchr(f, '/') : NULL;
+        if (e && *e)
+            snprintf(dir, sizeof dir, "%s", e);
+        else if (slash)
+            snprintf(dir, sizeof dir, "%.*s/ENCORE_KEPT_TAGS", (int)(slash - f), f);
+        else
+            snprintf(dir, sizeof dir, "ENCORE_KEPT_TAGS");
+        __atomic_store_n(&state, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&state, __ATOMIC_ACQUIRE) != 2) { }
+    }
+    return dir;
+#endif
+}
+
+/* The save's fingerprint, from the snapshot: the unlock set and
+ * the saved-design census (slot, size class, imported flag, and
+ * the folder the XDK named for the design's contents). Terms that
+ * name the save and do not move when a pick changes. */
+static uint32_t grfi_spots_stamp(const grfi_change_snap *snap)
+{
+    uint8_t buf[32 + GRFI_SLOTS * 20];
+    size_t at = 0;
+    int i;
+    memcpy(buf + at, snap->bits, 32);
+    at += 32;
+    for (i = 0; i < snap->nsaved && i < GRFI_SLOTS; i++) {
+        buf[at++] = (uint8_t)snap->saved[i].slot;
+        buf[at++] = (uint8_t)snap->saved[i].kind;
+        buf[at++] = (uint8_t)snap->saved[i].imported;
+        buf[at++] = 0;
+        memcpy(buf + at, snap->folder[i], 16);
+        at += 16;
+    }
+    return grfi_spots_fingerprint(buf, at, (uint32_t)at);
+}
+
+static void grfi_spots_load(void)
+{
+    static uint8_t buf[GRFI_SPOTS_FILE_MAX + 1];
+    const grfi_change_snap *snap = &s_grfi_change_snap;
+    uint32_t stamp = grfi_spots_stamp(snap);
+    FILE *f = fopen(grfi_spots_path(), "rb");
+    size_t len = 0;
+    int ok = 0;
+    if (f) {
+        len = fread(buf, 1, sizeof buf, f);
+        fclose(f);
+        ok = grfi_spots_read(&s_spots_table, buf, len, stamp);
+    } else {
+        grfi_spots_clear(&s_spots_table);
+    }
+    s_spots_loaded = 1;
+    s_spots_dirty = 0;
+    s_spots_ready_stage = 0;
+    s_spots_plan_stage = 0;
+    if (grfi_watch_on())
+        fprintf(stderr, "[SPOTS] t=%.1f kept tags: %s, %d record(s)\n",
+                pad_now(), f ? (ok ? "the file is this save's" : "the file read as empty")
+                             : "no file yet",
+                grfi_spots_count(&s_spots_table, 0));
+}
+
+static void grfi_spots_save_file(void)
+{
+    static uint8_t buf[GRFI_SPOTS_FILE_MAX];
+    size_t len = grfi_spots_write(&s_spots_table,
+                                  grfi_spots_stamp(&s_grfi_change_snap),
+                                  buf, sizeof buf);
+    if (!len) return;
+    if (safe_write_bytes(grfi_spots_path(), buf, len)) {
+        s_spots_dirty = 0;
+        if (grfi_watch_on())
+            fprintf(stderr, "[SPOTS] t=%.1f kept tags written, %d record(s)\n",
+                    pad_now(), grfi_spots_count(&s_spots_table, 0));
+    }
+}
+
+/* ---- the extra sheet set -------------------------------------------
+ * The manager's own road, walked host-side as grfi_live_sheet
+ * walks it: the key's bucket chain to the node, the node's handle
+ * into the texture table. */
+static uint32_t grfi_spots_lookup(uint32_t key)
+{
+    uint32_t node = MEM32(GRFI_TEXKEYS_VA + (key & 0xFFu) * 4u);
+    int n;
+    for (n = 0; n < 0x400; n++) {
+        if (!xbox_guest_readable(node, 0x18u)) return 0xFFFFFFFFu;
+        if (MEM32(node) == key) return MEM32(node + 8u);
+        node = MEM32(node + 0x10u);
+    }
+    return 0xFFFFFFFFu;
+}
+
+static uint32_t grfi_spots_tex_of(uint32_t key)
+{
+    uint32_t handle = grfi_spots_lookup(key), tab;
+    if (handle == 0xFFFFFFFFu || handle > 0xFFFFu) return 0;
+    tab = MEM32(GRFI_TEXTAB_VA);
+    if (handle >= MEM32(GRFI_TEXTAB_VA + 8u) || !xbox_guest_readable(tab + handle * 4u, 4u))
+        return 0;
+    return MEM32(tab + handle * 4u);
+}
+
+/* Whether the set is up and still the set we made: both keys
+ * resolve to sheet-shaped textures over our own memory. */
+static int grfi_spots_sheets_ok(void)
+{
+    int s;
+    for (s = 0; s < 2; s++) {
+        uint32_t tex = grfi_spots_tex_of(s ? GRFI_SPOTS_KEY_B : GRFI_SPOTS_KEY_A);
+        uint32_t va;
+        if (!tex || !xbox_guest_readable(tex, 0x14u)) return 0;
+        va = GRFI_CONTIG_BASE + (MEM32(tex + 4u) & 0x0FFFFFFFu);
+        if (va != s_spots_sheet_va[s]) return 0;
+        if (!grfi_sheet_format(MEM32(tex + 0xCu))) return 0;
+        if (xbox_ContiguousBlockSize(va) < GRFI_SHEET_BYTES) return 0;
+    }
+    return 1;
+}
+
+/* Register the set, once: the gates first (the spec's floor --
+ * at least 64 of the manager's places free beyond the set's two,
+ * and at least 8 MB of the contiguous block never used beyond
+ * the set's 2 MB), then the memory, then the manager's own
+ * registration with a descriptor cloned from the game's sheet.
+ * Any failure leaves the feature inert for the session and says
+ * so once; nothing is half-registered, because the set is only
+ * ever used whole, after the verification below passes. */
+static int grfi_spots_ensure_sheets(void)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    int s;
+    if (s_spots_sheets == 1) return grfi_spots_sheets_ok();
+    if (s_spots_sheets == -1) return 0;
+    { const char *why = 0;
+      if (!sub_0006E1C0 || !grfi_live_sheet(0, &why)) {
+          /* The game's own sheets are not in (or not the story
+           * pair): too early, not a failure. */
+          return 0;
+      } }
+    if (MEM32(GRFI_SPOTS_MGR + 0x10u) < 66u) {
+        fprintf(stderr, "[SPOTS] the texture manager has %u places free, "
+                "under the floor of 66: no extra sheet set\n",
+                MEM32(GRFI_SPOTS_MGR + 0x10u));
+        s_spots_sheets = -1;
+        return 0;
+    }
+    if (64u * 1024u * 1024u - xbox_ContiguousAllocatedBytes() <
+        8u * 1024u * 1024u + 2u * GRFI_SHEET_BYTES + 0x1000u) {
+        fprintf(stderr, "[SPOTS] the contiguous block has under 8 MB to "
+                "spare: no extra sheet set\n");
+        s_spots_sheets = -1;
+        return 0;
+    }
+    if (!s_spots_mem) {
+        s_spots_mem = xbox_ContiguousAlloc(0x1000u + 2u * GRFI_SHEET_BYTES, 4096u);
+        if (!s_spots_mem) {
+            fprintf(stderr, "[SPOTS] the contiguous allocation failed: "
+                    "no extra sheet set\n");
+            s_spots_sheets = -1;
+            return 0;
+        }
+        s_spots_sheet_va[0] = s_spots_mem + 0x1000u;
+        s_spots_sheet_va[1] = s_spots_sheet_va[0] + GRFI_SHEET_BYTES;
+        memset((void *)(m + s_spots_sheet_va[0]), 0, 2u * GRFI_SHEET_BYTES);
+    }
+    for (s = 0; s < 2; s++) {
+        uint32_t key = s ? GRFI_SPOTS_KEY_B : GRFI_SPOTS_KEY_A;
+        uint32_t game_tex, desc, a[1];
+        if (grfi_spots_lookup(key) != 0xFFFFFFFFu) continue;
+        game_tex = grfi_spots_tex_of(GRFI_SHEET_KEY + (uint32_t)s);
+        if (!game_tex || !xbox_guest_readable(game_tex, 0x14u)) return 0;
+        desc = grfi_guest_new(0x20u);
+        if (!desc) return 0;
+        MEMW32(desc, key);
+        MEMW32(desc + 4u, 0);
+        MEMW32(desc + 8u, 0);
+        MEMW32(desc + 0xCu, 0);
+        memcpy((void *)(m + desc + 0x10u), (const void *)(m + game_tex), 16);
+        MEMW32(desc + 0x14u,
+               (MEM32(game_tex + 4u) & 0xF0000000u) |
+               ((s_spots_sheet_va[s] - GRFI_CONTIG_BASE) & 0x0FFFFFFFu));
+        { uint32_t sv = g_ecx;
+          g_ecx = GRFI_SPOTS_MGR;
+          a[0] = desc;
+          guest_call_cdecl(sub_0006E1C0, 0x0006E1C0u, 1, a);
+          g_ecx = sv; }
+        if (grfi_spots_lookup(key) == 0xFFFFFFFFu) {
+            fprintf(stderr, "[SPOTS] registering the extra sheet under "
+                    "%08X did not take: no extra sheet set\n", key);
+            s_spots_sheets = -1;
+            return 0;
+        }
+    }
+    if (!grfi_spots_sheets_ok()) {
+        fprintf(stderr, "[SPOTS] the extra sheets do not read back as "
+                "sheet textures over their memory: feature inert\n");
+        s_spots_sheets = -1;
+        return 0;
+    }
+    s_spots_sheets = 1;
+    fprintf(stderr, "[SPOTS] the extra sheet set is up (keys %08X/%08X, "
+            "2 MB of contiguous memory)\n", GRFI_SPOTS_KEY_A, GRFI_SPOTS_KEY_B);
+    return 1;
+}
+
+/* ---- the fills ------------------------------------------------------
+ * One design at a time through the game's own reader, the road
+ * CHANGE GRAFFITI's landing drives: ask, wait for the reader,
+ * put the canvas into the set at the fill's row, drop. */
+static void grfi_spots_fill_step(void)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    const grfi_spot_fill *fl;
+    int st;
+    if (!s_spots_plan_stage || s_spots_plan_at >= s_spots_plan_nfill) return;
+    if (__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) return;
+    fl = &s_spots_plan_fills[s_spots_plan_at];
+    if (!s_spots_reading) {
+        PhoneTagKey k;
+        uint32_t whole;
+        if (!grfi_change_key(&s_grfi_change_snap, fl->pick, fl->size, &k, &whole)) {
+            s_spots_plan_at++;          /* no such design: the plan's
+                                         * validation drops its records */
+            return;
+        }
+        if (!grfi_live_ask(&k, whole)) return;  /* the reader is busy */
+        s_spots_reading = 1;
+        return;
+    }
+    st = grfi_live_state();
+    if (st == GRFI_LIVE_BUSY) return;
+    s_spots_reading = 0;
+    s_spots_plan_at++;
+    if (st != GRFI_LIVE_READY) {
+        if (grfi_watch_on())
+            fprintf(stderr, "[SPOTS] t=%.1f a kept design would not read "
+                    "(%s): its spots draw the game's sheet\n",
+                    pad_now(), grfi_live_why());
+        grfi_live_drop();
+        return;
+    }
+    { const uint8_t *canvas = grfi_live_canvas();
+      grfi_place p;
+      if (canvas && grfi_place_of(fl->size, &p)) {
+          uint32_t va = s_spots_sheet_va[p.sheet] +
+                        (p.y + (uint32_t)fl->row * 64u) * GRFI_SHEET_PITCH;
+          if (xbox_guest_span(s_spots_sheet_va[p.sheet], GRFI_SHEET_BYTES))
+              grfi_place_put(&p, (uint8_t *)(m + va), canvas);
+          if (grfi_watch_on())
+              fprintf(stderr, "[SPOTS] t=%.1f kept design seated: size %d, "
+                      "row %d, in the extra set\n", pad_now(), fl->size, fl->row);
+      }
+      grfi_live_drop(); }
+}
+
+/* Publish a finished plan, or start one when the stage, the picks
+ * or the table moved under the old one. */
+static void grfi_spots_plan_step(int stage, const grfi_pick current[GRFI_CHANGE_CLASSES],
+                                 int calm, int moved)
+{
+    int i, same;
+    if (s_spots_plan_stage) {
+        if (s_spots_plan_at >= s_spots_plan_nfill && !s_spots_reading) {
+            memcpy(s_spots_current, s_spots_plan_current, sizeof s_spots_current);
+            memcpy(s_spots_fills, s_spots_plan_fills, sizeof s_spots_fills);
+            s_spots_nfill = s_spots_plan_nfill;
+            s_spots_ready_stage = s_spots_plan_stage;
+            s_spots_plan_stage = 0;
+            if (grfi_watch_on())
+                fprintf(stderr, "[SPOTS] t=%.1f stage %d residency up: "
+                        "%d kept design(s) seated\n",
+                        pad_now(), s_spots_ready_stage, s_spots_nfill);
+        }
+        return;
+    }
+    same = s_spots_ready_stage == stage;
+    if (same)
+        for (i = 0; i < GRFI_CHANGE_CLASSES; i++)
+            if (s_spots_current[i].value != current[i].value ||
+                s_spots_current[i].custom != current[i].custom) {
+                same = 0;
+                break;
+            }
+    if (same && !moved) return;
+    if (!calm) return;
+    if (!grfi_spots_ensure_sheets()) return;
+    memcpy(s_spots_plan_current, current, sizeof s_spots_plan_current);
+    s_spots_plan_nfill = grfi_spots_fills(&s_spots_table, stage, current,
+                                          s_spots_plan_fills,
+                                          GRFI_CHANGE_CLASSES * GRFI_SPOTS_ROWS);
+    s_spots_plan_at = 0;
+    s_spots_reading = 0;
+    s_spots_plan_stage = stage;
+    s_spots_stale = 0;
+}
+
+/* Drop the records whose design the player no longer has -- a
+ * removed tag, a deleted editor design, a stock design somehow
+ * locked again -- checked against the same list CHANGE GRAFFITI
+ * offers from. Runs against the snapshot, at most once a second. */
+static void grfi_spots_prune(double now)
+{
+    static double last;
+    const grfi_change_snap *snap = &s_grfi_change_snap;
+    int stage, spot, cls;
+    if (!snap->ready || now - last < 1.0) return;
+    last = now;
+    for (cls = 0; cls < GRFI_CHANGE_CLASSES; cls++) {
+        grfi_pick list[GRFI_RANDOM_POOL_MAX];
+        int n = grfi_change_build_list(cls, snap->bits, snap->saved,
+                                       snap->nsaved, list, GRFI_RANDOM_POOL_MAX);
+        for (stage = 1; stage < GRFI_SPOTS_STAGES; stage++)
+            for (spot = 0; spot < GRFI_SPOTS_PER; spot++) {
+                const grfi_spot_tag *g = &s_spots_table.at[stage][spot];
+                if (!g->present || g->size != cls) continue;
+                if (grfi_change_find(list, n, g->pick) < 0) {
+                    grfi_spots_end(&s_spots_table, stage, spot);
+                    s_spots_dirty = 1;
+                    s_spots_stale = 1;
+                    if (grfi_watch_on())
+                        fprintf(stderr, "[SPOTS] t=%.1f stage %d spot %d: "
+                                "its design is gone, the record ends\n",
+                                pad_now(), stage, spot);
+                }
+            }
+    }
+}
+
+/* ---- the step -------------------------------------------------------- */
+
+static void grfi_spots_step(uint32_t flow, double now, int scene_ok,
+                            int in_play, const grfi_change_env *env)
+{
+    grfi_spots_event e;
+    grfi_pick current[GRFI_CHANGE_CLASSES];
+    int stage, i, versus = 0, calm;
+    (void)flow;
+    if (!grfi_spots_on() || !scene_ok || !in_play || !env->guest_ready ||
+        !env->accessors_linked) {
+        __atomic_store_n(&s_spots_armed, 0, __ATOMIC_RELEASE);
+        while (grfi_spots_ring_pop(&e)) { }     /* sightings lapse out of play */
+        return;
+    }
+    __atomic_store_n(&s_spots_armed, 1, __ATOMIC_RELEASE);
+    if (!s_spots_loaded) {
+        if (s_grfi_change_snap.ready) grfi_spots_load();
+        else return;
+    }
+    { uint32_t o = grfi_obj7_ptr();
+      versus = o && xbox_guest_readable(o, GRFI_OBJ7_SHEETS_VS + 4u) &&
+               MEM32(o + GRFI_OBJ7_SHEETS_VS) != 0; }
+    /* The sightings: a spray records the size's cell as it stands
+     * now; a cover ends the record. In versus nothing is kept --
+     * the save's spots are the story's. */
+    while (grfi_spots_ring_pop(&e)) {
+        if (versus) continue;
+        if (e.sprayed) {
+            grfi_pick cur;
+            cur.value = grfi_slot_value_guest(NULL, 0, 0, e.size);
+            cur.custom = grfi_slot_custom_guest(NULL, 0, 0, e.size);
+            if (grfi_spots_set(&s_spots_table, e.stage, e.number,
+                               e.size, e.parts, cur)) {
+                s_spots_dirty = 1;
+                s_spots_stale = 1;
+                if (grfi_watch_on())
+                    fprintf(stderr, "[SPOTS] t=%.1f stage %d spot %d kept: "
+                            "size %d, design %s %d\n", now, e.stage, e.number,
+                            e.size, cur.custom ? "slot" : "stock", cur.value);
+            }
+        } else {
+            grfi_spot_tag g;
+            if (grfi_spots_get(&s_spots_table, e.stage, e.number, &g)) {
+                grfi_spots_end(&s_spots_table, e.stage, e.number);
+                s_spots_dirty = 1;
+                s_spots_stale = 1;
+            }
+        }
+    }
+    grfi_spots_prune(now);
+    stage = (int)__atomic_load_n(&s_spots_stage_hint, __ATOMIC_ACQUIRE);
+    if (!stage || versus) {
+        if (s_spots_dirty && !env->spray_active) grfi_spots_save_file();
+        return;
+    }
+    for (i = 0; i < GRFI_CHANGE_CLASSES; i++) {
+        current[i].value = grfi_slot_value_guest(NULL, 0, 0, i);
+        current[i].custom = grfi_slot_custom_guest(NULL, 0, 0, i);
+    }
+    calm = env->obj7_idle && !env->spray_active &&
+           !__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE);
+    grfi_spots_plan_step(stage, current, calm, s_spots_stale);
+    grfi_spots_fill_step();
+    if (s_spots_dirty && !env->spray_active && !s_spots_plan_stage)
+        grfi_spots_save_file();
+}
+
 /* ---- graffiti spots ---------------------------------------------------------
  * sub_0003FEC0 is a graffiti spot's per-frame update (ecx = the spot; a
  * switch on +0x60). JSRF_SPOT_LOG=1: each spot the first time it updates --
@@ -10534,7 +11208,21 @@ void sub_0003FEC0(void)
               } }
         }
     }
+    /* PER-SPOT TAGS: the descriptor's design word before the
+     * update, for the capture in grfi_spots_capture. One atomic
+     * load while the feature is off. */
+    uint32_t spots_de = 0, spots_was = 0;
+    if (__atomic_load_n(&s_spots_armed, __ATOMIC_ACQUIRE) &&
+        xbox_guest_span(spot, 0xA0u)) {
+        spots_de = spot_desc(m, MEM32(spot + 0x58u));
+        if (spots_de && xbox_guest_span(spots_de, 0xA8u))
+            spots_was = MEM32(spots_de + 0xA4u);
+    }
     sub_0003FEC0_gen();
+    if (spots_de) {
+        uint32_t now = MEM32(spots_de + 0xA4u);
+        grfi_spots_capture(spot, spots_de, spots_was, now);
+    }
     if (on && k >= 0) {
         const uint32_t *w = (const uint32_t *)(m + spot);
         if (w[0x60 / 4] != st[k] || w[0x4C / 4] != d4c[k] || w[0x50 / 4] != d50[k]) {
@@ -11974,7 +12662,9 @@ void sub_00042EE0(void)
     if (skip < 0) skip = getenv("JSRF_GRF_SKIP") != NULL;
     if (skip) { g_esp += 4; return; }   /* A/B: which NV2A draw is the graffiti
                                          * (the callee's `ret` pops the return address) */
+    grfi_spots_patch(mesh);
     sub_00042EE0_gen();
+    grfi_spots_unpatch();
     if (!on || !xbox_guest_span(mesh, 0xC0u)) return;
     {
         const uint32_t *w = (const uint32_t *)(m + mesh);
