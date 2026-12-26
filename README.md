@@ -223,26 +223,31 @@ and the frame rate counter is off. Nothing here is a performance claim.
 spray cans, speed band and boost are the new pieces; the rest stays the
 game's.
 
-<p>
-  <img src="docs/images/encore-compare-hud-classic.jpg" width="49%" alt="Real hardware capture with the Classic HUD">
-</p>
-
-> **CAPTURE NEEDED (Brandon):** the Deck side of this pair needs an
-> updated shot, since the Deck was finished out in v0.7.0: the same
-> Shibuya Terminal spot and framing as the Classic shot above, on the
-> phone, HUD style DECK, with the mission strip up, the area name
-> bottom left and the song named on the tape label; frame rate counter
-> off. Save as `docs/images/encore-compare-hud-bside.jpg`, replacing
-> the older Deck capture.
+<table>
+  <tr>
+    <th align="center">CLASSIC</th>
+    <th align="center">DECK</th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/encore-compare-hud-classic.jpg" width="100%" alt="Real hardware capture with the Classic HUD"></td>
+    <td><strong>CAPTURE NEEDED (Brandon):</strong> the Deck side of this pair needs an updated shot, since the Deck was finished out in v0.7.0: the same Shibuya Terminal spot and framing as the Classic shot above, on the phone, HUD style DECK, with the mission strip up, the area name bottom left and the song named on the tape label; frame rate counter off. Save as <code>docs/images/encore-compare-hud-bside.jpg</code>, replacing the older Deck capture.</td>
+  </tr>
+</table>
 
 **Picture.** Original 4:3, stretched 16:9, then true widescreen, all
 with Deck. True widescreen shows more at the sides instead of pulling
 the picture wider. Stretch is still the default.
 
-<p>
-  <img src="docs/images/encore-compare-picture-43.jpg" width="49%" alt="Real hardware capture in the original 4:3 picture">
-  <img src="docs/images/encore-compare-picture-stretch.jpg" width="49%" alt="The same place stretched to 16:9">
-</p>
+<table>
+  <tr>
+    <th align="center">4:3</th>
+    <th align="center">STRETCHED</th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/encore-compare-picture-43.jpg" width="100%" alt="Real hardware capture in the original 4:3 picture"></td>
+    <td><img src="docs/images/encore-compare-picture-stretch.jpg" width="100%" alt="The same place stretched to 16:9"></td>
+  </tr>
+</table>
 
 ![The same place in true widescreen, with more scenery at the sides](docs/images/encore-compare-picture-truewide.jpg)
 
@@ -250,22 +255,30 @@ the picture wider. Stretch is still the default.
 draws the extra scenery at the edges of the wider view, and that extra
 scenery costs performance.
 
-> **CAPTURE NEEDED (Brandon):** Shibuya Terminal, the same spot and
-> framing as the Picture set above, on the phone: picture set to true
-> widescreen, frame rate counter off, WIDE CULLING OFF shot, then the
-> identical framing with WIDE CULLING ON (the scenery cluster at the
-> left edge is the tell). Pair: OFF shot + ON shot. Save as
-> `docs/images/encore-compare-culling-off.jpg` and
-> `docs/images/encore-compare-culling-on.jpg`.
+<table>
+  <tr>
+    <th align="center">OFF</th>
+    <th align="center">ON</th>
+  </tr>
+  <tr>
+    <td colspan="2"><strong>CAPTURE NEEDED (Brandon):</strong> Shibuya Terminal, the same spot and framing as the Picture set above, on the phone: picture set to true widescreen, frame rate counter off, WIDE CULLING OFF shot, then the identical framing with WIDE CULLING ON (the scenery cluster at the left edge is the tell). Pair: OFF shot + ON shot. Save as <code>docs/images/encore-compare-culling-off.jpg</code> and <code>docs/images/encore-compare-culling-on.jpg</code>.</td>
+  </tr>
+</table>
 
 **Settings menu.** The same Display page in the Classic look, then
 Graffiti. Graffiti art and fonts load at run time from your own copy of
 the game.
 
-<p>
-  <img src="docs/images/encore-compare-menu-classic.jpg" width="49%" alt="The Display settings page in the Classic look">
-  <img src="docs/images/encore-compare-menu-graffiti.jpg" width="49%" alt="The same Display settings page in the Graffiti look">
-</p>
+<table>
+  <tr>
+    <th align="center">CLASSIC</th>
+    <th align="center">GRAFFITI</th>
+  </tr>
+  <tr>
+    <td><img src="docs/images/encore-compare-menu-classic.jpg" width="100%" alt="The Display settings page in the Classic look"></td>
+    <td><img src="docs/images/encore-compare-menu-graffiti.jpg" width="100%" alt="The same Display settings page in the Graffiti look"></td>
+  </tr>
+</table>
 
 **New in v0.7.0.** The pieces below are new or changed in this
 release and still need their own pictures. Each placeholder says
@@ -313,12 +326,15 @@ them in the order to take them.
 > frame either side is fine. Save as
 > `docs/images/encore-cans-flash.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** Camera Feel pair: the same spot and
-> framing in Shibuya Terminal, standing still, Menu -> Controller ->
-> Camera -> CAMERA FEEL: ORIGINAL shot, then the identical framing
-> with CAMERA FEEL: CLOSE (nearer and lower). Pair: ORIGINAL shot +
-> CLOSE shot. Save as `docs/images/encore-compare-camera-original.jpg`
-> and `docs/images/encore-compare-camera-close.jpg`.
+<table>
+  <tr>
+    <th align="center">ORIGINAL</th>
+    <th align="center">CLOSE</th>
+  </tr>
+  <tr>
+    <td colspan="2"><strong>CAPTURE NEEDED (Brandon):</strong> Camera Feel pair: the same spot and framing in Shibuya Terminal, standing still, Menu -> Controller -> Camera -> CAMERA FEEL: ORIGINAL shot, then the identical framing with CAMERA FEEL: CLOSE (nearer and lower). Pair: ORIGINAL shot + CLOSE shot. Save as <code>docs/images/encore-compare-camera-original.jpg</code> and <code>docs/images/encore-compare-camera-close.jpg</code>.</td>
+  </tr>
+</table>
 
 > **CAPTURE NEEDED (Brandon):** the Achievements mixtape:
 > achievements turned on, the achievements page showing the
@@ -327,12 +343,15 @@ them in the order to take them.
 > during the session, grab that too, as
 > `docs/images/encore-achievements-popup.jpg`.
 
-> **CAPTURE NEEDED (Brandon):** Wide Menus pair: picture set to true
-> widescreen, the pause screen with Menu -> Display -> WIDE MENUS:
-> OFF, then the same screen with WIDE MENUS: ON, laid out for the wide
-> screen. Pair: OFF shot + ON shot. Save as
-> `docs/images/encore-compare-widemenus-off.jpg` and
-> `docs/images/encore-compare-widemenus-on.jpg`.
+<table>
+  <tr>
+    <th align="center">OFF</th>
+    <th align="center">ON</th>
+  </tr>
+  <tr>
+    <td colspan="2"><strong>CAPTURE NEEDED (Brandon):</strong> Wide Menus pair: picture set to true widescreen, the pause screen with Menu -> Display -> WIDE MENUS: OFF, then the same screen with WIDE MENUS: ON, laid out for the wide screen. Pair: OFF shot + ON shot. Save as <code>docs/images/encore-compare-widemenus-off.jpg</code> and <code>docs/images/encore-compare-widemenus-on.jpg</code>.</td>
+  </tr>
+</table>
 
 The paired layout here was prompted by how clearly
 [ReJet](https://github.com/Rossybergg/ReJet) shows its own changes. The
