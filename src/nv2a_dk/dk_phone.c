@@ -215,7 +215,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
                                                       "KEY SOUNDS", "SHUFFLE", "HOME",
                                                       "MUSIC", "EFFECTS", "CHARACTER", "NPC" };
-    char clock[16], day[16], text[PH_ROWS][80], foot[32], title[12], note[24];
+    char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
     double grow = p->grow_t < GROW_T ? .35 : p->grow_t < GROW_T * 2 ? .8 : 1;
@@ -372,7 +372,8 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
             ph_text(text[i], sizeof text[i], name ? name : "", 0);
             a.row[i] = text[i];
             if (val && ph_text_width(val) > 58) val = "SET";
-            a.val[i] = val ? val : "";
+            ph_text(vtext[i], sizeof vtext[i], val ? val : "", 0);    /* a copy, like the name: a host's text can be one shared buffer, and the rows are drawn together */
+            a.val[i] = vtext[i];
         }
         a.rows = i;
         if (!n) {

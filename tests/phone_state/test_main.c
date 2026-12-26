@@ -44,7 +44,7 @@ static int map_asked, marks_ok;
 static int map_state(void) { return map_is; }
 static const PhMap *map_get(void) { map_asked++; return map_is == PH_MAPS_READY ? the_map : NULL; }
 static int map_marks(PhMarks *k) { if (!marks_ok) return 0; memset(k, 0, sizeof *k); k->here = 1; k->spots = 2; k->souls = 1; k->spot[1][0] = 300; k->soul[0][2] = -400; return 1; }
-static const char *sw_text(int s) { static char b[8]; if (s == PH_SW_VOLUME) { snprintf(b, sizeof b, "%d", vol); return b; } if (s == PH_SW_HOME) return home ? "MAP" : "TAPE"; return "ON"; }
+static const char *sw_text(int s) { static char b[8]; if (s == PH_SW_VOLUME) { snprintf(b, sizeof b, "%d", vol); return b; } if (s >= PH_SW_MUSIC && s <= PH_SW_NPC) { snprintf(b, sizeof b, "%d", mix_at[s - PH_SW_MUSIC] * 5); return b; } if (s == PH_SW_HOME) return home ? "MAP" : "TAPE"; return "ON"; }
 static void sw_next(int s) { sw_hits[s]++; if (s == PH_SW_VOLUME) vol = (vol + 5) % 105; if (s == PH_SW_HOME) home = !home; }
 static void full(void) { fulls++; }
 
@@ -302,6 +302,29 @@ static void t_grfi(void)
     reset(); grfi_page(); tap(PH_RIGHT); tap(PH_DOWN); finger(x, -198 + 60, x, -198 + 60); CHECK(p.depth == 2 && set_to == 2);
 }
 
+/* SETUP's level rows, each with its own number: the host's texts come
+ * out of one shared buffer, as the game's do, and the page is drawn in one
+ * go, so a row that kept only the pointer would end up wearing the last
+ * row's number. Change NPC alone and only NPC's row may change. */
+static void t_setup_values(void)
+{
+    static PhLcd base, after;
+    int y, moved = 0, kept = 1;
+    reset();
+    vol = 80; mix_at[0] = 20; mix_at[1] = 17; mix_at[2] = 1; mix_at[3] = 6;    /* 100, 85, 5, 30 under VOLUME's 80 */
+    open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 2);
+    p.clock_t = 0; p.reel = 0; p.row_t = 0; p.dirty = 1; run(8); base = p.lcd;
+    mix_at[3] = 11;                                                            /* NPC alone: 30 to 55 */
+    p.clock_t = 0; p.reel = 0; p.row_t = 0; p.dirty = 1; run(8); after = p.lcd;
+    CHECK(memcmp(&base, &after, sizeof base));                                 /* the page moved */
+    for (y = 33 + 4 * 14; y < 33 + 5 * 14; y++) if (memcmp(base.px[y], after.px[y], sizeof base.px[y])) moved = 1;
+    CHECK(moved);                                                              /* on NPC's row */
+    for (y = 33; y < 33 + 4 * 14; y++) if (memcmp(base.px[y], after.px[y], sizeof base.px[y])) kept = 0;
+    CHECK(kept);                                                               /* and on no other level row */
+}
+
 static void t_switches(void)
 {
     int i;
@@ -554,7 +577,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }
