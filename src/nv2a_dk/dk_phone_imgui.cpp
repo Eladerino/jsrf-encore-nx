@@ -47,10 +47,11 @@ __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, i
 
 namespace {
 
-constexpr int kHome = 99;                       /* the hinge axis, from the picture's left edge */
+constexpr int kHome = 99;                       /* the hinge axis, from the picture's left edge, and no nearer the right one */
 constexpr int kSide = 86;                       /* and from the touch controls: half the lid, and a gap */
 constexpr int kTall = 330;                      /* what it needs of the picture's height, with room over it */
 constexpr int kWide = 182;                      /* and what it needs between the controls and the skater, charm and all */
+constexpr double kGlide = .2;                   /* seconds back to where it starts */
 constexpr float kSkater = .107f;                /* half the skater's width, as a part of the picture's height */
 constexpr int kBodyW = 248, kBodyH = 360, kAxis = 124;   /* BODY, and the axis in it */
 constexpr int kSmall = 4 + PH_CHARM_NONE;                 /* the keys and the charms */
@@ -70,7 +71,11 @@ pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 Finger g_finger[32];
 int g_fingers, g_where, g_button, g_up;
 float g_box[4], g_controls;
-bool g_beside;                                  /* stood by the touch controls when last drawn */
+float g_span[2];                                /* dk_phone_span's, 0 and 0 with none of it showing */
+double g_now;                                   /* the last tick's time */
+bool g_fresh = true, g_glide;                   /* it has been out of sight; it was put back where it starts */
+float g_run[2], g_at = -1;                      /* place_it's run, and where on it the phone stood when last drawn */
+int g_u;
 float g_axis_x, g_axis_y, g_px;                 /* the open phone's hinge axis and one phone pixel, in parts of
                                                  * the screen (g_px across); down is g_px * g_aspect */
 float g_aspect = 1;
@@ -385,16 +390,52 @@ void charm(ImDrawList *dl, const PhGeom &g, const PhFrame &f, float ax, float hy
 }  // namespace
 
 /* How large it is and where it stands: the one place to change either.
- * u is output pixels to a phone pixel, ax the hinge axis across the screen. */
-static void place_it(const DkPhonePlace &at, int *u, float *ax)
+ * u is output pixels to a phone pixel, ax the hinge axis across the screen,
+ * run the furthest left and right that can be. It stands on the bottom edge,
+ * where its drawings are cut, so where it stands is a place across: the one
+ * the player gave it, part of the way along the run and always full size, or
+ * below 0 the corner, or what is free beside the touch controls. */
+static void place_it(const DkPhonePlace &at, float part, int *u, float *ax, float run[2])
 {
     *u = ImMax(1, int(at.h + .5f) / kTall);
-    if (at.controls > 0) {
+    if (part < 0 && at.controls > 0) {
         const float gap = at.x + at.w / 2 - kSkater * at.h - at.controls;
         while (*u > 2 && kWide * *u > gap) --*u;
-        *ax = floorf(at.controls + float(kSide * *u) + .5f);
-    } else
-        *ax = floorf(at.x + float(kHome * *u) + .5f);
+    }
+    run[0] = at.x + float(kHome * *u);
+    run[1] = ImMax(run[0], at.x + at.w - float(kHome * *u));
+    *ax = floorf((part >= 0 ? run[0] + part * (run[1] - run[0]) : at.controls > 0 ? at.controls + float(kSide * *u) : run[0]) + .5f);
+}
+
+/* Put back where it starts, it slides there, on whole pixels. Whatever else
+ * moves it (a finger, the keys, another size) is at once. */
+static float glide(float ax, int u)
+{
+    static float from, now;
+    static double t0 = -1;
+    static int last_u;
+    if (g_fresh || u != last_u) t0 = -1;
+    else if (g_glide) { from = now; t0 = g_now; }
+    g_fresh = g_glide = false;
+    last_u = u;
+    if (t0 >= 0) {
+        const float t = float((g_now - t0) / kGlide);
+        if (t >= 0 && t < 1) return now = floorf(from + (ax - from) * t * t * (3 - 2 * t) + .5f);
+        t0 = -1;
+    }
+    return now = ax;
+}
+
+/* What PLACE's page asked for this frame. */
+static void place_step(const PhFrame *f)
+{
+    const int touch = dk_phone_controls() > 0;
+    if (f->slide != 0 && g_run[1] > g_run[0]) {
+        const float was = dk_menu_phone_place(touch);
+        dk_menu_phone_place_set(touch, ImClamp((was >= 0 ? was : dk_phone_place_now()) + f->slide * float(g_u) / (g_run[1] - g_run[0]), 0.f, 1.f));
+    }
+    if (f->settle & PH_PLACE_RESET) { dk_menu_phone_place_set(touch, -1); g_glide = true; }
+    if (f->settle & PH_PLACE_KEEP) dk_menu_phone_place_keep();
 }
 
 /* ---- a frame ------------------------------------------------------------------------------ */
@@ -410,8 +451,12 @@ void log_open(double now)
     g_keys = g_touches = 0;
     const PhHost *h = dk_menu_phone_host();
     const char *c = h && h->sw_text ? h->sw_text(PH_SW_COVER) : nullptr, *k = h && h->sw_text ? h->sw_text(PH_SW_CHARM) : nullptr;
+    const int touch = dk_phone_controls() > 0;
+    const float part = dk_menu_phone_place(touch);
+    char where[48];
+    snprintf(where, sizeof where, "moved to %.1f%% across%s", double(part) * 100, touch ? ", touch controls up" : "");
     fprintf(stderr, "[PHONE] opened: cover %s, charm %s, %s\n", c ? c : "?", k ? k : "?",
-            dk_phone_controls() > 0 ? "beside the touch controls" : "in the corner");
+            part >= 0 ? where : touch ? "beside the touch controls" : "in the corner");
 }
 
 void log_shut(double now, const char *why)
@@ -448,7 +493,7 @@ int dk_phone_tick(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     const double now = double(ts.tv_sec) + double(ts.tv_nsec) / 1e9, dt = now - last_t;
-    last_t = now;
+    last_t = g_now = now;
     int was_up = ph_is_up(&g_phone);
     const char *why = nullptr;                 /* what shut it, for the log */
     /* The Encore menu, or anything else that stopped the overlay, was in
@@ -456,6 +501,7 @@ int dk_phone_tick(void)
     if (!g_begun || dt > .25 || dt < 0) {
         if (was_up) { log_shut(now, "the overlay stopped, as for the Encore menu"); was_up = 0; }
         ph_init(&g_phone, g_begun ? ph_last_app(&g_phone) : -1);
+        dk_menu_phone_place_keep();             /* PLACE's page may have been open */
         g_begun = true;
     }
 
@@ -513,6 +559,8 @@ int dk_phone_tick(void)
     }
     g_in.goal = xbox_phone_goal && xbox_phone_goal(g_goal, sizeof g_goal) ? g_goal : "";
     g_frame = ph_step(&g_phone, h, &g_in, float(dt));
+    if (g_frame->drawing < 0) g_fresh = true;
+    place_step(g_frame);
     if (ph_is_up(&g_phone) != was_up) {
         if (!was_up) log_open(now);
         else {
@@ -541,7 +589,13 @@ int dk_phone_tick(void)
 
 extern "C" int dk_phone_is_up(void) { return __atomic_load_n(&g_up, __ATOMIC_ACQUIRE); }
 
-int dk_phone_on_label(void) { return g_frame && g_frame->drawing >= 0 && !g_beside; }
+int dk_phone_span(float *x0, float *x1)
+{
+    const bool up = g_frame && g_frame->drawing >= 0 && g_span[1] > g_span[0];
+    *x0 = up ? g_span[0] : 0;
+    *x1 = up ? g_span[1] : 0;
+    return up;
+}
 
 void dk_phone_finger(float fx, float fy, int what)
 {
@@ -554,6 +608,7 @@ void dk_phone_finger(float fx, float fy, int what)
 
 void dk_phone_set_controls(float fx) { __atomic_store(&g_controls, &fx, __ATOMIC_RELEASE); }
 float dk_phone_controls(void) { float v; __atomic_load(&g_controls, &v, __ATOMIC_ACQUIRE); return v; }
+float dk_phone_place_now(void) { return g_at; }
 void dk_phone_button(void) { __atomic_store_n(&g_button, 1, __ATOMIC_RELEASE); }
 
 int dk_phone_where(float box[4])
@@ -570,7 +625,13 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
     if (!g_frame || !(at.h > 0) || !(at.w > 0)) return;
     int u;
     float ax;
-    place_it(at, &u, &ax);
+    place_it(at, dk_menu_phone_place(at.controls > 0), &u, &ax, g_run);
+    g_u = u;
+    g_at = g_run[1] > g_run[0] ? ImClamp((ax - g_run[0]) / (g_run[1] - g_run[0]), 0.f, 1.f) : -1;
+    /* Where it is going, not where it is on the way: the HUD's pieces move once. */
+    g_span[0] = ax - float(kSide * u);
+    g_span[1] = ax + float((dk_menu_phone_charm() < PH_CHARM_NONE ? kWide - kSide : kSide) * u);
+    ax = glide(ax, u);
     const int z = u > 2 ? 3 : 2, m = ImMin(u, 4);
     if (z != g_tex_z || m != g_tex_m) {
         /* A new size (docked, undocked): out with the old ones first, as
@@ -613,7 +674,6 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
     const Box b = body_box(f.drawing);
     const int W = g_body.td->Width, H = g_body.td->Height;
     const float bx = ax - kAxis * U + b.x * k, by = top + b.y * k;
-    g_beside = at.controls > 0;
     g_axis_x = ax / fb_w;
     g_axis_y = (top + 298 * U) / fb_h;
     g_px = U / fb_w;

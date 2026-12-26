@@ -69,10 +69,12 @@ static const PhTag *grfi_tag(int s, int i, int *state)
 
 static int in_garage;
 static int garage(void) { return in_garage; }
+static float stands = .3f;
+static float place(void) { return stands; }
 static const PhHost host = { tracks, track, track_now, track_play, track_next, track_random, own, own_name, own_play,
     areas, area, choices, choice, area_get, area_set, skater_ready, skater_n, skater, skater_now, skater_pick, sw_text, sw_next, full, "0.2.34",
     grfi_can, grfi_open, grfi_ready, grfi_count, grfi_name, grfi_now, grfi_set, grfi_result, grfi_fresh, grfi_tag, map_state, map_get, map_marks,
-    track_restart, track_back, zoom_now, zoom_set, garage };
+    track_restart, track_back, zoom_now, zoom_set, garage, place };
 static const PhHost bare = { 0 };
 static const PhHost *H = &host;
 
@@ -299,9 +301,54 @@ static void t_switches(void)
     while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
     tap(PH_RIGHT); CHECK(p.depth == 2);
     tap(PH_RIGHT); CHECK(vol == 85);
-    for (i = 0; i < 7; i++) tap(PH_DOWN);
+    for (i = 0; i < 8; i++) tap(PH_DOWN);
+    CHECK(p.top[p.screen[2]] == 1);             /* FULL MENU is a row past what shows over the version */
     tap(PH_RIGHT); run(6); CHECK(fulls == 1 && f->drawing == -1);
     open_it(); tap(PH_RIGHT); tap(PH_UP); tap(PH_RIGHT); tap(PH_RIGHT); CHECK(sw_hits[PH_SW_HUD] == 1);
+}
+
+/* PLACE: Left and Right move it, Up puts it back, Down is the way out; and
+ * however it is left, it is told to keep where it is, once. */
+static float slid;
+static int settled, keeps;
+static void run_place(int n) { while (n-- > 0) { run(1); slid += f->slide; settled |= f->settle & PH_PLACE_RESET; keeps += !!(f->settle & PH_PLACE_KEEP); } }
+static void press_place(int k) { unsigned char c = (unsigned char)k; in.press = &c; in.presses = 1; run_place(1); in.presses = 0; run_place(12); }
+static void place_page(void)
+{
+    int i;
+    reset(); open_it(); tap(PH_RIGHT);
+    while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); for (i = 0; i < 5; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 3);
+    slid = 0; settled = keeps = 0;
+}
+static void t_place(void)
+{
+    const float list = -198 + PH_PLACE_ROWS;
+    int i;
+    place_page();
+    press_place(PH_RIGHT); CHECK(slid == 3 && p.depth == 3); press_place(PH_LEFT); press_place(PH_LEFT); CHECK(slid == -3 && !settled && !keeps);
+    press_place(PH_UP); CHECK(settled == PH_PLACE_RESET && slid == -3 && p.depth == 3);
+    /* held, it goes on and faster; Down held goes back once and no further */
+    in.held = PH_RIGHT; press_place(PH_RIGHT); run_place(30); CHECK(slid > 15); { const float was = slid; run_place(60); CHECK(slid - was > 200 && slid - was <= 240); } in.held = 0; run_place(2);
+    { const float was = slid; run_place(20); CHECK(slid == was); }
+    press_place(PH_DOWN); CHECK(p.depth == 2 && keeps == 1 && ph_is_up(&p)); run_place(30); CHECK(keeps == 1 && p.sel[p.screen[2]] == 5);
+    /* hit, sprayed or shut while on it */
+    for (i = 0; i < 2; i++) { place_page(); press_place(PH_RIGHT); if (i) ph_shut(&p); else in.hit = 1; run_place(30); in.hit = 0; CHECK(!ph_is_up(&p) && keeps == 1); }
+    /* a finger: dragged by how far it has come from where it took hold, a small wobble is still a tap */
+    place_page();
+    ph_touch(&p, &host, 10, -100, PH_TOUCH_DOWN); ph_touch(&p, &host, 12, -98, PH_TOUCH_MOVE); run_place(1); CHECK(slid == 0);
+    ph_touch(&p, &host, 30, -98, PH_TOUCH_MOVE); run_place(1); CHECK(slid == 20);
+    ph_touch(&p, &host, 10, -60, PH_TOUCH_MOVE); run_place(1); CHECK(slid == 20);       /* it came along */
+    ph_touch(&p, &host, 5, -60, PH_TOUCH_MOVE); ph_touch(&p, &host, 5, -60, PH_TOUCH_UP); run_place(20); CHECK(slid == 15 && p.depth == 3 && !settled);
+    place_page(); ph_touch(&p, &host, 0, list + 7, PH_TOUCH_DOWN); ph_touch(&p, &host, 0, list + 7, PH_TOUCH_UP); run_place(12); CHECK(settled && p.depth == 3);       /* RESET */
+    ph_touch(&p, &host, 40, -30, PH_TOUCH_DOWN); ph_touch(&p, &host, 40, -30, PH_TOUCH_UP); run_place(12); CHECK(slid == 3);        /* MOVE, right */
+    ph_touch(&p, &host, 0, list + 22, PH_TOUCH_DOWN); ph_touch(&p, &host, 0, list + 22, PH_TOUCH_UP); run_place(12); CHECK(p.depth == 2 && keeps == 1);      /* DONE */
+    /* nothing asks for a move anywhere else, and with no way to move it there is no row */
+    reset(); open_it(); slid = 0; for (i = 0; i < 4; i++) press_place(i & 1 ? PH_LEFT : PH_RIGHT); CHECK(slid == 0 && !f->settle);
+    stands = -1; reset(); open_it(); tap(PH_RIGHT); while (ph_last_app(&p) != PH_SETUP) tap(PH_DOWN);
+    tap(PH_RIGHT); for (i = 0; i < 5; i++) tap(PH_DOWN);
+    tap(PH_RIGHT); CHECK(p.depth == 2 && sw_hits[PH_SW_COVER] == 1); stands = .3f;
 }
 
 static void t_hold(void)
@@ -494,7 +541,7 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
+    t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash();
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

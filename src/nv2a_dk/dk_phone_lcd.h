@@ -110,6 +110,16 @@ typedef struct {
     PhKeys keys;
 } PhMapPage;
 
+/* PLACE: a small screen with you and the phone on it, and what the keys do. */
+#define PH_PLACE_ROWS 118               /* where its two rows begin, 15 each: RESET, then DONE */
+typedef struct {
+    const char *clock;
+    float at;                           /* how far across it stands, 0 to 1 */
+    int   touch;                        /* say it for a finger */
+    PhKeys keys;
+} PhPlacePage;
+
+void ph_lcd_place(PhLcd *s, const PhPlacePage *a);
 void ph_lcd_standby(PhLcd *s, const PhStandby *a);
 void ph_lcd_menu(PhLcd *s, const PhMenu *a);
 void ph_lcd_list(PhLcd *s, const PhList *a);

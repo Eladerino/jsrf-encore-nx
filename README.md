@@ -128,13 +128,13 @@ Testing state, stated plainly:
 
 ### Phone, music and extras
 
-- **Encore Phone.** A 2002 flip phone in the bottom left corner, off by
-  default (Graphics page). Up on the D-pad opens it and the game carries
+- **Encore Phone.** A 2002 flip phone in the bottom left corner, or
+  wherever you slide it across the screen, off by default (Graphics page). Up on the D-pad opens it and the game carries
   on. It plays songs, sets and your own tracks with shuffle, shows the
   area's map with you, the souls and the spots left, changes skater
   without the game's change screen, and picks the graffiti design for
   each size from pictures of them. Four covers and four charms. On
-  Android it stands beside the on-screen stick and works by touch. In
+  Android it starts beside the on-screen stick and works by touch. In
   the Garage it shows the Garage's own map, and says to ask Roboy for a
   change of skater.
 - **Achievements.** Forty tracks on a mixtape, kept in a file beside

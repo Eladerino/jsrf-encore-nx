@@ -62,6 +62,7 @@ extern void recomp_skater_pick(int i);
 extern int  recomp_grfi_change_design_key(int cls, int idx, PhoneTagKey *k);
 extern int  phone_map_state(void);              /* port/phone_map.h */
 extern int  phone_map_garage(void);
+__attribute__((weak)) extern float dk_phone_place_now(void);   /* dk_phone_imgui.cpp */
 extern const PhMap *phone_map_get(void);
 extern int  phone_map_marks_get(PhMarks *k);
 extern void recomp_cheat_infinite_cans_toggle(void);
@@ -1322,6 +1323,22 @@ int dk_menu_hud_mission(void) { return mis_get(0) && hudstyle_get(0) != 0; }
 static const char *const k_phone_covers[PH_COVERS] = { "PEARL", "DECK", "SPRAY", "CYAN" };
 static const char *const k_phone_charms[PH_CHARMS] = { "CASSETTE", "SPRAY CAN", "WHEEL", "RICE BALL", "NONE" };
 static int  phone_get(intptr_t a) { (void)a; if (s_phone_cache < 0) s_phone_cache = cfg_get("phone", 0) != 0; return s_phone_cache; }
+static float s_pplace[2] = { -2, -2 };          /* -2: not read yet */
+static int s_pplace_moved;                      /* bit n: s_pplace[n] isn't written down yet */
+static const char *const k_pplace_key[2] = { "phone_place", "phone_place_touch" };   /* thousandths; -1: never moved */
+float dk_menu_phone_place(int touch)
+{
+    const int t = touch != 0;
+    if (s_pplace[t] < -1.5f) { const int v = cfg_get(k_pplace_key[t], -1); s_pplace[t] = v < 0 || v > 1000 ? -1 : v / 1000.0f; }
+    return s_pplace[t];
+}
+void dk_menu_phone_place_set(int touch, float part)
+{ s_pplace[touch != 0] = part < 0 ? -1 : part > 1 ? 1 : part; s_pplace_moved |= 1 << (touch != 0); }
+void dk_menu_phone_place_keep(void)
+{
+    for (int t = 0; t < 2; t++) if (s_pplace_moved >> t & 1) cfg_set(k_pplace_key[t], s_pplace[t] < 0 ? -1 : (int)(s_pplace[t] * 1000 + 0.5f));
+    s_pplace_moved = 0;
+}
 static void phone_set(intptr_t a, int on) { (void)a; cfg_set("phone", !!on); }
 int dk_menu_phone_on(void) { return phone_get(0); }
 int dk_menu_phone_cover(void)
@@ -1376,7 +1393,7 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. SKATER is the name of the skater you are playing as, and follows a change of skater. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW MISSION", "The DECK HUD keeps the mission's line up above it: what the game last asked you to do.", mis_get, mis_set),
-    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
+    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. PLACE there slides the phone to anywhere across the screen. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
 };
 
 /* Controller */
@@ -3921,6 +3938,9 @@ static void reset_apply(void)
     cfg_set("phone_sounds", 1);  /* KEY SOUNDS on */
     cfg_set("phone_home", 0);    /* HOME: the tape */
     cfg_set("phone_zoom", 1);    /* its map round you */
+    dk_menu_phone_place_set(0, -1);     /* PLACE: where it starts, and so with the touch controls up */
+    dk_menu_phone_place_set(1, -1);
+    dk_menu_phone_place_keep();
     /* Controller */
     feel_set(0, 0);         /* CAMERA FEEL: ORIGINAL */
     boost_set(0, 0);        /* BOOST: CLASSIC */
@@ -4320,7 +4340,7 @@ const PhHost *dk_menu_phone_host(void)
         recomp_grfi_change_can, phone_grfi_open, recomp_grfi_change_ready, recomp_grfi_change_design_count,
         phone_grfi_name, recomp_grfi_change_design_current, recomp_grfi_change_request, recomp_grfi_change_result,
         recomp_grfi_change_refresh, phone_grfi_tag, phone_map_state, phone_map_get, phone_map_marks_get,
-        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage };
+        recomp_music_restart_request, recomp_music_back_request, phone_zoom, phone_zoom_set, phone_map_garage, dk_phone_place_now };
     if (!h.version) h.version = recomp_version();
     return &h;
 }

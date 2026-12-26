@@ -3393,9 +3393,9 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     if (xbox_hud_read_tags)
         xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total, &s.tags_left, &s.tags_pulse);   /* under the deck */
-    if (style == 3 && xbox_hud_area && dk_menu_hud_location() && !dk_phone_on_label())
+    if (style == 3 && xbox_hud_area && dk_menu_hud_location())
         s.show_area = xbox_hud_area(s.area, sizeof s.area);           /* bottom left */
-    if (style == 3 && xbox_phone_goal && dk_menu_hud_mission() && !dk_phone_on_label()
+    if (style == 3 && xbox_phone_goal && dk_menu_hud_mission()
         && xbox_phone_goal(s.mission, sizeof s.mission)) {
         for (i = 0; s.mission[i]; i++)
             if (s.mission[i] >= 'a' && s.mission[i] <= 'z') s.mission[i] = (char)(s.mission[i] - 32);
@@ -3435,6 +3435,19 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     int pic[4];
     dk_ui_pic_rect(pic);
     if (pic[2] <= 0 || pic[3] <= 0) { pic[0] = pic[1] = 0; pic[2] = fb_w; pic[3] = fb_h; }
+    if (style == 3) {                           /* the flip phone's place: the Deck keeps off it */
+        static float aside[2];                  /* parts of the picture's width */
+        const float w = float(pic[2]), k = ImMin(1.0f, dt * 14.0f);
+        float to[2];
+        if (dk_phone_span(&s.phone_x0, &s.phone_x1)) { s.phone_x0 -= float(pic[0]); s.phone_x1 -= float(pic[0]); }
+        hk_deck_aside(&s, w, float(pic[3]), &to[0], &to[1]);
+        for (i = 0; i < 2; i++) {
+            aside[i] += (to[i] / w - aside[i]) * k;
+            if (fabsf(to[i] / w - aside[i]) * w < 0.5f) aside[i] = to[i] / w;
+        }
+        s.tags_aside = aside[0] * w;
+        s.speed_aside = aside[1] * w;
+    }
     hk_draw_deck(&b, &s, float(pic[2]), float(pic[3]));   /* DECK or CLASSIC only */
     static int soul_drawn;                /* the other half of the catch's [SOUL] line */
     if (s.show_soul && s.soul_no != soul_drawn)

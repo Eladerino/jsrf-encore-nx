@@ -32,6 +32,15 @@ Not in any build yet: tested on a computer only.
   and the levels work on top of the two in its Options.
 - **Mods folder on the phone.** The phone's graffiti pictures and maps come
   from a pack in `mods/` when there is one, as the game's own do.
+- **Put the phone where you like.** PLACE, in SETUP on the phone, slides it
+  to anywhere across the screen: Left and Right move it, faster while held,
+  Up puts it back and Down is done. By touch, drag it. The spot is kept, one
+  for a controller and one with the touch controls up, and until you move it
+  the phone comes up where it always has. It stands on the bottom edge
+  wherever it is. The Deck HUD makes way: labels it would cover step out,
+  and at the right the tag counter and the speed band move beside it. The
+  Classic HUD's pieces are the game's own and stay put, and a touch button
+  the phone lies under still works as the button.
 - **CANS FROM TRICKS** pays for every trick done during a grind or chained
   in midair, in every area. It takes the game's own score for each trick in
   place of a count that some missions clear. Landing on a rail pays nothing.

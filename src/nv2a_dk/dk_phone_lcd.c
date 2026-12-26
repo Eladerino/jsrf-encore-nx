@@ -806,6 +806,53 @@ void ph_lcd_list(PhLcd *p, const PhList *a)
     soft(s, "BACK", a->right ? a->right : "", a->keys);
 }
 
+/* ---- PLACE ------------------------------------------------------------------- */
+
+void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
+{
+    static const Rgb sky = { 44, 47, 62 }, road = { 33, 35, 46 }, far = { 56, 60, 78 }, glass = { 14, 14, 20 };
+    static const unsigned char roof[] = { 14, 22, 9, 17, 27, 12, 20, 8, 24, 15, 11, 19 };
+    static const char *const you[] = { "..##..", "..##..", ".####.", "######", "#.##.#", "..##..", ".####.", ".#..#.", ".#..#.", "##..##" };
+    const int x0 = 7, y0 = 34, w = 118, hh = 66, y1 = y0 + hh, pw = 30;
+    const char *say = a->touch ? "Drag the phone across" : "Left and Right move it";
+    const float at = a->at < 0 ? 0 : a->at > 1 ? 1 : a->at;
+    const int x = x0 + 2 + (int)(at * (float)(w - 4 - pw) + .5f);
+    Surf s = lcd(p);
+    int i, j, y;
+    ground_plain(s);
+    status(s, a->clock);
+    header(s, "PLACE");
+    box(s, x0 - 1, y0 - 1, x0 + w + 1, y1 + 1, LINE);
+    box(s, x0, y0, x0 + w, y1, sky);
+    for (i = 0; i < 12; i++) box(s, x0 + i * 10, y0 + 42 - roof[i], x0 + i * 10 + 8, y0 + 42, far);
+    box(s, x0, y0 + 42, x0 + w, y1, road);
+    for (j = 0; j < 10; j++) for (i = 0; i < 6; i++) if (you[j][i] == '#') box(s, x0 + w / 2 - 6 + i * 2, y0 + 32 + j * 2, x0 + w / 2 - 4 + i * 2, y0 + 34 + j * 2, C2);
+    /* the phone, in the size it is on the picture */
+    y = y0 + 14;
+    box(s, x + 22, y - 6, x + 25, y + 2, INK);
+    box(s, x + 23, y - 5, x + 24, y + 2, WHITE);
+    rbox(s, x, y, x + pw, y + 36, INK, 3);
+    rbox(s, x + 1, y + 1, x + pw - 1, y + 35, WHITE, 2);
+    box(s, x + 3, y + 5, x + pw - 3, y + 32, glass);
+    box(s, x + 5, y + 14, x + pw - 5, y + 18, Y1);
+    box(s, x + 5, y + 21, x + pw - 8, y + 22, GREY);
+    box(s, x + 5, y + 25, x + pw - 11, y + 26, GREY);
+    box(s, x, y + 35, x + pw, y + 39, INK);
+    box(s, x + 9, y + 36, x + pw - 9, y + 38, Y1);
+    box(s, x, y + 39, x + pw, y1, INK);
+    box(s, x + 1, y + 39, x + pw - 1, y1, WHITE);
+    disc_in(s, x + pw / 2, y + 47, 4, INK, x, y, x + pw, y1);
+    disc_in(s, x + pw / 2, y + 47, 2.6, C2, x, y, x + pw, y1);
+    small(s, say, (s.w - ph_text_width(say)) / 2, 104, WHITE);
+    for (i = 0; i < 2; i++) {
+        y = PH_PLACE_ROWS + 15 * i;
+        box(s, 8, y, s.w - 8, y + 1, RULE);
+        for (j = 0; j < 4; j++) box(s, 14 - j, y + (i ? 9 - j : 5 + j), 15 + j, y + (i ? 10 - j : 6 + j), i ? Y1 : GREY);
+        small(s, i ? "DONE" : "RESET", 24, y + 4, i ? Y1 : WHITE);
+    }
+    soft(s, "MOVE", "MOVE", a->keys);
+}
+
 /* ---- GRAFFITI ---------------------------------------------------------------- */
 
 /* The status bar, or what there is to say in its place. */

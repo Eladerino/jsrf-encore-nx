@@ -32,24 +32,30 @@ static void nopi(int) {}
 static int one(void) { return 1; }
 static const char *sw(int s) { return s == PH_SW_COVER ? "PEARL" : s == PH_SW_VOLUME ? "80" : "ON"; }
 static void swn(int s) { if (s == PH_SW_COVER) g_cover = (g_cover + 1) & 3; }
-static const PhHost host = { n47, track, minus1, nopi, nop, nop, n47, track, nopi, 0, 0, 0, 0, 0, 0, one, n47, track, minus1, nopi, sw, swn, nop, "0.2.34" };
+static PhHost host = { n47, track, minus1, nopi, nop, nop, n47, track, nopi, 0, 0, 0, 0, 0, 0, one, n47, track, minus1, nopi, sw, swn, nop, "0.2.34" };
 extern "C" {
 const PhHost *dk_menu_phone_host(void) { return &host; }
 int dk_menu_phone_on(void) { return g_on; }
 int dk_menu_phone_cover(void) { return g_cover; }
 int dk_menu_phone_charm(void) { return g_charm; }
 int dk_menu_phone_sounds(void) { return g_sounds; }
+static float g_place[2] = { -1, -1 };
+static int g_kept, g_moved;
+float dk_menu_phone_place(int t) { return g_place[t]; }
+void dk_menu_phone_place_set(int t, float v) { g_place[t] = v; g_moved = 1; }
+void dk_menu_phone_place_keep(void) { g_kept += g_moved; g_moved = 0; }
 void encore_phone_tone(int k) { g_tones |= 1u << k; }
 int xbox_phone_goal(char *o, size_t n) { snprintf(o, n, "Find Combo by the bus station."); return 1; }
 unsigned xbox_now_playing_last(char *t, size_t tn) { snprintf(t, tn, "Fly Like a Butterfly"); return g_serial; }
 int xbox_phone_in_play(void) { return g_play; }
 static int g_out = 1, g_spray;
+static unsigned g_held;
 int xbox_phone_out_why(void) { return g_out; }
 int xbox_phone_pad_poll(unsigned *held, unsigned char *press, int cap, int *spray)
 {
     int n = 0;
     while (n < cap && !g_keys.empty()) { press[n++] = g_keys.front(); g_keys.erase(g_keys.begin()); }
-    *held = 0; *spray = g_spray; g_spray = 0;
+    *held = g_held; *spray = g_spray; g_spray = 0;
     return n;
 }
 }
@@ -138,6 +144,7 @@ static void raster(ImDrawData *dd)
     }
 }
 static float g_ctl;
+static bool on_screen() { float a, b; return dk_phone_span(&a, &b) != 0; }
 static void frame(bool see = false)
 {
     g_now += 1 / 60.0;
@@ -189,18 +196,66 @@ int main(int argc, char **argv)
     ImGui::GetIO().IniFilename = nullptr;
     ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
     char n[64];
+    host.place = dk_phone_place_now;
+    {   /* PLACE's own page, from the keys to the picture */
+        float b[4], was, x0, x1;
+        W = 1920; H = 1080;
+        frames(20); key(PH_UP); frames(40);
+        for (int k : { PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT }) { key(k); frames(24); }
+        frame(true); shot(dir, "place-page");
+        CHECK(dk_phone_where(b) == 2 && g_place[0] < 0);
+        was = b[0] * W;
+        key(PH_RIGHT); frames(6); CHECK(dk_phone_where(b) == 2 && fabsf(b[0] * W - was - 9) < 1.5f && g_place[0] > 0 && g_place[1] < 0 && !g_kept);
+        key(PH_LEFT); key(PH_LEFT); key(PH_LEFT); frames(20); CHECK(dk_phone_where(b) == 2 && fabsf(b[0] * W - was) < 1.5f && g_place[0] == 0);     /* the end */
+        g_held = PH_RIGHT; key(PH_RIGHT); frames(200); g_held = 0; frames(4);
+        CHECK(g_place[0] == 1 && dk_phone_span(&x0, &x1) && x1 <= W && x1 > W - 12);
+        {   /* a finger drags it, and it stays under the finger */
+            float fx = (b[0] * W + 300) / W;
+            CHECK(dk_phone_where(b) == 2);
+            fx = b[0] + 200.f / W;
+            const float grab = fx - b[0];
+            dk_phone_finger(fx, .5f, PH_TOUCH_DOWN); frame();
+            for (int i = 0; i < 40; i++) {
+                fx -= 17.f / W;
+                dk_phone_finger(fx, .5f, PH_TOUCH_MOVE); frame();
+                CHECK(dk_phone_where(b) == 2 && (i < 1 || fabsf(fx - b[0] - grab) * W < 3));
+            }
+            dk_phone_finger(fx, .5f, PH_TOUCH_UP); frames(20);
+            CHECK(fabsf(fx - b[0] - grab) * W < 3 && !g_kept);
+        }
+        key(PH_DOWN); frames(20); CHECK(g_kept == 1 && g_place[0] > .3f && g_place[0] < .6f);        /* DONE */
+        key(PH_RIGHT); frames(20); key(PH_UP);                                                      /* RESET: it slides, on whole pixels and never back */
+        float prev = b[0] * W;
+        int moves = 0;
+        for (int i = 0; i < 24; i++) {
+            frame();
+            CHECK(dk_phone_where(b) == 2);
+            const float now = b[0] * W;
+            CHECK(now <= prev + .01f && fabsf(now - floorf(now + .5f)) < .01f);
+            moves += now < prev - .5f;
+            prev = now;
+        }
+        CHECK(moves > 6 && fabsf(prev - was) < 1 && g_place[0] < 0 && g_kept == 1);
+        g_spray = 1; frames(30); CHECK(g_kept == 2 && !on_screen());         /* let go of in the middle: kept all the same */
+        /* moved while it is shut: it comes up there */
+        g_place[0] = .7f; dk_phone_button(); frames(2);
+        CHECK(dk_phone_where(b) == 2 && fabsf(dk_phone_place_now() - .7f) < .002f && fabsf(b[0] * W + 82 * 3 - (297 + .7f * 1326)) < 1.5f);
+        g_place[0] = -1; frames(40);
+        key(PH_RIGHT); frames(24); key(PH_DOWN); key(PH_DOWN); frames(20); key(PH_LEFT); frames(20); key(PH_LEFT); frames(40);
+        CHECK(!on_screen());
+    }
     for (const auto &z : sizes) {
         W = z[0]; H = z[1];
         const int u = H / 330, ax = 99 * u;
         frames(20);                                 /* the old size's textures go */
-        CHECK(!dk_phone_on_label());
+        CHECK(!on_screen());
         key(PH_UP);
         for (int i = 0; i < 30; i++) {
             const bool see = i == 3 || i == 5 || i == 9 || i == 29;
             frame(see);
             if (see && H == 1080 && W == 1920) { snprintf(n, sizeof n, "open%02d", i); shot(dir, n); }
         }
-        CHECK(dk_phone_on_label());
+        CHECK(on_screen());
         frame(true);
         screen_sharp(ax, u);
         snprintf(n, sizeof n, "rest-%dx%d", W, H); shot(dir, n);
@@ -230,7 +285,6 @@ int main(int argc, char **argv)
         memset(g_box, 0, sizeof g_box);
         g_charm = PH_CHARM_CASSETTE;
         g_ctl = .45f * H; frames(30); frame(true); snprintf(n, sizeof n, "touch-%dx%d", W, H); shot(dir, n);
-        CHECK(!dk_phone_on_label());
         {   /* past the controls, clear of the skater, and as large as fits */
             float b[4];
             CHECK(dk_phone_where(b) == 2 && b[1] >= 0 && b[3] == 1);
@@ -238,6 +292,32 @@ int main(int argc, char **argv)
             CHECK(b[2] * W <= W / 2.f - .107f * H || u <= 2);
         }
         g_ctl = 0; frames(30);
+        {   /* where the player put it: from edge to edge, always full size, whole pixels, and a finger lands where it stands */
+            float b[4], x0, x1;
+            for (int q = 0; q <= 4; q++) {
+                g_place[0] = float(q) / 4; frames(3); frame(true); snprintf(n, sizeof n, "place%d-%dx%d", q, W, H); shot(dir, n);
+                CHECK(dk_phone_where(b) == 2 && b[3] == 1 && dk_phone_span(&x0, &x1));
+                CHECK(x0 >= 0 && x1 <= W && b[0] * W >= x0 && b[2] * W <= x1);
+                if (q == 0) CHECK(x0 < 14 * u);
+                if (q == 4) CHECK(x1 > W - 4 * u);
+                CHECK(fabsf(dk_phone_place_now() - float(q) / 4) < 1.5f / W * 2);
+                const int axis = int((b[0] + b[2]) / 2 * W + .5f);
+                screen_sharp(axis, u);
+                int off = 0;
+                for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (x < x0 - 12 * u || x >= x1 + 4 * u) off += fabsf(at(x, y)[0] - 100) > .5f;
+                CHECK(!off);
+                const int was = g_up_bytes;
+                const float X = float(axis) / W, Y = float(H - (360 - 298 + 198 - 50) * u) / H;
+                dk_phone_finger(X, Y, PH_TOUCH_DOWN); frame(); dk_phone_finger(X, Y, PH_TOUCH_UP); frames(30);
+                CHECK(g_up_bytes > was);
+                key(PH_LEFT); frames(30);
+            }
+            /* the touch controls' own place, which the other one isn't */
+            g_ctl = .45f * H; dk_phone_set_controls(.45f * H / W);
+            g_place[1] = .8f; frames(30); CHECK(fabsf(dk_phone_place_now() - .8f) < .01f && dk_phone_where(b) == 2 && fabsf((b[2] - b[0]) * W - 164 * u) < 1);
+            g_ctl = 0; dk_phone_set_controls(0);
+            g_place[0] = g_place[1] = -1; frames(30); CHECK(dk_phone_place_now() < .001f);
+        }
         {   /* a finger: the MUSIC row is under the pick, so a tap goes in */
             const float X = float(ax) / W, Y = float(H - (360 - 298 + 198 - 50) * u) / H;
             const int was = g_up_bytes;
@@ -245,13 +325,13 @@ int main(int argc, char **argv)
             snprintf(n, sizeof n, "music-%dx%d", W, H); shot(dir, n);
             CHECK(g_up_bytes > was);
         }
-        g_play = 0; frames(1); frames(12); CHECK(!dk_phone_on_label()); g_play = 1;
+        g_play = 0; frames(1); frames(12); CHECK(!on_screen()); g_play = 1;
         g_serial++;
-        frames(40); frame(true); snprintf(n, sizeof n, "peek-%dx%d", W, H); shot(dir, n); CHECK(dk_phone_on_label());
-        frames(120); CHECK(!dk_phone_on_label());
+        frames(40); frame(true); snprintf(n, sizeof n, "peek-%dx%d", W, H); shot(dir, n); CHECK(on_screen());
+        frames(120); CHECK(!on_screen());
         { const int was = g_up_bytes; frames(60); CHECK(g_up_bytes == was); }   /* shut: no work */
-        g_tones = 0; dk_phone_button(); frames(30); CHECK(dk_phone_on_label() && g_tones == 1u << PH_TONE_OPEN);
-        g_sounds = 0; g_tones = 0; dk_phone_button(); frames(20); CHECK(!dk_phone_on_label() && !g_tones); g_sounds = 1;
+        g_tones = 0; dk_phone_button(); frames(30); CHECK(on_screen() && g_tones == 1u << PH_TONE_OPEN);
+        g_sounds = 0; g_tones = 0; dk_phone_button(); frames(20); CHECK(!on_screen() && !g_tones); g_sounds = 1;
     }
     {   /* the log says when it opened, and what shut it */
         FILE *log = tmpfile();
