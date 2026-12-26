@@ -257,6 +257,13 @@ if [ "${SKIP_RECOMP:-0}" = "1" ] && [ "${JSRF_FP_LOCALS:-1}" != "0" ]; then
     echo "fp_locals: converted-mark count in gen: $(grep -h 'x87 stack in locals' port/recomp/gen/recomp_0*.c | wc -l)"
 fi
 
+# ---------------------------------------------------------------- back-edge gate
+# A gen with no RECOMP_BACK_EDGE calls was made without --back-edge-yield and
+# can freeze for good (0.7.0 test 241): tools/regen/check_back_edge.sh stops
+# the build here, before the engine compiles. JSRF_ALLOW_NO_BACK_EDGE=1 lets it
+# through on purpose.
+tools/regen/check_back_edge.sh port/recomp/gen || die "the generated code has no back-edge checks (see above)"
+
 # ---------------------------------------------------------------- PGO switch
 # One switch only: PGO=off (default) | gen | use. The two CMake booleans
 # it resolves to are the existing plumbing (generated TUs only,
