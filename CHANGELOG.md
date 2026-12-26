@@ -34,12 +34,12 @@ compile checked for it. The Mac build has never been run.
   the button, a can at a time at the original's rate, from a single can up.
   CLASSIC, ten cans for one set boost, stays the default. With HOLD the Deck
   HUD shows your cans as one level, and the Classic HUD's count goes down.
-- **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick on a
-  rail, for each one chained in the air, or for both. A can earned this way
-  plays the game's can sound and flashes the count on the Deck HUD.
-  The trick you land on a rail with is meant to earn one too. *Known gap:*
-  on the phone some rail tricks still earn no can, Shibuya Terminal's among
-  them. That is for a later version.
+- **CANS FROM TRICKS**, off by default, with HOLD. A can for each trick you
+  do during a grind, for each one you chain in midair, or for both. A can
+  earned this way plays the game's can sound and flashes the count on the
+  Deck HUD. *Known gaps:* in some areas, Shibuya Terminal among them, tricks
+  during a grind earn nothing, and landing on a rail earns a can, which it
+  isn't meant to. Both are for a later version.
 - **AIR STEERING and AIR DASH**, off by default. In the original a whole
   jump bends by about 30 degrees. AIR DASH is a press of boost in the air:
   a push the way you hold the stick, once a jump, at no cost in cans, with a
