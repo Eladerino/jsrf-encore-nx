@@ -4053,7 +4053,12 @@ int recomp_hud_hidden(void)
 {
     return __atomic_load_n(&s_hud_hidden, __ATOMIC_ACQUIRE);
 }
+#if defined(JSRF_NO_MENU_LIB)
+/* A build with no menu library (port/CMakeLists.txt): the menu is never open. */
+static int xbox_MenuIsOpen(void) { return 0; }
+#else
 extern int xbox_MenuIsOpen(void);
+#endif
 __attribute__((weak)) extern void dk_ui_music_next_button(void);
 static void music_pad_step(uint32_t flow, double state_at, double now)
 {

@@ -494,6 +494,44 @@ endif()
 if(ANDROID OR SWITCH OR NV2A_GL_ENCORE_MENU)
     target_sources(jsrf_recomp PRIVATE ach_card.c)
 endif()
+# Code the engine calls that only some builds' libraries define.
+#
+# The phone's map and tag makers (src/nv2a_dk/dk_phone_map.c and
+# dk_phone_tag.c) are plain C with no drawing in them, and phone_map.c
+# and phone_tags.c above call them in every build. Android's Encore menu
+# library and the Switch's deko3d library carry them; any other build
+# (the Mac, a plain Linux or Windows build) compiles them here, or its
+# link is short of them.
+if(NOT (TARGET xbox_encore_menu OR TARGET xbox_nv2a_dk))
+    target_sources(jsrf_recomp PRIVATE
+        "${JSRF_REPO}/src/nv2a_dk/dk_phone_map.c"
+        "${JSRF_REPO}/src/nv2a_dk/dk_phone_tag.c")
+endif()
+# With no menu library at all, recomp_manual.c's music buttons read the
+# menu as shut, rather than naming xbox_MenuIsOpen, which nothing defines.
+if(NOT (TARGET xbox_encore_menu OR TARGET xbox_nv2a_dk OR TARGET xbox_menu))
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS JSRF_NO_MENU_LIB=1)
+endif()
+# The menu's hooks, which shared code takes as weak references and calls
+# only when they are there (the music next button, the settings read,
+# the HUD markers, the menu-pause pad and event service, the menu-open
+# check). Their definitions are in the Encore menu (Android and Switch
+# only), the SDL window, or SDL's in-game menu, none of which a default
+# Mac build has. An ELF link leaves a weak reference that nothing
+# defines at zero, so the callers skip it; Mach-O's ld refuses it
+# instead. -U lets each one stay undefined: at launch dyld finds none,
+# and a weak import it finds nothing for is zero, as on ELF. A build
+# that has a definition (a Mac build with NV2A_GL_CONTEXT=sdl has the
+# last three) links to it as usual; -U changes nothing for it.
+if(APPLE)
+    foreach(_hook
+            dk_ui_music_next_button encore_cfg_get
+            hk_marker_reset hk_marker_load_guest hk_marker_load_picture
+            menu_pause_host_poll_pad menu_pause_host_pump_events xbox_MenuIsOpen)
+        target_link_options(jsrf_recomp PRIVATE "LINKER:-U,_${_hook}")
+    endforeach()
+endif()
 # The shader seed (src/nv2a_gl/nv2a_gl.c, seed_import): the states of the
 # shaders the game draws with, collected by playing it, carried in the engine
 # as bytes made from port/shader_seed.dat at configure time -- none without it.
