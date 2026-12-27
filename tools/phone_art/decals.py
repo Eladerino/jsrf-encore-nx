@@ -95,19 +95,18 @@ def make(cover,painted=True,lit=None):
     keys=np.array(im)
     out.append((['key_num','key_soft','key_side','key_pill','ring','hub'],keys,ox,oy,DPI,False))
     if painted and cover=='watch':
-        # the strap across the foot of the keypad half, and the speaker
-        # grille punched in it: holes in rows, a stitch line at each edge
+        # the broadcast box's base across the foot of the keypad half:
+        # a dark block, and the speaker grille in it as rows of slots,
+        # each slot lit along its lower edge
         a=canvas(w,h); d=ImageDraw.Draw(a)
         d.rectangle([*S(-84,186),*S(84,226)],fill=(16,16,22,255))
-        for yy in (192,220):
-            x=-80
-            while x<80:
-                d.line([S(x,yy),S(x+5,yy)],fill=(120,124,134,255),width=int(1.1*D)); x+=9
         for r in range(3):
-            for q in range(13):
-                x,y=-60+q*10,200+r*6
-                d.ellipse([*S(x-1.5,y-1.5),*S(x+1.5,y+1.5)],fill=(4,4,6,255))
-                d.ellipse([*S(x-1.4,y-2.0),*S(x+0.2,y-0.6)],fill=(150,154,164,255))
+            y=197+r*9
+            x=-66
+            while x<64:
+                d.rounded_rectangle([*S(x,y-1.6),*S(x+12,y+1.6)],int(1.6*D),fill=(4,4,6,255))
+                d.line([S(x+1,y+2.4),S(x+11,y+2.4)],fill=(150,154,164,255),width=int(.8*D))
+                x+=18
         out.append((['base','basetop','bump','mic'],np.array(a),ox,oy,DPI,False))
     elif painted:
         # paint across the foot of the keypad half
@@ -128,25 +127,30 @@ def make(cover,painted=True,lit=None):
     if painted and cover!='watch': im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
     im=Image.fromarray(im0); t=canvas(w,h)
     if cover=='watch':
-        # the watch's face on the lid's back: the strap leaving at both
-        # ends, a ticked bezel ring round the outer display, and the
-        # broadcast light with its word under it. The display's middle
-        # in this picture is (84, 67); the ring is 63 out, its face 54.
+        # Professor K's broadcast box on the lid's back. A screenshot
+        # from the game itself (Dec 27) caught what Marouanbou meant: not a
+        # wristwatch, but the little silver unit K speaks through,
+        # a framed screen with a speaker grille at its base. So the
+        # lid wears that box: a chunky plate centred on the outer
+        # display, the display framed as its screen, the grille
+        # slatted beneath it. The display's middle in this picture
+        # is (84, 67); the display itself runs x 38..130, y 54..80.
         d=ImageDraw.Draw(t)
-        for y0,y1 in ((10,38),(198,226)):
-            d.rectangle([0,y0*D,168*D,y1*D],fill=(16,16,22,255))
-            for yy in (y0+5,y1-5):
-                x=4
-                while x<164:
-                    d.line([(x*D,yy*D),((x+5)*D,yy*D)],fill=(120,124,134,255),width=int(1.1*D)); x+=9
-        cx,cy=84,67
-        d.ellipse([((cx-63)*D,(cy-63)*D),((cx+63)*D,(cy+63)*D)],fill=(196,200,208,255))
-        d.ellipse([((cx-54)*D,(cy-54)*D),((cx+54)*D,(cy+54)*D)],fill=(24,24,30,255))
-        for k in range(60):
-            a_=k*math.pi/30; r0,r1=(55,62.5) if k%5==0 else (58.5,62.5)
-            d.line([((cx+math.cos(a_)*r0)*D,(cy+math.sin(a_)*r0)*D),((cx+math.cos(a_)*r1)*D,(cy+math.sin(a_)*r1)*D)],fill=INK,width=int((2.2 if k%5==0 else 1.1)*D))
-        d.ellipse([((cx-46)*D,(cy+76)*D),((cx-38)*D,(cy+84)*D)],fill=(214,26,26,255))
-        vkit(t,'ON AIR',cx+8,cy+72,11,(214,26,26),.2,.23,'m',0,0)
+        R=lambda x0,y0,x1,y1,r,f: d.rounded_rectangle([(x0*D,y0*D),(x1*D,y1*D)],int(r*D),fill=f)
+        R(19,21,149,133,11,(12,12,18,255))       # the plate's inked edge
+        R(21,23,147,131,10,(178,182,192,255))    # the silver body
+        R(21,23,147,38,9,(240,242,246,255))      # its stepped top lip
+        d.line([(25*D,40.5*D),(143*D,40.5*D)],fill=(104,108,118,255),width=int(1.2*D))
+        R(29,45,139,89,6,(12,12,18,255))         # the screen's frame
+        R(32,48,136,86,4,(240,242,246,255))      # its raised silver rim
+        R(35,51,133,83,3,(16,16,22,255))         # the gasket round the glass
+        for r in range(4):                       # the grille at its base
+            y=99+r*7.5
+            d.rounded_rectangle([(57*D,(y-1.7)*D),(111*D,(y+1.7)*D)],int(1.7*D),fill=(10,10,14,255))
+            d.line([(59*D,(y+2.6)*D),(109*D,(y+2.6)*D)],fill=(240,242,246,255),width=int(.8*D))
+        for sx in (30,138):                      # a screw head at each low corner
+            d.ellipse([((sx-3)*D,119.5*D),((sx+3)*D,125.5*D)],fill=(104,108,118,255))
+            d.line([((sx-2)*D,122.5*D),((sx+2)*D,122.5*D)],fill=(12,12,18,255),width=int(1.1*D))
         im.alpha_composite(t)
         out.append((['lid'],np.array(im)[::-1],ox,oy-0,DPI,True))
         return out
