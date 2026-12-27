@@ -10604,8 +10604,10 @@ void sub_0006C680(void)
  * stands in for, taken on the safe side.
  *
  * The capture rides the spot update's catch (sub_0003FEC0): the
- * descriptor's design word is read before and after the update,
- * and a part turning to the player's is a spray. The step below,
+ * descriptor's design word is read before and after the update
+ * and compared against the catch's shadow of it (the spray's
+ * own writes land outside the update), and a part turning to
+ * the player's is a spray. The step below,
  * on the flow thread beside CHANGE GRAFFITI's, drains the
  * sightings: a spray records the size's cell as it stands at that
  * moment; a rival's cover ends the record. The table persists in
@@ -10732,6 +10734,20 @@ typedef struct {
 } grfi_spots_track;
 #define GRFI_SPOTS_TRACK 256
 static grfi_spots_track s_spots_track[GRFI_SPOTS_TRACK];
+
+/* The capture's shadow of each descriptor's design word: the
+ * last +0xA4 the spot update's catch saw there. vc258's run
+ * proved the spray's writes land outside sub_0003FEC0 -- across
+ * three sprays the word never changed inside the update's own
+ * before/after bracket -- so the catch also compares the word
+ * against this shadow and feeds the capture the difference,
+ * whoever wrote it. Direct-mapped by the descriptor and holding
+ * the spot id it was seen for: a descriptor serving another
+ * spot, or a collision, re-baselines instead of feeding a
+ * stranger's transition. */
+typedef struct { uint32_t desc, id, word; } grfi_spots_shadow;
+#define GRFI_SPOTS_SHADOW 1024
+static grfi_spots_shadow s_spots_shadow[GRFI_SPOTS_SHADOW];
 
 typedef struct { int stage, number, size, parts, sprayed; } grfi_spots_event;
 #define GRFI_SPOTS_RING 128
@@ -11472,8 +11488,26 @@ void sub_0003FEC0(void)
     if (__atomic_load_n(&s_spots_armed, __ATOMIC_ACQUIRE) &&
         xbox_guest_span(spot, 0xA0u)) {
         spots_de = spot_desc(m, MEM32(spot + 0x58u));
-        if (spots_de && xbox_guest_span(spots_de, 0xA8u))
+        if (spots_de && xbox_guest_span(spots_de, 0xA8u)) {
             spots_was = MEM32(spots_de + 0xA4u);
+            /* The shadow compare (vc258's break 2): the spray's
+             * writes to +0xA4 land outside this update, so a word
+             * that moved since this descriptor was last seen is
+             * fed to the capture here, before the update runs,
+             * whoever wrote it. The bracket below still catches
+             * a change the update itself makes, and keeps the
+             * shadow current when it does. */
+            { grfi_spots_shadow *sh = &s_spots_shadow[
+                  (spots_de >> 4) & (GRFI_SPOTS_SHADOW - 1)];
+              if (sh->desc == spots_de && sh->id == MEM32(spot + 0x58u)) {
+                  if (sh->word != spots_was)
+                      grfi_spots_capture(spot, spots_de, sh->word, spots_was);
+              } else {
+                  sh->desc = spots_de;
+                  sh->id = MEM32(spot + 0x58u);
+              }
+              sh->word = spots_was; }
+        }
         else if (!spots_de && !s_spots_said_nodec) {
             /* Not watch-gated, once: a spot whose descriptor does
              * not resolve is a spot the capture cannot see, and a
@@ -11488,6 +11522,11 @@ void sub_0003FEC0(void)
     if (spots_de) {
         uint32_t now = MEM32(spots_de + 0xA4u);
         grfi_spots_capture(spot, spots_de, spots_was, now);
+        if (now != spots_was) {
+            grfi_spots_shadow *sh = &s_spots_shadow[
+                (spots_de >> 4) & (GRFI_SPOTS_SHADOW - 1)];
+            if (sh->desc == spots_de) sh->word = now;
+        }
     }
     if (on && k >= 0) {
         const uint32_t *w = (const uint32_t *)(m + spot);
