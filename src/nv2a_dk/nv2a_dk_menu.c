@@ -426,7 +426,7 @@ static void switch_reset(const DkSwitch *sw, int target)
  * no row. The [perf] summaries in this build's log come from the
  * platform layer's reporter thread, which runs unconditionally.) */
 enum { SW_LOG, SW_SAMPLE, SW_LOGDIR, SW_SPIN, SW_FASTGPU,
-       SW_MUTE, SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
+       SW_CALLSNAP, SW_SEMLOG, SW_STICKBOTH,
        SW_FENCELOG, SW_WALKFIX, SW_TAILSCAN, SW_BULK, SW_NOCALL,
        SW_PBSCAN, SW_EAGER, SW_ACKPRIO, SW_FENCEMIRROR, SW_DKSERVER,
        SW_ACHIEVEMENTS, SW_SAVE_BACKUPS, SW_GRFI_REMOVE, SW_GRFI_RANDOM, SW_COUNT };
@@ -436,7 +436,6 @@ static const DkSwitch k_sw[SW_COUNT] = {
     [SW_LOGDIR]    = { "JSRF_LOG_DIRECT",       "log_direct",     0, 0, 0 },
     [SW_SPIN]      = { "JSRF_SPIN_LOG",         "JSRF_SPIN_LOG",  0, 0, 0 },
     [SW_FASTGPU]   = { "RECOMP_NV2A_FLUSH_ACK", "fast_gpu",       0, 0, 0 },
-    [SW_MUTE]      = { "RECOMP_MUTE",           "mute",           0, 0, 0 },
     [SW_CALLSNAP]  = { "RECOMP_PB_CALLSNAP",    "RECOMP_PB_CALLSNAP", 1, 0, 0 },
     [SW_SEMLOG]    = { "RECOMP_PB_SEMLOG",      "RECOMP_PB_SEMLOG",   0, 1, 1 },
     [SW_STICKBOTH] = { "RECOMP_MENU_STICK_BOTH","RECOMP_MENU_STICK_BOTH", 0, 1, 1 },
