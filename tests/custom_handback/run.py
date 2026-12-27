@@ -10,6 +10,7 @@ supersede: a second pick re-arms the machine; the chained target
 is what fires at its end.
 stop: the game stopping its music itself is not an end.
 notarget: an end over prior silence resumes nothing.
+naturalend: only the fire and the no-target drop read as a natural end.
 nevercurrent: a fire that never lands is given up after its
 grace window.
 mission: a mission change hands the music back to the game.
@@ -37,6 +38,7 @@ cases = {
     "supersede": ["supersede: a second pick supersedes, target kept"],
     "stop": ["stop: the game stopping its music is not an end"],
     "notarget": ["notarget: an end over prior silence resumes nothing"],
+    "naturalend": ["naturalend: only the fire and the no-target drop read as a natural end"],
     "nevercurrent": ["nevercurrent: a fire that never lands is given up"],
     "mission": ["mission: a mission change hands the music to the game"],
     "fading": ["fading: only the carrier's own settled end fires"],

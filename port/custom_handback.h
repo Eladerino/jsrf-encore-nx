@@ -232,4 +232,20 @@ static inline int custom_handback_step(struct custom_handback *hb,
     return CUSTOM_HANDBACK_ACT_NONE;
 }
 
+/* Is a terminal outcome the custom's own natural end? Only two
+ * are: the fire (what was playing before comes back) and the
+ * no-target drop (nothing was playing; the silence stood). The
+ * machine reaches both only from the PLAYEND branch above --
+ * the file finished on its own. Every other drop is the game
+ * taking its music back (a change, a stop, a mission moving
+ * on), and no other consumer may answer those. The auto-draw's
+ * wiring reads this table and tests/custom_handback pins it,
+ * so the mapping cannot drift from the machine. */
+static inline int custom_handback_natural_end(int act, int drop)
+{
+    return act == CUSTOM_HANDBACK_ACT_FIRE
+        || (act == CUSTOM_HANDBACK_ACT_DROP
+            && drop == CUSTOM_HANDBACK_DROP_NO_TARGET);
+}
+
 #endif /* JSRF_CUSTOM_HANDBACK_H */

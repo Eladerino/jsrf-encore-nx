@@ -211,6 +211,41 @@ int main(int argc, char **argv)
         if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE || fire != 7)
             fail("an end with the carrier staged did not fire");
         printf("stagedother: another id staged at the end does not fire\n");
+    } else if (!strcmp(name, "naturalend")) {
+        struct custom_handback_facts f;
+        int d;
+        /* The classifier's table, read straight off the enums:
+         * the fire and the no-target drop are natural ends; every
+         * other terminal is the game taking its music back. */
+        if (!custom_handback_natural_end(CUSTOM_HANDBACK_ACT_FIRE,
+                                         CUSTOM_HANDBACK_DROP_NONE))
+            fail("the fire is not a natural end");
+        if (!custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP,
+                                         CUSTOM_HANDBACK_DROP_NO_TARGET))
+            fail("the no-target drop is not a natural end");
+        for (d = CUSTOM_HANDBACK_DROP_NONE; d <= CUSTOM_HANDBACK_DROP_NO_TARGET; d++) {
+            if (d != CUSTOM_HANDBACK_DROP_NO_TARGET
+                && custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP, d))
+                fail("a game-side drop read as a natural end");
+            if (custom_handback_natural_end(CUSTOM_HANDBACK_ACT_NONE, d))
+                fail("no action read as a natural end");
+        }
+        /* And the machine's own terminals agree with the table:
+         * drive both natural ends the way the cases above do. */
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        step_current(&hb, 100, 0x20, 0.1);
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 5, 0, 1, 0x20, 95.0);
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE
+            || !custom_handback_natural_end(CUSTOM_HANDBACK_ACT_FIRE, hb.drop))
+            fail("the machine's fire is not the classifier's natural end");
+        arm(&hb, NONE_ID, 0, 100, 0x20, 0.0);
+        step_current(&hb, 100, 0x20, 0.1);
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 5, 0, 1, 0x20, 30.0);
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_DROP
+            || hb.drop != CUSTOM_HANDBACK_DROP_NO_TARGET
+            || !custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP, hb.drop))
+            fail("the machine's no-target drop is not the classifier's natural end");
+        printf("naturalend: only the fire and the no-target drop read as a natural end\n");
     } else {
         fail("unknown case");
     }
