@@ -585,16 +585,16 @@ int nv_window_pref_air_dash(void)
 }
 /* SHUFFLE (port/shuffle.h): ORIGINAL or ENHANCED, and the two rows as
  * shares of the skater's own numbers in percent, 100 for the game's.
- * The rows offer 50 to 200 in steps of 10; a file value between steps
+ * The rows offer 50 to 300 in steps of 10; a file value between steps
  * reads as the step below it. */
 static int shuffle_pct_step(int pct)
 {
     int i = (pct - 50) / 10;
-    return i < 0 ? 0 : i > 15 ? 15 : i;
+    return i < 0 ? 0 : i > 25 ? 25 : i;
 }
 static int shuffle_pct_at(int i)
 {
-    return 50 + 10 * (i < 0 ? 0 : i > 15 ? 15 : i);
+    return 50 + 10 * (i < 0 ? 0 : i > 25 ? 25 : i);
 }
 int nv_window_pref_shuffle_mode(void);
 int nv_window_pref_shuffle_mode(void)
@@ -1521,7 +1521,9 @@ static int  adash_get(intptr_t a) { (void)a; return nv_window_pref_air_dash(); }
 static void adash_set(intptr_t a, int on) { (void)a; s_air_dash_on = !!on; cfg_set("air_dash", s_air_dash_on); }
 static const char *k_shuffle_mode_choices[] = { "ORIGINAL", "ENHANCED" };
 static const char *k_shuffle_pct_choices[] = { "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%",
-                                               "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%" };
+                                               "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%",
+                                               "210%", "220%", "230%", "240%", "250%", "260%", "270%", "280%",
+                                               "290%", "300%" };
 static int  shmode_get(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() ? 1 : 0; }
 static void shmode_set(intptr_t a, int i) { (void)a; s_shuffle_mode = i ? 1 : 0; cfg_set("shuffle_mode", s_shuffle_mode); }
 static int  shsteer_get(intptr_t a) { (void)a; return shuffle_pct_step(nv_window_pref_shuffle_steer()); }
@@ -1876,8 +1878,8 @@ static const DkRow k_controller_rows[] = {
     CHOICE("BOOST STEERING", "How sharply you turn while you boost. The original turns far less than skating; 5X is about the same as skating. Not in versus.", bsteer_get, bsteer_set, k_steer_choices),
     CHOICE("AIR STEERING", "How sharply you turn in the air. The original bends a whole jump by about 30 degrees; 3X makes that 90. Not in versus.", asteer_get, asteer_set, k_steer_choices),
     CHECK("AIR DASH", "Press boost in the air for a push the way you hold the stick, longer if you hold the button. Once a jump, no cans. Not in versus.", adash_get, adash_set),
-    CHOICE("SHUFFLE", "Click the left stick while you move and you slide, keeping your speed. ORIGINAL is the game's own shuffle, untouched. ENHANCED: the slide starts by itself when you click the left stick as you land, a boost fired into the slide feeds it instead of ending it, and a bar under the combo holds your combo while you slide; when the bar runs out the combo banks as usual. Pressing a trick button (X or Y) while you slide fills the bar, once for each button per slide; no trick is done and no score is given, the press only fills the bar. This is the ground slide, not the music shuffle. Not in versus.", shmode_get, shmode_set, k_shuffle_mode_choices),
-    CHOICEA("SHUFFLE STEERING", "How sharply you turn while you shuffle, as a share of the original's gentle lean. 100% is the original. ENHANCED only.", shsteer_get, shsteer_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
+    CHOICE("SHUFFLE", "Click the left stick while you move and you slide, keeping your speed. ORIGINAL is the game's own shuffle, untouched. ENHANCED tunes the slide itself: SHUFFLE STEERING changes how fast it turns and SHUFFLE SPEED how much speed it keeps. The slide still starts and ends the game's way, and your combo is the game's to keep or bank. This is the ground slide, not the music shuffle. Not in versus.", shmode_get, shmode_set, k_shuffle_mode_choices),
+    CHOICEA("SHUFFLE STEERING", "How fast the slide turns, as a share of the original: the game's own turn rate for the lean, scaled. The original turns about a degree an update at full lean, so 300% is about three. 100% is the original. ENHANCED only.", shsteer_get, shsteer_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
     CHOICEA("SHUFFLE SPEED", "How much speed a shuffle keeps, as a share of the original: more keeps more of it and bleeds it slower, less bites harder. 100% is the original. ENHANCED only.", shspeed_get, shspeed_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
 };
 
