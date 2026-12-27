@@ -914,7 +914,7 @@ static const DkRow k_file_rows[] = {
 #endif
     INFO("ABOUT", "Where this port comes from.", file_about_value),
     SECTION("SETTINGS"),
-    { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
+    { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still in the settings folder, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
     BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched.", reset_run, NULL),
 #if defined(__ANDROID__)
     CHECKA_NS("SAVE BACKUPS (RESTART)", "At every start, copy the game's saves and the imported graffiti tags into a save-backups folder in the app folder, keeping the newest five, so a lost or damaged save can be put back by copying one over. A start that changed nothing makes no new copy. From the next start; kept in options.txt.", sw_get, sw_set, SW_SAVE_BACKUPS),
@@ -923,7 +923,11 @@ static const DkRow k_file_rows[] = {
 #if defined(__ANDROID__)
     BUTTON("EXPORT LOGS", "Share this run's log and the one before it (Logs/last-run.log and Logs/previous-run.log in the app folder) through the phone's share sheet, so a freeze or a fault can be sent where it will be read. The menu closes and the share sheet opens. Nothing in the game or the save changes.", log_export_run, NULL),
 #endif
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    BUTTON("CLOSE MENU", "Close the menu and go back to the game.", close_run, NULL),
+#else
     BUTTON("CLOSE MENU", "Close the menu and go back to the game. The - button does the same.", close_run, NULL),
+#endif
 };
 
 /* Display */
@@ -1215,7 +1219,7 @@ static const DkRow k_display_rows[] = {
     { "SHOW FRAME TIME (MS)", R_CHECK, "Add the longest gap between two frames, in milliseconds, under the frame rate counter's number: a stutter shows here even while the rate reads high. It appears only while SHOW FRAME RATE is on, and the row is dimmed until then. Applies at once and is kept in options.txt.", 0, fps_shown, fpsms_get, fpsms_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     { "SHOW DRAWS (DRW/F)", R_CHECK, "Add the draws in each frame, averaged over the counter's half second, under the frame rate counter's number: the heavier a scene is to draw, the higher it reads. It appears only while SHOW FRAME RATE is on, and the row is dimmed until then. Applies at once and is kept in options.txt.", 0, fps_shown, fpsdrw_get, fpsdrw_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     SECTION("MENU"),
-    CHOICE("MENU LOOK", "How this menu looks. CLASSIC is the menu as it has always been; GRAFFITI draws it in Encore's sprayed style, sprays the selected row on like paint, drips and all, and lets ZL and ZR step between a page's sections. Only the look changes, never a setting. Applies at once and is kept in options.txt.", look_get, look_set, k_look_choices),
+    CHOICE("MENU LOOK", "How this menu looks. CLASSIC is the menu as it has always been; GRAFFITI draws it in Encore's sprayed style, sprays the selected row on like paint, drips and all, and lets the triggers step between a page's sections. Only the look changes, never a setting. Applies at once and is kept in options.txt.", look_get, look_set, k_look_choices),
     CHECK("PAUSE GAME IN MENU", "While this menu is open, the game itself pauses: its timer stops, nothing moves, and no time is owed when you close the menu -- play resumes from the moment you left it, with no jump. The music pauses with it and picks up where it left off. Off: the game runs on behind the menu, as it always has. Applies at once; kept in the settings file.", pause_get, pause_set),
 };
 
@@ -1849,7 +1853,11 @@ static const DkRow k_controller_rows[] = {
     CHECK_NS("QUICK START (RESTART)", "Press Start or A during the screens before the title and the graffiti warning hurries past instead of making you wait it out; its frames are not shown while it hurries. Off by default: the start-up runs at its own pace, as it shipped. It is read when the game starts, so a change applies from the next start; kept in the settings file.", quick_get, quick_set),
     CHECK("RUMBLE", "The controller vibrates when the game asks it to, as the Xbox pad did: when your skater is hit, and when the game's own Vibration option is turned on. Off keeps the controller still. Applies at once; kept in the settings file and options.txt.", rumble_get, rumble_set),
     CHECKA_NS("BOTH STICKS IN GAME MENUS (RESTART)", "The left and the right sticks both move through the game's own menus. Takes effect from the next start; kept in options.txt.", sw_get, sw_set, SW_STICKBOTH),
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    CHECK("CUTSCENE SKIP", "Hold Start for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
+#else
     CHECK("CUTSCENE SKIP", "Hold + for a moment during a cutscene to skip it, even one you have not seen before; a small prompt at the bottom right shows the hold filling. A skipped cutscene counts as seen, as one watched to the end does. A tap does what it did on the Xbox: it ends a cutscene you have seen, and a new one plays on. Off: no prompt, and cutscenes play as the game shipped. On by default. Applies at once; kept in options.txt.", cskip_get, cskip_set),
+#endif
     SECTION("BUTTONS"),
     BIND("JUMP / OK (XBOX A)", PAD_ACT_JUMP),
     BIND("BOOST DASH / BACK (XBOX B)", PAD_ACT_DASH),
@@ -2257,7 +2265,7 @@ static const DkRow k_cheat_rows[] = {
     BUTTON("FULL SPRAY CANS", "Refill spray cans to their cap. (TOP UP TO 10 CANS stops at 10.)", full_cans_run, tp_ready),
     BUTTON("FULL HEALTH", "Refill health to its cap, through the game's own stat setter.", full_health_run, tp_ready),
     CHECK("NO DAMAGE", "Hits still land -- reactions, hit marks and timers run as stock -- but take no health. This session only.", nodmg_get, nodmg_set),
-    CHECK("UNLOCK ALL STAGES", "This session only: the stage select offers every stage. WARNING: progress in a stage entered this way is real, so saving is blocked from the first use until you load a save -- it can never reach your card.", unlock_get, unlock_set),
+    CHECK("UNLOCK ALL STAGES", "This session only: the stage select offers every stage. WARNING: progress in a stage entered this way is real, so saving is blocked from the first use until you load a save -- it can never reach your save.", unlock_get, unlock_set),
     BUTTON("RESTART TO TITLE", "Back to the title screen on the game's own title path. Asks first.", restart_run, NULL),
     SECTION("TELEPORT"),
     { "TELEPORT X", R_SLIDER, "The east-west coordinate the Teleport button moves you to. Seeded from where you are standing; left and right adjust, hold to go faster, and hold A while you adjust for steps of 1.", 0, tp_ready, NULL, NULL, NULL, 0, NULL, tp_getf, tp_setf, NULL, 0 },
