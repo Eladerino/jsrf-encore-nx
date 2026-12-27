@@ -4097,6 +4097,13 @@ static const char *const k_android_skip_rows[] = {
     "HOLD 4:3 SCREENS (RESTART)", "WIDE CULLING (RESTART)",
     /* The debug server is not built into the Android app. */
     "DEBUG SERVER (RESTART)",
+    /* The sampling profiler lives in the Switch launcher; nothing in
+     * the GL build reads JSRF_SAMPLE. */
+    "SAMPLER",
+    /* The Deko3D renderer's own picture fixes: on GL the see-through
+     * doors only hold the value (encore_menu_gl.cpp says so), and
+     * nothing in the GL renderer reads the precise-depth or DXT keys. */
+    "SEE-THROUGH FIX", "PRECISE DEPTH (RESTART)", "SMOOTH CUT-OUT EDGES (RESTART)",
     /* The Switch renderer's own switches (Deko3D): nothing in the GL
      * renderer reads them. */
     "RENDERER ON ITS OWN THREAD", "DATA RING CPU-CACHED", "COMPRESS RENDER TARGETS",
