@@ -10652,6 +10652,12 @@ static int grfi_spots_on(void)
 static int s_spots_armed;               /* the catches capture and patch */
 static int s_spots_arm_logged;          /* this stretch's arming is logged */
 static int s_spots_first_kept;          /* the session's first kept tag is logged */
+static int s_spots_said_nodec;          /* one-shot capture verdicts: the first
+                                         * descriptor that does not resolve */
+static int s_spots_said_noevent;        /* the first design-word change the keep
+                                         * does not read as a spray or a cover */
+static int s_spots_said_bounds;         /* the first spray-shaped change that
+                                         * falls outside the kept table */
 static grfi_spots_table s_spots_table;  /* the play's kept tags */
 static int s_spots_loaded;              /* the kept file has been read */
 static int s_spots_dirty;               /* the table moved since the write */
@@ -10742,10 +10748,29 @@ static void grfi_spots_capture(uint32_t spot, uint32_t de, uint32_t was, uint32_
     if (tr->stage) __atomic_store_n(&s_spots_stage_hint, (uint32_t)tr->stage,
                                     __ATOMIC_RELEASE);
     if (was == now) return;
-    if (!grfi_spots_events(was, now, tr->parts, &sprayed, &covered)) return;
+    if (!grfi_spots_events(was, now, tr->parts, &sprayed, &covered)) {
+        /* Not watch-gated, once: a change of hands the keep does
+         * not read is one of the ways a spray can go unrecorded,
+         * and a device run should be able to rule it in or out. */
+        if (!s_spots_said_noevent) {
+            s_spots_said_noevent = 1;
+            fprintf(stderr, "[SPOTS] t=%.1f capture: a design word moved "
+                    "(%08X -> %08X over %d parts) in a way the keep does "
+                    "not read as a spray or a cover\n",
+                    pad_now(), was, now, tr->parts);
+        }
+        return;
+    }
     if (tr->stage < 1 || tr->number < 0 || tr->number >= GRFI_SPOTS_PER ||
-        tr->size < 0 || tr->size >= GRFI_CHANGE_CLASSES)
+        tr->size < 0 || tr->size >= GRFI_CHANGE_CLASSES) {
+        if (!s_spots_said_bounds) {
+            s_spots_said_bounds = 1;
+            fprintf(stderr, "[SPOTS] t=%.1f capture: a spray-shaped change "
+                    "fell outside the kept table (stage %d, spot %d, "
+                    "size %d)\n", pad_now(), tr->stage, tr->number, tr->size);
+        }
         return;                 /* not a story spot the save keeps */
+    }
     { grfi_spots_event e;
       e.stage = tr->stage; e.number = tr->number; e.size = tr->size;
       e.parts = tr->parts; e.sprayed = sprayed;
@@ -10947,20 +10972,69 @@ static uint32_t grfi_spots_tex_of(uint32_t key)
 }
 
 /* Whether the set is up and still the set we made: both keys
- * resolve to sheet-shaped textures over our own memory. */
-static int grfi_spots_sheets_ok(void)
+ * resolve to sheet-shaped textures over our own memory. Four
+ * terms per sheet -- the key resolves to a texture object, the
+ * stored data word names the set's own memory, the stored
+ * format word is the sheet format, and the block under the data
+ * covers a whole sheet. The logging walk names each term as it
+ * falls (the registration's verdict, once); the quiet walk is
+ * the steady-state check. vc257's run failed this readback with
+ * the four terms lumped into one line, so the log could not say
+ * which one -- they are separate lines now. */
+static int grfi_spots_sheets_walk(int log)
 {
     int s;
     for (s = 0; s < 2; s++) {
-        uint32_t tex = grfi_spots_tex_of(s ? GRFI_SPOTS_KEY_B : GRFI_SPOTS_KEY_A);
-        uint32_t va;
-        if (!tex || !xbox_guest_readable(tex, 0x14u)) return 0;
+        uint32_t key = s ? GRFI_SPOTS_KEY_B : GRFI_SPOTS_KEY_A;
+        uint32_t tex, va, fmt, block;
+        if (grfi_spots_lookup(key) == 0xFFFFFFFFu) {
+            if (log)
+                fprintf(stderr, "[SPOTS] sheet %d (key %08X): the manager's "
+                        "table holds no node for the key\n", s, key);
+            return 0;
+        }
+        tex = grfi_spots_tex_of(key);
+        if (!tex || !xbox_guest_readable(tex, 0x14u)) {
+            if (log)
+                fprintf(stderr, "[SPOTS] sheet %d (key %08X): the key's "
+                        "handle names no texture object\n", s, key);
+            return 0;
+        }
         va = GRFI_CONTIG_BASE + (MEM32(tex + 4u) & 0x0FFFFFFFu);
-        if (va != s_spots_sheet_va[s]) return 0;
-        if (!grfi_sheet_format(MEM32(tex + 0xCu))) return 0;
-        if (xbox_ContiguousBlockSize(va) < GRFI_SHEET_BYTES) return 0;
+        if (va != s_spots_sheet_va[s]) {
+            if (log)
+                fprintf(stderr, "[SPOTS] sheet %d: the stored data word "
+                        "(%08X) names %08X, not the set's own memory "
+                        "at %08X\n", s, MEM32(tex + 4u), va,
+                        s_spots_sheet_va[s]);
+            return 0;
+        }
+        fmt = MEM32(tex + 0xCu);
+        if (!grfi_sheet_format(fmt)) {
+            if (log)
+                fprintf(stderr, "[SPOTS] sheet %d: the stored format word "
+                        "(%08X) is not the sheet format\n", s, fmt);
+            return 0;
+        }
+        block = xbox_ContiguousBlockSize(va);
+        if (block < GRFI_SHEET_BYTES) {
+            if (log)
+                fprintf(stderr, "[SPOTS] sheet %d: the block under the "
+                        "data is %u bytes, under a sheet's %u\n",
+                        s, block, (unsigned)GRFI_SHEET_BYTES);
+            return 0;
+        }
+        if (log)
+            fprintf(stderr, "[SPOTS] sheet %d reads back: data %08X, "
+                    "format %08X, %u bytes under it\n",
+                    s, MEM32(tex + 4u), fmt, block);
     }
     return 1;
+}
+
+static int grfi_spots_sheets_ok(void)
+{
+    return grfi_spots_sheets_walk(0);
 }
 
 /* Register the set, once: the gates first (the spec's floor --
@@ -11015,13 +11089,22 @@ static int grfi_spots_ensure_sheets(void)
         if (grfi_spots_lookup(key) != 0xFFFFFFFFu) continue;
         game_tex = grfi_spots_tex_of(GRFI_SHEET_KEY + (uint32_t)s);
         if (!game_tex || !xbox_guest_readable(game_tex, 0x14u)) return 0;
-        desc = grfi_guest_new(0x20u);
+        /* The descriptor is the game's own shape: a header word
+         * and three spare, then the sheet texture's whole
+         * resource -- all five words (common, data, lock, format,
+         * size), not four. The registration (sub_0006E1C0) builds
+         * what it hands its creation callback from the words at
+         * +0x10 and puts the ADDRESS of the fifth word (+0x20,
+         * the size) in the callback's struct; at 0x20 bytes that
+         * word was the next heap block's, and whatever it held
+         * stood where the sheet's size belongs. */
+        desc = grfi_guest_new(0x24u);
         if (!desc) return 0;
         MEMW32(desc, key);
         MEMW32(desc + 4u, 0);
         MEMW32(desc + 8u, 0);
         MEMW32(desc + 0xCu, 0);
-        memcpy((void *)(m + desc + 0x10u), (const void *)(m + game_tex), 16);
+        memcpy((void *)(m + desc + 0x10u), (const void *)(m + game_tex), 20);
         MEMW32(desc + 0x14u,
                (MEM32(game_tex + 4u) & 0xF0000000u) |
                ((s_spots_sheet_va[s] - GRFI_CONTIG_BASE) & 0x0FFFFFFFu));
@@ -11037,7 +11120,7 @@ static int grfi_spots_ensure_sheets(void)
             return 0;
         }
     }
-    if (!grfi_spots_sheets_ok()) {
+    if (!grfi_spots_sheets_walk(1)) {
         fprintf(stderr, "[SPOTS] the extra sheets do not read back as "
                 "sheet textures over their memory: feature inert\n");
         s_spots_sheets = -1;
@@ -11330,6 +11413,15 @@ void sub_0003FEC0(void)
         spots_de = spot_desc(m, MEM32(spot + 0x58u));
         if (spots_de && xbox_guest_span(spots_de, 0xA8u))
             spots_was = MEM32(spots_de + 0xA4u);
+        else if (!spots_de && !s_spots_said_nodec) {
+            /* Not watch-gated, once: a spot whose descriptor does
+             * not resolve is a spot the capture cannot see, and a
+             * device run should say whether that ever happened. */
+            s_spots_said_nodec = 1;
+            fprintf(stderr, "[SPOTS] t=%.1f capture: spot id %08X has no "
+                    "descriptor in the manager's table; its sprays "
+                    "cannot be kept\n", pad_now(), MEM32(spot + 0x58u));
+        }
     }
     sub_0003FEC0_gen();
     if (spots_de) {
