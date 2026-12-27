@@ -429,14 +429,25 @@ endif()
 # The gcda path strip is baked from the build directory's depth, and
 # the pgo runtime TU joins the Switch glue whenever this tree builds
 # for the console; its start call is gated on JSRF_PGO_GENERATE.
-# _jsrf_bin_n counts one component too many: splitting an absolute
-# path on "/" yields a leading empty component, so the strip
-# subtracts 2, not 1.  (At components - 1 the strip also ate the
-# build-switch component and the .gcda landed one level shallow:
-# pgo/CMakeFiles/... instead of pgo/build-switch/CMakeFiles/....)
+# The strip must leave ONLY the .gcda filename.  devkitA64's libgcov
+# creates no directories (its libgcov.a references no mkdir), so a
+# remainder with directories in it -- the old design's mirror of the
+# build tree under pgo/ -- makes every dump's fopen fail inside a
+# folder that was never created, and the recording is silently zero:
+# the first 0.7.2 trainer shipped that way and its tester found an
+# empty pgo/ folder after a full session.  Flat in <base>/pgo is the
+# one landing jsrf_pgo_start guarantees, because it mkdirs that
+# folder itself.  The count is the named components of the full
+# .gcda directory: the binary dir's (splitting on "/" yields a
+# leading empty component, hence the -1) plus the
+# CMakeFiles/<target>.dir/recomp/gen tail below it.
 string(REPLACE "/" ";" _jsrf_bin_parts "${CMAKE_BINARY_DIR}")
 list(LENGTH _jsrf_bin_parts _jsrf_bin_n)
-math(EXPR JSRF_PGO_GCOV_STRIP "${_jsrf_bin_n} - 2")
+string(REPLACE "/" ";" _jsrf_gcda_tail_parts
+    "CMakeFiles/jsrf_recomp.dir/recomp/gen")
+list(LENGTH _jsrf_gcda_tail_parts _jsrf_gcda_tail_n)
+math(EXPR JSRF_PGO_GCOV_STRIP
+    "${_jsrf_bin_n} - 1 + ${_jsrf_gcda_tail_n}")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_pgo.c" APPEND PROPERTY
     COMPILE_DEFINITIONS "JSRF_PGO_GCOV_STRIP=${JSRF_PGO_GCOV_STRIP}")
 if(JSRF_PGO_GENERATE)

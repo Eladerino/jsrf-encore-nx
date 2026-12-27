@@ -2,9 +2,11 @@
  *
  * jsrf_pgo_start(base) runs right after the log opens: it makes
  * <base>/pgo, points gcov at it (GCOV_PREFIX, with
- * GCOV_PREFIX_STRIP baked at build time from the build directory's
- * depth, so the .gcda files land in one tree instead of mirroring
- * the build machine's whole path), announces the build in the log,
+ * GCOV_PREFIX_STRIP baked at build time to strip every directory
+ * component, so the .gcda files land flat in <base>/pgo -- the
+ * target's libgcov creates no directories, so any deeper landing
+ * would be a folder that does not exist and every write would
+ * fail), announces the build in the log,
  * and starts the flush thread that dumps counters every 60 s -- a
  * HOME-close never runs exit code, so the periodic dump is what
  * guarantees a profile survives the session. Each flush is a dump
@@ -30,8 +32,12 @@ extern void __gcov_reset(void);
 
 #ifndef JSRF_PGO_GCOV_STRIP
 /* Fallback for a compile without the CMake-baked value: the strip
- * for the standard jsrf-switch-build-<name>/build-switch layout. */
-#define JSRF_PGO_GCOV_STRIP 3
+ * for the standard jsrf-switch-build-<name>/build-switch layout
+ * under the build user's home -- four binary-dir components plus
+ * the four of the CMakeFiles/jsrf_recomp.dir/recomp/gen tail --
+ * leaving only the .gcda filename.  port/CMakeLists.txt explains
+ * why the landing must be flat. */
+#define JSRF_PGO_GCOV_STRIP 8
 #endif
 
 static volatile int s_pgo_flushing;
