@@ -10661,10 +10661,15 @@ static int s_spots_said_noevent;        /* the first design-word change the keep
                                          * does not read as a spray or a cover */
 static int s_spots_said_bounds;         /* the first spray-shaped change that
                                          * falls outside the kept table */
-static int s_spots_said_waiting;        /* the registration-words gate has
-                                         * announced its wait, once */
+static int s_spots_said_budget;         /* the device-word budget refusal
+                                         * has been announced, once */
 static int s_spots_wrap_seen;           /* the registration wrap has shown
                                          * itself alive under the watch */
+static int s_spots_wrap_diag;           /* game registrations the wrap has
+                                         * resolve-checked under the watch */
+static int s_spots_settle;              /* flow steps the game's sheets
+                                         * have stood resolved, toward
+                                         * the early registration */
 static grfi_spots_table s_spots_table;  /* the play's kept tags */
 static int s_spots_loaded;              /* the kept file has been read */
 static int s_spots_dirty;               /* the table moved since the write */
@@ -10689,68 +10694,50 @@ static int s_spots_sheets;              /* 0 not tried, 1 up, -1 given up */
 static uint32_t s_spots_mem;            /* the contiguous block */
 static uint32_t s_spots_sheet_va[2];    /* its two sheets' data */
 
-/* The sheets' file-side registration words: the five resource
- * words (+0x10..+0x20) of the descriptor the game's own loader
- * presented when it registered each sheet, captured by the
- * registration's wrap below. ensure_sheets builds the extra
- * set's descriptors from these words, never from the live
- * texture object's: the object's words are post-registration
- * state, and vc258's run failed the readback at the
- * handle-to-object term with them -- the registration took the
- * node and the handle and named no object. The words the
- * loader presents are the one input every game registration
- * that resolves has in common. */
-static uint32_t s_spots_sheet_desc[2][5];
-static int s_spots_sheet_desc_have[2];
+/* Defined with the set's walk below: print how one key resolves
+ * (its handle, the texture table's count, the entry under the
+ * handle), for the registration wrap's same-run comparison of a
+ * game registration against the extra set's own walk. */
+static void grfi_spots_diag_resolve(uint32_t key);
 
-static void grfi_spots_note_sheet_desc(uint32_t key, uint32_t desc)
-{
-    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
-    int s = key == GRFI_SHEET_KEY + 1u;
-    memcpy(s_spots_sheet_desc[s], (const void *)(m + desc + 0x10u), 20);
-    s_spots_sheet_desc_have[s] = 1;
-}
-
-/* The texture manager's registration, wrapped: when the game
- * registers one of its graffiti sheets, keep the descriptor it
- * presented (see above). Every other registration passes
- * straight through; the check is two compares on the stack
- * argument, and the wrap is in place from the first load.
+/* The texture manager's registration, wrapped. Two jobs, both
+ * diagnostic. Under the watch it shows itself alive on the
+ * first registration it sees, and resolve-checks the first few
+ * game registrations once the wrapped call has returned (the
+ * node's handle, the texture table's count, the entry under
+ * the handle) -- the same-run comparison for the extra set's
+ * own walk, which prints the same values for the set's keys.
+ *
+ * What the wrap no longer does: capture the sheets' file-side
+ * registration words. vc260's run closed that road -- the wrap
+ * was alive, caught the font's registration at boot, and no
+ * descriptor for either sheet key ever arrived, while the
+ * manager held the sheets under those keys the whole run: the
+ * game's sheets do not reach the manager through
+ * sub_0006E1C0's descriptor presentation, so words captured
+ * here can never exist. If a sheet key ever does arrive, the
+ * watch line says so; that would be new evidence, not a
+ * mechanism.
  *
  * The argument's slot is the shipped gen's own: its registers
  * are the g_* globals (recomp_types.h, "#define esp g_esp"),
  * the ABI call is a direct call, and the caller leaves the
  * descriptor at g_esp + 4 under the return address -- the slot
  * the gen body itself reads at its entry (esp + 0x14 after its
- * 0x10 frame). What vc259's wrap got wrong was not the slot
- * but its guards: it span-checked the descriptor with
- * xbox_guest_span, which only accepts the low RAM mirror
- * (va <= the RAM size, src/kernel/xbox_memory_layout.h). The
- * loader's texture records live in D3D's memory, seen through
- * the physical mirror at 0x80000000 (the sheets' own data sits
- * at 0x8097E000), so the guard refused every sheet
- * registration, silently, for the whole run: the capture never
- * landed and ensure_sheets waited at its gate without a word.
- * The reads here go through MEM32, whose translation is the
- * one offset for every mirror; the key compare is the
- * validation, as in the other stack-argument wraps. Under the
- * watch the wrap says what it saw, so a run separates
- * never-entered from entered-and-missed. */
+ * 0x10 frame). The reads go through MEM32, whose translation
+ * is the one offset for every mirror; the key compare is the
+ * validation, as in the other stack-argument wraps. */
 void sub_0006E1C0(void)
 {
     uint32_t desc = MEM32(g_esp + 4u);
+    uint32_t key = 0;
     if (desc && !(desc & 3u)) {
-        uint32_t key = MEM32(desc);
+        key = MEM32(desc);
         if (key == GRFI_SHEET_KEY || key == GRFI_SHEET_KEY + 1u) {
-            int s = key == GRFI_SHEET_KEY + 1u;
-            grfi_spots_note_sheet_desc(key, desc);
             if (grfi_watch_on())
-                fprintf(stderr, "[SPOTS] the loader's words for sheet "
-                        "%d (key %08X), from its descriptor at %08X: "
-                        "%08X %08X %08X %08X %08X\n", s, key, desc,
-                        s_spots_sheet_desc[s][0], s_spots_sheet_desc[s][1],
-                        s_spots_sheet_desc[s][2], s_spots_sheet_desc[s][3],
-                        s_spots_sheet_desc[s][4]);
+                fprintf(stderr, "[SPOTS] the wrap saw a sheet "
+                        "registration after all: key %08X, descriptor "
+                        "at %08X\n", key, desc);
         }
         else if (grfi_watch_on() && !s_spots_wrap_seen) {
             s_spots_wrap_seen = 1;
@@ -10759,6 +10746,10 @@ void sub_0006E1C0(void)
         }
     }
     sub_0006E1C0_gen();
+    if (key && grfi_watch_on() && s_spots_wrap_diag < 6) {
+        s_spots_wrap_diag++;
+        grfi_spots_diag_resolve(key);
+    }
 }
 
 /* ---- sightings ---------------------------------------------------
@@ -11064,6 +11055,26 @@ static uint32_t grfi_spots_tex_of(uint32_t key)
     return MEM32(tab + handle * 4u);
 }
 
+/* How one key resolves, printed whole: the node's handle, the
+ * texture table's count, and the entry under the handle -- the
+ * set's walk's second term with its values, for any key. The
+ * registration wrap runs it on the game's own registrations;
+ * the set's walk reads the same values for the set's keys. */
+static void grfi_spots_diag_resolve(uint32_t key)
+{
+    uint32_t handle = grfi_spots_lookup(key);
+    uint32_t tab = MEM32(GRFI_TEXTAB_VA);
+    uint32_t count = MEM32(GRFI_TEXTAB_VA + 8u);
+    uint32_t entry = 0;
+    if (handle != 0xFFFFFFFFu && handle <= 0xFFFFu && handle < count &&
+        xbox_guest_readable(tab + handle * 4u, 4u))
+        entry = MEM32(tab + handle * 4u);
+    fprintf(stderr, "[SPOTS] a game registration resolves: key %08X -> "
+            "handle %u, the texture table's count %u, the entry under "
+            "the handle %08X (%s)\n", key, handle, count, entry,
+            entry ? "an object stands there" : "NO OBJECT");
+}
+
 /* Whether the set is up and still the set we made: both keys
  * resolve to sheet-shaped textures over our own memory. Four
  * terms per sheet -- the key resolves to a texture object, the
@@ -11148,13 +11159,18 @@ static int grfi_spots_sheets_ok(void)
 
 /* Register the set, once: the gates first (the spec's floor --
  * at least 64 of the manager's places free beyond the set's two,
- * and at least 8 MB of the contiguous block never used beyond
- * the set's 2 MB), then the memory, then the manager's own
- * registration with a descriptor carrying the sheet's file-side
- * registration words.
+ * at least 8 MB of the contiguous block never used beyond the
+ * set's 2 MB, and two of the device's first 500 texture words
+ * free -- the allocator's own rule, checked below), then the
+ * memory, then the manager's own registration with a
+ * descriptor carrying the sheet's five resource words cloned
+ * from its live texture object.
  * Any failure leaves the feature inert for the session and says
- * so once; nothing is half-registered, because the set is only
- * ever used whole, after the verification below passes. */
+ * so once -- the budget shortfall excepted: words free up as
+ * stages change, so that attempt stands down unlatched and a
+ * later stage retries. Nothing is half-registered, because the
+ * set is only ever used whole, after the verification below
+ * passes. */
 static int grfi_spots_ensure_sheets(void)
 {
     const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
@@ -11181,6 +11197,33 @@ static int grfi_spots_ensure_sheets(void)
         s_spots_sheets = -1;
         return 0;
     }
+    /* The allocator's own rule, checked host-side before any
+     * of it runs: sub_0006E1C0 scans the manager's word array
+     * (at +0x814, one word per device handle) for the first
+     * free word, and makes the creation call -- the device
+     * method that puts a texture object into the title's
+     * table -- only when that word's flat index is under 500.
+     * At or past it, the node and the handle are stored and no
+     * object is ever created: the walk's second term, failed
+     * silently. Two registrations need two free words under
+     * 500. Words free as the game unregisters (sub_0006E7B0
+     * clears them), so a shortfall stands this attempt down
+     * without latching: announced once, retried next stage. */
+    { uint32_t base = GRFI_SPOTS_MGR + 0x814u;
+      int i, seen = 0;
+      for (i = 0; i < 500; i++)
+          if (!MEM32(base + (uint32_t)i * 4u)) seen++;
+      if (seen < 2) {
+          if (!s_spots_said_budget) {
+              s_spots_said_budget = 1;
+              fprintf(stderr, "[SPOTS] only %d of the device's first "
+                      "500 texture words are free: a registration now "
+                      "would draw a handle no object is created for; "
+                      "standing down until a stage change frees "
+                      "words\n", seen);
+          }
+          return 0;
+      } }
     if (!s_spots_mem) {
         s_spots_mem = xbox_ContiguousAlloc(0x1000u + 2u * GRFI_SHEET_BYTES, 4096u);
         if (!s_spots_mem) {
@@ -11200,41 +11243,30 @@ static int grfi_spots_ensure_sheets(void)
         /* The descriptor is the game's own shape: a header word
          * and three spare, then the resource's five words
          * (common, data, lock, format, size) at +0x10..+0x20 --
-         * and the words are the sheet's FILE-SIDE ones, captured
-         * by the registration's wrap from the descriptor the
-         * game's loader presented for this sheet, not the live
-         * texture object's (see the capture above). The one
-         * deliberate difference from the game's own record: the
-         * data word is repointed at the set's own memory, its
-         * high nibble (the allocation's class bits) kept from
-         * the record's word. No capture yet means the game's
-         * registration of this sheet has not been seen: too
-         * early, not a failure. */
-        if (!s_spots_sheet_desc_have[s]) {
-            /* Too early is a state, not a failure -- but a state
-             * that holds must say so once: vc259's run waited at
-             * this gate from the first plan to the last with no
-             * line anywhere, and the run read as the feature
-             * simply not working. */
-            if (!s_spots_said_waiting) {
-                s_spots_said_waiting = 1;
-                fprintf(stderr, "[SPOTS] the extra sheet set is "
-                        "waiting on the sheets' registration words: "
-                        "the game's sheet registration has not been "
-                        "captured yet\n");
-            }
-            return 0;
-        }
-        desc = grfi_guest_new(0x24u);
-        if (!desc) return 0;
-        MEMW32(desc, key);
-        MEMW32(desc + 4u, 0);
-        MEMW32(desc + 8u, 0);
-        MEMW32(desc + 0xCu, 0);
-        memcpy((void *)(m + desc + 0x10u), s_spots_sheet_desc[s], 20);
-        MEMW32(desc + 0x14u,
-               (s_spots_sheet_desc[s][1] & 0xF0000000u) |
-               ((s_spots_sheet_va[s] - GRFI_CONTIG_BASE) & 0x0FFFFFFFu));
+         * cloned whole from the sheet's LIVE texture object,
+         * the walk grfi_spots_tex_of makes (the node's handle,
+         * the table entry): the object's five words at
+         * +0..+0x10. The file-side alternative is closed (vc260:
+         * no sheet descriptor ever reaches the manager's
+         * registration, so there are no loader-presented words
+         * to capture). The one deliberate difference from the
+         * sheet's own object: the data word is repointed at the
+         * set's own memory, its high nibble (the allocation's
+         * class bits) kept from the object's word. No live
+         * object yet means the sheet is not in: too early, not
+         * a failure. */
+        { uint32_t tex = grfi_spots_tex_of(GRFI_SHEET_KEY + (uint32_t)s);
+          if (!tex || !xbox_guest_readable(tex, 0x14u)) return 0;
+          desc = grfi_guest_new(0x24u);
+          if (!desc) return 0;
+          MEMW32(desc, key);
+          MEMW32(desc + 4u, 0);
+          MEMW32(desc + 8u, 0);
+          MEMW32(desc + 0xCu, 0);
+          memcpy((void *)(m + desc + 0x10u), (const void *)(m + tex), 20);
+          MEMW32(desc + 0x14u,
+                 (MEM32(tex + 4u) & 0xF0000000u) |
+                 ((s_spots_sheet_va[s] - GRFI_CONTIG_BASE) & 0x0FFFFFFFu)); }
         { uint32_t sv = g_ecx;
           g_ecx = GRFI_SPOTS_MGR;
           a[0] = desc;
@@ -11461,6 +11493,21 @@ static void grfi_spots_step(uint32_t flow, double now, int scene_ok,
     }
     calm = env->obj7_idle && !env->spray_active &&
            !__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE);
+    /* Register the extra set early, while the game's own
+     * registration window is still warm: the sheets resolve the
+     * moment the stage's textures land, and device words under
+     * the allocator's 500 are freest then; by the first plan
+     * they can all be taken (vc258 registered at plan time, and
+     * its walk failed at the handle-to-object term). The settle
+     * count lets the loader's writes into the sheets finish
+     * first. plan_step's own ensure call remains the backstop,
+     * and a budget refusal retries from the next stage. */
+    if (!s_spots_sheets) {
+        const char *why = 0;
+        if (grfi_live_sheet(0, &why) && grfi_live_sheet(1, &why)) {
+            if (++s_spots_settle >= 30) grfi_spots_ensure_sheets();
+        } else s_spots_settle = 0;
+    }
     grfi_spots_plan_step(stage, current, calm, s_spots_stale);
     grfi_spots_fill_step();
     if (s_spots_dirty && !env->spray_active && !s_spots_plan_stage)
