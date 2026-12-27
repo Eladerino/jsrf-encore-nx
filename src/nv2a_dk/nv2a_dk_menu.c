@@ -832,7 +832,7 @@ static void close_run(intptr_t a) { (void)a; xbox_MenuSetOpen(0); }
 static void reset_run(intptr_t a)
 { (void)a; modal_open(ACT_RESET_ALL, 0, "RESET ALL SETTINGS",
     "Put every setting on every page back to the value a fresh install starts with?\n\n"
-    "Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. Your save is not touched."); }
+    "Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. Your save is not touched. Your position slots are kept."); }
 /* ── The legacy options files ──────────────────────────────────────
  * The launcher reads three files from the folder the settings file
  * lives in -- options.txt, then env.txt, then env, later files
@@ -915,7 +915,7 @@ static const DkRow k_file_rows[] = {
     INFO("ABOUT", "Where this port comes from.", file_about_value),
     SECTION("SETTINGS"),
     { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still in the settings folder, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
-    BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched.", reset_run, NULL),
+    BUTTON("RESET ALL SETTINGS", "Put every setting on every page back to the value a fresh install starts with (the release options.txt and the settings the code starts from). Settings that apply live change at once; the ones marked (RESTART) take effect from the next start. A confirmation is asked first. Your save is not touched, and the position slots on the CHEATS page are kept.", reset_run, NULL),
 #if defined(__ANDROID__)
     CHECKA_NS("SAVE BACKUPS (RESTART)", "At every start, copy the game's saves and the imported graffiti tags into a save-backups folder in the app folder, keeping the newest five, so a lost or damaged save can be put back by copying one over. A start that changed nothing makes no new copy. From the next start; kept in options.txt.", sw_get, sw_set, SW_SAVE_BACKUPS),
 #endif
@@ -4270,8 +4270,9 @@ void xbox_MenuSetOpen(int on)
  * Deko3D switches, the GPU slow-frame threshold). Session-only
  * state is not a setting and is left alone: the music mix and any
  * latched track, the spray-can cheat, the teleport coordinates and
- * bookmark. Lines in the shipped options.txt that this build's menu
- * has no row for (shader_cache,
+ * bookmark, and the position slots (kept, as the row's help and
+ * its confirm now say). Lines in the shipped options.txt that
+ * this build's menu has no row for (shader_cache,
  * RECOMP_GL_CRC32HASH -- GL-build settings) are likewise untouched. */
 static void reset_apply(void)
 {
