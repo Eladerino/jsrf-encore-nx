@@ -47,7 +47,6 @@ static EnvSlot s_slots[] = {
     { "JSRF_SAVE_BACKUPS", 0, 0 },
     { "RECOMP_GRFI_REMOVE", 0, 0 },
     { "RECOMP_GRFI_RANDOM", 0, 0 },
-    { "RECOMP_GRFI_KEEP_TAGS", 0, 0 },
     /* The Deko3D page's switches (k_dk_sw). */
     { "RECOMP_DK_THREAD", 0, 0 },
     { "RECOMP_DK_DATA_CACHED", 0, 0 },

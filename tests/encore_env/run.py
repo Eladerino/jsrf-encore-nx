@@ -57,19 +57,20 @@ for table in ("k_sw[SW_COUNT]", "k_dk_sw[DK_SW_COUNT]"):
             raise SystemExit("slots: menu switch %s has no overlay slot" % var)
 
 # And the boot leg: both launchers that read options.txt must
-# export all four friendly names (the two graffiti switches, ALLOW
-# TAG REMOVAL, the debug server) and carry the one-shot reseed for
-# values the broken wiring wrote. Either leg alone leaves a row
-# frozen in-session or a stored value unread at the next start.
+# export the friendly names (RANDOM GRAFFITI, ALLOW TAG REMOVAL,
+# the debug server) and carry the one-shot reseed for the value
+# the broken wiring wrote. Either leg alone leaves a row frozen
+# in-session or a stored value unread at the next start. (The
+# reseed covered KEEP TAGS too, until the per-spot keep was
+# removed on Dec 27; its stored lines are simply no longer read.)
 for rel in ("port/android/jsrf_android.c", "port/switch/jsrf_switch.c"):
     src = (root / rel).read_text(encoding="utf-8")
     for name, var in (("grfi_random", "RECOMP_GRFI_RANDOM"),
-                      ("grfi_keep_tags", "RECOMP_GRFI_KEEP_TAGS"),
                       ("grfi_remove", "RECOMP_GRFI_REMOVE"),
                       ("dkserver", "JSRF_DKSERVER")):
         if not re.search(r'\{\s*"%s",\s*"%s",' % (name, var), src):
             raise SystemExit("k_opts: %s does not export %s in %s" % (name, var, rel))
-    if "# grfi-reseed:" not in src or "[ENV] grfi_random/grfi_keep_tags" not in src:
+    if "# grfi-reseed:" not in src or "[ENV] grfi_random:" not in src:
         raise SystemExit("reseed: %s lacks the one-shot grfi reseed" % rel)
 print("encore_env: every menu switch has a slot; both launchers export "
-      "the four friendly names and carry the reseed")
+      "the friendly names and carry the reseed")

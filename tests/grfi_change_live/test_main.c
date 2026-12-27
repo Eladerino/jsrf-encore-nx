@@ -132,14 +132,6 @@ static int grfi_watch_on(void) { return 0; }
 static int grfi_random_on(void) { return 0; }
 static int grfi_random_src(void) { return 2; }
 
-/* PER-SPOT TAGS (Phase 2): the spots step the change step calls is
- * defined with its own section, outside this harness's cuts; it
- * stands in as a no-op here -- this harness exercises the change,
- * and the spots step has its own suite (tests/grfi_spots). */
-static void grfi_spots_step(uint32_t flow, double now, int scene_ok,
-                            int in_play, const grfi_change_env *env)
-{ (void)flow; (void)now; (void)scene_ok; (void)in_play; (void)env; }
-
 #include "lists.inc"
 #include "sheets.inc"
 static void grfi_change_step(uint32_t flow, double now, int pad_down);

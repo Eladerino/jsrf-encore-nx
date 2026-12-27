@@ -256,41 +256,39 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "show_fps_drw",    "RECOMP_DK_FPS_DRW",      0 },
     { "save_backups",    "JSRF_SAVE_BACKUPS",      0 },
     { "grfi_random",     "RECOMP_GRFI_RANDOM",     0 },
-    { "grfi_keep_tags",  "RECOMP_GRFI_KEEP_TAGS",  0 },
     { "grfi_remove",     "RECOMP_GRFI_REMOVE",     0 },
     { "dkserver",        "JSRF_DKSERVER",          0 },
 };
 
-/* The one-shot reseed for the two graffiti switches the wiring fix
- * gave overlay slots and k_opts entries. Before the fix, a flip of
- * RANDOM GRAFFITI or KEEP TAGS wrote the opposite of the row's
- * displayed (default) value into this file, deterministically, so a
- * grfi_random or grfi_keep_tags line written before the fix says
- * nothing about what the player chose -- and honouring it, now that
- * the boot leg works, would arm the file's value while the row
- * still shows the default (a stored grfi_keep_tags=0 the player
- * never chose, the row showing ON throughout, is on record).
- * So the first start under the fixed wiring ignores both keys'
- * lines in this file, in either spelling: the variables stay
- * unset, the rows and the engine read the defaults (RANDOM
- * GRAFFITI off, KEEP TAGS on), and the marker line below is left
- * in the file so it happens exactly once. Lines written after
- * that were written by the working switch and mean what they say.
+/* The one-shot reseed for the graffiti switch the wiring fix gave
+ * an overlay slot and a k_opts entry. Before the fix, a flip of
+ * RANDOM GRAFFITI wrote the opposite of the row's displayed
+ * (default) value into this file, deterministically, so a
+ * grfi_random line written before the fix says nothing about what
+ * the player chose -- and honouring it, now that the boot leg
+ * works, would arm the file's value while the row still shows the
+ * default. So the first start under the fixed wiring ignores that
+ * key's lines in this file, in either spelling: the variable stays
+ * unset, the row and the engine read the default (RANDOM GRAFFITI
+ * off), and the marker line below is left in the file so it
+ * happens exactly once. Lines written after that were written by
+ * the working switch and mean what they say. (The reseed covered
+ * KEEP TAGS too, until the per-spot keep was removed on Dec 27; a
+ * stored grfi_keep_tags line is simply no longer read.)
  * The Switch launcher carries the same reseed in its own copy. */
 static int grfi_reseed_key(const char *k)
 {
-    return !strcasecmp(k, "grfi_random") || !strcasecmp(k, "grfi_keep_tags")
-        || !strcasecmp(k, "RECOMP_GRFI_RANDOM")
-        || !strcasecmp(k, "RECOMP_GRFI_KEEP_TAGS");
+    return !strcasecmp(k, "grfi_random")
+        || !strcasecmp(k, "RECOMP_GRFI_RANDOM");
 }
 
 #define GRFI_RESEED_MARK "# grfi-reseed:"
 static const char k_grfi_reseed_note[] =
-    "# grfi-reseed: 1 -- RANDOM GRAFFITI and KEEP TAGS lines written\n"
+    "# grfi-reseed: 1 -- RANDOM GRAFFITI lines written\n"
     "# before the switch-wiring fix did not mean what they said (the\n"
-    "# rows showed their defaults while the file took the opposite),\n"
-    "# so the fixed build ignored them once and reseeded both rows\n"
-    "# from their defaults. Lines from here on mean what they say.\n";
+    "# row showed its default while the file took the opposite),\n"
+    "# so the fixed build ignored them once and reseeded the row\n"
+    "# from its default. Lines from here on mean what they say.\n";
 
 static void read_options(const char *data)
 {
@@ -348,12 +346,11 @@ static void read_options(const char *data)
     if (reseed) {
         FILE *a;
         unsetenv("RECOMP_GRFI_RANDOM");
-        unsetenv("RECOMP_GRFI_KEEP_TAGS");
         a = fopen(path, "a");
         if (a) { fputs(k_grfi_reseed_note, a); fclose(a); }
-        fprintf(stderr, "[ENV] grfi_random/grfi_keep_tags: options.txt lines from "
-                        "before the switch-wiring fix ignored once; rows reseeded "
-                        "from their defaults (RANDOM GRAFFITI off, KEEP TAGS on)\n");
+        fprintf(stderr, "[ENV] grfi_random: options.txt lines from "
+                        "before the switch-wiring fix ignored once; row reseeded "
+                        "from its default (RANDOM GRAFFITI off)\n");
     }
 }
 
