@@ -46,12 +46,12 @@ int main(int argc, char **argv)
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 0);
     } else if (argc > 1 && !strcmp(argv[1], "odd")) {   /* numbers from no version of ours */
         CHECK(dk_menu_phone_cover() == PH_COVER_PEARL && dk_menu_phone_charm() == PH_CHARM_CASSETTE);
-        CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME") && !dk_menu_phone_home());
+        CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME ONLY") && !dk_menu_phone_home());
         CHECK(dk_menu_phone_place(0) == -1 && dk_menu_phone_place(1) == -1);
     } else {
         /* KEY SOUNDS on, SHUFFLE on the game's own; both turn over and are kept. */
-        CHECK(dk_menu_phone_sounds() == 1 && !strcmp(h->sw_text(PH_SW_SOUNDS), "ON") && !strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME"));
-        h->sw_next(PH_SW_SOUNDS); h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "CUSTOM"));
+        CHECK(dk_menu_phone_sounds() == 1 && !strcmp(h->sw_text(PH_SW_SOUNDS), "ON") && !strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME ONLY"));
+        h->sw_next(PH_SW_SOUNDS); h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "CUSTOM ONLY"));
         h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "BOTH"));
         CHECK(dk_menu_phone_sounds() == 0 && file_has("phone_sounds=0") == 1 && file_has("shuffle_pool=2") == 1);
         /* PLACE: never moved until it is; then one place for each way of holding on, written down when asked. */

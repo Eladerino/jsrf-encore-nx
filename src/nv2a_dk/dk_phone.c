@@ -213,7 +213,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     static const char *const dow[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
     static const char *const sw_name[PH_SW_COUNT] = { "HUD", "FRAME RATE", "FRAME TIME", "DRAWS", "TAPE LABEL", "LOCATION",
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
-                                                      "KEY SOUNDS", "SHUFFLE", "HOME",
+                                                      "KEY SOUNDS", "SHUFFLE POOL", "HOME",
                                                       "MUSIC", "EFFECTS", "CHARACTER", "NPC", "SOUL INDICATOR" };
     char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };

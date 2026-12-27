@@ -4670,7 +4670,6 @@ static void phone_full_menu(void) { xbox_MenuSetOpen(1); }
 
 static const char *phone_sw_text(int sw)
 {
-    static const char *const k_phone_pools[] = { "GAME", "CUSTOM", "BOTH" };
     static char vol[8];
 #define ONOFF(x) ((x) ? "ON" : "OFF")
     switch (sw) {
@@ -4687,7 +4686,7 @@ static const char *phone_sw_text(int sw)
     case PH_SW_CHARM:      return k_phone_charms[dk_menu_phone_charm()];
     case PH_SW_SOUNDS:     return ONOFF(dk_menu_phone_sounds());
     case PH_SW_HOME:       return dk_menu_phone_home() ? "MAP" : "TAPE";
-    case PH_SW_SHUFFLE:    return k_phone_pools[shufflepool_get(0)];
+    case PH_SW_SHUFFLE:    return k_shuffle_pool_choices[shufflepool_get(0)];   /* the overlay row's own words: one setting, one name for it */
     case PH_SW_MUSIC:      snprintf(vol, sizeof vol, "%d", mix_value(0)); return vol;
     case PH_SW_EFFECTS:    snprintf(vol, sizeof vol, "%d", mix_value(1)); return vol;
     case PH_SW_CHARACTER:  snprintf(vol, sizeof vol, "%d", mix_value(2)); return vol;
