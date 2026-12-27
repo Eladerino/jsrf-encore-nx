@@ -37,40 +37,40 @@ static float *F(uint32_t a) { return (float *)(M + a); }
 #define TIMER (*U(WHO + 0xE60))
 #define COUNT (*I(WHO + 0x1050))
 #define ACCUM (*I(WHO + 0x104C))
+#define RATE (*F(SHUFFLE_TURN_RATE_ADDR))
 #define EQ(a, b) do { long x_ = (long)(a), y_ = (long)(b); checks++; \
     if (x_ != y_) { fails++; printf("line %d: %s is %ld, not %ld\n", __LINE__, #a, x_, y_); } } while (0)
 #define NEAR(a, b, e) do { double x_ = (a), y_ = (b); checks++; \
     if (!(fabs(x_ - y_) <= (e))) { fails++; printf("line %d: %s is %.4f, not %.4f\n", __LINE__, #a, x_, y_); } } while (0)
 
 /* ---- the game's side ---- */
-static int slide_hooks, bank_events, end_calls, bb10_calls, bb30_calls, lookup_miss;
+static int slide_hooks, bank_events, end_calls, bb10_calls, bb30_calls;
+static float rate_at_start;   /* the turn rate standing when a pass began */
 
-/* the slide's own sound and spray hook, and the combo end the bar's
- * banking calls by name */
+/* the slide's own sound and spray hook, called by name from the mover */
 static void fake_slide_hook(void) { EQ(g_ecx, WHO); slide_hooks++; }
-static void fake_combo_end(void);
 recomp_func_t recomp_lookup(uint32_t va)
 {
     if (va == 0x000A22F0u) return fake_slide_hook;
-    if (va == 0x0009C350u && !lookup_miss) return fake_combo_end;
     return 0;
 }
-static void fake_combo_end(void) { sub_0009C350_gen(); }
 
-/* the combo end: banks the count event, then clears the fields */
-void sub_0009C350_gen(void)
+/* the combo end: banks the count event, then clears the fields. The
+ * port does not wrap it any more: this is the game's own function, and
+ * the scenarios call it the way the game does. */
+void sub_0009C350(void)
 {
     end_calls++;
     if (COUNT > 0) bank_events++;
     *I(WHO + 0xC4C) = 0; *I(WHO + 0xC50) = 0; ACCUM = 0; COUNT = 0; *I(WHO + 0x1B8) = 0;
 }
-/* the silent clears */
-void sub_0009BB10_gen(void) { bb10_calls++; *I(WHO + 0xC4C) = 0; *I(WHO + 0xC50) = 0; ACCUM = 0; }
-void sub_0009BB30_gen(void) { bb30_calls++; COUNT = 0; }
+/* the silent clears, likewise unwrapped */
+void sub_0009BB10(void) { bb10_calls++; *I(WHO + 0xC4C) = 0; *I(WHO + 0xC50) = 0; ACCUM = 0; }
+void sub_0009BB30(void) { bb30_calls++; COUNT = 0; }
 
 /* the landing picker: a move start, which ends the combo but for move 10 */
 static int pick_move = 1;
-void sub_00099F10_gen(void)
+void sub_00099F10(void)
 {
     if (pick_move != 10) { g_ecx = WHO; sub_0009C350(); }
 }
@@ -86,13 +86,15 @@ void sub_0009C690_gen(void)
 
 /* the ground mover, with the slide in it: the entry the census read
  * (sub_000A0F10's own writes, in its order), the bleed applied a pass,
- * and a lean that charges toward the held stick and turns the heading.
- * The lean's size is a model; what is checked is what the port does
- * with the turn it makes, not the game's exact rate. */
+ * and a lean that charges toward the held stick and turns the heading
+ * by the lean times the turn rate read from the game's own data, the
+ * way the game's two slide turns read it. What is checked is what the
+ * port does with the rate and the entry, not the game's exact lean. */
 void sub_000A0F10_gen(void)
 {
     const uint32_t params = *U(WHO + 0x2A0);
     const uint32_t latch = *U(DRV + 0x8C4);
+    rate_at_start = RATE;
     if (!SLIDE) {
         if ((latch & 0x200000u) && SPEED > *F(params + 0x14)) {
             TIMER = 0; SLIDE = 1; *U(WHO + 0x134) = 0; *F(WHO + 0x130) = 0;
@@ -114,7 +116,7 @@ void sub_000A0F10_gen(void)
         if (lean > 1) lean = 1;
         if (lean < -1) lean = -1;
         *F(WHO + 0x130) = lean;
-        YAW += (int)(lean * 182.0f);
+        YAW += (int)(lean * RATE);
         SPEED += DECEL;
         if (SPEED < 0) SPEED = 0;
         if (SPEED <= 0.23148148f) SLIDE = 0;
@@ -159,10 +161,9 @@ static void fresh(int enhanced)
     *I(STATS + 0x4C) = 10;
     *I(WHO + 0xFB4) = -1; *I(WHO + 0xFA0) = 20; *I(WHO + 0xFA4) = 30;
     *U(WHO + 0xE50) = 1;    /* on the ground */
-    memset(&s_shuffle, 0, sizeof s_shuffle);
-    s_shuffle_pending = 0; s_shuffle_land_hold = 0;
-    s_shuffle_bar_vis = 0; s_shuffle_bar_bits[0] = s_shuffle_bar_bits[1] = 0;
-    slide_hooks = bank_events = end_calls = bb10_calls = bb30_calls = lookup_miss = 0;
+    RATE = 182.0f;          /* the game's own turn rate, in its data */
+    rate_at_start = 0;
+    slide_hooks = bank_events = end_calls = bb10_calls = bb30_calls = 0;
     pick_move = 1; was = 0;
     shmode = enhanced; shsteer = 100; shspeed = 100;
     SPEED = SKATE; YAW = 0;
@@ -171,134 +172,96 @@ static void fresh(int enhanced)
 
 int main(void)
 {
-    int k;
     setvbuf(stdout, NULL, _IONBF, 0);
     M = calloc(1, 0x4000000);
     g_xbox_mem_offset = (ptrdiff_t)M;
 
     /* the pure rules (port/shuffle.h) */
-    { ShuffleHold h; float sp, dc;
-      memset(&h, 0, sizeof h);
-      EQ(shuffle_hold_stands(&h, WHO), 0);
-      shuffle_begin(&h, WHO);
-      EQ(h.bar, SHUFFLE_BAR_FULL); EQ(shuffle_hold_stands(&h, WHO), 1); EQ(shuffle_hold_stands(&h, WHO + 4), 0);
-      for (k = 0; k < SHUFFLE_BAR_FULL - 1; k++) EQ(shuffle_bar_step(&h), 0);
-      EQ(h.bar, 1); EQ(shuffle_bar_step(&h), 1); EQ(h.banked, 1); EQ(shuffle_hold_stands(&h, WHO), 0);
-      EQ(shuffle_refill(&h, 1), 0);            /* after the bank, a press buys nothing */
-      shuffle_begin(&h, WHO);
-      EQ(shuffle_refill(&h, 1), 1); EQ(shuffle_refill(&h, 1), 0); EQ(shuffle_refill(&h, 2), 1); EQ(shuffle_refill(&h, 3), 0);
-      shuffle_end(&h); EQ(h.who, 0);
+    { float sp, dc;
       sp = 2.0f; dc = -0.05f; shuffle_scale_entry(&sp, &dc, 0.3f, 100); NEAR(sp, 2.0, 1e-6); NEAR(dc, -0.05, 1e-6);
       sp = 2.0f; dc = -0.05f; shuffle_scale_entry(&sp, &dc, 0.3f, 200); NEAR(sp, 2.15, 1e-6); NEAR(dc, -0.025, 1e-6);
       sp = 2.0f; dc = -0.05f; shuffle_scale_entry(&sp, &dc, 0.3f, 50); NEAR(sp, 1.7, 1e-6); NEAR(dc, -0.1, 1e-6);
-      NEAR(shuffle_boost_decel(2.4f, 30.0f, 100), -0.08, 1e-6);
-      NEAR(shuffle_boost_decel(2.4f, 30.0f, 200), -0.04, 1e-6);
-      EQ(shuffle_steer_delta(182, 200), 364); EQ(shuffle_steer_delta(-91, 50), -45); }
+      sp = 2.0f; dc = -0.05f; shuffle_scale_entry(&sp, &dc, 0.3f, 300); NEAR(sp, 2.2, 1e-6); NEAR(dc, -0.05 / 3.0, 1e-6);
+      NEAR(shuffle_turn_rate(-182.0f, 100), -182.0, 1e-6);
+      NEAR(shuffle_turn_rate(-182.0f, 200), -364.0, 1e-6);
+      NEAR(shuffle_turn_rate(-182.0f, 50), -91.0, 1e-6);
+      NEAR(shuffle_turn_rate(-182.0f, 300), -546.0, 1e-6);
+      NEAR(shuffle_turn_rate(182.0f, 150), 273.0, 1e-6); }
 
     /* ORIGINAL: the game's own slide, and nothing of the port's on it,
      * whatever the rows say */
-    fresh(0); shsteer = 200; shspeed = 200; combo();
+    fresh(0); shsteer = 300; shspeed = 300; combo();
     skate(B_CLICK); EQ(SLIDE, 1); NEAR(DECEL, -((SKATE - 0.3f) / 30.0f), 1e-6);
-    { const float d0 = DECEL; run(5, 0); NEAR(DECEL, d0, 0); }
+    { const float d0 = DECEL; run(5, 0); NEAR(DECEL, d0, 0); NEAR(rate_at_start, 182.0, 1e-6); NEAR(RATE, 182.0, 1e-6); }
     g_ecx = WHO; sub_0009C350(); EQ(end_calls, 1); EQ(COUNT, 0);        /* no hold: the end runs */
     combo(); TIMER = 0;
     buttons(B_BOOST); g_ecx = WHO; g_esp = 0x20000; sub_0009C690(); EQ(TIMER, 180); EQ(*I(WHO + 0xFA0), 10);
     run(3, 0); EQ(TIMER, 180);                                          /* no conversion */
 
-    /* ENHANCED, the rows at 100: the entry is the game's, and the hold
-     * stands over the combo while the slide lasts */
+    /* ENHANCED, the rows at 100: the game's entry, the game's rate, and
+     * the game's combo rules -- a combo ends mid-slide as stock does */
     fresh(1); combo();
-    skate(B_CLICK); EQ(SLIDE, 1); NEAR(DECEL, -((SKATE - 0.3f) / 30.0f), 1e-6); EQ(s_shuffle.who, WHO);
-    g_ecx = WHO; sub_0009C350(); EQ(end_calls, 0); EQ(COUNT, 5);        /* the end stands down */
-    g_ecx = WHO; sub_0009BB10(); EQ(bb10_calls, 0); EQ(ACCUM, 1234);    /* and the clears */
-    g_ecx = WHO; sub_0009BB30(); EQ(bb30_calls, 0); EQ(COUNT, 5);
+    skate(B_CLICK); EQ(SLIDE, 1); NEAR(DECEL, -((SKATE - 0.3f) / 30.0f), 1e-6); NEAR(rate_at_start, 182.0, 1e-6);
+    g_ecx = WHO; sub_0009C350(); EQ(end_calls, 1); EQ(COUNT, 0); EQ(SLIDE, 1);
+    combo(); g_ecx = WHO; sub_0009BB10(); EQ(bb10_calls, 1); EQ(ACCUM, 0);
+    g_ecx = WHO; sub_0009BB30(); EQ(bb30_calls, 1); EQ(COUNT, 0);
     skate(0); skate(B_CLICK); EQ(SLIDE, 0);                             /* the game's own exit */
-    g_ecx = WHO; sub_0009C350(); EQ(end_calls, 1); EQ(COUNT, 0);        /* stock rules again */
 
-    /* STEERING at 200: the lean's turn, doubled; at 100, the game's */
+    /* STEERING on the rate itself: a sliding pass runs with the rate
+     * scaled in the game's own data and the constant restored after,
+     * bit for bit; a pass with no slide never sees the scaled rate */
     divisor = 10000.0f;
-    fresh(0); SPEED = 2.6f; stick(120, 1);
-    skate(B_CLICK); run(10, 0); { const int stock = YAW;
-      fresh(1); SPEED = 2.6f; stick(120, 1); skate(B_CLICK); run(10, 0); NEAR(YAW, stock, 2);
-      fresh(1); shsteer = 200; SPEED = 2.6f; stick(120, 1); skate(B_CLICK); run(10, 0); NEAR(YAW, 2.0 * stock, 3); }
+    fresh(1); shsteer = 300; SPEED = 2.6f; stick(120, 1);
+    skate(0); NEAR(rate_at_start, 182.0, 1e-6);                         /* not sliding: the game's rate */
+    skate(B_CLICK); EQ(SLIDE, 1);
+    { const uint32_t bits = *U(SHUFFLE_TURN_RATE_ADDR);
+      skate(0); NEAR(rate_at_start, 546.0, 1e-6); EQ(*U(SHUFFLE_TURN_RATE_ADDR), bits); }
+    fresh(1); SPEED = 2.6f; stick(120, 1);
+    skate(B_CLICK); YAW = 0; run(10, 0); { const int stock = YAW;
+      fresh(1); shsteer = 200; SPEED = 2.6f; stick(120, 1);
+      skate(B_CLICK); YAW = 0; run(10, 0); NEAR(YAW, 2.0 * stock, 6);
+      fresh(1); shsteer = 50; SPEED = 2.6f; stick(120, 1);
+      skate(B_CLICK); YAW = 0; run(10, 0); NEAR(YAW, stock / 2.0, 6);
+      fresh(1); shsteer = 300; SPEED = 2.6f; stick(120, 1);
+      skate(B_CLICK); YAW = 0; run(10, 0); NEAR(YAW, 3.0 * stock, 10); }
     divisor = 30.0f;
 
-    /* SPEED at 200 and at 50: the bleed and the loss, scaled. The entry
-     * frame's own tick is the game's, at the unscaled bleed; the row
-     * scales what the entry wrote from the next frame on. */
+    /* SPEED at 200, 50 and 300: the bleed and the loss, scaled. The
+     * entry frame's own tick is the game's, at the unscaled bleed; the
+     * row scales what the entry wrote from the next frame on. */
     fresh(1); shspeed = 200; SPEED = 2.6f;
     skate(B_CLICK); NEAR(DECEL, -((2.6f - 0.3f) / 30.0f) * 0.5f, 1e-5); NEAR(SPEED, 2.6f - 0.3f - (2.3f / 30.0f) + 0.15f, 1e-4);
     fresh(1); shspeed = 50; SPEED = 2.6f;
     skate(B_CLICK); NEAR(DECEL, -((2.6f - 0.3f) / 30.0f) * 2.0f, 1e-5); NEAR(SPEED, 2.6f - 0.3f - (2.3f / 30.0f) - 0.3f, 1e-4);
+    fresh(1); shspeed = 300; SPEED = 2.6f;
+    skate(B_CLICK); NEAR(DECEL, -((2.6f - 0.3f) / 30.0f) / 3.0f, 1e-5); NEAR(SPEED, 2.6f - 0.3f - (2.3f / 30.0f) + 0.2f, 1e-4);
 
-    /* the auto-start: L3 on the way down, the landing keeps the combo,
-     * and the first ground pass is sliding */
-    divisor = 10000.0f;
+    /* a landing is the game's again: a press on the way down arms
+     * nothing, the picker's combo end runs, and move 10 keeps its
+     * combo by the game's own exception */
     fresh(1); combo(); SPEED = 2.6f; *U(WHO + 0xE50) = 2;
     buttons(B_CLICK); g_ecx = WHO; g_esp = 0x20000; sub_00099F10();
-    EQ(end_calls, 0); EQ(COUNT, 5);                                     /* the landing's end stood down */
-    *U(WHO + 0xE50) = 1;
-    skate(0); EQ(SLIDE, 1); EQ(*U(WHO + 0x11C), 0x83); EQ(slide_hooks, 1); EQ(s_shuffle.who, WHO);
-    { int show; float frac, flash; xbox_hud_read_shuffle_bar(&show, &frac, &flash); EQ(show, 1); NEAR(frac, 239.0 / 240.0, 0.01); }
-    g_ecx = WHO; sub_0009BB10(); EQ(bb10_calls, 0); EQ(ACCUM, 1234);    /* a hit cannot clear it either */
-    /* without the press, a landing is the game's: the combo ends */
-    fresh(1); combo(); SPEED = 2.6f; *U(WHO + 0xE50) = 2;
-    buttons(0); g_ecx = WHO; g_esp = 0x20000; sub_00099F10();
     EQ(end_calls, 1); EQ(COUNT, 0);
     *U(WHO + 0xE50) = 1; skate(0); EQ(SLIDE, 0);
-    /* and in ORIGINAL the press at a landing is nothing */
-    fresh(0); combo(); SPEED = 2.6f; *U(WHO + 0xE50) = 2;
+    fresh(1); combo(); SPEED = 2.6f; *U(WHO + 0xE50) = 2; pick_move = 10;
     buttons(B_CLICK); g_ecx = WHO; g_esp = 0x20000; sub_00099F10();
-    EQ(end_calls, 1); *U(WHO + 0xE50) = 1; skate(0); EQ(SLIDE, 0);
-    divisor = 30.0f;
+    EQ(end_calls, 0); EQ(COUNT, 5);
+    *U(WHO + 0xE50) = 1; skate(0); EQ(SLIDE, 0);
 
-    /* the bar runs out: the combo banks by the game's own call, the
-     * slide runs on, and the clears are the game's again */
-    divisor = 10000.0f;
-    fresh(1); combo(); SPEED = 2.6f;
-    skate(B_CLICK); EQ(SLIDE, 1);
-    run(SHUFFLE_BAR_FULL - 2, 0); EQ(bank_events, 0); EQ(COUNT, 5);
-    run(1, 0); EQ(bank_events, 1); EQ(COUNT, 0); EQ(ACCUM, 0); EQ(SLIDE, 1);
-    { int show; float frac, flash; xbox_hud_read_shuffle_bar(&show, &frac, &flash); EQ(show, 0); }
-    combo(); g_ecx = WHO; sub_0009BB10(); EQ(bb10_calls, 1);            /* no hold left */
-    /* the fallback, when the game's call cannot be made: the fields
-     * cleared directly, the combo still drops, no event banked */
-    fresh(1); combo(); SPEED = 2.6f; lookup_miss = 1;
-    skate(B_CLICK); run(SHUFFLE_BAR_FULL - 1, 0);
-    EQ(bank_events, 0); EQ(COUNT, 0); EQ(ACCUM, 0); EQ(*I(WHO + 0xC4C), 0);
-    divisor = 30.0f;
-
-    /* the trick buttons refill the bar, once a type a slide, and give
-     * no score for it */
-    divisor = 10000.0f;
-    fresh(1); combo(); SPEED = 2.6f;
-    skate(B_CLICK); run(140, 0); EQ(s_shuffle.bar, SHUFFLE_BAR_FULL - 141);
-    skate(B_TRICK2); EQ(s_shuffle.bar, SHUFFLE_BAR_FULL - 1); EQ(ACCUM, 1234);
-    { int show; float frac, flash; xbox_hud_read_shuffle_bar(&show, &frac, &flash); EQ(show, 1); checks++; if (!(flash > 0)) fails++; }
-    skate(B_TRICK2); EQ(s_shuffle.bar, SHUFFLE_BAR_FULL - 2);           /* the same type again: nothing */
-    skate(B_TRICK3); EQ(s_shuffle.bar, SHUFFLE_BAR_FULL - 1);           /* the other type: a refill */
-    skate(B_TRICK3); EQ(s_shuffle.bar, SHUFFLE_BAR_FULL - 2);
-    SPEED = 0.2f; skate(0); EQ(SLIDE, 0); EQ(s_shuffle.who, 0);         /* the slide ends, the hold with it */
-    SPEED = 2.6f; skate(B_CLICK); EQ(SLIDE, 1);
-    run(140, 0); skate(B_TRICK2); EQ(s_shuffle.bar, SHUFFLE_BAR_FULL - 1);  /* a new slide: both types again */
-    divisor = 30.0f;
-
-    /* a boost fired into the slide: its speed, fed in, the timer
-     * cleared, the cans the game's own price */
+    /* a boost fired into the slide in ENHANCED: the port converts
+     * nothing; the timer stands and the bleed is the entry's own */
     fresh(1); combo(); SPEED = 2.6f;
     skate(B_CLICK); EQ(SLIDE, 1); run(5, 0);
-    buttons(B_BOOST); g_ecx = WHO; g_esp = 0x20000; sub_0009C690();
-    EQ(TIMER, 180); EQ(*I(WHO + 0xFA0), 10);
-    skate(0); EQ(TIMER, 0); NEAR(SPEED, TOP, 1e-6); NEAR(DECEL, -(TOP / 30.0f), 1e-5);
-    fresh(1); shspeed = 200; SPEED = 2.6f;
-    skate(B_CLICK); run(5, 0);
-    buttons(B_BOOST); g_ecx = WHO; g_esp = 0x20000; sub_0009C690();
-    skate(0); EQ(TIMER, 0); NEAR(SPEED, TOP, 1e-6); NEAR(DECEL, -(TOP / 30.0f) * 0.5f, 1e-5);
+    { const float d0 = DECEL;
+      buttons(B_BOOST); g_ecx = WHO; g_esp = 0x20000; sub_0009C690();
+      EQ(TIMER, 180); EQ(*I(WHO + 0xFA0), 10);
+      run(3, 0); EQ(TIMER, 180); NEAR(DECEL, d0, 0);
+      checks++; if (!(SPEED < TOP)) { fails++; printf("a boost was converted: speed %.4f\n", (double)SPEED); } }
 
     /* a game of two: ENHANCED leaves the game's shuffle alone */
-    fresh(1); combo();
+    fresh(1); shsteer = 200; shspeed = 200; combo();
     *U(MGR + 0x98 + 4 * 0xD) = DRV2; *U(DRV2) = DRV_CLASS; *U(DRV2 + 0x8AC) = 1;
-    skate(B_CLICK); EQ(SLIDE, 1); EQ(s_shuffle.who, 0);
+    skate(B_CLICK); EQ(SLIDE, 1); NEAR(DECEL, -((SKATE - 0.3f) / 30.0f), 1e-6); NEAR(rate_at_start, 182.0, 1e-6);
     g_ecx = WHO; sub_0009C350(); EQ(end_calls, 1); EQ(COUNT, 0);
 
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);

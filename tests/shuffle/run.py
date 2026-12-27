@@ -1,13 +1,16 @@
-"""SHUFFLE: ENHANCED (port/shuffle.h and its hooks in port/recomp_manual.c):
-the hooks as they are, over a made-up guest memory, with stand-ins for the
-game's own ground mover (its slide entry, its bleed and its lean), the
-landing picker, the combo end and the silent clears. Checks ORIGINAL is
-the game's untouched, the two rows on an entry and on the lean, the
-auto-start on a landing press and the combo it keeps, the bar's drain,
-its banking by the game's own call and by the fallback, the trick
-buttons' refills once a type, a boost fed into the slide, and that a
-game of two keeps the game's shuffle. No game code or generated code is
-needed (see tests/rcam_guest).
+"""SHUFFLE: ENHANCED as cut down on Dec 27, 2026 (port/shuffle.h and its
+hooks in port/recomp_manual.c): the hooks as they are, over a made-up
+guest memory, with stand-ins for the game's own ground mover (its slide
+entry, its bleed and its lean turn reading the rate out of guest data),
+the landing picker, the combo end and the silent clears. Checks ORIGINAL
+is the game's untouched, SPEED on what an entry wrote, STEERING on the
+turn rate itself (scaled in the game's data for a sliding pass, restored
+bit for bit after it, never standing on a pass with no slide), a landing
+and a boost left to the game, and that a game of two keeps the game's
+shuffle. The auto-start, the combo hold, the refills and the boost
+conversion are gone, and their absence is pinned below at the source as
+well as by the scenarios. No game code or generated code is needed (see
+tests/rcam_guest).
 Requires GCC on PATH, on Linux. CC, when set, is the compiler instead of gcc.
 """
 import os
@@ -22,6 +25,25 @@ if not sys.platform.startswith("linux"):
     print("shuffle: SKIP (needs GNU ld)")
     raise SystemExit(0)
 root = pathlib.Path(__file__).resolve().parents[2]
+
+# The cut of Dec 27, 2026, pinned at the source: what was removed stays
+# removed, and the steering mechanism is the rate swap, not a delta scale.
+manual = (root / "port/recomp_manual.c").read_text()
+header = (root / "port/shuffle.h").read_text()
+for gone in ("ShuffleHold", "SHUFFLE_BAR_FULL", "SHUFFLE_FLASH_FRAMES",
+             "shuffle_refill", "shuffle_boost_decel", "shuffle_steer_delta",
+             "shuffle_stands_down", "shuffle_hold_stands", "shuffle_bar_step",
+             "s_shuffle_pending", "s_shuffle_land_hold", "xbox_hud_read_shuffle_bar",
+             "void sub_00099F10(void)", "void sub_0009C350(void)",
+             "void sub_0009BB10(void)", "void sub_0009BB30(void)"):
+    assert gone not in manual, f"shuffle: {gone} is back in recomp_manual.c"
+    assert gone not in header, f"shuffle: {gone} is back in shuffle.h"
+for f in ("src/nv2a_dk/dk_hudkit.c", "src/nv2a_dk/dk_hudkit.h",
+          "src/nv2a_dk/nv2a_dk_menu_imgui.cpp"):
+    assert "shuffle_bar" not in (root / f).read_text(), f"shuffle: the bar is back in {f}"
+assert "shuffle_turn_rate" in header and "shuffle_turn_rate" in manual
+assert "SHUFFLE_TURN_RATE_ADDR" in header
+
 cc = shlex.split(os.environ.get("CC", "gcc"))
 with tempfile.TemporaryDirectory(prefix="shuffle-") as d:
     gen = pathlib.Path(d) / "recomp" / "gen"
