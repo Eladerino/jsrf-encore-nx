@@ -35,9 +35,9 @@ import java.util.Locale;
  * as it goes (the skater's speed follows) -- and the pad's buttons under the
  * right: A B X Y as on the controller, R (talk, spray) and L above them and
  * above the stick, and the Xbox's White and Black, lettered. A thumb can
- * slide from one button to the next. The stick's click is a second finger
- * on the stick while the first is steering with it (TouchClick). Back and
- * Start are at the top, the
+ * slide from one button to the next. The stick's click is a pill of its
+ * own beside the stick (TouchClick), within the steering thumb's reach.
+ * Back and Start are at the top, the
  * settings at the top left (shown with a controller too). Drawn, not
  * images, in Encore's look (ENCORE-LOOK.md): charcoal discs with an ink
  * keyline, yellow while held, a tape reel for the stick, black strips for
@@ -87,8 +87,8 @@ final class TouchPadView extends View {
      * its id: A B X Y move together, the rest one by one. The gear (the
      * way into the menu) can be moved and sized but never hidden. */
     private static final int C_ABXY = 0, C_R = 1, C_BLACK = 2, C_L = 3, C_WHITE = 4, C_STICK = 5,
-            C_BACK = 6, C_START = 7, C_GEAR = 8, NC = 9;
-    private static final String[] CID = { "abxy", "r", "black", "l", "white", "stick", "back", "start", "gear" };
+            C_BACK = 6, C_START = 7, C_GEAR = 8, C_L3 = 9, NC = 10;
+    private static final String[] CID = { "abxy", "r", "black", "l", "white", "stick", "back", "start", "gear", "l3" };
     /* Which control each button is part of. */
     private static final int[] OWNER = { C_ABXY, C_ABXY, C_ABXY, C_ABXY, C_R, C_L, C_BLACK, C_WHITE };
 
@@ -132,7 +132,7 @@ final class TouchPadView extends View {
     /* Each button's place in its control at size 1 (A B X Y round their centre). */
     private final float[] offX = new float[COUNT], offY = new float[COUNT], baseRad = new float[COUNT];
     private final boolean[] mHeld = new boolean[COUNT];
-    private final RectF mBack = new RectF(), mStart = new RectF(), mGear = new RectF();
+    private final RectF mBack = new RectF(), mStart = new RectF(), mGear = new RectF(), mL3 = new RectF();
 
     /* Each control: where it is, its own size, and whether it is hidden. */
     private final float[] ccx = new float[NC], ccy = new float[NC], cscale = new float[NC];
@@ -203,6 +203,7 @@ final class TouchPadView extends View {
         float W = getWidth(), end = 0;
         if (!mControls || mEdit || W <= 0) return 0;
         if (!chide[C_STICK] && !(mFloat && mStickHide) && mHomeX < W * 0.5f) end = mHomeX + mReach;
+        if (!chide[C_L3] && mL3.centerX() < W * 0.5f) end = Math.max(end, mL3.right);
         for (int i = 0; i < COUNT; i++)
             if (!chide[OWNER[i]] && cx[i] < W * 0.5f) end = Math.max(end, cx[i] + rad[i]);
         return Math.min(end / W, 1f);
@@ -436,9 +437,15 @@ final class TouchPadView extends View {
         dy[C_STICK] = H - bottom - 16 * dp - mReach0;
         dx[C_L] = dx[C_STICK] + mReach0 * 0.15f;  dy[C_L] = dy[C_STICK] - mReach0 - gap * 1.25f;
         dx[C_WHITE] = dx[C_L] + gap * 1.5f;       dy[C_WHITE] = dy[C_L] - gap * 0.15f;
+        /* The stick's click: a pill beside the stick on its centre
+         * line, its near edge a little clear of the disc (TouchClick).
+         * L above the stick leaves no room over it, and the stick's
+         * own thumb is already beside it. */
+        dx[C_L3] = TouchClick.centreX(dx[C_STICK], mReach0, 10 * dp, pillSize("L3", 15, 1f)[0] / 2);
+        dy[C_L3] = dy[C_STICK];
         if (mSwap) {
             /* Left-handed: the stick and its shoulder on the right, A B X Y on the left. */
-            for (int c : new int[] { C_ABXY, C_R, C_BLACK, C_STICK, C_L, C_WHITE }) dx[c] = W - dx[c];
+            for (int c : new int[] { C_ABXY, C_R, C_BLACK, C_STICK, C_L, C_WHITE, C_L3 }) dx[c] = W - dx[c];
         }
         float top = mInT + 8 * dp;
         pill(mBack, "BACK", 15, 1f, W / 2 - 8 * dp, top, true);
@@ -507,6 +514,7 @@ final class TouchPadView extends View {
         pillAt(mBack, "BACK", 15, cscale[C_BACK], ccx[C_BACK], ccy[C_BACK]);
         pillAt(mStart, "START", 15, cscale[C_START], ccx[C_START], ccy[C_START]);
         pillAt(mGear, GEAR, 24, cscale[C_GEAR], ccx[C_GEAR], ccy[C_GEAR]);
+        pillAt(mL3, "L3", 15, cscale[C_L3], ccx[C_L3], ccy[C_L3]);
         /* PHONE goes with the gear, on whichever side of it there is room. */
         float[] pw = pillSize("PHONE", 15, cscale[C_GEAR]);
         float px = mGear.right + 8 * dp + pw[0] / 2;
@@ -593,17 +601,18 @@ final class TouchPadView extends View {
                 if (on || !(mFloat && mStickHide)) {
                     float sx = on ? mLeft.centreX() : mHomeX, sy = on ? mLeft.centreY() : mHomeY;
                     float kx = sx + (on ? mLeft.x() * mReach : 0), ky = sy + (on ? mLeft.y() * mReach : 0);
-                    drawStick(c, sx, sy, kx, ky, mReach, on, (mPills & KB_L3) != 0, false, 1f);
+                    drawStick(c, sx, sy, kx, ky, mReach, on, false, 1f);
                 }
             }
             if (mRight.held()) {
                 /* The right stick shows only while a thumb is on it. */
                 float rx = mRight.x() * mReach0, ry = mRight.y() * mReach0;
                 float ox = mRightAtX - rx, oy = mRightAtY - ry;
-                drawStick(c, ox, oy, mRightAtX, mRightAtY, mReach0, true, false, false, 1f);
+                drawStick(c, ox, oy, mRightAtX, mRightAtY, mReach0, true, false, 1f);
             }
             if (!chide[C_BACK]) drawPill(c, mBack, "BACK", 15 * cscale[C_BACK], (mPills & KB_BACK) != 0, false, 1f);
             if (!chide[C_START]) drawPill(c, mStart, "START", 15 * cscale[C_START], (mPills & KB_START) != 0, false, 1f);
+            if (!chide[C_L3]) drawPill(c, mL3, "L3", 15 * cscale[C_L3], (mPills & KB_L3) != 0, false, 1f);
         }
         drawPill(c, mGear, GEAR, 24 * cscale[C_GEAR], mGearDown, false, 1f);
         if (mControls && mPhone != 0) drawPill(c, mPhonePill, "PHONE", 15 * cscale[C_GEAR], mPhoneDown, false, 1f);
@@ -658,23 +667,16 @@ final class TouchPadView extends View {
 
     /* The stick as the look draws it: a charcoal base disc, and for a
      * knob the tape reel -- a white flange with an ink keyline and a
-     * cyan hub, its three holes round the hub; the flange wears a held
-     * button's yellow while the stick's click is held. */
+     * cyan hub, its three holes round the hub. */
     private void drawStick(Canvas c, float sx, float sy, float kx, float ky, float reach,
-                           boolean active, boolean clicked, boolean dashed, float dim) {
+                           boolean active, boolean dashed, float dim) {
         disc(c, sx, sy, reach, false, dashed, dim * 0.9f);
         float kr = reach * 0.42f;
         mFill.setShader(null);
         mFill.setColor(fade(INK, 0.4f * dim));
         c.drawCircle(kx, ky + 2 * dp, kr, mFill);
-        if (clicked) {
-            mFill.setShader(new LinearGradient(0, ky - kr, 0, ky + kr, YEL_T, YEL_B, Shader.TileMode.CLAMP));
-            mFill.setColor(fade(Color.WHITE, dim * (dashed ? 0.4f : 1f)));
-        } else {
-            mFill.setColor(fade(PAPER, dim * (dashed ? 0.4f : 1f)));
-        }
+        mFill.setColor(fade(PAPER, dim * (dashed ? 0.4f : 1f)));
         c.drawCircle(kx, ky, kr, mFill);
-        mFill.setShader(null);
         mLine.setColor(fade(INK, 0.95f * dim));
         mLine.setStrokeWidth(2.5f * dp);
         mLine.setPathEffect(dashed ? mDash : null);
@@ -706,9 +708,10 @@ final class TouchPadView extends View {
             drawButton(c, i, false, hid, hid ? 0.55f : 1f);
         }
         boolean sh = chide[C_STICK];
-        drawStick(c, mHomeX, mHomeY, mHomeX, mHomeY, mReach, false, false, sh, sh ? 0.55f : 1f);
+        drawStick(c, mHomeX, mHomeY, mHomeX, mHomeY, mReach, false, sh, sh ? 0.55f : 1f);
         drawPill(c, mBack, "BACK", 15 * cscale[C_BACK], false, chide[C_BACK], 1f);
         drawPill(c, mStart, "START", 15 * cscale[C_START], false, chide[C_START], 1f);
+        drawPill(c, mL3, "L3", 15 * cscale[C_L3], false, chide[C_L3], 1f);
         drawPill(c, mGear, GEAR, 24 * cscale[C_GEAR], false, false, 1f);
         if (mSel >= 0) {
             RectF b = bounds(mSel);
@@ -743,6 +746,7 @@ final class TouchPadView extends View {
             break;
         case C_BACK: b.set(mBack); break;
         case C_START: b.set(mStart); break;
+        case C_L3: b.set(mL3); break;
         case C_GEAR: b.set(mGear); break;
         default: {
             boolean first = true;
@@ -1051,6 +1055,7 @@ final class TouchPadView extends View {
         if (near(mGear, x, y, 6 * dp)) return C_GEAR;
         if (near(mBack, x, y, 6 * dp)) return C_BACK;
         if (near(mStart, x, y, 6 * dp)) return C_START;
+        if (near(mL3, x, y, 6 * dp)) return C_L3;
         int best = -1;
         double bd = 1e9;
         for (int i = 0; i < COUNT; i++) {
@@ -1093,6 +1098,15 @@ final class TouchPadView extends View {
             on = P_BACK;
             pillDown(KB_BACK, 0);
             buzz();
+        } else if (!chide[C_L3] && near(mL3, x, y, m)) {
+            /* The stick's click (TouchClick): a pill of its own beside
+             * the stick, held the pills' way, the 0.1 s floor
+             * included, so a quick tap still reads as a press. The
+             * stick is tried after the buttons, so a finger here never
+             * claims it, and steering never reaches this branch. */
+            on = P_L3;
+            pillDown(KB_L3, 2);
+            buzz();
         } else if ((on = buttonAt(x, y)) >= 0) {
             buzz();
         } else if (mStickPtr < 0 && !chide[C_STICK] && stickHalf
@@ -1102,16 +1116,6 @@ final class TouchPadView extends View {
             on = STICK;
             mStickPtr = id;
             mLeft.down(mHomeX, mHomeY, x, y, mReach * STICK_PUSH[mPush], mFloat, W, H);
-        } else if (mStickPtr >= 0
-                && TouchClick.onStick(mLeft.centreX(), mLeft.centreY(), mReach, HIT_GROW, x, y)) {
-            /* The stick's click: a second finger on the stick the first
-             * is steering with (TouchClick). The buttons were tried
-             * first, so a finger on one of them is never this. It is
-             * held the pills' way, the 0.1 s floor included, so a quick
-             * tap still reads as a press. */
-            on = P_L3;
-            pillDown(KB_L3, 2);
-            buzz();
         } else if (mLookPtr < 0 && camHere() && !stickHalf) {
             /* The camera: a drag turns it, a double tap puts it behind. */
             mLookPtr = id;

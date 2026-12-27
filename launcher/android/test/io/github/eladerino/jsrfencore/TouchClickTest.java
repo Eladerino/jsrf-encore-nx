@@ -2,16 +2,11 @@ package io.github.eladerino.jsrfencore;
 
 import org.junit.Test;
 
+import java.lang.reflect.Method;
+
 import static org.junit.Assert.*;
 
 public class TouchClickTest {
-    /* A stick centred at (260, 670) with a base radius of 100, its hit
-     * area grown by 1.3 as TouchPadView grows them: the disc a finger
-     * counts as on reaches 130 from the centre. */
-    private static boolean on(float x, float y) {
-        return TouchClick.onStick(260, 670, 100, 1.3f, x, y);
-    }
-
     @Test
     public void theBitIsTheInputLayersLeftThumbBit() {
         /* src/input/xinput_device.c, kb_merge: bit 0x0400 of the
@@ -19,22 +14,34 @@ public class TouchClickTest {
         assertEquals(0x0400, TouchClick.BIT);
     }
 
-    @Test
-    public void theCentreAndTheKnobAreOnTheStick() {
-        assertTrue(on(260, 670));            /* the centre, at rest */
-        assertTrue(on(360, 670));            /* the knob at a full push */
-        assertTrue(on(260 + 91, 670 + 91));  /* a full push on the diagonal */
+    /* The button beside a stick centred at x = 260 whose base radius
+     * is 100, the clear edge 30 and the button's half width 78 (the
+     * "L3" pill at 15 dp on a 3x phone): its centre stands at 468, its
+     * near edge at 390, the disc's edge at 360. */
+    private static float centreX(float reach) {
+        return TouchClick.centreX(260, reach, 30, 78);
     }
 
     @Test
-    public void pastTheDiscIsNotTheStick() {
-        assertFalse(on(260 + 131, 670));     /* just past the grown disc */
-        assertFalse(on(260, 670 - 200));     /* above the stick, short of any button */
-        assertFalse(on(600, 670));           /* the middle of the screen */
+    public void theButtonStandsBesideTheStickClearOfTheDisc() {
+        assertEquals(468f, centreX(100), 0.01f);
+        /* The near edge is the clear edge past the disc, exactly. */
+        assertEquals(30f, centreX(100) - 78 - (260 + 100), 0.01f);
     }
 
     @Test
-    public void aZeroRadiusStickHasNoClick() {
-        assertFalse(TouchClick.onStick(260, 670, 0, 1.3f, 260, 670));
+    public void theButtonKeepsItsClearanceAtAnyStickSize() {
+        for (float reach : new float[] { 45, 60, 100, 144, 201.6f }) {
+            assertEquals(30f, centreX(reach) - 78 - (260 + reach), 0.01f);
+            assertTrue(centreX(reach) - 78 > 260 + reach);
+        }
+    }
+
+    @Test
+    public void thereIsNoGestureOnTheStick() {
+        /* One way to the click on touch, the button: TouchClick holds
+         * no disc test for a finger on the stick to fire it with. */
+        for (Method m : TouchClick.class.getDeclaredMethods())
+            assertFalse("onStick".equals(m.getName()));
     }
 }

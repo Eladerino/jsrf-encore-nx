@@ -5,20 +5,16 @@ package io.github.eladerino.jsrfencore;
 
 /**
  * The left stick's click on the on-screen controls (TouchPadView): what
- * bit it is in the buttons word, and whether a finger is on the stick.
- * Plain arithmetic, no Android (TouchClickTest).
+ * bit it is in the buttons word, and where its button stands. Plain
+ * arithmetic, no Android (TouchClickTest).
  *
  * A pad's click is the steering thumb pressing the stick it is already
- * holding, so the push never breaks. A touch has no press to give, so
- * the click here is a second finger on the stick the first is steering
- * with -- the same shape: the steering finger is untouched, and the
- * finger that clicks lands on the stick itself, past every button's
- * own hit area (TouchPadView's down tries the buttons first), so
- * nothing else can be mistaken for it. A quick tap of the steering
- * finger itself would not do: every steering touch starts the same
- * way, and with a floating stick a lift and a fresh touch is how a
- * player centres the stick again, so a tap could only be told from a
- * steering start once it had already ended the push.
+ * holding. A touch has no press to give. A second finger on the stick
+ * was tried for it and read as a chore, so the click here is a button
+ * of its own: a pill beside the stick, like Back and Start, within the
+ * steering thumb's reach and held the pills' way. One way only: no
+ * gesture on the stick itself, so nothing about steering can be
+ * mistaken for the click, and the click never touches the push.
  */
 final class TouchClick {
     private TouchClick() {}
@@ -28,13 +24,13 @@ final class TouchClick {
      *  the pad's left-thumb button, the click the game's slide reads. */
     static final int BIT = 1 << 10;
 
-    /** A finger at (x, y) is on the stick whose centre is at (cx, cy)
-     *  and whose base is drawn with radius reach: within the base disc,
-     *  grown by grow, as a control's hit area is a little larger than
-     *  what is drawn (TouchPadView's HIT_GROW). The knob rides inside
-     *  the disc wherever the push has taken it, so the disc is the
-     *  stick, whole. */
-    static boolean onStick(float cx, float cy, float reach, float grow, float x, float y) {
-        return Math.hypot(x - cx, y - cy) < reach * grow;
+    /** Where the button's centre stands, out from the stick's centre:
+     *  the stick's own radius, a clear edge, and the button's half
+     *  width, so the button sits beside the stick on its centre line,
+     *  clear of the disc at any stick size. TouchPadView mirrors the
+     *  centre when the sides are swapped, which puts the button on the
+     *  stick's other side by the same rule. */
+    static float centreX(float stickX, float reach, float edge, float halfW) {
+        return stickX + reach + edge + halfW;
     }
 }
