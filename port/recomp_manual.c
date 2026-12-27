@@ -3913,6 +3913,31 @@ static void handback_arm(const char *kind, const char *leaf,
                 now, kind, s_handback_leaf);
 }
 
+/* The auto-draw's menu export, weak like the bumper's button: a
+ * build without the menu commits nothing, and the hand-back then
+ * runs exactly as it always has. */
+__attribute__((weak)) extern int dk_ui_music_shuffle_autodraw(
+    const char *finished_leaf, char *drew, size_t drew_sz,
+    char *scope, size_t scope_sz);
+
+/* A custom that ended on its own draws the next track first
+ * (Dec 26): the menu's shuffle draw over the SHUFFLE
+ * POOL, avoiding the file that just finished. Returns 1 when a
+ * pick was committed; the pick plays next through the latch,
+ * and a custom pick re-arms this machine when it fires, so
+ * chained customs keep drawing with no extra machinery here. */
+static int handback_autodraw(double now)
+{
+    char drew[160], scope[32];
+    if (!dk_ui_music_shuffle_autodraw) return 0;
+    if (!dk_ui_music_shuffle_autodraw(s_handback_leaf, drew, sizeof drew,
+                                       scope, sizeof scope))
+        return 0;
+    fprintf(stderr, "[AUTODRAW] t=%.2f %s '%s' ended on its own; drew %s (shuffle pool: %s) -- it plays next\n",
+            now, s_handback_kind, s_handback_leaf, drew, scope);
+    return 1;
+}
+
 static void music_handback_step(uint32_t flow, double state_at, double now)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
@@ -3948,16 +3973,30 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
     f.now = now;
     act = custom_handback_step(&s_handback, &f, &fire_id);
     if (act == CUSTOM_HANDBACK_ACT_FIRE) {
-        uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
-        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s' ended; PlayBGM(%u, 0, 1) -- the area's music returns\n",
-                now, s_handback_kind, s_handback_leaf, fire_id);
-        { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
-          fprintf(stderr, "[HANDBACK] PlayBGM(%u) returned %08X\n", fire_id, r);
-          xbox_now_playing_notify_id(fire_id); }
+        /* A natural end: the auto-draw answers first, and the
+         * resume id stands down when it commits. It commits
+         * nothing only in a build with no menu; the hand-back
+         * below then runs exactly as it always has. */
+        if (custom_handback_natural_end(act, s_handback.drop)
+            && handback_autodraw(now)) {
+            /* the draw answered; nothing more this step */
+        } else {
+            uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
+            fprintf(stderr, "[HANDBACK] t=%.2f %s '%s' ended; PlayBGM(%u, 0, 1) -- the area's music returns\n",
+                    now, s_handback_kind, s_handback_leaf, fire_id);
+            { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+              fprintf(stderr, "[HANDBACK] PlayBGM(%u) returned %08X\n", fire_id, r);
+              xbox_now_playing_notify_id(fire_id); }
+        }
     } else if (act == CUSTOM_HANDBACK_ACT_DROP) {
-        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': no hand-back (%s)\n",
-                now, s_handback_kind, s_handback_leaf,
-                handback_drop_name(s_handback.drop));
+        /* The no-target drop is the other natural end: the draw
+         * answers over the silence. Every other drop is the game
+         * taking its music back, and the line below stands. */
+        if (!(custom_handback_natural_end(act, s_handback.drop)
+              && handback_autodraw(now)))
+            fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': no hand-back (%s)\n",
+                    now, s_handback_kind, s_handback_leaf,
+                    handback_drop_name(s_handback.drop));
     }
 }
 /* ---- the cutscene watcher: the music a cutscene stopped returns --------

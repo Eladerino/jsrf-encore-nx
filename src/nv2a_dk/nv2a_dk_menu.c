@@ -2407,6 +2407,7 @@ static int  shufflepool_get(intptr_t a)
 }
 static void shufflepool_set(intptr_t a, int i) { (void)a; s_shuffle_pool_cache = i; cfg_set("shuffle_pool", i); }
 static void custom_set(intptr_t a, int i);   /* the custom pick's commit, below */
+static void custom_scan(void);               /* the folder scan, below */
 
 /* A draw's commit: the winning side's own -- the latch, the
  * override reconciliation and the log line are the pick's own. */
@@ -2523,6 +2524,80 @@ void dk_ui_music_shuffle_button(void)
     for (tries = 1; tries < total && track_pick_is_current(&pick); tries++)
         shuffle_pool_draw(&state, scope, N_TRACKS, s_custom_count, &pick);
     track_random_commit(&pick);
+}
+
+/* Does a shuffle pick name the custom file that just finished --
+ * the auto-draw's avoid, where the bumper's is the track already
+ * playing? Named by its leaf through the scan's list, as
+ * track_pick_is_current names a playing custom. A game pick can
+ * never name it, and a leaf the scan no longer lists (the file
+ * went away) names nothing. */
+static int track_pick_is_finished(const struct shuffle_pool_pick *pick,
+                                  const char *finished_leaf)
+{
+    if (!pick->custom || !finished_leaf || !finished_leaf[0]) return 0;
+    if (pick->index < 0 || pick->index >= s_custom_count) return 0;
+    return !strcmp(s_custom_leaf[pick->index], finished_leaf);
+}
+
+/* The folder is read when the menu opens; a custom track can end
+ * before it ever has, and the draw's pool would then read as
+ * empty on the custom side. The auto-draw scans once, behind
+ * the same guard shape as the phone's phone_scan. */
+static void autodraw_scan_once(void)
+{
+    static int done;
+    if (done || s_custom_count > 0) return;
+    done = 1;
+    custom_scan();
+}
+
+/* The auto-draw (Dec 26): a custom track that ended on
+ * its own draws the next one from the shuffle pool -- the
+ * bumper's draw and commits, no second draw and no stepper. The
+ * avoid is the file that just finished, not the track playing:
+ * the draw is taken again while it names that file, bounded by
+ * the pool's size, so a pool holding only that file replays it.
+ * The commit latches like any pick; the flow fires it next
+ * step, and a custom pick re-arms the hand-back when it fires,
+ * so chained customs keep drawing. Fills drew and scope_name
+ * with what was drawn, for the host's log line, and returns 1;
+ * returns 0 when nothing could be drawn, and the caller falls
+ * back to the hand-back. */
+int dk_ui_music_shuffle_autodraw(const char *finished_leaf,
+                                 char *drew, size_t drew_sz,
+                                 char *scope_name, size_t scope_sz)
+{
+    struct shuffle_pool_pick pick;
+    double now = menu_now();
+    uint32_t secs = (uint32_t)now;
+    uint32_t state = shuffle_seed_from_clock(secs,
+                        (uint32_t)((now - (double)secs) * 1000000.0));
+    int scope = shufflepool_get(0), total, tries;
+    autodraw_scan_once();
+    if (!shuffle_pool_draw(&state, scope, N_TRACKS,
+                           s_custom_count, &pick)) {
+        /* The scoped pools are empty -- CUSTOM ONLY with an
+         * empty folder. The game's list instead, as every
+         * draw does. */
+        shuffle_pool_draw(&state, SHUFFLE_POOL_GAME_ONLY, N_TRACKS, 0, &pick);
+        fprintf(stderr, "[TRACK] random pick: the shuffle pool is empty; the game's list instead\n");
+        scope = SHUFFLE_POOL_GAME_ONLY;
+    }
+    total = scope == SHUFFLE_POOL_CUSTOM_ONLY ? s_custom_count
+          : scope == SHUFFLE_POOL_BOTH ? N_TRACKS + s_custom_count
+          : N_TRACKS;
+    for (tries = 1; tries < total && track_pick_is_finished(&pick, finished_leaf); tries++)
+        shuffle_pool_draw(&state, scope, N_TRACKS, s_custom_count, &pick);
+    track_random_commit(&pick);
+    if (drew && drew_sz)
+        snprintf(drew, drew_sz, "%s track '%s'",
+                 pick.custom ? "custom" : "game",
+                 pick.custom ? s_custom_leaf[pick.index]
+                             : k_track_names[pick.index]);
+    if (scope_name && scope_sz)
+        snprintf(scope_name, scope_sz, "%s", k_shuffle_pool_choices[scope]);
+    return 1;
 }
 #endif
 
