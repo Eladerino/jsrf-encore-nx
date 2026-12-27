@@ -654,6 +654,9 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "clock_floor",  "JSRF_CLOCK_FLOOR",    0 },
     { "draw_sort",    "JSRF_DRAW_SORT",      0 },
     { "dkserver",     "JSRF_DKSERVER",       0 },
+    { "grfi_random",  "RECOMP_GRFI_RANDOM",  0 },
+    { "grfi_keep_tags", "RECOMP_GRFI_KEEP_TAGS", 0 },
+    { "grfi_remove",  "RECOMP_GRFI_REMOVE",  0 },
     { "fast_gpu",     "RECOMP_NV2A_FLUSH_ACK", 0 },
     { "cs_lean",      "RECOMP_CS_LEAN",      0 },
     { "icall_kfirst", "RECOMP_ICALL_KFIRST", 0 },
@@ -821,6 +824,32 @@ __attribute__((constructor(101))) static void move_old_folder(void)
     }
 }
 
+/* The one-shot reseed for the two graffiti switches the wiring fix
+ * gave overlay slots and k_opts entries: the Android launcher's
+ * copy of this comment tells the whole story (port/android/
+ * jsrf_android.c, above its read_options). In short: a grfi_random
+ * or grfi_keep_tags line in options.txt from before the fix was
+ * written by a switch whose display never moved, it says nothing
+ * about what the player chose, and the first start under the fixed
+ * wiring ignores both keys' lines in options.txt (env.txt and env
+ * are the player's own files and are not touched), reseeds both
+ * rows from their defaults and leaves the marker line in the file
+ * so it happens exactly once. */
+static int grfi_reseed_key(const char *k)
+{
+    return !strcasecmp(k, "grfi_random") || !strcasecmp(k, "grfi_keep_tags")
+        || !strcasecmp(k, "RECOMP_GRFI_RANDOM")
+        || !strcasecmp(k, "RECOMP_GRFI_KEEP_TAGS");
+}
+
+#define GRFI_RESEED_MARK "# grfi-reseed:"
+static const char k_grfi_reseed_note[] =
+    "# grfi-reseed: 1 -- RANDOM GRAFFITI and KEEP TAGS lines written\n"
+    "# before the switch-wiring fix did not mean what they said (the\n"
+    "# rows showed their defaults while the file took the opposite),\n"
+    "# so the fixed build ignored them once and reseeded both rows\n"
+    "# from their defaults. Lines from here on mean what they say.\n";
+
 __attribute__((constructor(102))) static void switch_env(void)
 {
     size_t i;
@@ -836,6 +865,21 @@ __attribute__((constructor(102))) static void switch_env(void)
      * too. It is restored here but never parsed by the loop below:
      * it is not an options file. */
     safe_restore_missing(SWITCH_BASE "/graffiti_ledger.txt");
+    int grfi_reseed = 0;
+    {
+        FILE *mf = fopen(names[0], "r");
+        if (mf) {
+            char mline[512];
+            grfi_reseed = 1;
+            while (fgets(mline, sizeof mline, mf)) {
+                char *k = mline;
+                if (!memcmp(k, "\xEF\xBB\xBF", 3)) k += 3;
+                while (*k == ' ' || *k == '\t') k++;
+                if (!strncmp(k, GRFI_RESEED_MARK, sizeof GRFI_RESEED_MARK - 1)) { grfi_reseed = 0; break; }
+            }
+            fclose(mf);
+        }
+    }
     for (n = 0; n < 3; n++) {
         FILE *f = fopen(names[n], "r");
         char line[512];
@@ -856,6 +900,7 @@ __attribute__((constructor(102))) static void switch_env(void)
             end = v + strcspn(v, "\r\n#");
             while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
             *end = 0;
+            if (n == 0 && grfi_reseed && grfi_reseed_key(k)) continue;
             for (i = 0; i < sizeof k_opts / sizeof k_opts[0]; i++)
                 if (!strcasecmp(k, k_opts[i].name)) break;
             if (i < sizeof k_opts / sizeof k_opts[0]) {
@@ -870,6 +915,15 @@ __attribute__((constructor(102))) static void switch_env(void)
             }
         }
         fclose(f);
+    }
+    if (grfi_reseed) {
+        FILE *a;
+        unsetenv("RECOMP_GRFI_RANDOM");
+        unsetenv("RECOMP_GRFI_KEEP_TAGS");
+        a = fopen(names[0], "a");
+        if (a) { fputs(k_grfi_reseed_note, a); fclose(a); }
+        opt_note(" [ENV] grfi_random/grfi_keep_tags: pre-fix options.txt lines "
+                 "ignored once, rows reseeded from their defaults%s", "", "");
     }
     for (i = 0; i < sizeof k_env / sizeof k_env[0]; i++)
         setenv(k_env[i][0], k_env[i][1], 0);
