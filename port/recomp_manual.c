@@ -94,7 +94,7 @@ typedef void (*recomp_func_t)(void);
 #include "widescreen_menus.h"    /* Widescreen menus: the game's half (the plain menus, the parts) */
 #include "dk_hudkit.h"           /* the Deck kit: the graffiti counter's marker reader (the ReadMisc wrap below) */
 #include "shuffle_seed.h"         /* item 39: the game's rand, reseeded from the clock */
-#include "music_buttons.h"        /* item 39: Black/White in play -- next track, HUD hide */
+#include "music_buttons.h"        /* item 39: Black/White in play -- shuffle, HUD hide */
 #include "custom_handback.h"    /* the custom track's hand-back: the area's music returns at its end */
 #include "cutscene_music.h"     /* the music a cutscene stopped comes back when the scene ends */
 static void ach_probe_tick(void);
@@ -4141,7 +4141,7 @@ static void shuffle_reseed_step(uint32_t flow)
             pad_now(), mission, seed);
 }
 
-/* ---- Black and White in play: next track, HUD hide (item 39) ---------
+/* ---- Black and White in play: shuffle, HUD hide (item 39) ---------
  *
  * The game never reads analog buttons 4 (Black) and 5 (White);
  * Encore's pad bridges feed them from the host pad's shoulders,
@@ -4150,8 +4150,9 @@ static void shuffle_reseed_step(uint32_t flow)
  * is music_buttons.h's pure machine, gated the way the music
  * consumers are -- in-play state 15 or 31, not the title mission,
  * the state a second old -- with the Encore menu shut on top, so
- * a press in the menu is the menu's. Black runs the menu's NEXT
- * TRACK through its export (the same latch a pick uses; weak, so
+ * a press in the menu is the menu's. Black runs the menu's
+ * shuffle through its export (the pool draw RANDOM TRACK makes,
+ * re-drawn while it names the track already playing; weak, so
  * a build without the menu simply has no button). White flips
  * the HUD-hide flag the catches and the overlay read. */
 static volatile int s_hud_hidden;
@@ -4165,7 +4166,7 @@ static int xbox_MenuIsOpen(void) { return 0; }
 #else
 extern int xbox_MenuIsOpen(void);
 #endif
-__attribute__((weak)) extern void dk_ui_music_next_button(void);
+__attribute__((weak)) extern void dk_ui_music_shuffle_button(void);
 static void music_pad_step(uint32_t flow, double state_at, double now)
 {
     static struct music_btn_state s_btn;
@@ -4177,13 +4178,13 @@ static void music_pad_step(uint32_t flow, double state_at, double now)
             && now - state_at >= 1.0 && !xbox_MenuIsOpen();
     struct music_btn_pulse p =
         music_btn_step(&s_btn, bw & 1, (bw >> 1) & 1, gate);
-    if (p.next) {
-        if (dk_ui_music_next_button) {
-            dk_ui_music_next_button();
-            fprintf(stderr, "[MUSICBTN] t=%.2f Black: next track, through the menu's NEXT TRACK latch\n",
+    if (p.shuffle) {
+        if (dk_ui_music_shuffle_button) {
+            dk_ui_music_shuffle_button();
+            fprintf(stderr, "[MUSICBTN] t=%.2f Black: shuffle, a fresh draw from the pool through the menu's latch\n",
                     now);
         } else {
-            fprintf(stderr, "[MUSICBTN] t=%.2f Black: pressed, but this build has no menu to step the track\n",
+            fprintf(stderr, "[MUSICBTN] t=%.2f Black: pressed, but this build has no menu to draw a track\n",
                     now);
         }
     }
@@ -4454,7 +4455,7 @@ void sub_00051FC0(void)
         music_cutscene_step(flow, map_state_at, now);
         /* The game's shuffle, reseeded from the clock on entry. */
         shuffle_reseed_step(flow);
-        /* Black and White in play: next track, HUD hide (item 39). */
+        /* Black and White in play: shuffle, HUD hide (item 39). */
         music_pad_step(flow, map_state_at, now);
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);

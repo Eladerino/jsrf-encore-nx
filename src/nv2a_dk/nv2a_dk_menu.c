@@ -2408,6 +2408,13 @@ static int  shufflepool_get(intptr_t a)
 static void shufflepool_set(intptr_t a, int i) { (void)a; s_shuffle_pool_cache = i; cfg_set("shuffle_pool", i); }
 static void custom_set(intptr_t a, int i);   /* the custom pick's commit, below */
 
+/* A draw's commit: the winning side's own -- the latch, the
+ * override reconciliation and the log line are the pick's own. */
+static void track_random_commit(const struct shuffle_pool_pick *pick)
+{
+    if (pick->custom) custom_set(0, pick->index);
+    else track_set(0, pick->index);
+}
 /* A shuffle over the pool SHUFFLE POOL names, through the winning
  * side's own commit -- the latch, the override reconciliation and
  * the log line are the pick's own (track_set for a game track,
@@ -2432,8 +2439,7 @@ static void track_random_run(intptr_t a)
         shuffle_pool_draw(&state, SHUFFLE_POOL_GAME_ONLY, N_TRACKS, 0, &pick);
         fprintf(stderr, "[TRACK] random pick: the shuffle pool is empty; the game's list instead\n");
     }
-    if (pick.custom) custom_set(0, pick.index);
-    else track_set(0, pick.index);
+    track_random_commit(&pick);
 }
 static void track_cancel_run(intptr_t a)
 { (void)a; recomp_music_track_cancel(); }
@@ -2460,11 +2466,63 @@ static void track_next_run(intptr_t a)
     }
     track_set(0, (i + 1) % N_TRACKS);
 }
-/* The Black button in play (item 39) presses this same row, through
- * the engine: the same commit, the same latch, the same banner. */
-void dk_ui_music_next_button(void)
+/* Does a shuffle pick name the track already playing -- or the
+ * pick still waiting to play, the base track_next_run steps on
+ * from? A custom pick is named by its leaf, through the engine's
+ * own bookkeeping (music_now reads the same pair); a game pick by
+ * its place in the list. */
+static int track_pick_is_current(const struct shuffle_pool_pick *pick)
 {
-    track_next_run(0);
+    if (recomp_custom_track_state() != 0) {
+        const char *leaf = recomp_custom_track_name();
+        int i;
+        if (leaf) {
+            for (i = 0; i < s_custom_count; i++)
+                if (!strcmp(s_custom_leaf[i], leaf))
+                    return pick->custom && pick->index == i;
+            return 0;   /* a custom file outside the scan's list */
+        }
+    }
+    if (pick->custom) return 0;
+    {
+        int pend = recomp_music_track_pending();
+        int cur = pend >= 0 ? track_index_for_id((uint32_t)pend)
+                            : track_index_for_id(recomp_music_now_id());
+        return cur >= 0 && pick->index == cur;
+    }
+}
+/* The left bumper in play (item 39; a shuffle since Dec 26, on
+ * Brandon's word): the pool draw RANDOM TRACK and the phone's
+ * SHUFFLE make, through the same commits -- taken again while it
+ * names the track already playing, because a shuffle that lands
+ * where you already are is no skip at all. The re-draw is bounded
+ * by the pool's own size: a pool holding one track has nowhere
+ * else to go, and that pick stands. The bumper first stepped to
+ * the next track in the list; that step lives on in the NEXT
+ * TRACK row and the phone's NEXT, untouched. */
+void dk_ui_music_shuffle_button(void)
+{
+    struct shuffle_pool_pick pick;
+    double now = menu_now();
+    uint32_t secs = (uint32_t)now;
+    uint32_t state = shuffle_seed_from_clock(secs,
+                        (uint32_t)((now - (double)secs) * 1000000.0));
+    int scope = shufflepool_get(0), total, tries;
+    if (!shuffle_pool_draw(&state, scope, N_TRACKS,
+                           s_custom_count, &pick)) {
+        /* The scoped pools are empty -- CUSTOM ONLY with an empty
+         * folder. The button is never dead: the game's list, as it
+         * always was. */
+        shuffle_pool_draw(&state, SHUFFLE_POOL_GAME_ONLY, N_TRACKS, 0, &pick);
+        fprintf(stderr, "[TRACK] random pick: the shuffle pool is empty; the game's list instead\n");
+        scope = SHUFFLE_POOL_GAME_ONLY;
+    }
+    total = scope == SHUFFLE_POOL_CUSTOM_ONLY ? s_custom_count
+          : scope == SHUFFLE_POOL_BOTH ? N_TRACKS + s_custom_count
+          : N_TRACKS;
+    for (tries = 1; tries < total && track_pick_is_current(&pick); tries++)
+        shuffle_pool_draw(&state, scope, N_TRACKS, s_custom_count, &pick);
+    track_random_commit(&pick);
 }
 #endif
 
@@ -3163,9 +3221,9 @@ static const char *music_help(intptr_t a, char *buf, size_t n)
 static const DkRow k_music_rows[] = {
     SECTION("PLAY"),
 #if defined(XBOXRECOMP_ENCORE_MENU)
-    BUTTON("NEXT TRACK", "Play the next song in the PLAY A TRACK list. Press again before it starts to skip further. While you play, Black (the left shoulder) does the same.", track_next_run, NULL),
+    BUTTON("NEXT TRACK", "Play the next song in the PLAY A TRACK list. Press again before it starts to skip further.", track_next_run, NULL),
 #endif
-    BUTTON("RANDOM TRACK", "Play a track picked at random from the SHUFFLE POOL.", track_random_run, NULL),
+    BUTTON("RANDOM TRACK", "Play a track picked at random from the SHUFFLE POOL. While you play, Black (the left shoulder) does the same, never landing on the song already playing.", track_random_run, NULL),
     CHOICE("PLAY A TRACK", "The game's songs and DJ sets. Open the list and select one to play it. Left and right only browse.", track_get, track_set, k_track_names),
     CHOICEA("PLAY A CUSTOM TRACK", "Your own songs. Open the list and select one to play it. Left and right only browse.", custom_get, custom_set, s_custom_names, 0, custom_avail),
     CHOICE("SHUFFLE POOL", "What RANDOM TRACK picks from: the game's tracks, your custom tracks, or both. The game's own shuffle in an area only uses its own tracks.", shufflepool_get, shufflepool_set, k_shuffle_pool_choices),
