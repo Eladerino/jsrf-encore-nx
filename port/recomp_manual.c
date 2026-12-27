@@ -3963,6 +3963,7 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
     f.now_seq = recomp_music_now_seq();
     f.id9c = *(uint32_t *)(m + sm + 0x9Cu);
     f.idb8 = *(uint32_t *)(m + sm + 0xB8u);
+    f.cur_ch = (int)*(uint32_t *)(m + sm + 0x78u);
     f.adx0 = f.adx1 = -1;
     { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
       if (h && xbox_guest_span(h, 2u)) f.adx0 = *(int8_t *)(m + h + 1); }

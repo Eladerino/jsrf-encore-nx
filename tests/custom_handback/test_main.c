@@ -29,6 +29,7 @@ static struct custom_handback_facts facts(uint32_t now_id, uint32_t now_seq,
     f.now_id = now_id; f.now_seq = now_seq;
     f.id9c = id9c; f.idb8 = idb8;
     f.adx0 = adx0; f.adx1 = adx1;
+    f.cur_ch = 0;
     f.on_carrier = on_carrier;
     f.mission = mission; f.now = now;
     return f;
@@ -106,6 +107,12 @@ int main(int argc, char **argv)
          * chained target (what played before both customs). */
         custom_handback_arm(&hb, 7, 1, 140, 0x20, 10.0);
         step_current(&hb, 140, 0x20, 10.1);
+        /* It is promoted on the other channel, the first one's fade
+         * done: the arm follows it there. */
+        f = facts(CARRIER, 141, CARRIER, NONE_ID, 0, 3, 1, 0x20, 11.0);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the second pick's promotion acted");
         f = facts(CARRIER, 141, NONE_ID, NONE_ID, 0, 5, 1, 0x20, 40.0);
         if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE)
             fail("the second pick's end did not fire");
@@ -123,6 +130,38 @@ int main(int argc, char **argv)
         if (hb.drop != CUSTOM_HANDBACK_DROP_GAME_STOPPED)
             fail("a game stop was misread as an end");
         printf("stop: the game stopping its music is not an end\n");
+    } else if (!strcmp(name, "stopother")) {
+        struct custom_handback_facts f;
+        int ch;
+        /* The game stops the custom while the other channel still
+         * holds PLAYEND from an old fade or a line of speech: a stop,
+         * whichever channel the custom is on. */
+        for (ch = 0; ch < 2; ch++) {
+            arm(&hb, 7, 1, 100, 0x20, 0.0);
+            f = facts(CARRIER, 101, CARRIER, NONE_ID, ch ? 5 : 3, ch ? 3 : 5,
+                      1, 0x20, 0.1);
+            f.cur_ch = ch;
+            if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+                fail("the other channel's end acted under the custom");
+            f = facts(CARRIER, 101, NONE_ID, NONE_ID, ch ? 5 : 0, ch ? 0 : 5,
+                      1, 0x20, 5.0);
+            if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_DROP)
+                fail("a stop beside the other channel's end fired");
+            if (hb.drop != CUSTOM_HANDBACK_DROP_GAME_STOPPED)
+                fail("a stop beside the other channel's end blamed the wrong cause");
+        }
+        /* The other way about: the custom's own end still fires with
+         * the other channel stopped or at its own end. */
+        for (ch = 0; ch < 2; ch++) {
+            arm(&hb, 7, 1, 100, 0x20, 0.0);
+            step_current(&hb, 100, 0x20, 0.1);
+            f = facts(CARRIER, 101, NONE_ID, NONE_ID, 5, ch ? 5 : 0, 1, 0x20, 95.0);
+            fire = 0;
+            if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE
+             || fire != 7)
+                fail("the custom's own end did not fire");
+        }
+        printf("stopother: a stop beside the other channel's end is a stop\n");
     } else if (!strcmp(name, "notarget")) {
         struct custom_handback_facts f;
         arm(&hb, NONE_ID, 0, 100, 0x20, 0.0);

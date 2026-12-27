@@ -32,6 +32,12 @@
  *     at 5 beside a cleared +0x9C is a natural end, and a cleared
  *     +0x9C with the handle at 0 is the game taking its music away
  *     on purpose -- the two are never confused here.
+ *   - sndmgr+0x78 is the current channel, 0 or 1: the one +0x9C is
+ *     playing on. Only the carrier's own channel is asked whether it
+ *     ended or was stopped. The other one says nothing about it: an
+ *     old track that faded out can sit at PLAYEND there, and channel
+ *     1's handle is also one of the game's two speech slots, so a
+ *     line of speech that finished can leave it at PLAYEND too.
  *   - A looping file never reaches PLAYEND: the ADX wraps inside
  *     its loop points and the status stays at playing forever, so
  *     looping customs can never trigger the hand-back.
@@ -96,6 +102,7 @@ struct custom_handback {
     double   fire_at;
     int      current_seen;  /* the carrier became the game's current id */
     int      sounded;       /* a BGM handle was heard playing out the fire */
+    int      carrier_ch;    /* the channel the carrier plays on, -1 until known */
     int      drop;          /* enum custom_handback_drop, once dropped */
 };
 
@@ -109,6 +116,7 @@ struct custom_handback_facts {
     uint32_t idb8;      /* sndmgr+0xB8: the fast path's staged id */
     int      adx0;      /* channel 0's ADX status byte, or -1 */
     int      adx1;      /* channel 1's ADX status byte, or -1 */
+    int      cur_ch;    /* sndmgr+0x78: the game's current channel */
     int      on_carrier;/* the carrier stream last opened as a custom file */
     uint32_t mission;   /* the flow's mission now */
     double   now;
@@ -127,6 +135,7 @@ static inline void custom_handback_arm(struct custom_handback *hb,
     hb->fire_at = now;
     hb->current_seen = 0;
     hb->sounded = 0;
+    hb->carrier_ch = -1;
     hb->drop = CUSTOM_HANDBACK_DROP_NONE;
 }
 
@@ -149,7 +158,7 @@ static inline int custom_handback_step(struct custom_handback *hb,
                                        const struct custom_handback_facts *f,
                                        uint32_t *fire_id)
 {
-    int ended, sounding;
+    int ended, stopped, sounding;
 
     if (!hb->active) return CUSTOM_HANDBACK_ACT_NONE;
 
@@ -173,6 +182,12 @@ static inline int custom_handback_step(struct custom_handback *hb,
      || f->id9c == CUSTOM_HANDBACK_CARRIER)
         hb->current_seen = 1;
 
+    /* The channel the carrier is on, taken for as long as the manager
+     * holds it current: a second custom can move to the other one. */
+    if (f->id9c == CUSTOM_HANDBACK_CARRIER
+     && (f->cur_ch == 0 || f->cur_ch == 1))
+        hb->carrier_ch = f->cur_ch;
+
     /* Once the carrier has been confirmed current, the manager's
      * current field moving to a different real id is a game change
      * the watcher has not published yet -- the same verdict. */
@@ -192,8 +207,18 @@ static inline int custom_handback_step(struct custom_handback *hb,
     if (hb->current_seen && hb->sounded && !f->on_carrier)
         return custom_handback_drop(hb, CUSTOM_HANDBACK_DROP_CARRIER_TAKEN);
 
-    ended = (f->adx0 == CUSTOM_HANDBACK_ADX_PLAYEND
-          || f->adx1 == CUSTOM_HANDBACK_ADX_PLAYEND);
+    /* Ended or stopped is the carrier's own channel's to say. Only when
+     * that channel was never learned does either one count. */
+    if (hb->carrier_ch >= 0) {
+        int adx = hb->carrier_ch ? f->adx1 : f->adx0;
+        ended = adx == CUSTOM_HANDBACK_ADX_PLAYEND;
+        stopped = adx == CUSTOM_HANDBACK_ADX_STOP;
+    } else {
+        ended = (f->adx0 == CUSTOM_HANDBACK_ADX_PLAYEND
+              || f->adx1 == CUSTOM_HANDBACK_ADX_PLAYEND);
+        stopped = (f->adx0 == CUSTOM_HANDBACK_ADX_STOP
+                || f->adx1 == CUSTOM_HANDBACK_ADX_STOP);
+    }
 
     /* The natural end: a handle played through to PLAYEND, nothing
      * is still sounding, and the game has committed the end by
@@ -217,9 +242,7 @@ static inline int custom_handback_step(struct custom_handback *hb,
      * with the handle forced to stopped). No hand-back; a stop is
      * a choice. */
     if (hb->current_seen && f->id9c == CUSTOM_HANDBACK_NONE_ID
-     && !ended && !sounding
-     && (f->adx0 == CUSTOM_HANDBACK_ADX_STOP
-      || f->adx1 == CUSTOM_HANDBACK_ADX_STOP))
+     && !ended && !sounding && stopped)
         return custom_handback_drop(hb, CUSTOM_HANDBACK_DROP_GAME_STOPPED);
 
     /* The fire never landed: the carrier never became current, was

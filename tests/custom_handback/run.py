@@ -9,6 +9,8 @@ forever) never triggers it.
 supersede: a second pick re-arms the machine; the chained target
 is what fires at its end.
 stop: the game stopping its music itself is not an end.
+stopother: the same with the other channel at its own end, left by an
+old fade or a line of speech.
 notarget: an end over prior silence resumes nothing.
 naturalend: only the fire and the no-target drop read as a natural end.
 nevercurrent: a fire that never lands is given up after its
@@ -37,6 +39,7 @@ cases = {
     "looping": ["looping: a looping custom never triggers the hand-back"],
     "supersede": ["supersede: a second pick supersedes, target kept"],
     "stop": ["stop: the game stopping its music is not an end"],
+    "stopother": ["stopother: a stop beside the other channel's end is a stop"],
     "notarget": ["notarget: an end over prior silence resumes nothing"],
     "naturalend": ["naturalend: only the fire and the no-target drop read as a natural end"],
     "nevercurrent": ["nevercurrent: a fire that never lands is given up"],
@@ -72,6 +75,8 @@ hb = src[src.find("static void music_handback_step"):]
 hb = hb[:hb.find("\n}\n")]
 if "if (s_flow_music_fired)" not in hb or "custom_handback_drop" not in hb:
     raise SystemExit("wiring: music_handback_step does not stand down after a same-step fire")
+if "f.cur_ch = (int)*(uint32_t *)(m + sm + 0x78u);" not in hb:
+    raise SystemExit("wiring: music_handback_step does not read the current channel")
 for who in ("[TRACK] PlayBGM", "[DISTRICT] PlayBGM(%u) returned"):
     i = src.find(who)
     if i < 0 or "s_flow_music_fired = 1;" not in src[max(0, i - 200):i]:

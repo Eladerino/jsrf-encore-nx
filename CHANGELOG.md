@@ -30,6 +30,10 @@ Not in any build yet: tested on a computer only.
   cutscene's effects are on EFFECTS VOLUME, your own songs on MUSIC VOLUME,
   and the Phone's keys only on VOLUME. At 100 the sound is the game's own,
   and the levels work on top of the two in its Options.
+- **Stopped music stays stopped.** When the game stopped your own song on
+  purpose just after another track or a line of speech had ended, Encore
+  could take it for the song's end and start the area's music again. It now
+  listens only to the channel your song is on.
 - **Mods folder on the phone.** The phone's graffiti pictures and maps come
   from a pack in `mods/` when there is one, as the game's own do.
 - **Put the phone where you like.** PLACE, in SETUP on the phone, slides it
