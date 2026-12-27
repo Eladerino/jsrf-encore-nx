@@ -70,10 +70,14 @@ fi
 # is compiled.
 "$repo/tools/regen/check_back_edge.sh" "$GEN"
 
+# A JSRF_PGO_GENERATE build is the training build: the generated
+# code is instrumented for profile collection (port/CMakeLists.txt).
+PGO_DEFINE=()
+if [ -n "${JSRF_PGO_GENERATE:-}" ]; then PGO_DEFINE=(-DJSRF_PGO_GENERATE=ON); fi
 echo "== the engine (libmain.so)"
 cmake -S "$repo/port" -B "$W/engine" -G "$GENERATOR" -DCMAKE_TOOLCHAIN_FILE="$TC" \
       -DANDROID_ABI=$ABI -DANDROID_PLATFORM=android-$API -DCMAKE_BUILD_TYPE=Release \
-      -DJSRF_VERSION="$VER" -DJSRF_GEN_DIR="$GEN" \
+      -DJSRF_VERSION="$VER" -DJSRF_GEN_DIR="$GEN" "${PGO_DEFINE[@]}" \
       -DSDL2_DIR="$W/sdl-install/lib/cmake/SDL2" > "$W/engine-configure.log"
 # Past the first failure, so that one build lists every error.
 if [ "$GENERATOR" = Ninja ]; then KEEP="-k 0"; else KEEP="-k"; fi
@@ -84,6 +88,11 @@ echo "== resources, code, package"
 R="$W/res"
 rm -rf "$R" "$W/assets" "$W/gen" "$W/classes" "$W/dex" "$W/apk"
 cp -R "$here/res" "$R"
+# A variant's own name for the app (JSRF_APP_LABEL, the trainer's
+# stamp): only the copied resources change; the tree's stay put.
+if [ -n "${JSRF_APP_LABEL:-}" ]; then
+    sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">'"$JSRF_APP_LABEL"'</string>|' "$R/values/strings.xml"
+fi
 # Encore's own Side B icon (docs/branding), the same image as the Switch .nro.
 ICON="$repo/port/switch/icon.jpg"
 for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
@@ -104,8 +113,14 @@ cp "$repo/LICENSES/MIT-xboxrecomp.txt" "$W/assets/licences/MIT-xboxrecomp.txt"
 cp "$SDLSRC/LICENSE.txt" "$W/assets/licences/SDL2-LICENSE.txt"
 
 mkdir -p "$W/gen" "$W/classes" "$W/dex" "$W/apk/lib/$ABI"
+# A variant's own manifest (JSRF_MANIFEST, the trainer's stamp) and,
+# with it, the package the generated R class lands in: a renamed
+# applicationId still compiles against the code's own package.
+MANIFEST="${JSRF_MANIFEST:-$here/AndroidManifest.xml}"
+CUSTOM_PACKAGE=()
+if [ -n "${JSRF_CUSTOM_PACKAGE:-}" ]; then CUSTOM_PACKAGE=(--custom-package "$JSRF_CUSTOM_PACKAGE"); fi
 "$BT/aapt2" compile --dir "$R" -o "$W/res.zip"
-"$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest "$here/AndroidManifest.xml" \
+"$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest "$MANIFEST" "${CUSTOM_PACKAGE[@]}" \
     --min-sdk-version $API --target-sdk-version $TARGET \
     --version-code "$VCODE" --version-name "$VER" \
     -A "$W/assets" --java "$W/gen" "$W/res.zip"
