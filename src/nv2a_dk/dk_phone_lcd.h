@@ -34,6 +34,7 @@ typedef struct { int left, right; } PhKeys;
 typedef struct {
     const char *clock, *dow, *day;      /* "21:47", "THU", "24" */
     const char *area, *goal, *track;    /* "" leaves the piece out */
+    const char *tags;                   /* "12/30": the area's spots done of total, at the right of its tape; NULL leaves it out */
     float reel;                         /* the reels' angle */
     float prog;                         /* tape wound across, 0 to 1 */
     int   scroll;                       /* pixels the tape's label has moved */

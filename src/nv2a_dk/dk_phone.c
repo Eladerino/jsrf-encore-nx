@@ -215,7 +215,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
                                                       "KEY SOUNDS", "SHUFFLE POOL", "HOME",
                                                       "MUSIC", "EFFECTS", "CHARACTER", "NPC", "SOUL INDICATOR" };
-    char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24];
+    char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24], tags[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
     double grow = p->grow_t < GROW_T ? .35 : p->grow_t < GROW_T * 2 ? .8 : 1;
@@ -229,6 +229,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         PhStandby a = { 0 };
         a.clock = clock; a.dow = dow[(in->wday % 7 + 7) % 7]; a.day = day;
         a.area = p->area_name; a.goal = p->goal; a.track = p->track;
+        if (in->tags_show && in->tags_total > 0) { snprintf(tags, sizeof tags, "%d/%d", in->tags_done, in->tags_total); a.tags = tags; }
         a.reel = p->reel; a.prog = (float)prog; a.scroll = scroll; a.frames = p->row_t; a.keys = keys;
         a.up = p->key == PH_UP && p->key_t > 0; a.down = p->key == PH_DOWN && p->key_t > 0;
         if (home_is_map(h)) {

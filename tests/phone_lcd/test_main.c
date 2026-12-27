@@ -42,6 +42,7 @@ int main(int argc, char **argv)
                         .goal = "Collect 10 Spray Cans!", .track = track, .reel = 1.3f, .prog = .35f, .scroll = 7 };
         ph_lcd_standby(&s, &a); put(f);
         a.keys.right = 1; ph_lcd_standby(&s, &a); put(f);
+        a.keys.right = 0; a.tags = "5/16"; ph_lcd_standby(&s, &a); put(f);   /* the area's spots, at the right of its row */
     }
     ph_lcd_bars(&s); put(f);
     ph_lcd_flash(&s); put(f);

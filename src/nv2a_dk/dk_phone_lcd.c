@@ -730,12 +730,17 @@ void ph_lcd_standby(PhLcd *p, const PhStandby *a)
     kit(s, a->clock, 6, 16, WHITE, big);
     small(s, a->dow, s.w - 4 - ph_text_width(a->dow), 18, GREY);
     kit(s, a->day, strlen(a->day) > 1 ? s.w - 20 : s.w - 12, 28, C2, KIT4);
+    w = 0;
     if (a->area && *a->area) {
         w = ph_text_width(a->area) + 20;
         if (w > s.w - 4) w = s.w - 4;
         tape(s, 0, 46, w, 14, 2);
         pin(s, 4, 49);
-        name_in(s, a->area, 13, w - 6, 49, INK, a->frames);
+        name_in(s, a->area, 13, a->tags && *a->tags ? s.w - 20 - ph_text_width(a->tags) : w - 6, 49, INK, a->frames);   /* the count keeps its end of the row */
+    }
+    if (a->tags && *a->tags) {          /* the area's spots, at the right of its row: the tile's own numbers */
+        const int tx = s.w - 4 - ph_text_width(a->tags);
+        small(s, a->tags, tx, 49, tx < w ? INK : Y1);
     }
     if (a->goal && *a->goal) {
         w = ph_text_width(a->goal);

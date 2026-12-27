@@ -43,6 +43,7 @@ __attribute__((weak)) int xbox_phone_pad_poll(unsigned *held, unsigned char *pre
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read(int *show, float *health, int *cans, int *cap, float *speed, int *boosting);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race, int *place, int *lap, int *laps);
+__attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 }
 
 namespace {
@@ -558,6 +559,12 @@ int dk_phone_tick(void)
         }
     }
     g_in.goal = xbox_phone_goal && xbox_phone_goal(g_goal, sizeof g_goal) ? g_goal : "";
+    if (xbox_hud_read_tags) {           /* standby's spots count: the HUD tile's own read, so the two never disagree */
+        int show = 0, done = 0, total = 0, left = 0;
+        float pulse = -1.0f;
+        xbox_hud_read_tags(&show, &done, &total, &left, &pulse);
+        g_in.tags_show = show; g_in.tags_done = done; g_in.tags_total = total;
+    }
     g_frame = ph_step(&g_phone, h, &g_in, float(dt));
     if (g_frame->drawing < 0) g_fresh = true;
     place_step(g_frame);

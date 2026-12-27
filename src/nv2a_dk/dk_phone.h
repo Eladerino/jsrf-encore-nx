@@ -107,6 +107,7 @@ typedef struct {
     int  presses;
     const char *area, *goal, *track;            /* as the game has them, UTF-8 */
     unsigned track_serial;                      /* changes when a song starts */
+    int  tags_show, tags_done, tags_total;      /* the area's spots, done of total, as the HUD tile counts them */
     int  hour, minute, wday, mday;              /* the clock; wday 0 is Sunday */
 } PhInfo;
 

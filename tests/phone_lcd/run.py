@@ -17,7 +17,7 @@ import zlib
 root = pathlib.Path(__file__).resolve().parents[2]
 cc = shlex.split(os.environ.get("CC", "gcc"))
 want = zlib.decompress((pathlib.Path(__file__).parent / "approved.bin").read_bytes())
-names = ["standby", "standby, Right down", "bars", "flash", "dark"] + [f"menu {i}" for i in range(6)] + [
+names = ["standby", "standby, Right down", "standby, spots", "bars", "flash", "dark"] + [f"menu {i}" for i in range(6)] + [
     "paint 35%", "paint 80%", "menu pressed", "music", "music, Left down", "setup"] + [
     f"push in {i}" for i in range(4)] + [f"push back {i}" for i in range(4)] + ["sizes", "designs", "designs, reading", "sizes, set",
     "map unread", "map whole", "map closer", "home, unread", "home, map", "home, no goal",
