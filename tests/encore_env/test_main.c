@@ -168,6 +168,27 @@ int main(void)
         if (getenv(k_keys[1]) != NULL) return fail("export_all did not publish the unset");
     }
 
+    /* The slotless-switch fix (Dec 26): RECOMP_GRFI_RANDOM and
+     * RECOMP_GRFI_KEEP_TAGS must have overlay slots, so a flip
+     * after the freeze lands in the overlay and reads back. Before
+     * the slots existed the set was dropped like an unknown key's,
+     * the row's display froze at the default and options.txt took
+     * the opposite value -- the graffiti rows that would not tick. */
+    encore_env_set("RECOMP_GRFI_RANDOM", "1");
+    encore_env_set("RECOMP_GRFI_KEEP_TAGS", "0");
+    {
+        const char *v = encore_env_get("RECOMP_GRFI_RANDOM");
+        if (!v || strcmp(v, "1")) return fail("RECOMP_GRFI_RANDOM has no overlay slot");
+        v = encore_env_get("RECOMP_GRFI_KEEP_TAGS");
+        if (!v || strcmp(v, "0")) return fail("RECOMP_GRFI_KEEP_TAGS has no overlay slot");
+    }
+    if (getenv("RECOMP_GRFI_RANDOM") || getenv("RECOMP_GRFI_KEEP_TAGS"))
+        return fail("a graffiti switch reached environ after freeze");
+    encore_env_set("RECOMP_GRFI_KEEP_TAGS", NULL);
+    if (encore_env_get("RECOMP_GRFI_KEEP_TAGS") != NULL)
+        return fail("RECOMP_GRFI_KEEP_TAGS unset did not read NULL");
+    printf("encore_env: the graffiti switches hold overlay slots\n");
+
     /* Review 3: the per-frame widescreen reader reads the overlay,
      * not getenv. With the value set only in the overlay and absent
      * from the real environment, the reader must still answer 1 --
