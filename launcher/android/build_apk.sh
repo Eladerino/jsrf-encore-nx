@@ -44,6 +44,7 @@ JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
 if command -v ninja >/dev/null 2>&1; then GENERATOR=Ninja; else GENERATOR="Unix Makefiles"; fi
 read -r va vb vc _ <<<"$(printf '%s' "$VER" | sed -n 's/^\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\).*/\1 \2 \3/p') 0 0 0"
 VCODE=$(( va * 10000 + vb * 100 + vc )); [ "$VCODE" -gt 0 ] || VCODE=1
+if [ -n "${JSRF_VERSION_CODE:-}" ]; then VCODE=$JSRF_VERSION_CODE; fi
 echo "NDK $(basename "$NDK"), build-tools $(basename "$BT"), $(basename "$(dirname "$JAR")"); version $VER ($VCODE)"
 
 echo "== SDL2"
