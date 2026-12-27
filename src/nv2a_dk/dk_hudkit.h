@@ -108,9 +108,6 @@ typedef struct {
     float soul_live_red;    /* 0 on track, rising towards red as the challenge fails */
     float soul_live_alpha;  /* the badge's fade, 0..1 */
     float soul_live_scale;  /* the badge's size, 1 is its size */
-    int   show_shuffle_bar; /* the Enhanced shuffle's hold bar (port/shuffle.h) */
-    float shuffle_bar_frac; /* the share of the bar left, 0..1 */
-    float shuffle_bar_flash;/* a refill's flash, 0..1 */
     char  group;            /* thousands separator: ',' '.' or ' ' */
     char  rider[24];        /* the active rider's name for the Deck style's label; empty shows SIDE B */
     char  tape[128];        /* the track playing, for the Deck's label in place of the rider; empty keeps the rider */
