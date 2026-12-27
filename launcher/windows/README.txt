@@ -1,4 +1,4 @@
-JSRF Unleashed for Windows (x86_64)
+JSRF Encore for Windows (x86_64)
 ===================================
 
 Jet Set Radio Future, statically recompiled and running natively.
@@ -27,7 +27,7 @@ What you need
 Playing
 -------
 1. Unzip this archive anywhere. Keep the engine folder beside the .exe.
-2. Run "JSRF Unleashed.exe".
+2. Run "JSRF Encore.exe".
 3. The first time, it asks where to keep its settings, cache, logs and
    unpacked disc images: in this folder (portable -- see "Where things are
    kept") or in your user profile. Then where the game is: pick the folder
@@ -37,17 +37,17 @@ Playing
 Windows may warn that the app is from an unknown publisher (it is not signed:
 that costs money every year). Click "More info", then "Run anyway".
 
-You can also drop a game folder or a .iso onto "JSRF Unleashed.exe", or use
+You can also drop a game folder or a .iso onto "JSRF Encore.exe", or use
 it from a command prompt:
 
-  "JSRF Unleashed.exe" --scale N     internal resolution, 1 to 6 (default 2; 6 is
+  "JSRF Encore.exe" --scale N     internal resolution, 1 to 6 (default 2; 6 is
                                      for a 4K screen; F9 in game does the same);
                                      remembered
-  "JSRF Unleashed.exe" --portable    keep everything in this folder from now on
-  "JSRF Unleashed.exe" --fullscreen  starts full screen this time
-  "JSRF Unleashed.exe" --windowed    starts in a window this time
-  "JSRF Unleashed.exe" --choose      asks where the game is again
-  "JSRF Unleashed.exe" --version     which version this is
+  "JSRF Encore.exe" --portable    keep everything in this folder from now on
+  "JSRF Encore.exe" --fullscreen  starts full screen this time
+  "JSRF Encore.exe" --windowed    starts in a window this time
+  "JSRF Encore.exe" --choose      asks where the game is again
+  "JSRF Encore.exe" --version     which version this is
 
 
 Controls
@@ -93,14 +93,14 @@ Where things are kept
   Saves     in the game folder, under UDATA (where an Xbox keeps them), so
             the game folder has to be one you can write to. Copy UDATA
             somewhere to back your progress up.
-  Settings  %LOCALAPPDATA%\JSRF Unleashed\settings
-  Cache     %LOCALAPPDATA%\JSRF Unleashed\save
-  Logs      %LOCALAPPDATA%\JSRF Unleashed\last-run.log (and logs\)
+  Settings  %LOCALAPPDATA%\JSRF Encore\settings
+  Cache     %LOCALAPPDATA%\JSRF Encore\save
+  Logs      %LOCALAPPDATA%\JSRF Encore\last-run.log (and logs\)
 
-Portable: with a file named portable.txt beside JSRF Unleashed.exe, all of
+Portable: with a file named portable.txt beside JSRF Encore.exe, all of
 that -- and unpacked disc images -- is kept in this folder instead, so the
 whole folder can move: to another computer, onto a USB drive or an SSD. The
-first start asks which you want; "JSRF Unleashed.exe" --portable switches
+first start asks which you want; "JSRF Encore.exe" --portable switches
 later (your settings come along), and deleting portable.txt switches back.
 A game folder or a disc image put in this folder is found on its own, and
 remembered relative to it. (Not in Program Files, which Windows does not let
@@ -115,7 +115,7 @@ On a Mac or Linux, through Wine or CrossOver
 --------------------------------------------
 There are native Mac and Linux builds, which are the better choice. The
 Windows one should run under Wine too: in CrossOver, make a Windows 10
-64-bit bottle and use "Run Command..." on JSRF Unleashed.exe.
+64-bit bottle and use "Run Command..." on JSRF Encore.exe.
 
 
 Legal
