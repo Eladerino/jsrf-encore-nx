@@ -31,7 +31,7 @@ static void nop(void) {}
 static void nopi(int) {}
 static int one(void) { return 1; }
 static const char *sw(int s) { return s == PH_SW_COVER ? "PEARL" : s == PH_SW_VOLUME ? "80" : "ON"; }
-static void swn(int s) { if (s == PH_SW_COVER) g_cover = (g_cover + 1) & 3; }
+static void swn(int s) { if (s == PH_SW_COVER) g_cover = (g_cover + 1) % PH_COVERS; }
 static PhHost host = { n47, track, minus1, nopi, nop, nop, n47, track, nopi, 0, 0, 0, 0, 0, 0, one, n47, track, minus1, nopi, sw, swn, nop, "0.2.34" };
 extern "C" {
 const PhHost *dk_menu_phone_host(void) { return &host; }
@@ -267,7 +267,7 @@ int main(int argc, char **argv)
         key(PH_RIGHT); frame(); frame(true); snprintf(n, sizeof n, "press-%dx%d", W, H); shot(dir, n);
         frames(40); frame(true); snprintf(n, sizeof n, "menu-%dx%d", W, H); shot(dir, n);
         screen_sharp(ax, u);
-        for (int c = 1; c <= 4; c++) { g_cover = c & 3; frames(12); frame(true); if (H == 1080 && W == 1920) { snprintf(n, sizeof n, "cover%d", g_cover); shot(dir, n); } }
+        for (int c = 1; c <= PH_COVERS; c++) { g_cover = c % PH_COVERS; frames(12); frame(true); if (H == 1080 && W == 1920) { snprintf(n, sizeof n, "cover%d", g_cover); shot(dir, n); } }
         g_charm = PH_CHARM_NONE; frame(true);
         const std::vector<float> bare = g_fb;
         g_box[0] = ax + 78 * u; g_box[1] = H - 62 * u; g_box[2] = ax + 130 * u; g_box[3] = H;

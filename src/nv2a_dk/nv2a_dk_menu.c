@@ -1392,7 +1392,7 @@ static void soulind_set(intptr_t a, int on) { (void)a; s_soulind_cache = !!on; c
 /* The Encore phone: whether it is there at all, and its cover and charm,
  * which its own SETUP page turns over. The settings file's phone,
  * phone_cover and phone_charm keys, read every frame, so cached. */
-static const char *const k_phone_covers[PH_COVERS] = { "PEARL", "DECK", "SPRAY", "CYAN" };
+static const char *const k_phone_covers[PH_COVERS] = { "PEARL", "DECK", "SPRAY", "CYAN", "WATCH" };
 static const char *const k_phone_charms[PH_CHARMS] = { "CASSETTE", "SPRAY CAN", "WHEEL", "RICE BALL", "NONE" };
 static int  phone_get(intptr_t a) { (void)a; if (s_phone_cache < 0) s_phone_cache = cfg_get("phone", 0) != 0; return s_phone_cache; }
 static float s_pplace[2] = { -2, -2 };          /* -2: not read yet */

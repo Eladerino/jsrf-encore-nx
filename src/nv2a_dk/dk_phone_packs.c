@@ -30,16 +30,19 @@ PACK(dk_phone_spray2, "phone-spray-x2.eph");
 PACK(dk_phone_spray3, "phone-spray-x3.eph");
 PACK(dk_phone_cyan2, "phone-cyan-x2.eph");
 PACK(dk_phone_cyan3, "phone-cyan-x3.eph");
+PACK(dk_phone_watch2, "phone-watch-x2.eph");
+PACK(dk_phone_watch3, "phone-watch-x3.eph");
 
 const uint8_t *dk_phone_pack(int cover, int scale, size_t *size)
 {
-    static const uint8_t *const at[4][2][2] = {
+    static const uint8_t *const at[5][2][2] = {
         { { dk_phone_pearl2, dk_phone_pearl2_end }, { dk_phone_pearl3, dk_phone_pearl3_end } },
         { { dk_phone_deck2, dk_phone_deck2_end }, { dk_phone_deck3, dk_phone_deck3_end } },
         { { dk_phone_spray2, dk_phone_spray2_end }, { dk_phone_spray3, dk_phone_spray3_end } },
         { { dk_phone_cyan2, dk_phone_cyan2_end }, { dk_phone_cyan3, dk_phone_cyan3_end } },
+        { { dk_phone_watch2, dk_phone_watch2_end }, { dk_phone_watch3, dk_phone_watch3_end } },
     };
-    const uint8_t *const *p = at[cover & 3][scale > 2];
+    const uint8_t *const *p = at[cover < 0 || cover >= 5 ? 0 : cover][scale > 2];
     *size = (size_t)(p[1] - p[0]);
     return p[0];
 }
