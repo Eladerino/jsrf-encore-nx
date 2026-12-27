@@ -5,12 +5,12 @@
 The phone is a model made of numbers (model.py), coloured and inked
 (shade.py), with its key legends, paint and maker's label drawn on
 (decals.py). Every drawing the phone's code shows (POSE below, and the four
-keys held down), for each of the four covers at two and three pixels a phone
+keys held down), for each of the five covers at two and three pixels a phone
 pixel, goes into one pack, with the four charms. dk_phone_geom.h, where the
 two displays and the charm's cord sit on each drawing, comes from the same
 numbers.
 
-With no names it makes all eight and the header. --check writes nothing and
+With no names it makes all ten and the header. --check writes nothing and
 fails if what is in the tree is not what these files make. --shots also
 leaves every drawing as a PNG in DIR. It needs numpy, Pillow and numba, and
 takes some minutes; the game's build needs none of it.
@@ -33,7 +33,7 @@ from shade import F, VPY, pose, render, rotx, roty, rotz
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ART, GEOM = ROOT / "src/nv2a_dk/phone", ROOT / "src/nv2a_dk/dk_phone_geom.h"
-COVERS = ("pearl", "deck", "spray", "cyan")
+COVERS = ("pearl", "deck", "spray", "cyan", "watch")
 SS = 3                          # samples a side in each pixel
 
 # The hinge axis' height, the base's tilt, the lid's angle from open, and the whole phone's turn and lean.

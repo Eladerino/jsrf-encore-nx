@@ -1,6 +1,6 @@
 # The Encore phone's art
 
-These files draw the flip phone and make its eight picture packs,
+These files draw the flip phone and make its ten picture packs,
 `src/nv2a_dk/phone/*.eph`, and the table of where its displays sit,
 `src/nv2a_dk/dk_phone_geom.h`. They are what to change to change the
 phone's looks; the packs are only their output.
@@ -10,12 +10,12 @@ phone's looks; the packs are only their output.
     python3 tools/phone_art/make_packs.py               # make all eight and the header
     python3 tools/phone_art/make_packs.py --shots out pearl-x3     # one pack, and its drawings as PNGs
 
-All eight take a few minutes. The game's build doesn't run any of this.
+All ten take a few minutes. The game's build doesn't run any of this.
 
 | File | What is in it |
 | --- | --- |
 | `model.py` | The phone and the charms: every outline and size, in phone pixels |
-| `shade.py` | The four covers' colours, the light, the flat shading and the camera |
+| `shade.py` | The covers' colours, the light, the flat shading and the camera |
 | `decals.py` | What is printed and painted on: key legends, the maker's label, the spray |
 | `letters.py` | The block capitals, as strokes (the HUD kit's, `dk_hudkit.c`) |
 | `mesh.py` | Solids from outlines, the renderer and the ink lines |

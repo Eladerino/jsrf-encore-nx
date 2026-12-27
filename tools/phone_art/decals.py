@@ -94,13 +94,28 @@ def make(cover,painted=True,lit=None):
         a=k*math.pi/3+math.pi/6; d.line([S(rx+math.cos(a)*6.6,ry+math.sin(a)*6.6),S(rx+math.cos(a)*11,ry+math.sin(a)*11)],fill=INK,width=int(2.1*D))
     keys=np.array(im)
     out.append((['key_num','key_soft','key_side','key_pill','ring','hub'],keys,ox,oy,DPI,False))
-    if painted:
+    if painted and cover=='watch':
+        # the strap across the foot of the keypad half, and the speaker
+        # grille punched in it: holes in rows, a stitch line at each edge
+        a=canvas(w,h); d=ImageDraw.Draw(a)
+        d.rectangle([*S(-84,186),*S(84,226)],fill=(16,16,22,255))
+        for yy in (192,220):
+            x=-80
+            while x<80:
+                d.line([S(x,yy),S(x+5,yy)],fill=(120,124,134,255),width=int(1.1*D)); x+=9
+        for r in range(3):
+            for q in range(13):
+                x,y=-60+q*10,200+r*6
+                d.ellipse([*S(x-1.5,y-1.5),*S(x+1.5,y+1.5)],fill=(4,4,6,255))
+                d.ellipse([*S(x-1.4,y-2.0),*S(x+0.2,y-0.6)],fill=(150,154,164,255))
+        out.append((['base','basetop','bump','mic'],np.array(a),ox,oy,DPI,False))
+    elif painted:
         # paint across the foot of the keypad half
         a=spray(w,h,[(-6,196),(50,204),(110,196),(176,176)],12,5,drips=((62,208,17,1.6),(118,200,14,1.8),(30,204,11,1.3)))
         out.append((['base','basetop','bump','mic'],a,ox,oy,DPI,False))
     # --- lid front: maker's line and the paint on its shoulder
     w,h=168,236; ox,oy=-84,-230; im=canvas(w,h)
-    if painted:
+    if painted and cover!='watch':
         a=spray(w,h,[(96,-6),(128,8),(150,30),(172,62)],11.5,9,drips=((141,26,22,1.5),(154,46,20,1.7),(127,12,13,1.2)),mist=300)
         out.append((['lid','antcol','bump'],a,ox,oy,DPI,False)); out.append((['lidpanel'],a*np.array([1,1,1,1],np.uint8),ox,oy,DPI,False))
     # maker's name: Encore's yellow label, wrapped round the middle knuckle
@@ -110,8 +125,32 @@ def make(cover,painted=True,lit=None):
     out.append((['hinge_l'],np.array(im),-40,-10,DPI,False))
     # --- lid back (seen closed): sprayed name. y runs up from the hinge, so the picture is flipped
     w,h=168,236; ox,oy=-84,-230; im0=np.zeros((h*D,w*D,4),np.uint8)
-    if painted: im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
-    im=Image.fromarray(im0); t=canvas(w,h); vkit(t,'ENCORE',80,140,23,INK,.2,.23,'m',0,0)
+    if painted and cover!='watch': im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
+    im=Image.fromarray(im0); t=canvas(w,h)
+    if cover=='watch':
+        # the watch's face on the lid's back: the strap leaving at both
+        # ends, a ticked bezel ring round the outer display, and the
+        # broadcast light with its word under it. The display's middle
+        # in this picture is (84, 67); the ring is 63 out, its face 54.
+        d=ImageDraw.Draw(t)
+        for y0,y1 in ((10,38),(198,226)):
+            d.rectangle([0,y0*D,168*D,y1*D],fill=(16,16,22,255))
+            for yy in (y0+5,y1-5):
+                x=4
+                while x<164:
+                    d.line([(x*D,yy*D),((x+5)*D,yy*D)],fill=(120,124,134,255),width=int(1.1*D)); x+=9
+        cx,cy=84,67
+        d.ellipse([((cx-63)*D,(cy-63)*D),((cx+63)*D,(cy+63)*D)],fill=(196,200,208,255))
+        d.ellipse([((cx-54)*D,(cy-54)*D),((cx+54)*D,(cy+54)*D)],fill=(24,24,30,255))
+        for k in range(60):
+            a_=k*math.pi/30; r0,r1=(55,62.5) if k%5==0 else (58.5,62.5)
+            d.line([((cx+math.cos(a_)*r0)*D,(cy+math.sin(a_)*r0)*D),((cx+math.cos(a_)*r1)*D,(cy+math.sin(a_)*r1)*D)],fill=INK,width=int((2.2 if k%5==0 else 1.1)*D))
+        d.ellipse([((cx-46)*D,(cy+76)*D),((cx-38)*D,(cy+84)*D)],fill=(214,26,26,255))
+        vkit(t,'ON AIR',cx+8,cy+72,11,(214,26,26),.2,.23,'m',0,0)
+        im.alpha_composite(t)
+        out.append((['lid'],np.array(im)[::-1],ox,oy-0,DPI,True))
+        return out
+    vkit(t,'ENCORE',80,140,23,INK,.2,.23,'m',0,0)
     t=t.rotate(12.5,center=(84*D,155*D),resample=Image.BICUBIC); im.alpha_composite(t)
     out.append((['lid'],np.array(im)[::-1],ox,oy-0,DPI,True))
     return out
