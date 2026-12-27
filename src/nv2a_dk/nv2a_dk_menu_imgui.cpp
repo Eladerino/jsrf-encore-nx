@@ -2861,21 +2861,66 @@ void build_menu(int fb_w, int fb_h)
                           : r->get(r->arg);
         DkPreview pv0;
         const bool pv_row = dk_menu_choice_preview(r, pv_open, &pv0) != 0;
-        const float pv_strip = pv_row ? pv0.room_h * u + 8.0f * u : 0.0f;
-        const float list_h = 2.0f * 10.0f * u + 2.0f * u + pv_strip
-                           + (nc0 > 0 ? nc0 * line_h + (nc0 - 1) * ImGui::GetStyle().ItemSpacing.y : 0.0f);
-        const ChoiceBox box = choice_box(g_choice_row_y0, g_choice_anchor.y, list_h,
-                                         g_body_y0, g_body_y1, 2.0f * u);
-        const float pop_w = g_choice_w + (box.capped ? ImGui::GetStyle().ScrollbarSize + 4.0f * u : 0.0f);
+        /* ── The big picker (round two of the GRAFFITI tab): a
+         * list that carries pictures is a browser, not a
+         * dropdown, and the anchored dropdown was "yuck to
+         * navigate". The preview lists (CHANGE GRAFFITI's two
+         * steps, REMOVE IMPORTED TAG) open centred on the panel
+         * at a roomier size -- 21pt rows with taller hits, the
+         * preview plate at up to twice its room, up to ten rows
+         * visible before the list scrolls inside its fixed box.
+         * Every other choice list keeps the anchored geometry
+         * below, untouched: those are short settings lists, and
+         * choice_box() is host-tested shared geometry. ── */
+        const bool big = pv_row;
+        float pv_scale = 1.0f;   /* the plate's draw scale (big picker only) */
+        float big_row_h = 0.0f;  /* a big picker's row height */
+        float pv_strip = pv_row ? pv0.room_h * u + 8.0f * u : 0.0f;
+        float pop_w, pop_h;
+        ImVec2 pop_pos;
+        if (big) {
+            ImGui::PushFont(nullptr, 21.0f * u);
+            const float line21 = ImGui::GetTextLineHeight();
+            float text_w = 0.0f;
+            for (int j = 0; j < nc0; j++) {
+                const float cw2 = ImGui::CalcTextSize(r->choices[j]).x;
+                if (cw2 > text_w) text_w = cw2;
+            }
+            ImGui::PopFont();
+            big_row_h = line21 + 8.0f * u;
+            pop_w = ImMin(pw * 0.58f, ImMax(text_w + 28.0f * u + 64.0f * u, 380.0f * u));
+            /* The plate at up to twice its room, never wider than
+             * the popup's inside. */
+            if (pv0.room_w > 0) {
+                pv_scale = ImMin(2.0f, (pop_w - 24.0f * u) / (pv0.room_w * u));
+                if (pv_scale < 1.0f) pv_scale = 1.0f;
+            }
+            pv_strip = pv0.room_h * u * pv_scale + 8.0f * u;
+            const int shown = nc0 < 10 ? nc0 : 10;
+            pop_h = 2.0f * 10.0f * u + 2.0f * u + pv_strip
+                  + (shown > 0 ? shown * big_row_h + (shown - 1) * ImGui::GetStyle().ItemSpacing.y : 0.0f);
+            const float cap = ph * 0.86f;
+            const bool scrolls = nc0 > shown || pop_h > cap;
+            if (pop_h > cap) pop_h = cap;
+            if (scrolls) pop_w += ImGui::GetStyle().ScrollbarSize + 4.0f * u;
+            pop_pos = ImVec2(px + (pw - pop_w) * 0.5f, py + (ph - pop_h) * 0.5f);
+        } else {
+            const float list_h = 2.0f * 10.0f * u + 2.0f * u + pv_strip
+                               + (nc0 > 0 ? nc0 * line_h + (nc0 - 1) * ImGui::GetStyle().ItemSpacing.y : 0.0f);
+            const ChoiceBox box = choice_box(g_choice_row_y0, g_choice_anchor.y, list_h,
+                                             g_body_y0, g_body_y1, 2.0f * u);
+            pop_w = g_choice_w + (box.capped ? ImGui::GetStyle().ScrollbarSize + 4.0f * u : 0.0f);
+            pop_h = box.h;
+            pop_pos = ImVec2(g_choice_anchor.x - pop_w, box.y);
+        }
         /* Always, not Appearing: BeginPopup forces
          * AlwaysAutoResize, and an Appearing size only overrides
          * it on the first frame (imgui.cpp, size_set_by_api) --
          * from the second frame the list would grow back to its
          * full content height. The anchor and body are fixed
          * while the list is open, so always is the same box. */
-        ImGui::SetNextWindowPos(ImVec2(g_choice_anchor.x - pop_w, box.y),
-                                ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(pop_w, box.h), ImGuiCond_Always);
+        ImGui::SetNextWindowPos(pop_pos, ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(pop_w, pop_h), ImGuiCond_Always);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12.0f * u, 10.0f * u));
         /* v4: the list as a HUD strip, square and edged in the empty
          * grey, the current pick on the yellow (popped below). */
@@ -2886,7 +2931,7 @@ void build_menu(int fb_w, int fb_h)
             ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.5f * u);
         }
         if (ImGui::BeginPopup("dkchoice")) {
-            ImGui::PushFont(nullptr, 17.0f * u);
+            ImGui::PushFont(nullptr, (big ? 21.0f : 17.0f) * u);
             const unsigned flags = dk_menu_row_flags(r);
             int nc = dk_menu_row_nchoices(r);
             int cur = flags & DK_ROW_F_MUSIC ? dk_menu_music_stage()
@@ -2912,7 +2957,8 @@ void build_menu(int fb_w, int fb_h)
                     ImGui::PushStyleColor(ImGuiCol_Header, graffiti ? kHkYelT : kOrange);
                     ImGui::PushStyleColor(ImGuiCol_Text, graffiti ? kHkInk : kInk);
                 }
-                if (ImGui::Selectable(r->choices[j], sel)) {
+                if (big ? ImGui::Selectable(r->choices[j], sel, 0, ImVec2(0.0f, big_row_h))
+                        : ImGui::Selectable(r->choices[j], sel)) {
                     r->set(r->arg, j);
                     ImGui::CloseCurrentPopup();
                     g_restore_row = g_choice_row;  // focus returns to the row
@@ -2941,12 +2987,12 @@ void build_menu(int fb_w, int fb_h)
                     pv_upload(pv);
                     if (g_pv_td) {
                         ImDrawList *pdl = ImGui::GetWindowDrawList();
-                        const float pw2 = pv.room_w * u, ph2 = pv.room_h * u;
+                        const float pw2 = pv.room_w * u * pv_scale, ph2 = pv.room_h * u * pv_scale;
                         const ImVec2 c(pv_min.x + (pv_w_avail - pw2) * 0.5f, pv_min.y + 4.0f * u);
                         pdl->AddRectFilled(c, ImVec2(c.x + pw2, c.y + ph2), u32(graffiti ? kHkInk : kChipFace));
                         pdl->AddRect(c, ImVec2(c.x + pw2, c.y + ph2), u32(graffiti ? kHkEmpty : kChipEdge), 0.0f, 1.0f * u, 0);
-                        const ImVec2 ip(c.x + (pw2 - pv.w * u) * 0.5f, c.y + (ph2 - pv.h * u) * 0.5f);
-                        pdl->AddImage(g_pv_td->GetTexRef(), ip, ImVec2(ip.x + pv.w * u, ip.y + pv.h * u),
+                        const ImVec2 ip(c.x + (pw2 - pv.w * u * pv_scale) * 0.5f, c.y + (ph2 - pv.h * u * pv_scale) * 0.5f);
+                        pdl->AddImage(g_pv_td->GetTexRef(), ip, ImVec2(ip.x + pv.w * u * pv_scale, ip.y + pv.h * u * pv_scale),
                                       ImVec2(0, 0), ImVec2(float(pv.w) / g_pv_td->Width, float(pv.h) / g_pv_td->Height));
                     }
                 }
