@@ -4692,6 +4692,7 @@ static const char *phone_sw_text(int sw)
     case PH_SW_EFFECTS:    snprintf(vol, sizeof vol, "%d", mix_value(1)); return vol;
     case PH_SW_CHARACTER:  snprintf(vol, sizeof vol, "%d", mix_value(2)); return vol;
     case PH_SW_NPC:        snprintf(vol, sizeof vol, "%d", mix_value(3)); return vol;
+    case PH_SW_SOUL:       return ONOFF(soulind_get(0));
     }
 #undef ONOFF
     return NULL;
@@ -4717,6 +4718,7 @@ static void phone_sw_next(int sw)
     case PH_SW_EFFECTS:    mix_set(1, mix_get(1) >= 20 ? 20 : mix_get(1) + 1); break;
     case PH_SW_CHARACTER:  mix_set(2, mix_get(2) >= 20 ? 20 : mix_get(2) + 1); break;
     case PH_SW_NPC:        mix_set(3, mix_get(3) >= 20 ? 20 : mix_get(3) + 1); break;
+    case PH_SW_SOUL:       soulind_set(0, !soulind_get(0)); break;
     }
 }
 /* The column of values a volume row opens on the phone: Right opens it,

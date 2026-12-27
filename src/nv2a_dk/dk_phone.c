@@ -83,7 +83,7 @@ static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s
 /* The fixed pages' rows, in order, leaving out what this build hasn't got. */
 static int page_rows(const PhHost *h, int s, int *id)
 {
-    static const int hud[] = { PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION };
+    static const int hud[] = { PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION, PH_SW_SOUL };
     static const int set[] = { PH_SW_VOLUME, PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC,
                                PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_COVER, PH_SW_CHARM };
     int n = 0, i;
@@ -96,7 +96,7 @@ static int page_rows(const PhHost *h, int s, int *id)
         if (h->own) id[n++] = R_OWN;
         if (h->areas) id[n++] = R_AREAS;
     } else if (s == S_HUD) {
-        for (i = 0; i < 6; i++) if (sw(h, hud[i])) id[n++] = R_SW + hud[i];
+        for (i = 0; i < (int)(sizeof hud / sizeof hud[0]); i++) if (sw(h, hud[i])) id[n++] = R_SW + hud[i];
     } else if (s == S_SETUP) {
         for (i = 0; i < (int)(sizeof set / sizeof set[0]); i++) {
             if (sw(h, set[i])) id[n++] = R_SW + set[i];
@@ -214,7 +214,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     static const char *const sw_name[PH_SW_COUNT] = { "HUD", "FRAME RATE", "FRAME TIME", "DRAWS", "TAPE LABEL", "LOCATION",
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
                                                       "KEY SOUNDS", "SHUFFLE", "HOME",
-                                                      "MUSIC", "EFFECTS", "CHARACTER", "NPC" };
+                                                      "MUSIC", "EFFECTS", "CHARACTER", "NPC", "SOUL INDICATOR" };
     char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
