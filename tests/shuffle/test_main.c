@@ -23,7 +23,7 @@ ptrdiff_t g_xbox_mem_offset;
 RECOMP_TLS uint32_t g_eax, g_ecx, g_edx, g_esp;
 static uint8_t *M;
 static int fails, checks;
-extern int shmode, shsteer, shspeed;    /* prefs.c */
+extern int shmode, shsteer, shspeed, shlean;    /* prefs.c */
 uint32_t nv2a_gl_flips(void) { return 0; }
 const char *encore_env_get(const char *k) { return getenv(k); }
 
@@ -38,6 +38,7 @@ static float *F(uint32_t a) { return (float *)(M + a); }
 #define COUNT (*I(WHO + 0x1050))
 #define ACCUM (*I(WHO + 0x104C))
 #define RATE (*F(SHUFFLE_TURN_RATE_ADDR))
+#define LEAN (*F(WHO + 0x130))
 #define EQ(a, b) do { long x_ = (long)(a), y_ = (long)(b); checks++; \
     if (x_ != y_) { fails++; printf("line %d: %s is %ld, not %ld\n", __LINE__, #a, x_, y_); } } while (0)
 #define NEAR(a, b, e) do { double x_ = (a), y_ = (b); checks++; \
@@ -111,8 +112,11 @@ void sub_000A0F10_gen(void)
         float lean = *F(WHO + 0x130);
         if (*F(DRV + 0x8C0) > 0.5f && (diff > 0x2AAA || diff < -0x2AAA))
             lean += diff > 0 ? 0.1f : -0.1f;
-        else
+        else {
+            const float was_lean = lean;
             lean += lean > 0 ? -0.1f : lean < 0 ? 0.1f : 0;
+            if ((was_lean > 0 && lean < 0) || (was_lean < 0 && lean > 0)) lean = 0;   /* the game's decay stops at zero */
+        }
         if (lean > 1) lean = 1;
         if (lean < -1) lean = -1;
         *F(WHO + 0x130) = lean;
@@ -162,10 +166,11 @@ static void fresh(int enhanced)
     *I(WHO + 0xFB4) = -1; *I(WHO + 0xFA0) = 20; *I(WHO + 0xFA4) = 30;
     *U(WHO + 0xE50) = 1;    /* on the ground */
     RATE = 182.0f;          /* the game's own turn rate, in its data */
+    *F(SHUFFLE_LEAN_STEP_ADDR) = 0.1f;   /* the game's own charge step, in its data */
     rate_at_start = 0;
     slide_hooks = bank_events = end_calls = bb10_calls = bb30_calls = 0;
     pick_move = 1; was = 0;
-    shmode = enhanced; shsteer = 100; shspeed = 100;
+    shmode = enhanced; shsteer = 100; shspeed = 100; shlean = 100;
     SPEED = SKATE; YAW = 0;
     stick(0, 0);
 }
@@ -186,7 +191,19 @@ int main(void)
       NEAR(shuffle_turn_rate(-182.0f, 200), -364.0, 1e-6);
       NEAR(shuffle_turn_rate(-182.0f, 50), -91.0, 1e-6);
       NEAR(shuffle_turn_rate(-182.0f, 300), -546.0, 1e-6);
-      NEAR(shuffle_turn_rate(182.0f, 150), 273.0, 1e-6); }
+      NEAR(shuffle_turn_rate(182.0f, 150), 273.0, 1e-6);
+      NEAR(shuffle_lean_moved(0.0f, 0.1f, 0.1f, 100), 0.1, 1e-6);
+      NEAR(shuffle_lean_moved(0.0f, 0.1f, 0.1f, 50), 0.05, 1e-6);
+      NEAR(shuffle_lean_moved(0.2f, 0.3f, 0.1f, 300), 0.5, 1e-6);
+      NEAR(shuffle_lean_moved(0.95f, 1.0f, 0.1f, 300), 1.0, 1e-6);
+      NEAR(shuffle_lean_moved(0.95f, 1.0f, 0.1f, 50), 1.0, 1e-6);
+      NEAR(shuffle_lean_moved(0.05f, -0.05f, 0.1f, 300), -0.25, 1e-6);
+      NEAR(shuffle_lean_moved(0.5f, 0.4f, 0.1f, 300), 0.2, 1e-6);
+      NEAR(shuffle_lean_moved(0.08f, 0.0f, 0.1f, 300), 0.0, 1e-6);
+      NEAR(shuffle_lean_moved(0.08f, 0.0f, 0.1f, 50), 0.03, 1e-6);
+      NEAR(shuffle_lean_moved(-0.5f, -0.4f, 0.1f, 300), -0.2, 1e-6);
+      NEAR(shuffle_lean_moved(-0.95f, -1.0f, 0.1f, 200), -1.0, 1e-6);
+      NEAR(shuffle_lean_moved(0.3f, 0.3f, 0.1f, 300), 0.3, 1e-6); }
 
     /* ORIGINAL: the game's own slide, and nothing of the port's on it,
      * whatever the rows say */
@@ -236,6 +253,30 @@ int main(void)
     fresh(1); shspeed = 300; SPEED = 2.6f;
     skate(B_CLICK); NEAR(DECEL, -((2.6f - 0.3f) / 30.0f) / 3.0f, 1e-5); NEAR(SPEED, 2.6f - 0.3f - (2.3f / 30.0f) + 0.2f, 1e-4);
 
+    /* LEAN at 300 and 50: the lean builds by the row's step a pass
+     * and falls back by it. The fake charges the game's 0.1 a pass;
+     * the entry frame's own tick is the game's, as with SPEED, and the
+     * game's step in its data is only ever read. */
+    divisor = 10000.0f;
+    fresh(1); shlean = 300; SPEED = 2.6f; stick(120, 1);
+    skate(B_CLICK); EQ(SLIDE, 1); NEAR(LEAN, 0.1, 1e-5);
+    skate(0); NEAR(LEAN, 0.4, 1e-5);
+    skate(0); NEAR(LEAN, 0.7, 1e-5);
+    skate(0); NEAR(LEAN, 1.0, 1e-5);                       /* the clamp */
+    stick(0, 0); skate(0); NEAR(LEAN, 0.7, 1e-5);          /* the fall, by the row's step too */
+    skate(0); NEAR(LEAN, 0.4, 1e-5);
+    skate(0); NEAR(LEAN, 0.1, 1e-5);
+    skate(0); NEAR(LEAN, 0, 1e-5);                         /* and it stops at zero */
+    NEAR(*F(SHUFFLE_LEAN_STEP_ADDR), 0.1, 1e-6);           /* the constant was only read */
+    fresh(1); shlean = 50; SPEED = 2.6f; stick(120, 1);
+    skate(B_CLICK); NEAR(LEAN, 0.1, 1e-5);
+    skate(0); NEAR(LEAN, 0.15, 1e-5);
+    skate(0); NEAR(LEAN, 0.2, 1e-5);
+    fresh(0); shlean = 300; SPEED = 2.6f; stick(120, 1);   /* ORIGINAL: the game's lean */
+    skate(B_CLICK); skate(0); NEAR(LEAN, 0.2, 1e-5);
+    skate(0); NEAR(LEAN, 0.3, 1e-5);
+    divisor = 30.0f;
+
     /* a landing is the game's again: a press on the way down arms
      * nothing, the picker's combo end runs, and move 10 keeps its
      * combo by the game's own exception */
@@ -259,10 +300,11 @@ int main(void)
       checks++; if (!(SPEED < TOP)) { fails++; printf("a boost was converted: speed %.4f\n", (double)SPEED); } }
 
     /* a game of two: ENHANCED leaves the game's shuffle alone */
-    fresh(1); shsteer = 200; shspeed = 200; combo();
+    fresh(1); shsteer = 200; shspeed = 200; shlean = 300; combo();
     *U(MGR + 0x98 + 4 * 0xD) = DRV2; *U(DRV2) = DRV_CLASS; *U(DRV2 + 0x8AC) = 1;
     skate(B_CLICK); EQ(SLIDE, 1); NEAR(DECEL, -((SKATE - 0.3f) / 30.0f), 1e-6); NEAR(rate_at_start, 182.0, 1e-6);
     g_ecx = WHO; sub_0009C350(); EQ(end_calls, 1); EQ(COUNT, 0);
+    stick(120, 1); run(2, 0); NEAR(LEAN, 0.2, 1e-5);       /* versus: the game's lean too */
 
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "ok", checks, fails);
     return fails != 0;

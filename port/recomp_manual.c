@@ -13104,21 +13104,27 @@ void sub_0009A170(void)
  * computer skaters and recorded runs keep the game's shuffle untouched.
  *
  * The mover wrapper watches the slide flag across the game's own pass:
- * an entry gets the SPEED row on what the entry wrote, and a pass with
+ * an entry gets the SPEED row on what the entry wrote, a pass with
  * the slide live runs with the STEERING row on the game's own turn
- * rate, swapped in for the pass and put back after it. Nothing else is
- * touched: no entry is made here, no combo is held, no boost is
- * converted. The auto-start, the hold, the refills and the conversion
- * were cut on Dec 27, 2026 (see port/shuffle.h). */
+ * rate, swapped in for the pass and put back after it, and the lean's
+ * movement across the pass is rebuilt at the LEAN row's step (the
+ * charge constant is the game's shared one and is only read, never
+ * swapped; port/shuffle.h has why). Nothing else is touched: no entry
+ * is made here, no combo is held, no boost is converted. The
+ * auto-start, the hold, the refills and the conversion were cut on
+ * Dec 27, 2026 (see port/shuffle.h). */
 __attribute__((weak)) int nv_window_pref_shuffle_mode(void);
 __attribute__((weak)) int nv_window_pref_shuffle_mode(void) { return 0; }
 __attribute__((weak)) int nv_window_pref_shuffle_steer(void);
 __attribute__((weak)) int nv_window_pref_shuffle_steer(void) { return 100; }
 __attribute__((weak)) int nv_window_pref_shuffle_speed(void);
 __attribute__((weak)) int nv_window_pref_shuffle_speed(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_shuffle_lean(void);
+__attribute__((weak)) int nv_window_pref_shuffle_lean(void) { return 100; }
 
 #define CHR_SLIDE_FLAG     0xE74u   /* the slide itself, inside the mover */
 #define CHR_SLIDE_DECEL    0x12Cu   /* the bleed the entry sets, a float */
+#define CHR_LEAN           0x130u   /* the slide's lean, a float */
 #define PARAM_SLIDE_LOSS   0x1Cu    /* the flat speed an entry costs */
 
 static int shuffle_enhanced(void) { return nv_window_pref_shuffle_mode() != 0; }
@@ -13141,10 +13147,29 @@ static void shuffle_mover_after(uint8_t *m, uint32_t who, uint32_t flag0)
         static int said;
         if (said < 8) {
             said++;
-            fprintf(stderr, "[SHUFFLE] slide: speed %.2f, bleed %.4f a frame, steering %d%%, speed row %d%%\n",
-                    *speed, *decel, nv_window_pref_shuffle_steer(), spd);
+            fprintf(stderr, "[SHUFFLE] slide: speed %.2f, bleed %.4f a frame, steering %d%%, speed row %d%%, lean row %d%%\n",
+                    *speed, *decel, nv_window_pref_shuffle_steer(), spd,
+                    nv_window_pref_shuffle_lean());
         }
     }
+}
+
+/* A pass that began with the slide live: the LEAN row on the lean's
+ * movement across it (port/shuffle.h has the rule). The lean standing
+ * before the pass is the caller's; the step is read out of the game's
+ * own data, never written. A slide that ended inside the pass keeps
+ * the game's value: the field is the game's again until the next
+ * entry zeroes it. */
+static void shuffle_lean_after(uint8_t *m, uint32_t who, uint32_t flag0, float lean0)
+{
+    const int pct = nv_window_pref_shuffle_lean();
+    float *lean;
+    if (!flag0 || pct == 100) return;
+    if (!*(const uint32_t *)(m + who + CHR_SLIDE_FLAG)) return;
+    if (!xbox_guest_span(SHUFFLE_LEAN_STEP_ADDR, 4u)) return;
+    lean = (float *)(m + who + CHR_LEAN);
+    *lean = shuffle_lean_moved(lean0, *lean,
+                               *(const float *)(m + SHUFFLE_LEAN_STEP_ADDR), pct);
 }
 
 /* One frame of skating. The table is the skater's, so the turn is put back
@@ -13159,6 +13184,7 @@ void sub_000A0F10(void)
     /* SHUFFLE: ENHANCED watches the slide across the game's own pass. */
     const int shf = shuffle_enhanced() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
     const uint32_t flag0 = shf ? *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) : 0;
+    const float lean0 = (shf && flag0) ? *(const float *)(m + who + CHR_LEAN) : 0;
     /* SHUFFLE STEERING, on the rate itself: with a slide live, the pass
      * runs with the game's turn rate (the constant its two slide turns
      * read, port/shuffle.h) scaled by the row, and the constant is put
@@ -13185,13 +13211,13 @@ void sub_000A0F10(void)
             sub_000A0F10_gen();
             *turn = was;
             if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
-            if (shf) shuffle_mover_after(m, who, flag0);
+            if (shf) { shuffle_mover_after(m, who, flag0); shuffle_lean_after(m, who, flag0, lean0); }
             return;
         }
     }
     sub_000A0F10_gen();
     if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
-    if (shf) shuffle_mover_after(m, who, flag0);
+    if (shf) { shuffle_mover_after(m, who, flag0); shuffle_lean_after(m, who, flag0, lean0); }
 }
 
 /* Once a frame from the camera, whatever the skater is doing: on anything

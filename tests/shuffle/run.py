@@ -5,7 +5,9 @@ entry, its bleed and its lean turn reading the rate out of guest data),
 the landing picker, the combo end and the silent clears. Checks ORIGINAL
 is the game's untouched, SPEED on what an entry wrote, STEERING on the
 turn rate itself (scaled in the game's data for a sliding pass, restored
-bit for bit after it, never standing on a pass with no slide), a landing
+bit for bit after it, never standing on a pass with no slide), LEAN on
+the lean's movement across a pass (rebuilt at the row's step from the
+game's own step, which is only read, never swapped), a landing
 and a boost left to the game, and that a game of two keeps the game's
 shuffle. The auto-start, the combo hold, the refills and the boost
 conversion are gone, and their absence is pinned below at the source as
@@ -43,6 +45,12 @@ for f in ("src/nv2a_dk/dk_hudkit.c", "src/nv2a_dk/dk_hudkit.h",
     assert "shuffle_bar" not in (root / f).read_text(), f"shuffle: the bar is back in {f}"
 assert "shuffle_turn_rate" in header and "shuffle_turn_rate" in manual
 assert "SHUFFLE_TURN_RATE_ADDR" in header
+assert "shuffle_lean_moved" in header and "shuffle_lean_moved" in manual
+assert "SHUFFLE_LEAN_STEP_ADDR" in header
+# the charge step is the game's shared 0.1: the port reads it (the span
+# check and the one read) and never writes it -- the swap idiom belongs
+# to the private turn rate only
+assert manual.count("SHUFFLE_LEAN_STEP_ADDR") == 2
 
 cc = shlex.split(os.environ.get("CC", "gcc"))
 with tempfile.TemporaryDirectory(prefix="shuffle-") as d:
