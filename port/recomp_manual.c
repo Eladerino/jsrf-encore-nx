@@ -13104,13 +13104,12 @@ void sub_0009A170(void)
  * computer skaters and recorded runs keep the game's shuffle untouched.
  *
  * The mover wrapper watches the slide flag across the game's own pass:
- * an entry gets the SPEED row on what the entry wrote and starts the
- * hold; each pass of a slide gets the STEERING row on the turn the lean
- * made, the trick buttons watched for the bar, a boost fed into the
- * slide, and the bar drained. The landing picker wrapper arms an entry
- * for a press of the shuffle button on the way down and stands the
- * landing's combo end down while it does; the combo end and the silent
- * clears stand down while the hold lasts. */
+ * an entry gets the SPEED row on what the entry wrote, and a pass with
+ * the slide live runs with the STEERING row on the game's own turn
+ * rate, swapped in for the pass and put back after it. Nothing else is
+ * touched: no entry is made here, no combo is held, no boost is
+ * converted. The auto-start, the hold, the refills and the conversion
+ * were cut on Dec 27, 2026 (see port/shuffle.h). */
 __attribute__((weak)) int nv_window_pref_shuffle_mode(void);
 __attribute__((weak)) int nv_window_pref_shuffle_mode(void) { return 0; }
 __attribute__((weak)) int nv_window_pref_shuffle_steer(void);
@@ -13120,269 +13119,32 @@ __attribute__((weak)) int nv_window_pref_shuffle_speed(void) { return 100; }
 
 #define CHR_SLIDE_FLAG     0xE74u   /* the slide itself, inside the mover */
 #define CHR_SLIDE_DECEL    0x12Cu   /* the bleed the entry sets, a float */
-#define CHR_LEAN           0x130u
-#define CHR_STICK_FREE     0x134u
-#define CHR_MOTION         0x11Cu
-#define CHR_ANIM_LOCK      0x118u
-#define CHR_SLIDE_A80      0xA80u
-#define PARAM_SLIDE_MIN    0x14u    /* the least speed a slide starts at */
-#define PARAM_SLIDE_DIV    0x18u    /* the divisor the bleed is set by */
 #define PARAM_SLIDE_LOSS   0x1Cu    /* the flat speed an entry costs */
-#define LATCH_SHUFFLE_NEW  0x200000u  /* the left-stick click, pressed this frame */
-#define LATCH_TRICK_K2     0x100000u  /* a trick button, pressed: the scorer's kind 2 */
-#define LATCH_TRICK_K3     0x80000u   /* the other trick button: kind 3 */
-
-static ShuffleHold s_shuffle;
-static uint32_t s_shuffle_pending;      /* a landing armed an entry for this skater */
-static uint32_t s_shuffle_land_hold;    /* whose landing's combo end stands down, mid-picker */
-static uint32_t s_shuffle_bar_bits[2];  /* the HUD's view: the bar's share left, the flash */
-static volatile int s_shuffle_bar_vis;
 
 static int shuffle_enhanced(void) { return nv_window_pref_shuffle_mode() != 0; }
 
-/* The buttons the skater's own manager latched this frame: the word the
- * game itself tests (sub_0007F880 reads the same one). */
-static uint32_t shuffle_latch(const uint8_t *m, uint32_t who)
+/* The pass after an entry (the flag rose inside it): the SPEED row on
+ * what the entry wrote. */
+static void shuffle_mover_after(uint8_t *m, uint32_t who, uint32_t flag0)
 {
-    const uint32_t drv = *(const uint32_t *)(m + who + CHR_DRIVER);
-    if (!xbox_guest_span(drv, DRV_BUTTONS + 4u)) return 0;
-    return *(const uint32_t *)(m + drv + DRV_BUTTONS);
-}
-
-static void shuffle_publish(void)
-{
-    float frac = 0.0f, flash = 0.0f;
-    int vis = 0;
-    uint32_t bits[2];
-    if (s_shuffle.who && !s_shuffle.banked && s_shuffle.bar > 0) {
-        vis = 1;
-        frac = (float)s_shuffle.bar / (float)SHUFFLE_BAR_FULL;
-        flash = (float)s_shuffle.flash / (float)SHUFFLE_FLASH_FRAMES;
-    }
-    memcpy(&bits[0], &frac, 4);
-    memcpy(&bits[1], &flash, 4);
-    __atomic_store_n(&s_shuffle_bar_bits[0], bits[0], __ATOMIC_RELEASE);
-    __atomic_store_n(&s_shuffle_bar_bits[1], bits[1], __ATOMIC_RELEASE);
-    __atomic_store_n(&s_shuffle_bar_vis, vis, __ATOMIC_RELEASE);
-}
-
-/* The overlay's view of the bar, read on the renderer's thread: it shows
- * while a hold is live, with the share of it left and a refill's flash. */
-void xbox_hud_read_shuffle_bar(int *show, float *frac, float *flash)
-{
-    uint32_t bits[2];
-    bits[0] = __atomic_load_n(&s_shuffle_bar_bits[0], __ATOMIC_ACQUIRE);
-    bits[1] = __atomic_load_n(&s_shuffle_bar_bits[1], __ATOMIC_ACQUIRE);
-    *show = __atomic_load_n(&s_shuffle_bar_vis, __ATOMIC_ACQUIRE);
-    memcpy(frac, &bits[0], 4);
-    memcpy(flash, &bits[1], 4);
-}
-
-/* Once a frame from the camera, whatever the skater is doing: the bar's
- * published view follows the hold even when the mover is not the step
- * running, and a mode changed in the menu puts the whole thing away. */
-static void shuffle_hud_step(void)
-{
-    if (!shuffle_enhanced() && s_shuffle_bar_vis) {
-        shuffle_end(&s_shuffle);
-        s_shuffle_pending = 0;
-    }
-    shuffle_publish();
-}
-
-/* The slide's own sound and spray hook (sub_000A22F0), called the way the
- * mover calls it, for an entry made here instead. */
-static void shuffle_entry_hook(uint32_t who)
-{
-    recomp_func_t f = recomp_lookup(0x000A22F0u);
-    const uint32_t ecx = g_ecx;
-    if (!f) return;
-    g_ecx = who;
-    guest_call_cdecl(f, 0x000A22F0u, 0, NULL);
-    g_ecx = ecx;
-}
-
-/* The bar has run out: the combo banks by the game's own combo end,
- * called from here. If that call cannot be made, the fallback the design
- * names: the combo's fields cleared directly, and only the count event
- * (its popup) is lost; the combo still drops. */
-static void shuffle_bank(uint32_t who)
-{
-    recomp_func_t f = recomp_lookup(0x0009C350u);
-    if (f) {
-        const uint32_t ecx = g_ecx;
-        g_ecx = who;
-        guest_call_cdecl(f, 0x0009C350u, 0, NULL);
-        g_ecx = ecx;
-        return;
-    }
-    {
-        uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-        *(uint32_t *)(m + who + 0xC4C) = 0;
-        *(uint32_t *)(m + who + 0xC50) = 0;
-        *(uint32_t *)(m + who + 0x104C) = 0;
-        *(uint32_t *)(m + who + 0x1050) = 0;
-        *(uint32_t *)(m + who + 0x1B8) = 0;
-    }
-}
-
-/* Whether a combo end or a silent clear stands down for this skater:
- * the landing an auto-start is riding on, or a live hold in a live
- * slide. During the hold every clear stands down, a damage clear
- * included; the window is the bar's, and it is the feature. */
-static int shuffle_stands_down(uint32_t who)
-{
-    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
-    if (who && s_shuffle_land_hold == who) return 1;
-    if (!shuffle_enhanced() || !shuffle_hold_stands(&s_shuffle, who)) return 0;
-    return xbox_guest_span(who, CHR_SLIDE_FLAG + 4u)
-        && *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0;
-}
-
-extern void sub_0009C350_gen(void);
-void sub_0009C350(void)
-{
-    if (shuffle_stands_down(g_ecx)) return;
-    sub_0009C350_gen();
-}
-
-extern void sub_0009BB10_gen(void);
-void sub_0009BB10(void)
-{
-    if (shuffle_stands_down(g_ecx)) return;
-    sub_0009BB10_gen();
-}
-
-extern void sub_0009BB30_gen(void);
-void sub_0009BB30(void)
-{
-    if (shuffle_stands_down(g_ecx)) return;
-    sub_0009BB30_gen();
-}
-
-/* The landing picker: a press of the shuffle button on the way down arms
- * an entry the mover makes on the first ground pass, and the landing's
- * own combo end stands down while the picker runs, the way the game's
- * move-10 landing keeps its combo. Any other landing is the game's. */
-extern void sub_00099F10_gen(void);
-void sub_00099F10(void)
-{
-    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    const uint32_t who = g_ecx;
-    int armed = 0;
-    if (shuffle_enhanced() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who)
-        && (shuffle_latch(m, who) & LATCH_SHUFFLE_NEW)) {
-        armed = 1;
-        s_shuffle_pending = who;
-        s_shuffle_land_hold = who;
-    } else if (s_shuffle_pending == who) {
-        s_shuffle_pending = 0;   /* a landing that did not arm spends the last arm */
-    }
-    sub_00099F10_gen();
-    if (armed) s_shuffle_land_hold = 0;
-}
-
-/* The mover's other half, after the game's own pass, ENHANCED only and
- * for the gated skater: yaw0 and flag0 are the heading and the slide
- * flag from before the pass. */
-static void shuffle_mover_after(uint8_t *m, uint32_t who, int32_t yaw0, uint32_t flag0)
-{
-    uint32_t *flag = (uint32_t *)(m + who + CHR_SLIDE_FLAG);
-    float *speed = (float *)(m + who + CHR_SPEED);
-    float *decel = (float *)(m + who + CHR_SLIDE_DECEL);
-    const int steer = nv_window_pref_shuffle_steer();
+    float *speed, *decel;
+    uint32_t params;
     const int spd = nv_window_pref_shuffle_speed();
-    const uint32_t params = *(const uint32_t *)(m + who + CHR_PARAMS);
-
-    /* An entry the landing armed: made here, with the game's own writes
-     * in its own order, while the speed is still enough to slide. */
-    if (s_shuffle_pending == who) {
-        s_shuffle_pending = 0;
-        if (!*flag && xbox_guest_span(params, 0x20u)
-            && *speed > *(const float *)(m + params + PARAM_SLIDE_MIN)) {
-            *speed -= *(const float *)(m + params + PARAM_SLIDE_LOSS);
-            *(uint32_t *)(m + who + CHR_BOOST_TIMER) = 0;
-            *flag = 1;
-            *(uint32_t *)(m + who + CHR_STICK_FREE) = 0;
-            *(uint32_t *)(m + who + CHR_LEAN) = 0;
-            *decel = -(*speed / *(const float *)(m + params + PARAM_SLIDE_DIV));
-            *(uint32_t *)(m + who + CHR_MOTION) = 0x83;
-            *(uint32_t *)(m + who + CHR_ANIM_LOCK) = 0;
-            shuffle_entry_hook(who);
-            *(uint32_t *)(m + who + CHR_SLIDE_A80) = 0;
+    if (!*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) || flag0) return;
+    speed = (float *)(m + who + CHR_SPEED);
+    decel = (float *)(m + who + CHR_SLIDE_DECEL);
+    params = *(const uint32_t *)(m + who + CHR_PARAMS);
+    if (spd != 100 && xbox_guest_span(params, 0x20u))
+        shuffle_scale_entry(speed, decel,
+                            *(const float *)(m + params + PARAM_SLIDE_LOSS), spd);
+    {
+        static int said;
+        if (said < 8) {
+            said++;
+            fprintf(stderr, "[SHUFFLE] slide: speed %.2f, bleed %.4f a frame, steering %d%%, speed row %d%%\n",
+                    *speed, *decel, nv_window_pref_shuffle_steer(), spd);
         }
     }
-
-    if (*flag && !flag0) {
-        /* An entry, the game's or the one just made: the SPEED row on
-         * what the entry wrote, and the hold begins. */
-        if (spd != 100 && xbox_guest_span(params, 0x20u))
-            shuffle_scale_entry(speed, decel,
-                                *(const float *)(m + params + PARAM_SLIDE_LOSS), spd);
-        shuffle_begin(&s_shuffle, who);
-        {
-            static int said;
-            if (said < 8) {
-                said++;
-                fprintf(stderr, "[SHUFFLE] slide: speed %.2f, bleed %.4f a frame, steering %d%%, speed row %d%%\n",
-                        *speed, *decel, steer, spd);
-            }
-        }
-    }
-
-    if (*flag) {
-        if (steer != 100) {
-            int32_t *yaw = (int32_t *)(m + who + CHR_YAW);
-            *yaw = yaw0 + shuffle_steer_delta(*yaw - yaw0, steer);
-        }
-        if (s_shuffle.who == who) {
-            const uint32_t latch = shuffle_latch(m, who);
-            if (latch & LATCH_TRICK_K2) shuffle_refill(&s_shuffle, 1);
-            if (latch & LATCH_TRICK_K3) shuffle_refill(&s_shuffle, 2);
-            /* A boost fired into the slide becomes slide speed. The
-             * game's own boost path ran first and took the cans; what
-             * it set the timer to is converted here, before the game's
-             * boost branch can take the pose over. */
-            {
-                uint32_t *timer = (uint32_t *)(m + who + CHR_BOOST_TIMER);
-                if (*timer) {
-                    const uint32_t stats = *(const uint32_t *)(m + who + CHR_STATS);
-                    if (xbox_guest_span(stats, 0x1D8u) && xbox_guest_span(params, 0x20u)) {
-                        const float top = *(const float *)(m + stats
-                            + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0)
-                            + MOVE_BOOST_SPEED);
-                        const float div = *(const float *)(m + params + PARAM_SLIDE_DIV);
-                        if (div > 0) {
-                            if (*speed < top) *speed = top;
-                            *decel = shuffle_boost_decel(*speed, div, spd);
-                        }
-                        *timer = 0;
-                        {
-                            static int said;
-                            if (said < 8) {
-                                said++;
-                                fprintf(stderr, "[SHUFFLE] a boost, fed into the slide: speed %.2f, bleed %.4f a frame\n",
-                                        *speed, *decel);
-                            }
-                        }
-                    }
-                }
-            }
-            if (shuffle_bar_step(&s_shuffle)) {
-                shuffle_bank(who);
-                {
-                    static int said;
-                    if (said < 8) {
-                        said++;
-                        fprintf(stderr, "[SHUFFLE] the bar ran out: the combo banks\n");
-                    }
-                }
-            }
-        }
-    } else if (flag0 && s_shuffle.who == who) {
-        shuffle_end(&s_shuffle);   /* the slide is over, and the hold with it */
-    }
-    shuffle_publish();
 }
 
 /* One frame of skating. The table is the skater's, so the turn is put back
@@ -13396,8 +13158,24 @@ void sub_000A0F10(void)
     uint32_t stats;
     /* SHUFFLE: ENHANCED watches the slide across the game's own pass. */
     const int shf = shuffle_enhanced() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
-    const int32_t yaw0 = shf ? *(const int32_t *)(m + who + CHR_YAW) : 0;
     const uint32_t flag0 = shf ? *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) : 0;
+    /* SHUFFLE STEERING, on the rate itself: with a slide live, the pass
+     * runs with the game's turn rate (the constant its two slide turns
+     * read, port/shuffle.h) scaled by the row, and the constant is put
+     * back after the pass, bit for bit -- the swap the boost turn below
+     * makes on its table field, made on the slide's rate instead. The
+     * entry pass is not swapped: the game's turns run ahead of its
+     * entries, on a lean the entry is about to zero. */
+    const int steer = (shf && flag0) ? nv_window_pref_shuffle_steer() : 100;
+    uint32_t rate_was = 0;
+    const int rate_set = steer != 100 && xbox_guest_span(SHUFFLE_TURN_RATE_ADDR, 4u);
+    if (rate_set) {
+        float rate;
+        rate_was = *(const uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR);
+        memcpy(&rate, &rate_was, 4);
+        rate = shuffle_turn_rate(rate, steer);
+        memcpy(m + SHUFFLE_TURN_RATE_ADDR, &rate, 4);
+    }
     if (pct != 100 && boost_hold_skater(m, who) && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
         && xbox_guest_span(stats = *(const uint32_t *)(m + who + CHR_STATS), 0x1D8u)) {
         float *turn = (float *)(m + stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0) + MOVE_BOOST_TURN);
@@ -13406,12 +13184,14 @@ void sub_000A0F10(void)
             *turn = was * (float)pct / 100.0f;
             sub_000A0F10_gen();
             *turn = was;
-            if (shf) shuffle_mover_after(m, who, yaw0, flag0);
+            if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
+            if (shf) shuffle_mover_after(m, who, flag0);
             return;
         }
     }
     sub_000A0F10_gen();
-    if (shf) shuffle_mover_after(m, who, yaw0, flag0);
+    if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
+    if (shf) shuffle_mover_after(m, who, flag0);
 }
 
 /* Once a frame from the camera, whatever the skater is doing: on anything
@@ -13487,7 +13267,6 @@ void sub_000A5070(void)
         boost_hold_frame(cam, ((const uint32_t *)(m + cam))[0x24 / 4]);
     if (xbox_guest_span(cam, 0x240u) && xbox_guest_span(((const uint32_t *)(m + cam))[0x24 / 4], 0x1000u))
         air_dash_frame(((const uint32_t *)(m + cam))[0x24 / 4]);
-    shuffle_hud_step();
     save_menu_open_step();
     mission_at_step();
     find_proj_step();
