@@ -34,6 +34,7 @@
 #include "../menu_dpad.h"
 #include "../save_backup.h"
 #include "../safe_write.h"   /* D6 rework: boot-time .bak restore (row 900 (b)) */
+#include "../switch/jsrf_pgo.h" /* GEN PGO: the training build's recording (android/jsrf_pgo.c) */
 #include "../../src/platform/encore_env.h" /* item 15: freeze before the engine thread */
 
 #ifndef JSRF_VERSION
@@ -379,6 +380,12 @@ int nv_android_main(int argc, char **argv, int (*host)(void))
         return 1;
     }
     open_log(data);
+#if defined(JSRF_PGO_GENERATE)
+    /* GEN PGO: the training build starts recording as soon as the
+     * log is open, so the boot and the title screen are in the
+     * profile too (the Switch glue does the same in its build). */
+    jsrf_pgo_start(data);
+#endif
     snprintf(save, sizeof save, "%s/save", data);
     snprintf(cfg, sizeof cfg, "%s/settings", data);
     /* D6 rework, row 900 (b), moved on Review 3 (row 1114): one

@@ -540,6 +540,19 @@ if(JSRF_GEN_OPT MATCHES "RECOMP_HAZARD_TRACE")
         APPEND PROPERTY COMPILE_DEFINITIONS JSRF_HAZARD_BUILD=1)
     message(STATUS "Hazard trace: built in (hazard_trace=1 in options.txt records)")
 endif()
+
+# The Android training build's profile runtime (android/jsrf_pgo.c):
+# the TU joins only a JSRF_PGO_GENERATE build, where the glue's start
+# call and the menu's RECORD PGO PROFILE row compile in with it, and
+# the generate flag on the link pulls in Clang's profile runtime --
+# the link block inside if(SWITCH) is the console's own. (The gen-TU
+# flags in the PGO block are GCC's spellings; the NDK's Clang takes
+# -fprofile-generate and -fprofile-update=single as they stand and
+# only warns that -fno-profile-values is unsupported.)
+if(ANDROID AND JSRF_PGO_GENERATE)
+    target_sources(jsrf_recomp PRIVATE android/jsrf_pgo.c)
+    target_link_options(jsrf_recomp PRIVATE -fprofile-generate)
+endif()
 # The achievements inlay card draws with dk_hudkit, which only links
 # where the menu composite does (Android, Switch, or a GL build with
 # the Encore menu on); in a plain desktop build its references would
