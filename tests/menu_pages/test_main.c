@@ -232,6 +232,30 @@ int main(int argc, char **argv)
       r->set(0, 0);  CHECK(g_cspd_push == 50);
       r->set(0, 30); CHECK(g_cspd_push == 200 && g_cspd_pushes == 3);
       remove(path); s_cspd_cache = -1; }
+    /* The GRAFFITI page is in both builds (row 1584): the same rows
+     * in the same order, HOW GRAFFITI WORKS last. ADD GRAFFITI is
+     * the page's one Android-only row (its picker is the app's),
+     * and the HOW text names it only where it is. */
+    { const int g = page_find("GRAFFITI");
+      static const char *const rows[] = { "DESIGN", "CHANGE GRAFFITI", "RANDOM GRAFFITI", "POOL",
+          "IMPORT", "GRAFFITI IMPORT", "REMOVE", "ALLOW TAG REMOVAL", "REMOVE IMPORTED TAG",
+          "HELP", "HOW GRAFFITI WORKS" };
+      CHECK(g >= 0);
+      for (int i = 0; i < (int)(sizeof rows / sizeof *rows); i++)
+          CHECK(row_find(g, rows[i]) >= 0);
+      CHECK(row_find(g, "CHANGE GRAFFITI") < row_find(g, "RANDOM GRAFFITI")
+            && row_find(g, "RANDOM GRAFFITI") < row_find(g, "POOL"));
+      CHECK(row_find(g, "ALLOW TAG REMOVAL") < row_find(g, "REMOVE IMPORTED TAG"));
+      CHECK(row_find(g, "HOW GRAFFITI WORKS") == k_pages[g].nrows - 1);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(row_find(g, "ADD GRAFFITI") >= 0);
+      CHECK(strstr(graffiti_about(0, b, sizeof b), "PICK .EGT TAGS WITH ADD GRAFFITI") != NULL);
+#else
+      CHECK(row_find(g, "ADD GRAFFITI") < 0);
+      CHECK(strstr(graffiti_about(0, b, sizeof b), "ENCORE STUDIO: COPY .EGT TAGS TO THE FOLDER BY USB.") != NULL);
+      CHECK(strstr(graffiti_about(0, b, sizeof b), "ADD GRAFFITI") == NULL);
+#endif
+    }
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* TOUCH shows the same eight, the same value behind each. */
     { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",

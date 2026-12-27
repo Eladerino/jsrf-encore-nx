@@ -2943,6 +2943,7 @@ int encore_graffiti_import_take(void) { return __atomic_exchange_n(&s_graffiti_i
  * and the run function live with the FILE page rows, above. */
 int encore_log_export_take(void);
 int encore_log_export_take(void) { return __atomic_exchange_n(&s_log_export, 0, __ATOMIC_ACQ_REL); }
+#endif
 
 /* The importer's kill switch (0.2.18): the engine reads
  * RECOMP_GRAFFITI_IMPORT (or RECOMP_GRFI_IMPORT) on every import
@@ -2967,14 +2968,17 @@ static const char *graffiti_about(intptr_t a, char *buf, size_t n)
         "SIZE: A PICTURE GOES TO THE NEAREST SHAPE: SQUARE IS S, 3:2 IS M, 2:1 IS L, WIDER IS XL. IT ISN'T CROPPED OR STRETCHED. THE REST STAYS CLEAR.\n\n"
         "WHEN: NEW TAGS JOIN THE GAME'S LIST THE NEXT TIME IT STARTS, UP TO 280 IN ALL.\n\n"
         "LIMITS: 4096 PIXELS ON A SIDE AND 16 MB.\n\n"
+#if defined(XBOXRECOMP_ENCORE_MENU)
         "ENCORE STUDIO: PICK .EGT TAGS WITH ADD GRAFFITI, OR COPY THEM TO THE FOLDER BY USB.\n\n"
+#else
+        "ENCORE STUDIO: COPY .EGT TAGS TO THE FOLDER BY USB.\n\n"
+#endif
         "REMOVING: THE TAG'S SAVE IS COPIED TO SAVE-BACKUPS FIRST.\n\n"
         "FOLDER: %s", shown ? shown + 1 : d);
     for (char *p = buf; *p; p++)
         if (*p >= 'a' && *p <= 'z') *p = (char)(*p - 'a' + 'A');
     return buf;
 }
-#endif
 
 /* ── District soundtracks: an assignment per free-skate area ─────────
  * One assignment for each area of jsrf_maps.h -- the same 14
@@ -3407,7 +3411,6 @@ static const DkRow k_music_rows[] = {
     INFO("HOW MUSIC WORKS", "How picks, the DJ mix, areas and your own songs fit together.", music_help),
 };
 
-#if defined(XBOXRECOMP_ENCORE_MENU)
 /* REMOVE IMPORTED TAG: the list is the import ledger and nothing
  * else, so a tag made in the game's own editor can never appear in
  * it. The row only shows while its master switch (ALLOW TAG
@@ -3603,17 +3606,27 @@ static void grfi_rand_pool_set(intptr_t a, int i)
 static int grfi_rand_avail(intptr_t a)
 { (void)a; return switch_get(&k_sw[SW_GRFI_RANDOM]); }
 
-/* The GRAFFITI page: ADD GRAFFITI and its own help. The page leaves
- * room for more rows of its own (a count of imported tags is the
- * obvious next one); the import plumbing is shared with ADD CUSTOM
- * TRACKS, nothing else is. */
+/* The GRAFFITI page, in both menu builds (row 1584): every row on
+ * it works over the engine's own machinery -- the change machine,
+ * the import ledger and the importer, all shared code in
+ * recomp_manual.c -- so the Switch menu has the page too. ADD
+ * GRAFFITI alone stays Android-only: it asks the app for the
+ * phone's picture picker, and encore_graffiti_import_take is taken
+ * only by the Android app, so on the Switch nothing would answer
+ * it; tags arrive there by copying them to the folder instead, as
+ * HOW GRAFFITI WORKS says. The page leaves room for more rows of
+ * its own (a count of imported tags is the obvious next one); the
+ * import plumbing is shared with ADD CUSTOM TRACKS, nothing else
+ * is. */
 static const DkRow k_graffiti_rows[] = {
     SECTION("DESIGN"),
     CHOICEA("CHANGE GRAFFITI", "Pick a size, then its design. It goes on the walls as you get back to play, on your tags of that size you've already sprayed too. Not in races, Test Runs or scenes.", grfi_chg_get, grfi_chg_set, s_grfi_chg_choices, 0, grfi_chg_avail),
     CHECKA("RANDOM GRAFFITI", "Each time you come into an area, a random design you have fills each size, instead of the Garage pick. Every spot of a size shows that area's design, and the area's picks become your picks, kept when the game saves. Experimental.", sw_get, sw_set, SW_GRFI_RANDOM),
     CHOICEA("POOL", "Where RANDOM GRAFFITI's designs come from: the stock designs you have unlocked, your own saved and imported designs, or both.", grfi_rand_pool_get, grfi_rand_pool_set, k_grfi_rand_pool_choices, 0, grfi_rand_avail),
     SECTION("IMPORT"),
+#if defined(XBOXRECOMP_ENCORE_MENU)
     BUTTON("ADD GRAFFITI", "Pick pictures on your phone to turn into tags. They join the game's list the next time it starts.", graffiti_import_run, NULL),
+#endif
     CHECK("GRAFFITI IMPORT", "On: your pictures and .egt files become tags when the game starts. Off: nothing is brought in, and tags you already have stay.", grfirow_get, grfirow_set),
     SECTION("REMOVE"),
     CHECKA("ALLOW TAG REMOVAL", "Shows your imported tags in REMOVE IMPORTED TAG, below. Off, nothing can be removed.", sw_get, sw_set, SW_GRFI_REMOVE),
@@ -3621,7 +3634,6 @@ static const DkRow k_graffiti_rows[] = {
     SECTION("HELP"),
     INFO("HOW GRAFFITI WORKS", "Sizes, limits, Encore Studio tags and removing one.", graffiti_about),
 };
-#endif
 
 /* The GRAFFITI lists' pictures, the phone's arrangement carried to
  * the overlay (dk_menu_choice_preview, nv2a_dk_menu_state.h). The
@@ -3631,14 +3643,11 @@ static const DkRow k_graffiti_rows[] = {
  * nothing: while it is being read, and when there is none to read,
  * the answer is WAIT and the front-end reserves the strip and
  * draws nothing in it. Defined in every build the front-end is,
- * as the front-end calls it unconditionally; the lists themselves
- * only exist in the Encore menu builds, and elsewhere there is
- * simply nothing to show. */
+ * as the front-end calls it unconditionally. */
 int dk_menu_choice_preview(const DkRow *r, int idx, DkPreview *out)
 {
     memset(out, 0, sizeof *out);
     out->state = DK_PREVIEW_WAIT;
-#if defined(XBOXRECOMP_ENCORE_MENU)
     {
         PhoneTagKey k;
         const PhTag *t;
@@ -3693,11 +3702,6 @@ int dk_menu_choice_preview(const DkRow *r, int idx, DkPreview *out)
         }
         return 0;
     }
-#else
-    (void)r;
-    (void)idx;
-    return 0;
-#endif
 }
 
 /* CHANGE GRAFFITI's closed chip named whichever list entry its
@@ -3706,16 +3710,13 @@ int dk_menu_choice_preview(const DkRow *r, int idx, DkPreview *out)
  * is a two-step pick, so its chip says so. */
 int dk_menu_row_closed_value(const DkRow *r, char *buf, size_t n)
 {
-#if defined(XBOXRECOMP_ENCORE_MENU)
     if (r && r->choices == s_grfi_chg_choices) {
         snprintf(buf, n, "PICK");
         return 1;
     }
-#else
     (void)r;
     (void)buf;
     (void)n;
-#endif
     return 0;
 }
 
@@ -4041,7 +4042,7 @@ static const DkRow k_dev_rows[] = {
 /* Android: TOUCH, the on-screen controls, follows the controller's page. */
 enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_TOUCH, PG_MUSIC, PG_GRAFFITI, PG_ACHIEVE, PG_CHEATS, PG_DEV, PG_INFO, PG_COUNT };
 #else
-enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_MUSIC, PG_ACHIEVE, PG_CHEATS, PG_DEV, PG_INFO, PG_COUNT };
+enum { PG_DISPLAY, PG_GRAPHICS, PG_CONTROLLER, PG_MUSIC, PG_GRAFFITI, PG_ACHIEVE, PG_CHEATS, PG_DEV, PG_INFO, PG_COUNT };
 #endif
 #if defined(XBOXRECOMP_ENCORE_MENU)
 #define DK_PAGES_CONST            /* filtered once for Android, below */
@@ -4075,9 +4076,7 @@ static DK_PAGES_CONST DkPage k_pages[PG_COUNT] = {
 #endif
     [PG_CHEATS]     = { "CHEATS",     k_cheat_rows,      (int)(sizeof k_cheat_rows / sizeof k_cheat_rows[0]) },
     [PG_MUSIC]      = { "MUSIC",      k_music_rows,      (int)(sizeof k_music_rows / sizeof k_music_rows[0]) },
-#if defined(XBOXRECOMP_ENCORE_MENU)
     [PG_GRAFFITI]   = { "GRAFFITI",   k_graffiti_rows,   (int)(sizeof k_graffiti_rows / sizeof k_graffiti_rows[0]) },
-#endif
     [PG_ACHIEVE]    = { "ACHIEVEMENTS", k_ach_rows,     (int)(sizeof k_ach_rows / sizeof k_ach_rows[0]) },
     [PG_DEV]        = { "DEVELOPER",  k_dev_rows,        (int)(sizeof k_dev_rows / sizeof k_dev_rows[0]) },
     [PG_INFO]       = { "INFO",       k_file_rows,       (int)(sizeof k_file_rows / sizeof k_file_rows[0]) },
@@ -4234,10 +4233,8 @@ void xbox_MenuSetOpen(int on)
         __atomic_store_n(&s_track_choice, track_get(0), __ATOMIC_RELEASE);
         custom_scan();
         district_seed();
-#if defined(XBOXRECOMP_ENCORE_MENU)
         grfi_tag_seed();
         grfi_chg_seed();
-#endif
         if (!__atomic_load_n(&s_tp_seeded, __ATOMIC_ACQUIRE)) tp_seed();
         /* The pad latch restarts clean, so a button held across the
          * open reads as a level, never a stale edge. */
@@ -4302,6 +4299,7 @@ static void reset_apply(void)
     for (int i = 0; i < TK_COUNT; i++)
         cfg_set(k_touch_keys[i].key, k_touch_keys[i].def);
     touch_forget();
+#endif
     /* The GRAFFITI page (row 1090): the removal master switch back to
      * its shipped OFF, the importer back on, RANDOM GRAFFITI back
      * off with its pool at BOTH. */
@@ -4309,7 +4307,6 @@ static void reset_apply(void)
     grfirow_set(0, 1);
     switch_reset(&k_sw[SW_GRFI_RANDOM], 0);
     grfi_rand_pool_set(0, 2);   /* POOL: BOTH */
-#endif
     /* Graphics */
     wide_set(0, 1);         /* STRETCH: widescreen=1, stretch=1, the shipped file's filled screen */
     wshud_set(0, 1);        /* HUD at the screen edges: on unless RECOMP_WS_HUD=0 */
@@ -4473,13 +4470,10 @@ static void modal_confirm(void)
     case ACT_RESET_BUTTONS:
         padmap_reset();
         break;
-#if defined(XBOXRECOMP_ENCORE_MENU)
     case ACT_GRFI_REMOVE:
         /* The engine runs it on its own thread, at its gates;
          * the menu shuts so play (and a closed graffiti list)
-         * is what it finds. Only the Encore menu can open this
-         * modal (the row is on its GRAFFITI page), so the case
-         * is Encore-only too. The request carries the tag's
+         * is what it finds. The request carries the tag's
          * ledger hash, fetched now, not the row index: the list
          * may change before the engine takes it, and the hash
          * still names the tag the player picked. */
@@ -4499,7 +4493,6 @@ static void modal_confirm(void)
                                    (int)(param & 0xFFFFu));
         xbox_MenuSetOpen(0);
         break;
-#endif
     case ACT_TRACK_REMOVE:
         /* The engine reads its gate on the flow thread and runs
          * the removal on a worker thread; the menu shuts so play
@@ -4593,9 +4586,7 @@ unsigned dk_menu_row_flags(const DkRow *r)
     if (r->set == map_set) f |= DK_ROW_F_MAP;
     if (r->set == vol_set || r->set == mix_set) f |= DK_ROW_F_NOWRAP;
     if (r->enabled == tp_ready) f |= DK_ROW_F_TPGATE;
-#if defined(XBOXRECOMP_ENCORE_MENU)
     if (r->get == grfi_rand_pool_get) f |= DK_ROW_F_SUB;
-#endif
     return f;
 }
 
