@@ -3341,7 +3341,7 @@ static const DkRow k_music_rows[] = {
 #if defined(XBOXRECOMP_ENCORE_MENU)
     BUTTON("NEXT TRACK", "Play the next song in the PLAY A TRACK list. Press again before it starts to skip further.", track_next_run, NULL),
 #endif
-    BUTTON("RANDOM TRACK", "Play a track picked at random from the SHUFFLE POOL. While you play, Black (the left shoulder) does the same, never landing on the song already playing.", track_random_run, NULL),
+    BUTTON("RANDOM TRACK", "Play a track picked at random from the SHUFFLE POOL; the draw can land on the song already playing. While you play, Black (the left shoulder) makes the same draw and never lands on it.", track_random_run, NULL),
     CHOICE("PLAY A TRACK", "The game's songs and DJ sets. Open the list and select one to play it. Left and right only browse.", track_get, track_set, k_track_names),
     CHOICEA("PLAY A CUSTOM TRACK", "Your own songs. Open the list and select one to play it. Left and right only browse.", custom_get, custom_set, s_custom_names, 0, custom_avail),
     CHOICE("SHUFFLE POOL", "What RANDOM TRACK picks from: the game's tracks, your custom tracks, or both. The game's own shuffle in an area only uses its own tracks. This is the music draw, not the ground slide.", shufflepool_get, shufflepool_set, k_shuffle_pool_choices),
