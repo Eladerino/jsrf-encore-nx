@@ -360,8 +360,8 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
             const char *name = "", *val = "";
             if (s == S_TRACKS) { name = h->track(at); val = h->track_now && h->track_now() == at ? "NOW" : ""; }
             else if (s == S_OWN) name = h->own_name(at);
-            else if (s == S_AREAS) { int j = h->area_get(at); name = h->area(at); val = j > 0 && j < h->choices() ? h->choice(j) : ""; }
-            else if (s == S_CHOICES) { name = at ? h->choice(at) : "GAME'S OWN MUSIC"; val = h->area_get(p->area) == at ? "NOW" : ""; }
+            else if (s == S_AREAS) { int j = h->area_get(at); name = h->area(at); val = j >= 0 && j < h->choices() ? h->choice(j) : ""; }
+            else if (s == S_CHOICES) { name = h->choice(at); val = h->area_get(p->area) == at ? "NOW" : ""; }
             else if (s == S_SKATERS) { name = h->skater(at); val = h->skater_now() == at ? "NOW" : ""; }
             else if (id[at] >= R_SW) { name = sw_name[id[at] - R_SW]; val = sw(h, id[at] - R_SW); }
             else {
