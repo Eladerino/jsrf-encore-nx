@@ -914,7 +914,11 @@ static void sw_set(intptr_t a, int on);
 static const DkRow k_file_rows[] = {
     SECTION("THIS BUILD"),
     INFO("BUILD", "The build you are running. The letters after the version are the source revision it was made from.", file_build_value),
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    INFO("RENDERER", "This build draws with OpenGL ES 3, the renderer the Android build ships. The text below names it and the render scale it is drawing at.", file_renderer_value),
+#else
     INFO("RENDERER", "This build draws with the Switch's own GPU interface (Deko3D), the renderer every release ships. An OpenGL renderer can still be built from source (DEKO3D=OFF), with the desktop window menu in place of this one.", file_renderer_value),
+#endif
     INFO("ABOUT", "Where this port comes from.", file_about_value),
     SECTION("SETTINGS"),
     { "LEGACY OPTIONS FILE", R_INFO, "An options file from an older build is still on the card, and the launcher reads it after options.txt, so it wins over changes made in this menu. The text below names it. This row only appears while the file is there.", 0, legacy_present, NULL, NULL, NULL, 0, legacy_value, NULL, NULL, NULL, 0 },
@@ -1202,7 +1206,7 @@ static void preset_run(intptr_t a);
 
 static const DkRow k_display_rows[] = {
     SECTION("PRESETS"),
-    { "PERFORMANCE", R_BUTTON, "One tap for speed: render scale 1X, anisotropy 2X, post anti-aliasing and sharpen off, precise depth off, the auto scale budget at 11 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result. RESET ALL SETTINGS on the FILE page still puts everything back.", PRESET_PERFORMANCE, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
+    { "PERFORMANCE", R_BUTTON, "One tap for speed: render scale 1X, anisotropy 2X, post anti-aliasing and sharpen off, precise depth off, the auto scale budget at 11 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result. RESET ALL SETTINGS on the INFO page still puts everything back.", PRESET_PERFORMANCE, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
     { "BALANCED", R_BUTTON, "One tap for the middle way: render scale AUTO, anisotropy 4X, post anti-aliasing on, sharpen LOW, precise depth off, the auto scale budget at 14 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result.", PRESET_BALANCED, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
     { "QUALITY", R_BUTTON, "One tap for the sharpest picture: render scale MAX, anisotropy 16X, post anti-aliasing on, sharpen MED, precise depth on (from the next start), the auto scale budget at 20 MS. fast_gpu stays on, as in every preset. Each setting is written through its own row's setter, so it lives and is kept exactly as if you had set it by hand; the rows below show the result.", PRESET_QUALITY, NULL, NULL, NULL, NULL, 0, NULL, NULL, NULL, preset_run, 0 },
     SECTION("FRAME"),
