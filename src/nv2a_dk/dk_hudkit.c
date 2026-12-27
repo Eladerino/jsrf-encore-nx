@@ -3259,6 +3259,23 @@ static void deck_score(HkBuf *b, const HkState *s, float u)
          * they don't jump up into the empty space. */
         by += 20 * u + 2 * u;
     }
+    if (s->show_shuffle_bar) {
+        /* The Enhanced shuffle's bar, under the combo: a thin ink track
+         * filled in yellow with what is left of the hold, white while a
+         * refill's flash lasts. It is the player's real feedback on a
+         * long hold, whose combo readout can fade first (the window is
+         * the game's; the bar is the port's own budget, drawn as such). */
+        const float bw = 118 * u, bh = 5 * u;
+        float f = s->shuffle_bar_frac;
+        if (f < 0) f = 0;
+        if (f > 1) f = 1;
+        rect(b, x, by + 1 * u, x + bw, by + 1 * u + bh, C_INK, C_INK);
+        if (f > 0)
+            rect(b, x, by + 1 * u, x + bw * f, by + 1 * u + bh,
+                 s->shuffle_bar_flash > 0 ? C_WHITE : C_YEL_T,
+                 s->shuffle_bar_flash > 0 ? C_WHITE : C_YEL_B);
+        by += bh + 3 * u;
+    }
     take_tail(b, s, x, by + 6 * u, u);
 }
 /* ---- Deck race place, laps and timer (Dec 24, 2026) ---------------------
@@ -3336,7 +3353,7 @@ static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int b
     const float u = h / 480.0f;
     int n0 = b->n, banner_used = 0;
     deck_race_timer(b, s, w, u);         /* the race place and laps take the score's place */
-    if (!s->show_race && (s->show_score || s->show_combo || s->show_name || s->show_tricks))
+    if (!s->show_race && (s->show_score || s->show_combo || s->show_name || s->show_tricks || s->show_shuffle_bar))
         deck_score(b, s, u);
     if (banner) banner_used = deck_banner(b, s, w, u);   /* the centre banner, under the deck that follows */
     if (s->show_health || s->show_cans) {
