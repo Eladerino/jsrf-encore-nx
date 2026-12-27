@@ -45,7 +45,24 @@ for needle in ('#include "grfi_spots.h"',
     if needle not in manual:
         raise SystemExit("wiring: missing " + needle)
 
+# The arming gate itself, as text: KEEP TAGS alone. The vc255
+# diagnosis proved the shipped coupling to RANDOM GRAFFITI was the
+# break, so the gate's body must name the keep key and must not
+# name the shuffle's, and the row's hint must not claim the need.
+gate_at = manual.find("static int grfi_spots_on(void)")
+gate = manual[gate_at:manual.find("}", gate_at)] if gate_at >= 0 else ""
+if '"RECOMP_GRFI_KEEP_TAGS"' not in gate:
+    raise SystemExit("gate: grfi_spots_on does not read KEEP TAGS")
+if "GRFI_RANDOM" in gate or "grfi_random" in gate:
+    raise SystemExit("gate: grfi_spots_on is coupled to RANDOM GRAFFITI again")
+if "[SPOTS] t=%.1f armed on KEEP TAGS alone" not in manual:
+    raise SystemExit("gate: the unconditional arming log line is missing")
+if "[SPOTS] t=%.1f first tag kept" not in manual:
+    raise SystemExit("gate: the unconditional first-kept log line is missing")
+
 menu = (root / "src" / "nv2a_dk" / "nv2a_dk_menu.c").read_text(encoding="utf-8")
+if "Needs RANDOM GRAFFITI on" in menu:
+    raise SystemExit("menu: the KEEP TAGS hint still claims it needs RANDOM")
 if '"RECOMP_GRFI_KEEP_TAGS", "grfi_keep_tags", 1, 0, 0' not in menu:
     raise SystemExit("menu: KEEP TAGS' switch is not the default-on pair")
 if 'CHECKA("KEEP TAGS"' not in menu:

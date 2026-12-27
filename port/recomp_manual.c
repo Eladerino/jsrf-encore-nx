@@ -10578,11 +10578,16 @@ void sub_0006C680(void)
  * its sheets, or the cells: CHANGE GRAFFITI remains the only
  * writer of those.
  *
- * Everything is gated on the menu's two switches (RANDOM
- * GRAFFITI on, KEEP TAGS on) and arms only in play; with either
+ * Everything is gated on the menu's KEEP TAGS switch alone --
+ * it shipped coupled to RANDOM GRAFFITI's switch as well, and the
+ * Dec 26 vc255 diagnosis proved that coupling the break (the keep
+ * is the behaviour asked for; the shuffle is a separate feature),
+ * so the coupling went. It arms only in play; with the switch
  * off, the catches cost one atomic load and the step returns at
- * once. JSRF_GRFI_WATCH=1 logs the sightings, the registrations,
- * the fills and the file's verdicts. What only a device can prove
+ * once. The arming and the session's first kept tag log
+ * unconditionally; JSRF_GRFI_WATCH=1 logs the sightings, the
+ * registrations, the fills and the file's verdicts. What only a
+ * device can prove
  * is listed in the introducing change: the registration's device
  * call, the on-screen two-designs shot, shared spots, the works.
  */
@@ -10599,11 +10604,15 @@ extern void sub_0006E1C0(void);   /* the texture manager's registration */
 
 static int grfi_spots_on(void)
 {
-    return lazy_cfg_int("RECOMP_GRFI_RANDOM", "grfi_random", 0) != 0 &&
-           lazy_cfg_int("RECOMP_GRFI_KEEP_TAGS", "grfi_keep_tags", 1) != 0;
+    /* KEEP TAGS alone arms the keep: a sprayed tag keeping its
+     * design is its own feature, not the shuffle's subordinate.
+     * RANDOM GRAFFITI has no say here. */
+    return lazy_cfg_int("RECOMP_GRFI_KEEP_TAGS", "grfi_keep_tags", 1) != 0;
 }
 
 static int s_spots_armed;               /* the catches capture and patch */
+static int s_spots_arm_logged;          /* this stretch's arming is logged */
+static int s_spots_first_kept;          /* the session's first kept tag is logged */
 static grfi_spots_table s_spots_table;  /* the play's kept tags */
 static int s_spots_loaded;              /* the kept file has been read */
 static int s_spots_dirty;               /* the table moved since the write */
@@ -11136,8 +11145,16 @@ static void grfi_spots_step(uint32_t flow, double now, int scene_ok,
     if (!grfi_spots_on() || !scene_ok || !in_play || !env->guest_ready ||
         !env->accessors_linked) {
         __atomic_store_n(&s_spots_armed, 0, __ATOMIC_RELEASE);
+        s_spots_arm_logged = 0;
         while (grfi_spots_ring_pop(&e)) { }     /* sightings lapse out of play */
         return;
+    }
+    if (!s_spots_arm_logged) {
+        /* Not watch-gated, on purpose: a device run proves the
+         * gate open from this line alone. */
+        s_spots_arm_logged = 1;
+        fprintf(stderr, "[SPOTS] t=%.1f armed on KEEP TAGS alone: sprayed "
+                "tags keep the design they were sprayed with\n", now);
     }
     __atomic_store_n(&s_spots_armed, 1, __ATOMIC_RELEASE);
     if (!s_spots_loaded) {
@@ -11160,6 +11177,15 @@ static void grfi_spots_step(uint32_t flow, double now, int scene_ok,
                                e.size, e.parts, cur)) {
                 s_spots_dirty = 1;
                 s_spots_stale = 1;
+                if (!s_spots_first_kept) {
+                    /* Not watch-gated, on purpose: the session's
+                     * first record proves the capture fired. */
+                    s_spots_first_kept = 1;
+                    fprintf(stderr, "[SPOTS] t=%.1f first tag kept: stage %d "
+                            "spot %d, size %d, design %s %d\n", now, e.stage,
+                            e.number, e.size,
+                            cur.custom ? "slot" : "stock", cur.value);
+                }
                 if (grfi_watch_on())
                     fprintf(stderr, "[SPOTS] t=%.1f stage %d spot %d kept: "
                             "size %d, design %s %d\n", now, e.stage, e.number,
