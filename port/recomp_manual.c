@@ -10661,6 +10661,10 @@ static int s_spots_said_noevent;        /* the first design-word change the keep
                                          * does not read as a spray or a cover */
 static int s_spots_said_bounds;         /* the first spray-shaped change that
                                          * falls outside the kept table */
+static int s_spots_said_waiting;        /* the registration-words gate has
+                                         * announced its wait, once */
+static int s_spots_wrap_seen;           /* the registration wrap has shown
+                                         * itself alive under the watch */
 static grfi_spots_table s_spots_table;  /* the play's kept tags */
 static int s_spots_loaded;              /* the kept file has been read */
 static int s_spots_dirty;               /* the table moved since the write */
@@ -10711,15 +10715,47 @@ static void grfi_spots_note_sheet_desc(uint32_t key, uint32_t desc)
  * registers one of its graffiti sheets, keep the descriptor it
  * presented (see above). Every other registration passes
  * straight through; the check is two compares on the stack
- * argument, and the wrap is in place from the first load. */
+ * argument, and the wrap is in place from the first load.
+ *
+ * The argument's slot is the shipped gen's own: its registers
+ * are the g_* globals (recomp_types.h, "#define esp g_esp"),
+ * the ABI call is a direct call, and the caller leaves the
+ * descriptor at g_esp + 4 under the return address -- the slot
+ * the gen body itself reads at its entry (esp + 0x14 after its
+ * 0x10 frame). What vc259's wrap got wrong was not the slot
+ * but its guards: it span-checked the descriptor with
+ * xbox_guest_span, which only accepts the low RAM mirror
+ * (va <= the RAM size, src/kernel/xbox_memory_layout.h). The
+ * loader's texture records live in D3D's memory, seen through
+ * the physical mirror at 0x80000000 (the sheets' own data sits
+ * at 0x8097E000), so the guard refused every sheet
+ * registration, silently, for the whole run: the capture never
+ * landed and ensure_sheets waited at its gate without a word.
+ * The reads here go through MEM32, whose translation is the
+ * one offset for every mirror; the key compare is the
+ * validation, as in the other stack-argument wraps. Under the
+ * watch the wrap says what it saw, so a run separates
+ * never-entered from entered-and-missed. */
 void sub_0006E1C0(void)
 {
-    if (xbox_guest_span(g_esp, 8u)) {
-        uint32_t desc = MEM32(g_esp + 4u);
-        if (desc && xbox_guest_span(desc, 0x24u)) {
-            uint32_t key = MEM32(desc);
-            if (key == GRFI_SHEET_KEY || key == GRFI_SHEET_KEY + 1u)
-                grfi_spots_note_sheet_desc(key, desc);
+    uint32_t desc = MEM32(g_esp + 4u);
+    if (desc && !(desc & 3u)) {
+        uint32_t key = MEM32(desc);
+        if (key == GRFI_SHEET_KEY || key == GRFI_SHEET_KEY + 1u) {
+            int s = key == GRFI_SHEET_KEY + 1u;
+            grfi_spots_note_sheet_desc(key, desc);
+            if (grfi_watch_on())
+                fprintf(stderr, "[SPOTS] the loader's words for sheet "
+                        "%d (key %08X), from its descriptor at %08X: "
+                        "%08X %08X %08X %08X %08X\n", s, key, desc,
+                        s_spots_sheet_desc[s][0], s_spots_sheet_desc[s][1],
+                        s_spots_sheet_desc[s][2], s_spots_sheet_desc[s][3],
+                        s_spots_sheet_desc[s][4]);
+        }
+        else if (grfi_watch_on() && !s_spots_wrap_seen) {
+            s_spots_wrap_seen = 1;
+            fprintf(stderr, "[SPOTS] the registration wrap is alive: "
+                    "first descriptor %08X, key %08X\n", desc, key);
         }
     }
     sub_0006E1C0_gen();
@@ -11174,7 +11210,21 @@ static int grfi_spots_ensure_sheets(void)
          * the record's word. No capture yet means the game's
          * registration of this sheet has not been seen: too
          * early, not a failure. */
-        if (!s_spots_sheet_desc_have[s]) return 0;
+        if (!s_spots_sheet_desc_have[s]) {
+            /* Too early is a state, not a failure -- but a state
+             * that holds must say so once: vc259's run waited at
+             * this gate from the first plan to the last with no
+             * line anywhere, and the run read as the feature
+             * simply not working. */
+            if (!s_spots_said_waiting) {
+                s_spots_said_waiting = 1;
+                fprintf(stderr, "[SPOTS] the extra sheet set is "
+                        "waiting on the sheets' registration words: "
+                        "the game's sheet registration has not been "
+                        "captured yet\n");
+            }
+            return 0;
+        }
         desc = grfi_guest_new(0x24u);
         if (!desc) return 0;
         MEMW32(desc, key);
