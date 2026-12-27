@@ -3371,7 +3371,12 @@ static const DkRow k_music_rows[] = {
     CHOICEA("NPC VOLUME", "Everyone else who shouts: the people in the street, the police and the enemies.", mix_get, mix_set, k_vol_choices, 3, NULL),
     CHOICE("MUSIC WHILE MENU OPEN", "How loud the game is while this menu is open.", duck_get, duck_set, k_duck_choices),
     CHECK("MUTE", "Silence everything.", mute_get, mute_set),
-    CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front. It changes nothing on the Switch.", mbg_get, mbg_set),
+    /* Android only (row 1584), the SAVE BACKUPS shape: nothing on
+     * the Switch ever reports another app in front, so there the
+     * row would do nothing. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front.", mbg_get, mbg_set),
+#endif
     CHECK("HEADPHONES 3D SOUND", "For headphones: places the game's 3D voices around you, behind you too. Off, they play in plain stereo. It uses some extra processor time.", hrtf_get, hrtf_set),
     CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 borrows Yoyo's voice, and Yoyo goes silent after chapter 7. On, both keep their voices. From the next start.", vfix_get, vfix_set),
     /* The status row leads the section it sums up: under the last

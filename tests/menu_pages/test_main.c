@@ -105,6 +105,15 @@ int main(int argc, char **argv)
     s_custom_count = 12; s_custom_invalid = 2; CHECK(text_is(custom_folder, "12 SONGS READY\n2 LEFT OUT: NOT .ADX"));
     s_custom_count = s_custom_invalid = 0; CHECK(!strncmp(custom_folder(0, b, sizeof b), "NO SONGS YET.", 13));
 
+    /* MUTE IN BACKGROUND is not in the Switch menu (row 1584):
+     * the GL window layer reports another app in front, nothing on
+     * the Switch does, so there the row would do nothing. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    CHECK(row_find(music, "MUTE IN BACKGROUND") >= 0);
+#else
+    CHECK(row_find(music, "MUTE IN BACKGROUND") < 0);
+#endif
+
     /* HOW MUSIC WORKS, whole, with the folder last. */
     CHECK(strstr(music_help(0, b, sizeof b), "FOLDER: SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS") != NULL);
     snprintf(g_dir, sizeof g_dir, "/storage/emulated/0/Android/data/io.github.eladerino.jsrfencore/files/custom_tracks");
