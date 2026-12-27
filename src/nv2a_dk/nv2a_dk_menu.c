@@ -511,6 +511,7 @@ static volatile int s_rcam_stays = -1;  /* WHEN YOU LET GO: 1 STAYS PUT */
 static volatile int s_cam_close = -1;   /* CAMERA FEEL: 1 CLOSE */
 static volatile int s_air_steer = -1, s_boost_steer = -1, s_air_dash_on = -1;
 static volatile int s_boost_hold = -1, s_trick_cans = -1;   /* BOOST: 1 HOLD; CANS FROM TRICKS */
+static int s_shuffle_mode = -1, s_shuffle_steer = -1, s_shuffle_speed = -1;   /* SHUFFLE (port/shuffle.h) */
 static volatile int s_layout = -1;
 
 int nv_window_pref_rstick_camera(void)
@@ -588,6 +589,37 @@ int nv_window_pref_air_dash(void)
 {
     if (s_air_dash_on < 0) s_air_dash_on = cfg_get("air_dash", cfg_get("air_control", 0) == 2) != 0;
     return s_air_dash_on;
+}
+/* SHUFFLE (port/shuffle.h): ORIGINAL or ENHANCED, and the two rows as
+ * shares of the skater's own numbers in percent, 100 for the game's.
+ * The rows offer 50 to 200 in steps of 10; a file value between steps
+ * reads as the step below it. */
+static int shuffle_pct_step(int pct)
+{
+    int i = (pct - 50) / 10;
+    return i < 0 ? 0 : i > 15 ? 15 : i;
+}
+static int shuffle_pct_at(int i)
+{
+    return 50 + 10 * (i < 0 ? 0 : i > 15 ? 15 : i);
+}
+int nv_window_pref_shuffle_mode(void);
+int nv_window_pref_shuffle_mode(void)
+{
+    if (s_shuffle_mode < 0) s_shuffle_mode = cfg_get("shuffle_mode", 0) != 0;
+    return s_shuffle_mode;
+}
+int nv_window_pref_shuffle_steer(void);
+int nv_window_pref_shuffle_steer(void)
+{
+    if (s_shuffle_steer < 0) s_shuffle_steer = shuffle_pct_at(shuffle_pct_step(cfg_get("shuffle_steering", 100)));
+    return s_shuffle_steer;
+}
+int nv_window_pref_shuffle_speed(void);
+int nv_window_pref_shuffle_speed(void)
+{
+    if (s_shuffle_speed < 0) s_shuffle_speed = shuffle_pct_at(shuffle_pct_step(cfg_get("shuffle_speed", 100)));
+    return s_shuffle_speed;
 }
 /* 0 OFF, 1 RAILS, 2 AIR, 3 BOTH; the key is from when it was rails or none. */
 int nv_window_pref_trick_cans(void);
@@ -1486,6 +1518,16 @@ static int  bsteer_get(intptr_t a) { (void)a; return steer_step(nv_window_pref_b
 static void bsteer_set(intptr_t a, int i) { (void)a; s_boost_steer = k_steer_pct[i < 0 || i >= STEER_STEPS ? 0 : i]; cfg_set("boost_steering", s_boost_steer); }
 static int  adash_get(intptr_t a) { (void)a; return nv_window_pref_air_dash(); }
 static void adash_set(intptr_t a, int on) { (void)a; s_air_dash_on = !!on; cfg_set("air_dash", s_air_dash_on); }
+static const char *k_shuffle_mode_choices[] = { "ORIGINAL", "ENHANCED" };
+static const char *k_shuffle_pct_choices[] = { "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%",
+                                               "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%" };
+static int  shmode_get(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() ? 1 : 0; }
+static void shmode_set(intptr_t a, int i) { (void)a; s_shuffle_mode = i ? 1 : 0; cfg_set("shuffle_mode", s_shuffle_mode); }
+static int  shsteer_get(intptr_t a) { (void)a; return shuffle_pct_step(nv_window_pref_shuffle_steer()); }
+static void shsteer_set(intptr_t a, int i) { (void)a; s_shuffle_steer = shuffle_pct_at(i); cfg_set("shuffle_steering", s_shuffle_steer); }
+static int  shspeed_get(intptr_t a) { (void)a; return shuffle_pct_step(nv_window_pref_shuffle_speed()); }
+static void shspeed_set(intptr_t a, int i) { (void)a; s_shuffle_speed = shuffle_pct_at(i); cfg_set("shuffle_speed", s_shuffle_speed); }
+static int  shuffle_enh_on(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() != 0; }
 static const char *k_tcans_choices[] = { "OFF", "RAILS", "AIR", "BOTH" };
 static int  boost_is_hold(intptr_t a) { (void)a; return nv_window_pref_boost_hold(); }
 static int  tcans_get(intptr_t a) { (void)a; return nv_window_pref_trick_cans(); }
@@ -1829,6 +1871,9 @@ static const DkRow k_controller_rows[] = {
     CHOICE("BOOST STEERING", "How sharply you turn while you boost. The original turns far less than skating; 5X is about the same as skating. Not in versus.", bsteer_get, bsteer_set, k_steer_choices),
     CHOICE("AIR STEERING", "How sharply you turn in the air. The original bends a whole jump by about 30 degrees; 3X makes that 90. Not in versus.", asteer_get, asteer_set, k_steer_choices),
     CHECK("AIR DASH", "Press boost in the air for a push the way you hold the stick, longer if you hold the button. Once a jump, no cans. Not in versus.", adash_get, adash_set),
+    CHOICE("SHUFFLE", "Click the left stick while you move and you slide, keeping your speed. ORIGINAL is the game's own shuffle, untouched. ENHANCED: the slide starts by itself when you press the button as you land, a boost fired into the slide feeds it instead of ending it, and a bar under the combo holds your combo while you slide; when the bar runs out the combo banks as usual. Pressing a trick button (X or Y) while you slide fills the bar, once for each per slide; no trick is done and no score is given, the press only fills the bar. Not in versus.", shmode_get, shmode_set, k_shuffle_mode_choices),
+    CHOICEA("SHUFFLE STEERING", "How sharply you turn while you shuffle, as a share of the original's gentle lean. 100% is the original. ENHANCED only.", shsteer_get, shsteer_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
+    CHOICEA("SHUFFLE SPEED", "How much speed a shuffle keeps, as a share of the original: more keeps more of it and bleeds it slower, less bites harder. 100% is the original. ENHANCED only.", shspeed_get, shspeed_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
 };
 
 #if defined(XBOXRECOMP_ENCORE_MENU)
@@ -4285,6 +4330,9 @@ static void reset_apply(void)
     bsteer_set(0, 0);       /* BOOST STEERING: ORIGINAL */
     asteer_set(0, 0);       /* AIR STEERING: ORIGINAL */
     adash_set(0, 0);        /* AIR DASH: off */
+    shmode_set(0, 0);       /* SHUFFLE: ORIGINAL */
+    shsteer_set(0, 5);      /* SHUFFLE STEERING: 100% */
+    shspeed_set(0, 5);      /* SHUFFLE SPEED: 100% */
     rcam_set_mode(1);       /* TURN THE CAMERA: ON */
     rcam_set_stays(0);      /* WHEN YOU LET GO: BACK AS YOU SKATE */
     grafcam_set(0, 1);      /* the shipped RECOMP_CAM_GRAFFITI=1 */
