@@ -7,6 +7,9 @@ flag the queueing function raises and lowers is down by then; a marker queued
 with the picture is not. Also: the marker never becomes a software method, a
 real software method still does, and a flip drops a marker left open.
 
+The HUD family's own tags (3 the VS lap count, 4 the race position, 5
+the trick name; issue #82) ride the same walk the same way.
+
 The widescreen menus marker (ws_inject_mark, nv2a_gl_ws_mark, the
 0x574D0000 magic) rides the same walk: open, close, a lost close ending
 at the flip, an unreadable code dropped, and a FILL mark arming the

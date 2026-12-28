@@ -11128,6 +11128,29 @@ static const struct { uint32_t addr; int anchor; } ws_hud[] = {
     { 0x000F7990u,  9 },    /* the bars opening and closing */
 };
 
+/* Producer tags for the direct-draw scopes (ws_inject_tag below): the
+ * tag rides the stream to the renderer, which anchors the tagged draws
+ * to the scope's edge itself, because the guest's own transform setup
+ * rewrites the viewport offset the scope injected (measured on the
+ * spray can; the boost icon was the first). 1 the boost icon (right),
+ * 3 the VS lap count (right), 4 the VS race position (right), 5 the
+ * trick name (left); 2 is the GL renderer's framed picture, a different
+ * rule. dk_ws_43.h's dk_ws_tag_anchor holds the renderer's side. */
+static const struct { uint32_t addr; uint32_t tag; } ws_hud_tag_ids[] = {
+    { 0x00109B70u, 1 },    /* boost-ready icon */
+    { 0x00103AE0u, 3 },    /* VS lap count */
+    { 0x00102DB0u, 4 },    /* VS race position */
+    { 0x00101F20u, 5 },    /* trick name */
+};
+static uint32_t ws_hud_tag_for(uint32_t addr)
+{
+    unsigned k;
+    for (k = 0; k < sizeof ws_hud_tag_ids / sizeof ws_hud_tag_ids[0]; ++k)
+        if (ws_hud_tag_ids[k].addr == addr)
+            return ws_hud_tag_ids[k].tag;
+    return 0;
+}
+
 typedef struct { int anchor, changed, prev_screen, tagged; float x, y, extra; uint32_t addr; } WsScope;
 static RECOMP_TLS WsScope ws_stack[32];
 static RECOMP_TLS int ws_depth;
@@ -11237,7 +11260,9 @@ static int ws_inject_vp_offset(float x, float y)
  * spray can, the same direct block: digits off 106.7, can next draw off
  * 0.5), and it is not the can's HUD-sheet quad (near stayed 0 with the icon
  * visible), so no renderer selector can name it. The tag names the producer
- * instead; the renderer anchors only tagged draws. */
+ * instead; the renderer anchors only tagged draws. The VS lap count, race
+ * position and trick name are the same shape of draw in their own scopes
+ * (issue #82), so each takes a tag of its own (ws_hud_tag_ids above). */
 static int ws_inject_tag(uint32_t id)
 {
     uint32_t w[2];
@@ -11698,7 +11723,7 @@ void sub_0010EC10(void)
  * changed. A failure also logs its first occurrence at once: a silent
  * +-3 failure would leave a shifted offset with no signal. */
 static unsigned ws_inj_ok, ws_inj_bad, ws_spray_queued, ws_spray_moved;
-static unsigned ws_boost_tags, ws_boost_tag_fail;
+static unsigned ws_tag_sent, ws_tag_fail;
 static unsigned ws_inj_reason[7];   /* ? device flag align window threshold space */
 static int ws_inj_dirty;
 static void ws_inj_fail(int r, int restore)
@@ -11724,10 +11749,10 @@ static void ws_inj_summary(void)
         return;
     last = now;
     ws_inj_dirty = 0;
-    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
+    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u hud tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
             now, ws_inj_ok, ws_inj_bad, ws_inj_reason[1], ws_inj_reason[2],
             ws_inj_reason[3], ws_inj_reason[4], ws_inj_reason[5], ws_inj_reason[6],
-            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail,
+            ws_spray_queued, ws_spray_moved, ws_tag_sent, ws_tag_fail,
             ws_hud_marks, ws_hud_mark_fail, ws_inj_makespace,
             ws_inj_last_ptr, ws_inj_last_thr);
 }
@@ -11775,11 +11800,12 @@ static void ws_enter(uint32_t addr)
         ws_inj_summary();
         if (extra != 0.0f)
             ws_mark_hud();
-        if (addr == 0x00109B70u && extra != 0.0f) {
-            if (ws_inject_tag(1) > 0) { s->tagged = 1; ws_boost_tags++; }
-            else ws_boost_tag_fail++;
-            ws_inj_dirty = 1;
-        }
+        { uint32_t tag = ws_hud_tag_for(addr);
+          if (tag != 0 && extra != 0.0f) {
+              if (ws_inject_tag(tag) > 0) { s->tagged = 1; ws_tag_sent++; }
+              else ws_tag_fail++;
+              ws_inj_dirty = 1;
+          } }
         /* The cache reads below reach past the span the injection
          * checks for this same device, so check their own reach. A
          * failure skips only the offset: the scope is already entered
@@ -11830,7 +11856,7 @@ static void ws_leave(void)
         return;
     s = &ws_stack[ws_depth];
     if (s->tagged && ws_inject_tag(0) <= 0)
-        ws_boost_tag_fail++;    /* the flip also clears the tag */
+        ws_tag_fail++;    /* the flip also clears the tag */
     if (s->changed) {
         /* Restore the outer scope's absolute offset. The restore is a
          * fresh injection; if its guards skip it, the shift persists for

@@ -502,6 +502,9 @@ static int      s_ws_hud_sheet_seen;
 static uint32_t s_ws_boost_tagged, s_ws_boost_moved, s_ws_boost_log_frame = 0xFFFFFFFFu;
 static struct { uint32_t xf, prim, v, i, tex, hud; int keep, texed; } s_ws_boost_sig[16];
 static uint32_t s_ws_boost_nsig, s_ws_boost_sig_overflow;
+static uint32_t s_ws_hudtag_tagged, s_ws_hudtag_moved, s_ws_hudtag_log_frame = 0xFFFFFFFFu;
+static struct { uint32_t tag, xf, prim, v, i, tex, hud; int keep, texed; } s_ws_hudtag_sig[16];
+static uint32_t s_ws_hudtag_nsig, s_ws_hudtag_sig_overflow;
 static uint32_t s_ws_keep_haze, s_ws_keep_blur, s_ws_rt_unkept;
 static struct { uint32_t xf, prim, v, i, cx0, cw, sten, blend, tag, rt[4];
                 int flat, boxok, depth, decision, box[4]; } s_ws_rt_sig[48];
@@ -6640,15 +6643,57 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
             } else
                 s_ws_boost_sig_overflow++;
         }
-        if (nv2a_ws_hud_on() && s > 0.2f && s < 0.9999f) {
-            a += 1.0f - s;
-            s_ws_boost_moved++;
-        }
+        { float d = dk_ws_tag_anchor(b->ws_tag, nv2a_ws_hud_on(), s);
+          if (d != 0.0f) { a += d; s_ws_boost_moved++; } }
         if (s_ws_boost_log_frame == 0xFFFFFFFFu || s_frames - s_ws_boost_log_frame >= 300) {
             s_ws_boost_log_frame = s_frames;
             fprintf(stderr, "[WS] f%u boost tagged %u moved %u sig %u overflow %u\n",
                     s_frames, s_ws_boost_tagged, s_ws_boost_moved,
                     s_ws_boost_nsig, s_ws_boost_sig_overflow);
+        }
+    }
+    /* The boost icon's treatment for the other direct-draw HUD scopes
+     * (issue #82): the VS lap count (tag 3) and race position (tag 4)
+     * anchor right like the icon, the trick name (tag 5) anchors left.
+     * The same stream-order tag and conditions, the move itself shared
+     * in dk_ws_tag_anchor; signatures are logged once each, as the
+     * icon's are, so a flight attributes exactly what moved. */
+    if (screen && (b->ws_tag == 3 || b->ws_tag == 4 || b->ws_tag == 5)) {
+        uint32_t q; int seen = 0;
+        s_ws_hudtag_tagged++;
+        for (q = 0; q < s_ws_hudtag_nsig; q++)
+            if (s_ws_hudtag_sig[q].tag == b->ws_tag && s_ws_hudtag_sig[q].xf == b->xform && s_ws_hudtag_sig[q].prim == b->prim
+             && s_ws_hudtag_sig[q].v == b->vertex_count && s_ws_hudtag_sig[q].i == b->index_count
+             && s_ws_hudtag_sig[q].tex == s_stage_content[0] && s_ws_hudtag_sig[q].hud == s_stage_hud[0]
+             && s_ws_hudtag_sig[q].keep == keep && s_ws_hudtag_sig[q].texed == texed)
+                seen = 1;
+        if (!seen) {
+            if (s_ws_hudtag_nsig < 16) {
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].tag = b->ws_tag;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].xf = b->xform;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].prim = b->prim;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].v = b->vertex_count;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].i = b->index_count;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].tex = s_stage_content[0];
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].hud = s_stage_hud[0];
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].keep = keep;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].texed = texed;
+                s_ws_hudtag_nsig++;
+                fprintf(stderr, "[WS] hud tagged draw tag%u xf%u prim%u v%u i%u tex0 %08X hud%u keep%d texed%d off %.1f,%.1f k%.3f a%.3f\n",
+                        b->ws_tag, b->xform, b->prim, b->vertex_count, b->index_count,
+                        s_stage_content[0], s_stage_hud[0], keep, texed,
+                        (double)b->vp_offset[0], (double)b->vp_offset[1],
+                        (double)k, (double)a);
+            } else
+                s_ws_hudtag_sig_overflow++;
+        }
+        { float d = dk_ws_tag_anchor(b->ws_tag, nv2a_ws_hud_on(), s);
+          if (d != 0.0f) { a += d; s_ws_hudtag_moved++; } }
+        if (s_ws_hudtag_log_frame == 0xFFFFFFFFu || s_frames - s_ws_hudtag_log_frame >= 300) {
+            s_ws_hudtag_log_frame = s_frames;
+            fprintf(stderr, "[WS] f%u hud tagged %u moved %u sig %u overflow %u\n",
+                    s_frames, s_ws_hudtag_tagged, s_ws_hudtag_moved,
+                    s_ws_hudtag_nsig, s_ws_hudtag_sig_overflow);
         }
     }
     /* Widescreen menus (nv2a_wide.h): the batch's mark, applied after

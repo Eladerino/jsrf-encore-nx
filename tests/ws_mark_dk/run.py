@@ -10,6 +10,10 @@ this test drives the stream the game side sends: FILL then STRIP then
 a draw; a part's close followed at once by a FILL; and a flip dropping
 all three.
 
+The producer tag (ws_inject_tag, the 0x57534200 magic) rides the same
+executor on the batch's ws_tag field: the HUD family's tags (issue
+#82) open, reach their draw, close, and are dropped by a flip.
+
 Linux, GCC on PATH. The include order puts src/kernel ahead of
 src/nv2a_gl: both hold an nv2a_backend.h, and the batch this test
 reads is the kernel one's.
