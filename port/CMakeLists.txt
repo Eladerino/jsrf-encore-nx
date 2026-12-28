@@ -266,6 +266,16 @@ option(JSRF_PGO_USE "Build the generated TUs against a collected profile" OFF)
 if(JSRF_PGO_GENERATE AND JSRF_PGO_USE)
     message(FATAL_ERROR "JSRF_PGO_GENERATE and JSRF_PGO_USE are mutually exclusive")
 endif()
+if(JSRF_PGO_GENERATE)
+    # The training build's own surfaces key off the same macro the
+    # start call in switch/jsrf_switch.c compiles with: the menu's
+    # RECORD PGO PROFILE row is the one that needs it beyond the
+    # glue. This file is the build's top level and the runtime is
+    # added below, so defining it here puts it on every TU of the
+    # training build and on nothing else: OFF and USE builds define
+    # nothing.
+    add_compile_definitions(JSRF_PGO_GENERATE=1)
+endif()
 
 # The runtime: everything in this repository outside port/ and launcher/.
 add_subdirectory("${JSRF_REPO}" "${CMAKE_BINARY_DIR}/xboxrecomp")
@@ -299,12 +309,42 @@ foreach(_src IN LISTS JSRF_GEN_SOURCES)
     endforeach()
     if(_renamed)
         get_filename_component(_name "${_src}" NAME)
-        set(_copy "${CMAKE_CURRENT_BINARY_DIR}/gen_wrapped/${_name}")
+        # The copy is compiled under its own name, from the source
+        # tree -- never the generated file's name, and never from
+        # the build folder. Both constraints come from the 0.7.2
+        # PGO trainers:
+        # - GCC hashes every coverage checksum in a TU from the
+        #   source path as it is spelled to the compiler. A copy
+        #   living in the build folder is spelled with that folder
+        #   in its path, so a trainer built in one folder records
+        #   data whose checksums no use build in any other folder
+        #   can ever match: the v2 trainer's recomp_0004/0006 data
+        #   is exactly that, sound data bound to the folder the
+        #   trainer happened to be built in. (The plain generated
+        #   files are immune only because they live in the tree.)
+        #   The copy therefore lives in the tree too, beside the
+        #   generated code it derives from, at a path every build
+        #   spells the same. Its recomp/gen_wrapped depth also
+        #   matches recomp/gen, so the .gcda strip further down
+        #   flattens its data file exactly like the others.
+        # - Under that flat landing, the copy's data file must not
+        #   share the generated file's name either:
+        #   recomp_0004_wrapped.gcda is its own file, where
+        #   recomp_0004.gcda would read as the plain TU's.
+        string(REGEX REPLACE "\\.c$" "_wrapped.c" _wname "${_name}")
+        set(_copy "${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen_wrapped/${_wname}")
         file(WRITE "${_copy}.new" "${_txt}")
         execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_copy}.new" "${_copy}")
         file(REMOVE "${_copy}.new")
         list(APPEND _jsrf_gen_sources "${_copy}")
-        message(STATUS "Generated code: ${_name} compiled with ${_renamed} renamed _gen (wrapped in recomp_manual.c)")
+        # The -O3 list further down keys on file names; the copy
+        # keeps the original's place in it under its new name.
+        get_filename_component(_stem "${_src}" NAME_WE)
+        if(_stem IN_LIST JSRF_GEN_OPT_O3_TUS_LIST)
+            get_filename_component(_wstem "${_wname}" NAME_WE)
+            list(APPEND JSRF_GEN_OPT_O3_TUS_LIST "${_wstem}")
+        endif()
+        message(STATUS "Generated code: ${_name} compiled as ${_wname} with ${_renamed} renamed _gen (wrapped in recomp_manual.c)")
     else()
         list(APPEND _jsrf_gen_sources "${_src}")
     endif()
@@ -419,14 +459,25 @@ endif()
 # The gcda path strip is baked from the build directory's depth, and
 # the pgo runtime TU joins the Switch glue whenever this tree builds
 # for the console; its start call is gated on JSRF_PGO_GENERATE.
-# _jsrf_bin_n counts one component too many: splitting an absolute
-# path on "/" yields a leading empty component, so the strip
-# subtracts 2, not 1.  (At components - 1 the strip also ate the
-# build-switch component and the .gcda landed one level shallow:
-# pgo/CMakeFiles/... instead of pgo/build-switch/CMakeFiles/....)
+# The strip must leave ONLY the .gcda filename.  devkitA64's libgcov
+# creates no directories (its libgcov.a references no mkdir), so a
+# remainder with directories in it -- the old design's mirror of the
+# build tree under pgo/ -- makes every dump's fopen fail inside a
+# folder that was never created, and the recording is silently zero:
+# the first 0.7.2 trainer shipped that way and its tester found an
+# empty pgo/ folder after a full session.  Flat in <base>/pgo is the
+# one landing jsrf_pgo_start guarantees, because it mkdirs that
+# folder itself.  The count is the named components of the full
+# .gcda directory: the binary dir's (splitting on "/" yields a
+# leading empty component, hence the -1) plus the
+# CMakeFiles/<target>.dir/recomp/gen tail below it.
 string(REPLACE "/" ";" _jsrf_bin_parts "${CMAKE_BINARY_DIR}")
 list(LENGTH _jsrf_bin_parts _jsrf_bin_n)
-math(EXPR JSRF_PGO_GCOV_STRIP "${_jsrf_bin_n} - 2")
+string(REPLACE "/" ";" _jsrf_gcda_tail_parts
+    "CMakeFiles/jsrf_recomp.dir/recomp/gen")
+list(LENGTH _jsrf_gcda_tail_parts _jsrf_gcda_tail_n)
+math(EXPR JSRF_PGO_GCOV_STRIP
+    "${_jsrf_bin_n} - 1 + ${_jsrf_gcda_tail_n}")
 set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_pgo.c" APPEND PROPERTY
     COMPILE_DEFINITIONS "JSRF_PGO_GCOV_STRIP=${JSRF_PGO_GCOV_STRIP}")
 if(JSRF_PGO_GENERATE)
