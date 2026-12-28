@@ -12740,6 +12740,7 @@ void xbox_hud_rider(char *out, size_t n)
 #include "boost_hold.h"
 #include "air_control.h"
 #include "shuffle.h"
+#include "combo_slide.h"
 __attribute__((weak)) int nv_window_pref_boost_hold(void);
 __attribute__((weak)) int nv_window_pref_boost_hold(void) { return 0; }
 /* CANS FROM TRICKS: 1 on rails, 2 in the air, 3 both */
@@ -12790,7 +12791,7 @@ static int boost_hold_skater(const uint8_t *m, uint32_t who)
 }
 
 extern void sub_0009C690_gen(void);
-void sub_0009C690(void)
+static void boost_button(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
@@ -12836,6 +12837,20 @@ void sub_0009C690(void)
                     price, time, s_boost_hold.per, *cans);
         }
     }
+}
+
+/* Pressed in a slide of SHUFFLE: COMBO, a boost is the slide's
+ * (combo_slide_boost, below). */
+static int combo_slide_boost_from(const uint8_t *m, uint32_t who);
+static void combo_slide_boost(uint8_t *m, uint32_t who, int32_t had);
+void sub_0009C690(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    const int from = combo_slide_boost_from(m, who);
+    const int32_t had = from ? *(const int32_t *)(m + who + CHR_CANS) : 0;
+    boost_button();
+    if (from) combo_slide_boost(m, who, had);
 }
 
 /* A can a trick has earned: the game's own can sound (a can lying in the
@@ -13153,7 +13168,9 @@ __attribute__((weak)) int nv_window_pref_shuffle_lean(void) { return 100; }
 #define CHR_LEAN           0x130u   /* the slide's lean, a float */
 #define PARAM_SLIDE_LOSS   0x1Cu    /* the flat speed an entry costs */
 
-static int shuffle_enhanced(void) { return nv_window_pref_shuffle_mode() != 0; }
+/* 0 ORIGINAL, 1 ENHANCED, 2 COMBO, which has the SPEED row the same way */
+static int shuffle_enhanced(void) { return nv_window_pref_shuffle_mode() == 1; }
+static int shuffle_combo(void) { return nv_window_pref_shuffle_mode() == 2; }
 
 /* The pass after an entry (the flag rose inside it): the SPEED row on
  * what the entry wrote. */
@@ -13198,19 +13215,293 @@ static void shuffle_lean_after(uint8_t *m, uint32_t who, uint32_t flag0, float l
                                *(const float *)(m + SHUFFLE_LEAN_STEP_ADDR), pct);
 }
 
+/* ---- SHUFFLE: COMBO -------------------------------------------------------
+ *
+ * port/combo_slide.h has the rules. For the same skater as ENHANCED and
+ * BOOST: HOLD (boost_hold_skater). Five of the game's functions are looked
+ * at, and each still runs as it is:
+ *  - sub_000A0610, onto the ground: whether this is a landing a combo can
+ *    live through, and whether the button was tapped for it;
+ *  - sub_0009C350, the combo's end: not run, once, inside such a landing;
+ *  - sub_0009B190, a jump (and off an edge): a landing still waiting for its
+ *    slide has waited too long, so the combo ends before the jump;
+ *  - sub_0009C690, the boost button, which puts the slide away itself;
+ *  - sub_000A0F10, the skating step, where everything is settled.
+ * The one call made of the game's is that same sub_0009C350, where the
+ * combo's end was held back or the slide that kept it is over. The entry of
+ * a slide is never made here: its pressed bit is shown for one step.
+ *
+ * Off the skating step nothing is held: whatever else the skater does, the
+ * way back to the ground is sub_000A0610, which starts this over. */
+#define CHR_RAIL_BONUS     0x1B8u   /* the point rail's bonus, on every trick until the combo ends */
+#define CHR_STICK_FREE     0x134u   /* the stick was let go in this slide */
+#define CHR_TAG_OUTLINE    0x464u   /* a tag being sprayed, followed by the heading */
+#define CHR_SPRAY_LONG     0xA54u   /* the graffiti camera has the heading */
+#define CHR_UPDATE         0xC94u   /* counts the skater's updates */
+#define CHR_COMBO_COUNT    0x1050u  /* the tricks in the combo */
+#define CHR_SLOPE          0x1120u  /* up is positive */
+#define MOVE_MOST_SPEED    0x10u
+#define MOVE_DOWN_FROM     0x2Cu    /* the slope a downhill starts at */
+#define MOVE_TURN_BASE     0x5Cu
+#define MOVE_TURN_SPREAD   0x60u
+#define BUTTON_SHUFFLE     0x20u
+#define BUTTON_SHUFFLE_NEW 0x200000u
+static ComboSlide s_combo;
+static uint32_t s_combo_landing;    /* whose landing is running, for its one combo end */
+static int s_combo_held;            /* and whether that end was held back */
+static uint32_t s_combo_tap_who, s_combo_tap_at;    /* the last tap, and its update */
+static int s_combo_tap;
+
+/* The last things that happened, for a freeze's report: kept whole, so what
+ * came just before is always there. Read from another thread as it lies. */
+enum { COMBO_EV_LAND, COMBO_EV_SLIDE, COMBO_EV_BOOST, COMBO_EV_END, COMBO_EV_NONE };
+static struct { uint32_t at; int what, count; float speed; int left; } s_combo_log[64];
+static volatile unsigned s_combo_logged;
+static void combo_note(const uint8_t *m, uint32_t who, int what)
+{
+    const unsigned n = s_combo_logged;
+    s_combo_log[n % 64].at = *(const uint32_t *)(m + who + CHR_UPDATE);
+    s_combo_log[n % 64].what = what;
+    s_combo_log[n % 64].count = *(const int32_t *)(m + who + CHR_COMBO_COUNT);
+    s_combo_log[n % 64].speed = *(const float *)(m + who + CHR_SPEED);
+    s_combo_log[n % 64].left = s_combo.left;
+    __atomic_store_n(&s_combo_logged, n + 1, __ATOMIC_RELEASE);
+}
+void combo_slide_frozen_lines(void);
+void combo_slide_frozen_lines(void)
+{
+    static const char *const k_what[] = { "a landing held its combo", "a slide started", "a boost in the slide",
+                                          "the slide's hold on the combo ended", "the combo ended, no slide came" };
+    const unsigned n = __atomic_load_n(&s_combo_logged, __ATOMIC_ACQUIRE);
+    unsigned i;
+    if (!n) return;
+    fprintf(stderr, "  [FROZEN] SHUFFLE: COMBO, %u events, the last ones (update, tricks, speed, steps left):\n", n);
+    for (i = n > 12 ? n - 12 : 0; i < n; i++)
+        fprintf(stderr, "  [FROZEN]   %u: %s, %d, %.2f, %d\n", s_combo_log[i % 64].at,
+                k_what[s_combo_log[i % 64].what], s_combo_log[i % 64].count,
+                s_combo_log[i % 64].speed, s_combo_log[i % 64].left);
+}
+
+/* The combo's end, by the game's own call, and only if there is a combo. */
+extern void sub_0009C350_gen(void);
+static void combo_bank(const uint8_t *m, uint32_t who, int what)
+{
+    const uint32_t ecx = g_ecx;
+    if (*(const int32_t *)(m + who + CHR_COMBO_COUNT) <= 0) return;
+    combo_note(m, who, what);
+    g_ecx = who;
+    guest_call_cdecl(sub_0009C350_gen, 0x0009C350u, 0, NULL);
+    g_ecx = ecx;
+}
+void sub_0009C350(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    if (who && who == s_combo_landing) {
+        s_combo_landing = 0;        /* this one, no other */
+        if (*(const int32_t *)(m + who + CHR_COMBO_COUNT) > 0) {
+            *(uint32_t *)(m + who + CHR_RAIL_BONUS) = 0;    /* that ends with its rail, as it does */
+            s_combo_held = 1;
+            return;
+        }
+    }
+    sub_0009C350_gen();
+}
+
+static int combo_skater(const uint8_t *m, uint32_t who)
+{
+    return shuffle_combo() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
+}
+static uint32_t *combo_buttons(uint8_t *m, uint32_t who)
+{
+    return (uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS);
+}
+
+/* Once a frame from the camera: a tap is there for one update, and in the
+ * air nothing of the game's asks for it. */
+static void combo_slide_frame(const uint8_t *m, uint32_t who)
+{
+    if (!combo_skater(m, who)
+        || !(*(const uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS) & BUTTON_SHUFFLE_NEW)) return;
+    s_combo_tap = 1;
+    s_combo_tap_who = who;
+    s_combo_tap_at = *(const uint32_t *)(m + who + CHR_UPDATE);
+}
+
+extern void sub_000A0610_gen(void);
+void sub_000A0610(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    if (s_combo.who == who) memset(&s_combo, 0, sizeof s_combo);
+    if (!combo_skater(m, who) || !xbox_guest_span(g_esp, 8u)
+        || !combo_landing(*(const uint32_t *)(m + who + CHR_STATE), *(const uint32_t *)(m + g_esp + 4u))) {
+        sub_000A0610_gen();
+        return;
+    }
+    {
+        const uint32_t now = *(const uint32_t *)(m + who + CHR_UPDATE), b = *combo_buttons(m, who);
+        const int want = (b & (BUTTON_SHUFFLE | BUTTON_SHUFFLE_NEW)) != 0
+                         || (s_combo_tap_who == who && combo_press_fresh(s_combo_tap, s_combo_tap_at, now));
+        s_combo_tap = 0;
+        s_combo_held = 0;
+        s_combo_landing = who;
+        sub_000A0610_gen();
+        s_combo_landing = 0;
+        if ((!want && !s_combo_held) || *(const uint32_t *)(m + who + CHR_STATE) != 1u) return;
+        memset(&s_combo, 0, sizeof s_combo);
+        s_combo.who = who;
+        s_combo.next = now + 1u;
+        s_combo.grace = COMBO_GRACE;
+        s_combo.want = want;
+        combo_note(m, who, COMBO_EV_LAND);
+    }
+}
+
+extern void sub_0009B190_gen(void);
+void sub_0009B190(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    if (who && s_combo.who == who && s_combo.grace > 0 && xbox_guest_span(who, 0x1178u)
+        && *(const uint32_t *)(m + who + CHR_STATE) <= 1u) {
+        memset(&s_combo, 0, sizeof s_combo);
+        combo_bank(m, who, COMBO_EV_NONE);
+    }
+    sub_0009B190_gen();
+}
+
+/* The boost button in a slide: the game takes the paint, starts a boost and
+ * puts the slide away. Not with a pickup held, which the button then uses,
+ * and a boost at a target is left alone. The rest is the next step's. */
+static int combo_slide_boost_from(const uint8_t *m, uint32_t who)
+{
+    return who && s_combo.who == who && s_combo.live && combo_skater(m, who)
+        && *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0
+        && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) == 0
+        && *(const int32_t *)(m + who + CHR_ITEM) < 0;
+}
+static void combo_slide_boost(uint8_t *m, uint32_t who, int32_t had)
+{
+    const uint32_t stats = *(const uint32_t *)(m + who + CHR_STATS);
+    int32_t *cans = (int32_t *)(m + who + CHR_CANS);
+    if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0 || *(const uint32_t *)(m + who + CHR_BOOST_TIMER) == 0
+        || *(const int32_t *)(m + who + CHR_BOOST_TARGET) != -1 || !xbox_guest_span(stats, 0x1D8u)) return;
+    s_combo.boost = combo_boost_pay(cans, *(const int32_t *)(m + stats + 0x4Cu), had - *cans,
+                                    recomp_cheat_infinite_cans_state());
+}
+
+typedef struct {
+    uint32_t *buttons, was;     /* the pad's word, put back after the step */
+    uint32_t slid, yaw;
+    float speed, lean;
+} ComboStep;
+
+static int combo_slide_before(uint8_t *m, uint32_t who, ComboStep *st)
+{
+    const uint32_t now = xbox_guest_span(who, 0x1178u) ? *(const uint32_t *)(m + who + CHR_UPDATE) : 0;
+    if (!combo_skater(m, who)) {
+        if (who && s_combo.who == who) {        /* turned off, or a second player, in the middle of it */
+            memset(&s_combo, 0, sizeof s_combo);
+            if (now) combo_bank(m, who, COMBO_EV_END);
+        }
+        return 0;
+    }
+    if (s_combo.who == who && s_combo.next != now) {    /* not the update after the last one: over */
+        memset(&s_combo, 0, sizeof s_combo);
+        combo_bank(m, who, COMBO_EV_END);
+    }
+    st->buttons = combo_buttons(m, who);
+    st->was = *st->buttons;
+    st->slid = *(const uint32_t *)(m + who + CHR_SLIDE_FLAG);
+    if (s_combo.who == who) {
+        if (!st->slid && s_combo.live && s_combo.boost > 0
+            && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0) {
+            const float top = *(const float *)(m + *(const uint32_t *)(m + who + CHR_STATS)
+                + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0) + MOVE_BOOST_SPEED);
+            float *speed = (float *)(m + who + CHR_SPEED);
+            if (top > *speed) *speed += (top - *speed) * s_combo.boost;
+            *st->buttons |= BUTTON_SHUFFLE_NEW;
+        } else if (!st->slid && s_combo.grace > 0 && (s_combo.want || (st->was & BUTTON_SHUFFLE)))
+            *st->buttons |= BUTTON_SHUFFLE_NEW;
+        else if (st->slid && s_combo.live) {
+            if (s_combo.age < COMBO_TAP_GUARD) *st->buttons &= ~BUTTON_SHUFFLE_NEW;
+            *(uint32_t *)(m + who + CHR_STICK_FREE) = 0;    /* else pushing on again ends it */
+        }
+    }
+    st->yaw = *(const uint32_t *)(m + who + CHR_YAW);
+    st->speed = *(const float *)(m + who + CHR_SPEED);
+    st->lean = *(const float *)(m + who + CHR_LEAN);
+    return 1;
+}
+
+static void combo_slide_after(uint8_t *m, uint32_t who, const ComboStep *st)
+{
+    const uint32_t now = *(const uint32_t *)(m + who + CHR_UPDATE);
+    const uint32_t drv = *(const uint32_t *)(m + who + CHR_DRIVER), stats = *(const uint32_t *)(m + who + CHR_STATS);
+    const uint32_t mv = stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0);
+    float *speed = (float *)(m + who + CHR_SPEED);
+    *st->buttons = st->was;
+    if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0 && !st->slid) {
+        s_combo.who = who;
+        s_combo.next = now + 1u;
+        combo_slide_begin(&s_combo, *speed, nv_window_pref_shuffle_speed());
+        combo_note(m, who, COMBO_EV_SLIDE);
+        return;
+    }
+    if (s_combo.who != who) return;
+    s_combo.next = now + 1u;
+    if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) == 0) {
+        if (s_combo.live || --s_combo.grace <= 0) {
+            const int what = s_combo.live ? COMBO_EV_END : COMBO_EV_NONE;
+            memset(&s_combo, 0, sizeof s_combo);
+            combo_bank(m, who, what);
+        }
+        return;
+    }
+    if (!s_combo.live || !xbox_guest_span(stats, 0x1D8u)) return;
+    s_combo.age++;
+    if (*(const int32_t *)(m + who + CHR_SLOPE) < -*(const int32_t *)(m + mv + MOVE_DOWN_FROM)) {
+        if (*speed < st->speed) *speed = st->speed;
+    } else if (s_combo.left > 0 && --s_combo.left == 0)
+        combo_bank(m, who, COMBO_EV_END);       /* the slide goes on, with nothing to hold */
+    if (*(const float *)(m + drv + DRV_STICK_PUSH) > 0 && !*(const uint32_t *)(m + who + CHR_TAG_OUTLINE)
+        && !*(const uint32_t *)(m + who + CHR_SPRAY_LONG)
+        && *(const int32_t *)(m + who + CHR_RAM) <= 0 && *(const int32_t *)(m + who + CHR_TIRED) <= 0) {
+        const uint32_t to = *(const uint32_t *)(m + drv + DRV_STICK_ANGLE);
+        *(uint32_t *)(m + who + CHR_YAW) = combo_turn(st->yaw, to,
+            combo_turn_step(st->speed, *(const float *)(m + mv + MOVE_MOST_SPEED),
+                            *(const float *)(m + mv + MOVE_TURN_BASE), *(const float *)(m + mv + MOVE_TURN_SPREAD),
+                            nv_window_pref_shuffle_steer()));
+        *(float *)(m + who + CHR_LEAN) = combo_lean(st->lean, st->yaw, to);
+    }
+}
+
 /* One frame of skating. The table is the skater's, so the turn is put back
  * at once. */
 extern void sub_000A0F10_gen(void);
+static void skate_step(void);
 void sub_000A0F10(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    ComboStep st;
+    if (!combo_slide_before(m, who, &st)) { skate_step(); return; }
+    skate_step();
+    combo_slide_after(m, who, &st);
+}
+static void skate_step(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
     const int pct = nv_window_pref_boost_steer();
     uint32_t stats;
-    /* SHUFFLE: ENHANCED watches the slide across the game's own pass. */
-    const int shf = shuffle_enhanced() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
+    /* SHUFFLE: ENHANCED watches the slide across the game's own pass, and
+     * COMBO has the SPEED row of it. */
+    const int enh = shuffle_enhanced();
+    const int shf = (enh || shuffle_combo()) && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
     const uint32_t flag0 = shf ? *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) : 0;
-    const float lean0 = (shf && flag0) ? *(const float *)(m + who + CHR_LEAN) : 0;
+    const float lean0 = (shf && enh && flag0) ? *(const float *)(m + who + CHR_LEAN) : 0;
     /* SHUFFLE STEERING, on the rate itself: with a slide live, the pass
      * runs with the game's turn rate (the constant its two slide turns
      * read, port/shuffle.h) scaled by the row, and the constant is put
@@ -13218,7 +13509,7 @@ void sub_000A0F10(void)
      * makes on its table field, made on the slide's rate instead. The
      * entry pass is not swapped: the game's turns run ahead of its
      * entries, on a lean the entry is about to zero. */
-    const int steer = (shf && flag0) ? nv_window_pref_shuffle_steer() : 100;
+    const int steer = (shf && enh && flag0) ? nv_window_pref_shuffle_steer() : 100;
     uint32_t rate_was = 0;
     const int rate_set = steer != 100 && xbox_guest_span(SHUFFLE_TURN_RATE_ADDR, 4u);
     if (rate_set) {
@@ -13237,13 +13528,15 @@ void sub_000A0F10(void)
             sub_000A0F10_gen();
             *turn = was;
             if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
-            if (shf) { shuffle_mover_after(m, who, flag0); shuffle_lean_after(m, who, flag0, lean0); }
+            if (shf) shuffle_mover_after(m, who, flag0);
+            if (shf && enh) shuffle_lean_after(m, who, flag0, lean0);
             return;
         }
     }
     sub_000A0F10_gen();
     if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
-    if (shf) { shuffle_mover_after(m, who, flag0); shuffle_lean_after(m, who, flag0, lean0); }
+    if (shf) shuffle_mover_after(m, who, flag0);
+    if (shf && enh) shuffle_lean_after(m, who, flag0, lean0);
 }
 
 /* Once a frame from the camera, whatever the skater is doing: on anything
@@ -13319,6 +13612,8 @@ void sub_000A5070(void)
         boost_hold_frame(cam, ((const uint32_t *)(m + cam))[0x24 / 4]);
     if (xbox_guest_span(cam, 0x240u) && xbox_guest_span(((const uint32_t *)(m + cam))[0x24 / 4], 0x1000u))
         air_dash_frame(((const uint32_t *)(m + cam))[0x24 / 4]);
+    if (xbox_guest_span(cam, 0x240u) && shuffle_combo())
+        combo_slide_frame(m, ((const uint32_t *)(m + cam))[0x24 / 4]);
     save_menu_open_step();
     mission_at_step();
     find_proj_step();

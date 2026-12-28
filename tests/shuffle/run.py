@@ -36,7 +36,7 @@ for gone in ("ShuffleHold", "SHUFFLE_BAR_FULL", "SHUFFLE_FLASH_FRAMES",
              "shuffle_refill", "shuffle_boost_decel", "shuffle_steer_delta",
              "shuffle_stands_down", "shuffle_hold_stands", "shuffle_bar_step",
              "s_shuffle_pending", "s_shuffle_land_hold", "xbox_hud_read_shuffle_bar",
-             "void sub_00099F10(void)", "void sub_0009C350(void)",
+             "void sub_00099F10(void)",
              "void sub_0009BB10(void)", "void sub_0009BB30(void)"):
     assert gone not in manual, f"shuffle: {gone} is back in recomp_manual.c"
     assert gone not in header, f"shuffle: {gone} is back in shuffle.h"
