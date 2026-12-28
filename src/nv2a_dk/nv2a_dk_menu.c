@@ -734,7 +734,15 @@ static void rumble_set_pref(int on)
     __atomic_store_n(&s_rumble, on, __ATOMIC_RELEASE);
     cfg_set("rumble", on);
     options_set_int("rumble", on);   /* the env stands over the file */
+#if defined(_WIN32)
+    /* No setenv in the MSVCRT world; _putenv_s is the same write the
+     * env overlay's real-env path makes (encore_env.c env_real_set).
+     * The key is not one of the overlay's slots, and its reader reads
+     * getenv by design, so the write stays a real-env write. */
+    _putenv_s("RECOMP_RUMBLE", on ? "1" : "0");
+#else
     setenv("RECOMP_RUMBLE", on ? "1" : "0", 1);
+#endif
 }
 
 static void layout_set(int on)
