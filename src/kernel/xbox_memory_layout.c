@@ -190,6 +190,30 @@ static uint32_t nv2a_publish_get(volatile uint32_t *get, uint32_t v, int copy_ok
 #include <sched.h>
 static int s_kick_on = -1;
 static volatile int s_hurry;
+/* Executor load counters for the renderer's [perf] report, pulled from
+ * skeammer's jsrf-nx (xbox_memory_layout.c: nv2a_exec_busy_us,
+ * nv2a_kick_count, nv2a_exec_sleep_us, nv2a_exec_poll_hits,
+ * nv2a_exec_sleeps) with his permission -- credit: skeammer. Adapted to
+ * this tree, whose executor is the ack thread below: "busy" is its time in
+ * a lap's pushbuffer walk, a "kick" is xbox_nv2a_kick, a "sleep" is one of
+ * its waits at the bottom of the loop, and a "poll hit" is new work the
+ * eager copy took while a walk was in progress (pb_eager_poll). Counting
+ * only: nothing here changes when the thread runs or what it does. */
+static volatile uint64_t s_exec_busy_us;
+uint64_t nv2a_exec_busy_us(void) { return s_exec_busy_us; }
+static volatile uint32_t s_kicks;
+uint32_t nv2a_kick_count(void) { return s_kicks; }
+static volatile uint64_t s_exec_sleep_us;
+uint64_t nv2a_exec_sleep_us(void) { return s_exec_sleep_us; }
+static volatile uint32_t s_exec_poll_hits, s_exec_sleeps;
+uint32_t nv2a_exec_poll_hits(void) { return s_exec_poll_hits; }
+uint32_t nv2a_exec_sleeps(void) { return s_exec_sleeps; }
+static uint64_t exec_now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
 #if defined(_WIN32)
 /* On Windows the wait is Windows' own: an auto-reset event for the kick and a
  * high-resolution waitable timer (Windows 10 1803 on; a plain one before) for
@@ -359,30 +383,6 @@ static DWORD WINAPI nv2a_flush_ack_thread(LPVOID param)
         }
     }
     return 0;
-}
-/* Executor load counters for the renderer's [perf] report, pulled from
- * skeammer's jsrf-nx (xbox_memory_layout.c: nv2a_exec_busy_us,
- * nv2a_kick_count, nv2a_exec_sleep_us, nv2a_exec_poll_hits,
- * nv2a_exec_sleeps) with his permission -- credit: skeammer. Adapted to
- * this tree, whose executor is the ack thread below: "busy" is its time in
- * a lap's pushbuffer walk, a "kick" is xbox_nv2a_kick, a "sleep" is one of
- * its waits at the bottom of the loop, and a "poll hit" is new work the
- * eager copy took while a walk was in progress (pb_eager_poll). Counting
- * only: nothing here changes when the thread runs or what it does. */
-static volatile uint64_t s_exec_busy_us;
-uint64_t nv2a_exec_busy_us(void) { return s_exec_busy_us; }
-static volatile uint32_t s_kicks;
-uint32_t nv2a_kick_count(void) { return s_kicks; }
-static volatile uint64_t s_exec_sleep_us;
-uint64_t nv2a_exec_sleep_us(void) { return s_exec_sleep_us; }
-static volatile uint32_t s_exec_poll_hits, s_exec_sleeps;
-uint32_t nv2a_exec_poll_hits(void) { return s_exec_poll_hits; }
-uint32_t nv2a_exec_sleeps(void) { return s_exec_sleeps; }
-static uint64_t exec_now_us(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 static void nv2a_flush_ack_start(void *regs)
 {
