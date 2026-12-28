@@ -59,6 +59,26 @@ void w32_thread_counters(unsigned long *started, unsigned long *reaped,
                          unsigned long *pending, unsigned long *dropped,
                          unsigned long *failed);
 void w32_reap_done_now(void);
+
+#if defined(_WIN32)
+/* win32_compat.c is the POSIX implementation and compiles to nothing
+ * on a real Windows host, so the two functions above have no
+ * definition there. The counters describe churn through the compat
+ * layer's CreateThread shim; native Windows threads never pass
+ * through it, so the honest report is zeroes and the reap is a
+ * no-op. */
+void w32_thread_counters(unsigned long *started, unsigned long *reaped,
+                         unsigned long *pending, unsigned long *dropped,
+                         unsigned long *failed)
+{
+    if (started) *started = 0;
+    if (reaped) *reaped = 0;
+    if (pending) *pending = 0;
+    if (dropped) *dropped = 0;
+    if (failed) *failed = 0;
+}
+void w32_reap_done_now(void) {}
+#endif
 /* Guest caller of this thread's current kernel call (defined beside
  * KThreadState, below); the signal stamp reads it through this. */
 static uint32_t gcs_caller(void);
