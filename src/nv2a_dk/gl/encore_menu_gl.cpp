@@ -30,7 +30,11 @@
 #include <vector>
 
 #include <SDL.h>
+#if !defined(_WIN32)
+/* Android's GL ES headers; on Windows the ImGui backend below carries
+ * its own desktop GL loader, and nothing in this file calls GL itself. */
 #include <GLES3/gl3.h>
+#endif
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
