@@ -1,4 +1,4 @@
-JSRF Encore v0.7.2 PGO TRAINING BUILD (v2, fixed recording)
+JSRF Encore v0.7.2 PGO TRAINING BUILD (v3, fixed recording)
 =============================================================
 
 Thank you for doing this. This is not a normal release. It is a
@@ -54,6 +54,12 @@ profile would describe that session, not the game.
 
 FINISHING
 ---------
+
+Note: this v3 build replaces the v2 training build. If you
+recorded a session with v2, its recomp_0004.gcda and
+recomp_0006.gcda cannot be used; the other ten files from that
+session are still good, and this build records all twelve
+properly.
 
 1. Open the menu, go to the INFO page, and turn RECORD PGO PROFILE
    off. That writes one last recording.
