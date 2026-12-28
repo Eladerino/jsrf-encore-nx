@@ -84,6 +84,13 @@
 #define JSRF_VERSION "dev"
 #endif
 
+/* The version string the menu core asks its platform for. Android's
+ * and the Switch's front-ends define it in their own entry files
+ * (jsrf_android.c, jsrf_switch.c); the desktop entry defines it here,
+ * or a desktop build carrying the Encore menu has nothing to link
+ * the menu core's reference from. */
+const char *recomp_version(void) { return JSRF_VERSION; }
+
 #if defined(_WIN32)
 /*
  * A laptop with two GPUs: the dedicated one, please.
