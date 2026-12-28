@@ -197,6 +197,18 @@ extern "C" float dk_ui_touch_scale(int fb_w, int fb_h)
 static std::atomic<int> g_pad_seen{0};
 extern "C" int dk_ui_pad_connected(void) { return g_pad_seen.load(std::memory_order_relaxed); }
 
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+/* A key pressed this run, watched in xbox_MenuEvent below: on the
+ * desktop the keyboard is the other half of the input, and the menu
+ * core asks after it the way it asks after the pad (the BUTTONS rows
+ * stay live for a keyboard-only player). This front end also serves
+ * Android, where there is no keyboard to speak of, so the answer
+ * exists only on the Windows build and the core's weak question goes
+ * unanswered there. */
+static std::atomic<int> g_key_seen{0};
+extern "C" int dk_ui_keyboard_present(void) { return g_key_seen.load(std::memory_order_relaxed); }
+#endif
+
 /* The menu's side of the queue: up to max events, oldest first, in
  * framebuffer pixels with their time in seconds; how many were taken. */
 extern "C" int dk_ui_pointer_events(float *x, float *y, int *down, double *t, int max)
@@ -387,6 +399,11 @@ int xbox_MenuInit(SDL_Window *window, void *, const char *gpu, const char *gl)
 
 int xbox_MenuEvent(const SDL_Event *ev)
 {
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+    /* Every key event passes here on its way to the window's key
+     * state, so this is where "a keyboard is in" is learned. */
+    if (ev->type == SDL_KEYDOWN) g_key_seen.store(1, std::memory_order_relaxed);
+#endif
     /* The phone's Back: opens the menu in game, shuts it when open. */
     if ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP)
         && (ev->key.keysym.scancode == SDL_SCANCODE_AC_BACK || ev->key.keysym.sym == SDLK_AC_BACK)) {

@@ -81,6 +81,9 @@ __attribute__((weak)) int  dk_ui_pointer_events(float *x, float *y, int *down, d
  * finger); dk_ui_pad_connected says whether a controller is in. */
 __attribute__((weak)) int  dk_ui_touch_overlay(void);
 __attribute__((weak)) int  dk_ui_pad_connected(void);
+/* A keyboard in, where the build has one (the desktop's front end
+ * answers; unanswered on the touch builds). */
+__attribute__((weak)) int  dk_ui_keyboard_present(void);
 /* The touch panel's scale step, sized for a finger on that screen. */
 __attribute__((weak)) float dk_ui_touch_scale(int fb_w, int fb_h);
 }
@@ -3078,6 +3081,8 @@ void build_menu(int fb_w, int fb_h)
                      * on a press, on Minus, or when the time is up. */
 #if defined(ANDROID)
                     ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "VIEW CANCELS. CLOSING IN %d", dk_menu_bind_left());
+#elif defined(_WIN32)
+                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "ESC CANCELS. CLOSING IN %d", dk_menu_bind_left());
 #else
                     ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "- CANCELS. CLOSING IN %d", dk_menu_bind_left());
 #endif
@@ -3100,13 +3105,24 @@ void build_menu(int fb_w, int fb_h)
                     }
                     g_modal_fresh = false;
                 } else {
-                    /* The key letters only where a pad is in to press them;
+                    /* The key letters only where a pad is in to press them,
+                     * or a keyboard on the builds that have one;
                      * a finger just taps the words. */
-                    const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
+                    const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected())
+                                             || (dk_ui_keyboard_present && dk_ui_keyboard_present());
+#if defined(_WIN32)
+                    /* The desktop's keys, in the latch's own positions:
+                     * K is Select, Space is Cancel. */
+                    const char *ok = action == DK_ACT_CHEAT_WARNING ? (keys ? "K  I UNDERSTAND" : "I UNDERSTAND")
+                                                                    : (keys ? "K  CONFIRM" : "CONFIRM");
+                    const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "SPACE  GO BACK" : "GO BACK")
+                                                                    : (keys ? "SPACE  CANCEL" : "CANCEL");
+#else
                     const char *ok = action == DK_ACT_CHEAT_WARNING ? (keys ? "A  I UNDERSTAND" : "I UNDERSTAND")
                                                                     : (keys ? "A  CONFIRM" : "CONFIRM");
                     const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "B  GO BACK" : "GO BACK")
                                                                     : (keys ? "B  CANCEL" : "CANCEL");
+#endif
                     bool close = false;
                     const ImVec4 okf = graffiti ? kHkYelT : kOrange;
                     ImGui::PushStyleColor(ImGuiCol_Button, okf);

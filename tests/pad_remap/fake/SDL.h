@@ -23,6 +23,11 @@ typedef enum {
     SDL_CONTROLLER_AXIS_MAX
 } SDL_GameControllerAxis;
 #define SDL_INIT_GAMECONTROLLER 0x2000u
+/* The Windows build's one extra call (xbox_InputInit keeps SDL's
+ * joystick thread of its own there); declared here so the input layer
+ * compiles with _WIN32 too (tests/win_keys), answered by that test. */
+#define SDL_HINT_JOYSTICK_THREAD "SDL_JOYSTICK_THREAD"
+int SDL_SetHint(const char *name, const char *value);
 int SDL_NumJoysticks(void);
 const char *SDL_JoystickNameForIndex(int i);
 Uint16 SDL_JoystickGetDeviceVendor(int i);

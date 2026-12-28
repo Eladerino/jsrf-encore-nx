@@ -254,23 +254,71 @@ __attribute__((weak)) int nv_window_pref_nintendo_layout(void) { return 0; }
 __attribute__((weak)) PadRoute nv_window_pref_pad_route(void);
 __attribute__((weak)) PadRoute nv_window_pref_pad_route(void) { return pad_route_default(); }
 
+#if defined(_WIN32)
+/* The window's keyboard as seat values, in read_buttons' shape:
+ * nv_window_keys hands the button keys over as analog bytes in Xbox
+ * order (A B X Y Black White LT RT), which is the south, east, west,
+ * north, shoulder and trigger seats in that order, and Start and the
+ * stick clicks as bits. Shared by the game's merge (kb_merge, below)
+ * and the menu's BUTTONS capture (menu_pad_latch), so the two can
+ * never disagree about which seat a key stands for. Windows only:
+ * off it, the keyboard's bytes are not the map's to move (Android's
+ * share of them is its on-screen controls). */
+static void kb_seats(unsigned short kb, const unsigned char ka[8],
+                     unsigned char val[PAD_SRC_COUNT])
+{
+    memset(val, 0, PAD_SRC_COUNT);
+    val[PAD_SRC_SOUTH] = ka[0];
+    val[PAD_SRC_EAST]  = ka[1];
+    val[PAD_SRC_WEST]  = ka[2];
+    val[PAD_SRC_NORTH] = ka[3];
+    val[PAD_SRC_L1]    = ka[4];
+    val[PAD_SRC_R1]    = ka[5];
+    val[PAD_SRC_L2]    = ka[6];
+    val[PAD_SRC_R2]    = ka[7];
+    if (kb & 0x0010u) val[PAD_SRC_START] = 255;
+    if (kb & 0x0400u) val[PAD_SRC_L3] = 255;
+    if (kb & 0x0800u) val[PAD_SRC_R3] = 255;
+}
+#endif
+
 static int kb_merge(DWORD dwPort, WORD *out, unsigned char analog[8], short axes[4])
 {
     extern int nv_window_keys(unsigned short *b, unsigned char *a)
         __attribute__((weak));
     unsigned short kb = 0;
     unsigned char ka[8] = { 0 };
-    int i;
     if (!(nv_window_keys && dwPort == 0 && nv_window_keys(&kb, ka))) return 0;
     if (kb & 0x0001u) *out |= XBOX_GAMEPAD_DPAD_UP;
     if (kb & 0x0002u) *out |= XBOX_GAMEPAD_DPAD_DOWN;
     if (kb & 0x0004u) *out |= XBOX_GAMEPAD_DPAD_LEFT;
     if (kb & 0x0008u) *out |= XBOX_GAMEPAD_DPAD_RIGHT;
-    if (kb & 0x0010u) *out |= XBOX_GAMEPAD_START;
     if (kb & 0x0020u) *out |= XBOX_GAMEPAD_BACK;
-    if (kb & 0x0400u) *out |= XBOX_GAMEPAD_LEFT_THUMB;
-    if (kb & 0x0800u) *out |= XBOX_GAMEPAD_RIGHT_THUMB;
-    for (i = 0; i < 8; i++) if (ka[i]) analog[i] = ka[i];
+#if defined(_WIN32)
+    /* The buttons reach the game by the seats the keys stand for,
+     * through the same route the pad's buttons take (the
+     * pad_route_apply in xbox_InputGetState), so a BUTTONS remap and
+     * the Nintendo layout move the keyboard with the pad instead of
+     * leaving it on the layout it shipped with. The d-pad bits above,
+     * the sticks below and Back are not the map's to move, as on the
+     * pad; the phone's share was already taken from the pad's own
+     * d-pad before this call, and the keyboard's d-pad bits stay out
+     * of it. */
+    {
+        unsigned char val[PAD_SRC_COUNT];
+        kb_seats(kb, ka, val);
+        pad_route_apply(nv_window_pref_pad_route(),
+                        nv_window_pref_nintendo_layout(), val, out, analog);
+    }
+#else
+    {
+        int i;
+        if (kb & 0x0010u) *out |= XBOX_GAMEPAD_START;
+        if (kb & 0x0400u) *out |= XBOX_GAMEPAD_LEFT_THUMB;
+        if (kb & 0x0800u) *out |= XBOX_GAMEPAD_RIGHT_THUMB;
+        for (i = 0; i < 8; i++) if (ka[i]) analog[i] = ka[i];
+    }
+#endif
     /* The same four keys also push the left stick, and the arrows the right
      * one: the skater only reads the stick (the d-pad is for menus). Full
      * deflection, a diagonal scaled onto the circle. A held key replaces the
@@ -929,6 +977,7 @@ static void menu_pad_latch(DWORD dwPort)
 {
         SDL_GameController *c = g_pads[dwPort];
         uint32_t keys = 0;
+        int cap_live = 0;
         if (c && SDL_GameControllerGetAttached(c)) {
             SDL_GameControllerUpdate();
             if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP))
@@ -959,9 +1008,27 @@ static void menu_pad_latch(DWORD dwPort)
             uint16_t held = 0;
             int s;
             if (c && SDL_GameControllerGetAttached(c)) read_buttons(c, val);
+#if defined(_WIN32)
+            /* The keyboard's buttons too, by the seats its keys stand
+             * for (kb_seats): a key answers the prompt with that seat,
+             * the one the map stores, as a pad button does. */
+            {
+                extern int nv_window_keys(unsigned short *b, unsigned char *a)
+                    __attribute__((weak));
+                unsigned short kb = 0;
+                unsigned char ka[8] = { 0 };
+                if (nv_window_keys && nv_window_keys(&kb, ka)) {
+                    unsigned char kv[PAD_SRC_COUNT];
+                    int t;
+                    kb_seats(kb, ka, kv);
+                    for (t = 1; t < PAD_SRC_COUNT; t++)
+                        if (kv[t] > val[t]) val[t] = kv[t];
+                }
+            }
+#endif
             for (s = 1; s < PAD_SRC_COUNT; s++)
                 if (val[s] > 127) held |= (uint16_t)(1u << s);
-            if (nv2a_dk_menu_capture((int)dwPort, held, SDL_GetTicks())) keys = 0;
+            if (nv2a_dk_menu_capture((int)dwPort, held, SDL_GetTicks())) cap_live = 1;
         }
 #if defined(_WIN32)
         {
@@ -991,6 +1058,12 @@ static void menu_pad_latch(DWORD dwPort)
             }
         }
 #endif
+        /* While the prompt is up, a press is an answer, not a menu
+         * key, from either source: the pad's keys were never the
+         * capture's to pass on, and the keyboard's block above runs
+         * after the capture's test, so the hold-back lands here, on
+         * both alike. */
+        if (cap_live) keys = 0;
         nv2a_dk_menu_input(keys);
 }
 
