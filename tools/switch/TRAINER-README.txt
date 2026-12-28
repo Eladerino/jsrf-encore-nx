@@ -61,6 +61,9 @@ recomp_0006.gcda cannot be used; the other ten files from that
 session are still good, and this build records all twelve
 properly.
 
+This refresh also carries the battle lap counter, race position
+and trick name HUD anchoring fixes.
+
 1. Open the menu, go to the INFO page, and turn RECORD PGO PROFILE
    off. That writes one last recording.
 2. Wait a few seconds, then close the game the way most people
