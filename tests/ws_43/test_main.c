@@ -22,6 +22,10 @@
  *      found at its own length, and no other; a stale return word from a
  *      call that went elsewhere is passed over; the chain hash tells
  *      chains apart.
+ *   4. The producer-tag anchor: the right-edge tags (1, 3, 4) take
+ *      1 - s and the left-edge tag (5) its negative, only with the HUD
+ *      latch on and a genuinely wide squeeze; untagged draws, the GL
+ *      framed picture's tag and a 4:3 frame never move.
  */
 #include <math.h>
 #include <stdio.h>
@@ -385,6 +389,33 @@ static void test_chain(void)
     check(wsc_chain_hash((const uint32_t[]){ r1, r0 }, 2) != h2, "order does not change the hash");
 }
 
+/* ---- 4. the producer-tag anchor ------------------------------------------ */
+
+static void test_tag_anchor(void)
+{
+    /* 16:9 (s = 0.75): the full move is a quarter of the NDC span. */
+    check(dk_ws_tag_anchor(1, 1, 0.75f) == 0.25f, "the boost icon anchors right");
+    check(dk_ws_tag_anchor(3, 1, 0.75f) == 0.25f, "the lap count anchors right");
+    check(dk_ws_tag_anchor(4, 1, 0.75f) == 0.25f, "the race position anchors right");
+    check(dk_ws_tag_anchor(5, 1, 0.75f) == -0.25f, "the trick name anchors left");
+    /* A narrower wide (s = 0.5) moves by the other half. */
+    check(dk_ws_tag_anchor(3, 1, 0.5f) == 0.5f, "the lap count at s = 0.5");
+    check(dk_ws_tag_anchor(5, 1, 0.5f) == -0.5f, "the trick name at s = 0.5");
+    /* No tag, the framed picture's tag and an unknown tag never move. */
+    check(dk_ws_tag_anchor(0, 1, 0.75f) == 0.0f, "an untagged draw moved");
+    check(dk_ws_tag_anchor(2, 1, 0.75f) == 0.0f, "the framed picture moved");
+    check(dk_ws_tag_anchor(9, 1, 0.75f) == 0.0f, "an unknown tag moved");
+    /* The latch off, no tag moves: 4:3 behaviour is bit-identical. */
+    check(dk_ws_tag_anchor(1, 0, 0.75f) == 0.0f, "the boost icon moved with the latch off");
+    check(dk_ws_tag_anchor(3, 0, 0.75f) == 0.0f, "the lap count moved with the latch off");
+    check(dk_ws_tag_anchor(5, 0, 0.75f) == 0.0f, "the trick name moved with the latch off");
+    /* Not a genuinely wide squeeze: 4:3 itself and the ends of the range. */
+    check(dk_ws_tag_anchor(3, 1, 1.0f) == 0.0f, "the lap count moved at 4:3");
+    check(dk_ws_tag_anchor(5, 1, 1.0f) == 0.0f, "the trick name moved at 4:3");
+    check(dk_ws_tag_anchor(3, 1, 0.2f) == 0.0f, "the lap count moved at the range's low end");
+    check(dk_ws_tag_anchor(3, 1, 0.9999f) == 0.0f, "the lap count moved at the range's high end");
+}
+
 int main(void)
 {
     test_boost();
@@ -392,6 +423,7 @@ int main(void)
     test_band();
     test_forms();
     test_chain();
+    test_tag_anchor();
     if (s_failures) {
         printf("ws_43: %d failures\n", s_failures);
         return 1;
