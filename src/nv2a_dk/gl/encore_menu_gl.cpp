@@ -398,9 +398,18 @@ int xbox_MenuEvent(const SDL_Event *ev)
             g_want_back.store(1, std::memory_order_release);
         return 1;
     }
+#if !(defined(_WIN32) && defined(XBOXRECOMP_WIN_GL))
     /* While it is open, the keyboard is the menu's. */
     if (xbox_MenuIsOpen() > 0 && (ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP))
         return 1;
+#endif
+    /* On the Windows GL build the keys are NOT swallowed while the menu
+     * is open: the window's key state is polled (nv_window_keys), and
+     * eating the events would freeze it at whatever was held when the
+     * menu opened, so the menu's own keyboard latch (menu_pad_latch in
+     * xinput_device.c) would read stale keys. The game cannot see them
+     * either way -- while the menu is open the input layer hands it a
+     * silent pad. */
     return 0;
 }
 

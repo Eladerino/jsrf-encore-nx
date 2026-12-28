@@ -864,6 +864,47 @@ static void menu_button_tick(SDL_GameController *c)
     }
     was_down = down;
 }
+
+#if defined(_WIN32)
+/* The keyboard's menu button, watched beside the pad's. This backend is
+ * the Windows one only when _WIN32 is set (the XInput build has its own
+ * half of this file). In the window's key map (nv2a_gl.c's sdl_key) Esc
+ * is Back, the pad's menu button, so the keyboard gets the pad's own
+ * behaviour: a tap toggles the menu, a half-second hold toggles it while
+ * held, and while a BUTTONS row waits for a press it calls that off, as
+ * Minus does. Without this a keyboard-only player could not open the
+ * Encore menu at all, and the latch below never saw a key. */
+static void menu_key_tick(void)
+{
+    static int was_down, fired;
+    static Uint32 down_at;
+    extern int nv_window_keys(unsigned short *b, unsigned char *a)
+        __attribute__((weak));
+    unsigned short kb = 0;
+    unsigned char ka[8] = { 0 };
+    int down;
+    Uint32 now;
+
+    if (xbox_MenuIsOpen() < 0) return;      /* no menu in this window */
+    if (!nv_window_keys) return;
+    nv_window_keys(&kb, ka);
+    down = (kb & 0x0020u) ? 1 : 0;          /* Back (Esc) */
+    now = SDL_GetTicks();
+    if (down && !was_down) {
+        down_at = now;
+        fired = 0;
+#if defined(XBOXRECOMP_DK_MENU)
+        if (nv2a_dk_menu_capture_cancel()) { fired = 1; was_down = down; return; }
+#endif
+    } else if (down && !fired && now - down_at >= 500) {
+        menu_toggle_fenced();
+        fired = 1;
+    } else if (!down && was_down && !fired) {
+        menu_toggle_fenced();
+    }
+    was_down = down;
+}
+#endif
 #endif
 
 #if defined(__SWITCH__)
@@ -922,6 +963,34 @@ static void menu_pad_latch(DWORD dwPort)
                 if (val[s] > 127) held |= (uint16_t)(1u << s);
             if (nv2a_dk_menu_capture((int)dwPort, held, SDL_GetTicks())) keys = 0;
         }
+#if defined(_WIN32)
+        {
+            /* The keyboard's share of the menu, in the window's own key
+             * map (nv2a_gl.c's sdl_key), OR-ed over the pad's as
+             * kb_merge does in the game: W A S D and the arrows are the
+             * d-pad; K, the right face button's key, is Select and
+             * Space/J, the bottom one's, is Cancel -- the pad's
+             * positions, as the latch above takes them; R and F are the
+             * shoulders (Black and White, which the pad route sends to
+             * L1 and R1) and Q and E the triggers. */
+            extern int nv_window_keys(unsigned short *b, unsigned char *a)
+                __attribute__((weak));
+            unsigned short kb = 0;
+            unsigned char ka[8] = { 0 };
+            if (nv_window_keys && nv_window_keys(&kb, ka)) {
+                if (kb & 0x0041u) keys |= DK_MENU_UP;
+                if (kb & 0x0082u) keys |= DK_MENU_DOWN;
+                if (kb & 0x0104u) keys |= DK_MENU_LEFT;
+                if (kb & 0x0208u) keys |= DK_MENU_RIGHT;
+                if (ka[1]) keys |= DK_MENU_SELECT;
+                if (ka[0]) keys |= DK_MENU_CANCEL;
+                if (ka[4]) keys |= DK_MENU_TAB_LEFT;
+                if (ka[5]) keys |= DK_MENU_TAB_RIGHT;
+                if (ka[6]) keys |= DK_MENU_SEC_PREV;
+                if (ka[7]) keys |= DK_MENU_SEC_NEXT;
+            }
+        }
+#endif
         nv2a_dk_menu_input(keys);
 }
 
@@ -937,6 +1006,9 @@ void menu_pause_host_poll_pad(void)
     if (host_pad_off()) return;
     menu_poll_lock();
     menu_button_tick(g_pads[0]);
+#if defined(_WIN32)
+    menu_key_tick();
+#endif
     if (xbox_MenuIsOpen() > 0) menu_pad_latch(0);
     menu_poll_unlock();
 }
@@ -967,6 +1039,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     if (dwPort == 0) {
         menu_poll_lock();
         menu_button_tick(g_pads[0]);
+#if defined(_WIN32)
+        menu_key_tick();
+#endif
         menu_poll_unlock();
     }
 #endif
@@ -1041,6 +1116,12 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
     phone_d = out & 15u;
     /* The window's keyboard (kb_merge, above). */
     if (kb_merge(dwPort, &out, analog, axes)) have_pad = 1;
+#if defined(_WIN32)
+    /* The keyboard's Back is the menu's button, like the pad's (masked
+     * out of the pad's state above): kb_merge has just put Esc's Back
+     * back in for the game; take it out again. */
+    out &= (WORD)~XBOX_GAMEPAD_BACK;
+#endif
 #if defined(__SWITCH__)
     /* The debug server's presses, merged like a second pad on player
      * one: while it runs the pad counts as connected, as in
