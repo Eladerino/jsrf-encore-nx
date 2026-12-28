@@ -309,12 +309,42 @@ foreach(_src IN LISTS JSRF_GEN_SOURCES)
     endforeach()
     if(_renamed)
         get_filename_component(_name "${_src}" NAME)
-        set(_copy "${CMAKE_CURRENT_BINARY_DIR}/gen_wrapped/${_name}")
+        # The copy is compiled under its own name, from the source
+        # tree -- never the generated file's name, and never from
+        # the build folder. Both constraints come from the 0.7.2
+        # PGO trainers:
+        # - GCC hashes every coverage checksum in a TU from the
+        #   source path as it is spelled to the compiler. A copy
+        #   living in the build folder is spelled with that folder
+        #   in its path, so a trainer built in one folder records
+        #   data whose checksums no use build in any other folder
+        #   can ever match: the v2 trainer's recomp_0004/0006 data
+        #   is exactly that, sound data bound to the folder the
+        #   trainer happened to be built in. (The plain generated
+        #   files are immune only because they live in the tree.)
+        #   The copy therefore lives in the tree too, beside the
+        #   generated code it derives from, at a path every build
+        #   spells the same. Its recomp/gen_wrapped depth also
+        #   matches recomp/gen, so the .gcda strip further down
+        #   flattens its data file exactly like the others.
+        # - Under that flat landing, the copy's data file must not
+        #   share the generated file's name either:
+        #   recomp_0004_wrapped.gcda is its own file, where
+        #   recomp_0004.gcda would read as the plain TU's.
+        string(REGEX REPLACE "\\.c$" "_wrapped.c" _wname "${_name}")
+        set(_copy "${CMAKE_CURRENT_SOURCE_DIR}/recomp/gen_wrapped/${_wname}")
         file(WRITE "${_copy}.new" "${_txt}")
         execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_copy}.new" "${_copy}")
         file(REMOVE "${_copy}.new")
         list(APPEND _jsrf_gen_sources "${_copy}")
-        message(STATUS "Generated code: ${_name} compiled with ${_renamed} renamed _gen (wrapped in recomp_manual.c)")
+        # The -O3 list further down keys on file names; the copy
+        # keeps the original's place in it under its new name.
+        get_filename_component(_stem "${_src}" NAME_WE)
+        if(_stem IN_LIST JSRF_GEN_OPT_O3_TUS_LIST)
+            get_filename_component(_wstem "${_wname}" NAME_WE)
+            list(APPEND JSRF_GEN_OPT_O3_TUS_LIST "${_wstem}")
+        endif()
+        message(STATUS "Generated code: ${_name} compiled as ${_wname} with ${_renamed} renamed _gen (wrapped in recomp_manual.c)")
     else()
         list(APPEND _jsrf_gen_sources "${_src}")
     endif()
