@@ -31,6 +31,13 @@ static struct custom_handback_facts facts(uint32_t now_id, uint32_t now_seq,
     f.adx0 = adx0; f.adx1 = adx1;
     f.cur_ch = 0;
     f.on_carrier = on_carrier;
+    /* No jingle, and both channels at full gain with no fade
+     * running: the pre-episode world every older case lives in.
+     * The jingle cases set these fields after building. */
+    f.jingle_busy = 0;
+    f.gain0 = 1.0f; f.gain1 = 1.0f;
+    f.fade0_on = 0; f.fade1_on = 0;
+    f.fade0_to = 0.0f; f.fade1_to = 0.0f;
     f.mission = mission; f.now = now;
     return f;
 }
@@ -250,6 +257,198 @@ int main(int argc, char **argv)
         if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE || fire != 7)
             fail("an end with the carrier staged did not fire");
         printf("stagedother: another id staged at the end does not fire\n");
+    } else if (!strcmp(name, "jingleduck")) {
+        struct custom_handback_facts f;
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        step_current(&hb, 100, 0x20, 0.1);
+        /* The clear jingle opens over the custom on channel 0:
+         * it sounds on channel 1's handle while channel 0's gain
+         * is ducked away. The arm must ride through untouched. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 3, 1, 0x20, 20.0);
+        f.jingle_busy = 1; f.gain0 = 0.5f;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the jingle's opening acted");
+        if (!hb.active || !hb.jingle_seen)
+            fail("the episode did not open");
+        /* The completion's own mission change lands mid-jingle:
+         * deferred, not a drop. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 3, 1, 0x21, 25.0);
+        f.jingle_busy = 1; f.gain0 = 0.0f;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the mission change inside the episode acted");
+        if (!hb.active) fail("the mission change inside the episode dropped");
+        /* The jingle clears; the grace runs; the gain is still at
+         * the floor with no fade running: the restore never came. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 0, 1, 0x21, 28.4);
+        f.gain0 = 0.0f;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the jingle's clear acted inside the grace");
+        f.now = 29.0;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the judge fired inside the grace");
+        f.now = 29.6;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_GAIN)
+            fail("the stranded gain was not answered");
+        if (!hb.active) fail("the gain answer disarmed the machine");
+        if (custom_handback_natural_end(CUSTOM_HANDBACK_ACT_GAIN, hb.drop))
+            fail("the gain answer read as a natural end");
+        /* The custom plays on and ends on its own much later, in
+         * the mission the boundary left behind (re-based, not
+         * dropped): the ordinary hand-back still fires. */
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 5, 0, 1, 0x21, 95.0);
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE)
+            fail("the end after the episode did not fire");
+        if (fire != 7) fail("the end after the episode fired the wrong id");
+        printf("jingleduck: a ducked custom whose restore never lands gets its gain back\n");
+    } else if (!strcmp(name, "jingleduckhealed")) {
+        struct custom_handback_facts f;
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        step_current(&hb, 100, 0x20, 0.1);
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 3, 1, 0x20, 20.0);
+        f.jingle_busy = 1; f.gain0 = 0.2f;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the jingle's opening acted");
+        /* The jingle clears and the game's own restore is already
+         * landing: a fade running back toward full, gain still
+         * low. The machine must not answer what is not stranded. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 0, 1, 0x20, 28.4);
+        f.gain0 = 0.0f; f.fade0_on = 1; f.fade0_to = 1.0f;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the jingle's clear acted inside the grace");
+        f.now = 29.6;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("a restore already landing was answered");
+        if (!hb.active || hb.jingle_seen)
+            fail("the healed episode did not close quietly");
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 5, 0, 1, 0x20, 95.0);
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE)
+            fail("the end after the healed episode did not fire");
+        if (fire != 7) fail("the healed case fired the wrong id");
+        printf("jingleduckhealed: a restore already landing is left alone\n");
+    } else if (!strcmp(name, "jingletheft")) {
+        struct custom_handback_facts f;
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        /* The carrier is current on channel 1 -- the jingle's own
+         * handle. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x20, 0.1);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("becoming current on channel 1 acted");
+        if (hb.carrier_ch != 1) fail("the carrier's channel was not learned");
+        /* The jingle takes the handle: the stream sounding on it
+         * is the jingle now, the id unmoved. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x20, 20.0);
+        f.cur_ch = 1; f.jingle_busy = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the theft acted at its opening");
+        if (!hb.jingle_seen) fail("the episode did not open");
+        /* The completion's mission change lands mid-jingle. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x21, 26.7);
+        f.cur_ch = 1; f.jingle_busy = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the mission change inside the episode acted");
+        /* The jingle ends; the game's end check commits it as the
+         * music's end (id cleared, the jingle's PLAYEND on the
+         * carrier's handle), and nothing is fired in answer. */
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 0, 5, 1, 0x21, 28.4);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the stranded end fired inside the grace");
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 0, 0, 1, 0x21, 29.6);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_FIRE)
+            fail("the stranded end did not fire the hand-back");
+        if (fire != 7) fail("the theft fired the wrong id");
+        if (hb.active) fail("the machine stayed armed after the theft's fire");
+        printf("jingletheft: a stolen carrier's stranded end fires the hand-back\n");
+    } else if (!strcmp(name, "jingletheftnotarget")) {
+        struct custom_handback_facts f;
+        arm(&hb, NONE_ID, 0, 100, 0x20, 0.0);
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x20, 0.1);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("becoming current on channel 1 acted");
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x20, 20.0);
+        f.cur_ch = 1; f.jingle_busy = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the theft acted at its opening");
+        f = facts(CARRIER, 101, NONE_ID, NONE_ID, 0, 0, 1, 0x20, 28.4);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the stranded end acted inside the grace");
+        f.now = 29.6;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_DROP)
+            fail("a stolen end over prior silence acted wrong");
+        if (hb.drop != CUSTOM_HANDBACK_DROP_NO_TARGET)
+            fail("the stolen no-target end blamed the wrong cause");
+        if (!custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP, hb.drop))
+            fail("the stolen no-target end is not the classifier's natural end");
+        printf("jingletheftnotarget: a stolen end over prior silence resumes nothing\n");
+    } else if (!strcmp(name, "jinglegamefires")) {
+        struct custom_handback_facts f;
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x20, 0.1);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("becoming current on channel 1 acted");
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 3, 1, 0x20, 20.0);
+        f.cur_ch = 1; f.jingle_busy = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the theft acted at its opening");
+        /* Inside the episode the game fires its own next track:
+         * its choice stands, episode or not. */
+        f = facts(9, 103, 9, NONE_ID, 0, 3, 1, 0x21, 24.0);
+        f.cur_ch = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_DROP)
+            fail("the game's fire inside the episode did not drop");
+        if (hb.drop != CUSTOM_HANDBACK_DROP_GAME_CHANGED)
+            fail("the game's fire inside the episode blamed the wrong cause");
+        printf("jinglegamefires: the game's own fire inside an episode still stands\n");
+    } else if (!strcmp(name, "jinglecarriertaken")) {
+        struct custom_handback_facts f;
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        step_current(&hb, 100, 0x20, 0.1);
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 3, 1, 0x20, 20.0);
+        f.jingle_busy = 1; f.gain0 = 0.4f;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the jingle's opening acted");
+        /* Under the jingle the game re-fires its own SET 01A: by
+         * the judge, the carrier stream is the game's own file
+         * again and sounding. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 0, 0, 0x20, 28.4);
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the re-taken carrier acted inside the grace");
+        f.now = 29.6;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_DROP)
+            fail("the re-taken carrier did not drop");
+        if (hb.drop != CUSTOM_HANDBACK_DROP_CARRIER_TAKEN)
+            fail("the re-taken carrier blamed the wrong cause");
+        printf("jinglecarriertaken: the game's own set stream under a jingle is its business\n");
+    } else if (!strcmp(name, "jinglelost")) {
+        struct custom_handback_facts f;
+        arm(&hb, 7, 1, 100, 0x20, 0.0);
+        step_current(&hb, 100, 0x20, 0.1);
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 3, 3, 1, 0x20, 20.0);
+        f.jingle_busy = 1;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the jingle's opening acted");
+        /* The jingle clears but nothing settles: the id still
+         * names the carrier, the stream is neither sounding nor
+         * ended. The judge waits, then gives the episode up. */
+        f = facts(CARRIER, 101, CARRIER, NONE_ID, 0, 0, 1, 0x20, 21.0);
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the unsettled episode acted inside the grace");
+        f.now = 22.5;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_NONE)
+            fail("the unsettled episode acted before its timeout");
+        f.now = 50.5;
+        if (custom_handback_step(&hb, &f, &fire) != CUSTOM_HANDBACK_ACT_DROP)
+            fail("the unsettled episode never dropped");
+        if (hb.drop != CUSTOM_HANDBACK_DROP_EPISODE_LOST)
+            fail("the unsettled episode blamed the wrong cause");
+        if (custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP, hb.drop))
+            fail("the lost episode read as a natural end");
+        printf("jinglelost: an episode that never settles is given up\n");
     } else if (!strcmp(name, "naturalend")) {
         struct custom_handback_facts f;
         int d;
@@ -262,6 +461,9 @@ int main(int argc, char **argv)
         if (!custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP,
                                          CUSTOM_HANDBACK_DROP_NO_TARGET))
             fail("the no-target drop is not a natural end");
+        if (custom_handback_natural_end(CUSTOM_HANDBACK_ACT_GAIN,
+                                         CUSTOM_HANDBACK_DROP_NONE))
+            fail("the gain restore read as a natural end");
         for (d = CUSTOM_HANDBACK_DROP_NONE; d <= CUSTOM_HANDBACK_DROP_NO_TARGET; d++) {
             if (d != CUSTOM_HANDBACK_DROP_NO_TARGET
                 && custom_handback_natural_end(CUSTOM_HANDBACK_ACT_DROP, d))
