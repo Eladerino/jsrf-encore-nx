@@ -13338,6 +13338,7 @@ void sub_0009C350(void)
         if (*(const int32_t *)(m + who + CHR_COMBO_COUNT) > 0) {
             *(uint32_t *)(m + who + CHR_RAIL_BONUS) = 0;    /* that ends with its rail, as it does */
             s_combo_held = 1;
+            g_esp += 4;     /* ret: pop the return address, as the call not run would */
             return;
         }
     }
