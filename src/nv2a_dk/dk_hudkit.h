@@ -62,6 +62,7 @@ typedef struct {
     float banner_age;       /* since the centre banner's line last changed */
     char  banner_line[200]; /* the line the centre banner is showing */
     int   banner_cut;       /* the line going away cut the banner's hold short */
+    float hold;             /* HkState's combo_hold as drawn */
 } HkDeckAnim;
 
 typedef struct {
@@ -82,6 +83,7 @@ typedef struct {
     int   show_combo;
     uint32_t combo_base, combo_mult, combo_accum, combo_total;
     float combo_fade;       /* the trio node's own fade: 1 while the combo runs, ramping down as it ends */
+    float combo_hold;       /* what is left of a slide's hold on the combo, 1 to 0 (SHUFFLE: COMBO): Deck's tape is that much longer */
     int   combo_finished;   /* the combo has ended: the strip shows combo_total and fades with combo_fade */
     int   show_tricks;
     uint32_t tricks;

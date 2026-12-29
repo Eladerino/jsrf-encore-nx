@@ -3488,6 +3488,7 @@ __attribute__((weak)) void xbox_hud_read_score(int *show_score, uint32_t *score,
                                                int *show_combo, uint32_t *base, uint32_t *mult,
                                                uint32_t *accum, uint32_t *total, float *fade,
                                                int *finished, int *show_tricks, uint32_t *tricks);
+__attribute__((weak)) float xbox_hud_combo_hold(void);       /* a slide holding the combo, 1 to 0 (recomp_manual.c) */
 __attribute__((weak)) void xbox_hud_read_name(int *show, char *buf, size_t cap,
                                               float *fade, float *slide);
 __attribute__((weak)) void xbox_hud_rider(char *out, size_t n);
@@ -3584,6 +3585,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
                             &s.combo_total, &s.combo_fade, &fin,
                             &s.show_tricks, &s.tricks);
         s.combo_finished = fin;
+        if (xbox_hud_combo_hold) s.combo_hold = xbox_hud_combo_hold();
     }
     if (xbox_hud_read_name)
         xbox_hud_read_name(&s.show_name, s.name, sizeof s.name,
