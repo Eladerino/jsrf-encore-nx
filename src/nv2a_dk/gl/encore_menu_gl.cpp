@@ -337,13 +337,13 @@ void dk_ui_request_at_prove(int) {}
 /* The see-through fix is the DK renderer's; the GL renderer has no
  * single state point the mechanism maps onto (39ebfa9 says so), so
  * this pair only holds the row's value for the menu and the options
- * store: seeded from RECOMP_DK_SEETHRU, on by default as the fix
+ * store: seeded from RECOMP_DK_SEETHRU, off by default as the fix
  * ships, and the request latch overrides it live. */
 static std::atomic<int> g_seethru{-1};
 int  dk_ui_seethru(void)
 {
     int v = g_seethru.load();
-    if (v < 0) { const char *e = getenv("RECOMP_DK_SEETHRU"); v = !(e && *e == '0'); g_seethru.store(v); }
+    if (v < 0) { const char *e = getenv("RECOMP_DK_SEETHRU"); v = e && *e == '1'; g_seethru.store(v); }
     return v;
 }
 void dk_ui_request_seethru(int on) { g_seethru.store(on ? 1 : 0); }

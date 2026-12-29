@@ -14,6 +14,9 @@ page.
 
 Not in any build yet: tested on a computer only.
 
+- **See-through fix off by default.** On a Switch it turned characters black
+  or white (issue #83). SEE-THROUGH FIX on the Graphics page still turns it
+  on. If you have used RESET ALL SETTINGS in 0.7.2, turn it off there once.
 - **Change graffiti, on the spot.** A design picked on the phone's GRAFFITI
   page or with CHANGE GRAFFITI is on the walls at once: the game's designs
   and your own, saved or imported, in all five sizes. No save and reload,
