@@ -87,7 +87,7 @@ static const PhHost *H = &host;
 
 static Phone p;
 static PhInfo in;
-static int shell;                               /* every test runs in each */
+static int shell;                               /* argv[1]: every test runs in each */
 static const PhFrame *f;
 
 static void reset(void)
@@ -491,7 +491,7 @@ static void finger(float x0, float y0, float x1, float y1)
     ph_touch(&p, H, x1, y1, PH_TOUCH_UP); run(20);
 }
 
-/* What takes Up and Down by touch: the phone's ring, the watch's side buttons. */
+/* What takes Up and Down by touch: the phone's ring, the others' side buttons. */
 static void updown(int k) { const float x = shell ? 90 : 0, y = shell ? k == PH_UP ? -150 : -96 : k == PH_UP ? 18 : 52; finger(x, y, x, y); }
 
 static void t_touch(void)
@@ -512,7 +512,7 @@ static void t_touch(void)
     finger(-52, 20, -52, 20); run(12); CHECK(f->drawing == -1);
 }
 
-/* The watch: a new song is on its one screen while it is up, and moves; it goes down the way it came. Turned over
+/* The watch and the radio: a new song is on the one screen while it is up, and moves; it goes down the way it came. Turned over
  * from SETUP it changes at once, open as it is, with the same page and pick. */
 static void t_watch(void)
 {
@@ -524,8 +524,8 @@ static void t_watch(void)
     for (i = 0; i < 110 && f->drawing >= 0; i++) { run(1); if (f->drawing != PH_D_PEEK) { CHECK(f->drawing <= last); last = f->drawing; } }
     CHECK(f->drawing == -1);
     reset(); in.shell = 0; open_it(); tap(PH_RIGHT); tap(PH_DOWN); run(8); p.clock_t = 0; run(8); was = p.lcd; k = p.sel[1];
-    in.shell = 1; p.clock_t = 0; run(8); CHECK(same(&was) && ph_is_up(&p) && p.depth == 1 && p.sel[1] == k && f->drawing == PH_D_REST);
-    /* its keys, and the speaker's foot and the strap, which are no keys */
+    in.shell = shell; p.clock_t = 0; run(8); CHECK(same(&was) && ph_is_up(&p) && p.depth == 1 && p.sel[1] == k && f->drawing == PH_D_REST);
+    /* under each caption, and the speaker's foot and the strap, which are no keys */
     finger(40, 45, 40, 45); CHECK(p.depth == 1); finger(-50, 12, -50, 12); CHECK(p.depth == 0); finger(50, 12, 50, 12); CHECK(p.depth == 1);
     finger(90, -200, 90, -200); CHECK(p.depth == 1 && p.sel[1] == k);
 }
@@ -610,7 +610,7 @@ static void t_mash(void)
             if (rand() % 200 == 0) read_ok ^= 1;
             if (rand() % 100 == 0) designs = rand() % 40;
             if (rand() % 50 == 0) res = rand() % 5;
-            if (rand() % 800 == 0) in.shell ^= 1;
+            if (rand() % 800 == 0) in.shell = rand() % PH_SHELLS;
             if (rand() % 6 == 0) ph_touch(&p, H, (float)(rand() % 240 - 120), (float)(rand() % 400 - 260), rand() % 4);
             f = ph_step(&p, H, &in, (float)(rand() % 40) / 1000);
             checks++;
@@ -620,7 +620,7 @@ static void t_mash(void)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     {
         static const PhMapCam cam = { { 0, 0, -18.4f }, { -1.22f, -.8f, 12.461f }, { -68.714f, 0, 0 } };
@@ -637,10 +637,8 @@ int main(void)
         memset(dxt, 0x7B, sizeof dxt);
         for (i = 0; i < 5; i++) { tags[i] = ph_tag_make(dxt, sizeof dxt, i); CHECK(tags[i] != NULL); }
     }
-    for (shell = 0; shell < PH_SHELLS; shell++) {
-    memset(sw_hits, 0, sizeof sw_hits); own_played = fulls = randoms = 0; memset(area_set_to, 0, sizeof area_set_to);
+    shell = argc < 2 || !strcmp(argv[1], "phone") ? PH_SHELL_PHONE : !strcmp(argv[1], "watch") ? PH_SHELL_WATCH : PH_SHELL_RADIO;
     t_open(); t_only_up_opens(); t_lets_go(); t_nav(); t_greyed(); t_skater(); t_map(); t_roboy(); t_grfi(); t_switches(); t_setup_values(); t_column_ends(); t_level_cut(); t_place(); t_hold(); t_peek(); t_tones(); t_goal(); t_touch(); t_first(); t_rates(); t_mash(); t_watch();
-    }
     printf("phone_state: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

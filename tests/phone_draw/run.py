@@ -2,7 +2,7 @@
 the real Dear ImGui into a picture on this computer: every pixel of its screen
 is one sharp block at each size, nothing lands outside it, its textures come
 and go inside the renderer's few places, and it does no work while shut. The
-phone and the watch each get a run of their own, at the same time.
+phone, the watch and the radio each get a run of their own, at the same time.
 PHONE_SHOTS, when set, is a folder to write what it drew into (.ppm).
 IMGUI=switch uses the Switch build's copy of ImGui instead of Android's.
 Requires GCC on PATH. CC and CXX, when set, are the compilers instead.
@@ -37,5 +37,5 @@ with tempfile.TemporaryDirectory(prefix="phone_draw-") as d:
     subprocess.run(cxx + ["-fsanitize=address,undefined", *sorted(str(p) for p in pathlib.Path(d).glob("*.o")), "-o", exe, "-lpthread", "-lm",
                           "-Wl,--wrap=clock_gettime,--wrap=time,--wrap=localtime"], check=True)
     shots = [os.environ["PHONE_SHOTS"]] if os.environ.get("PHONE_SHOTS") else []
-    runs = [subprocess.Popen([exe, shell, *shots]) for shell in ("phone", "watch")]
+    runs = [subprocess.Popen([exe, shell, *shots]) for shell in ("phone", "watch", "radio")]
     raise SystemExit(max(abs(r.wait(timeout=300)) for r in runs))

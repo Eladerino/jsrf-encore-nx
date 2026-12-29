@@ -134,7 +134,8 @@ Testing state, stated plainly:
   area's map with you, the souls and the spots left, changes skater
   without the game's change screen, and picks the graffiti design for
   each size from pictures of them. Five covers and four charms, and SHELL
-  in its SETUP makes it a watch, which was Marouanbou's idea. On
+  in its SETUP makes it a watch or a radio box, which were Marouanbou's
+  ideas. On
   Android it starts beside the on-screen stick and works by touch. In
   the Garage it shows the Garage's own map, and says to ask Roboy for a
   change of skater.
@@ -614,8 +615,8 @@ No code from these projects is in Encore.
   whose bug reports, logs and patience on the
   [issues page](https://github.com/Eladerino/jsrf-encore-nx/issues?q=is%3Aissue)
   led to fixes for crashes on loading a save, the victory animation, enemy
-  lock-on, the version shown and true widescreen. The Encore Phone's watch
-  is **Marouanbou**'s idea.
+  lock-on, the version shown and true widescreen. The Encore Phone's
+  watch and radio box are **Marouanbou**'s ideas.
 - **Claude**, an AI coding collaborator on this port, including the Deck
   HUD work and the Side B cassette icon and banner.
 - **Smilebit and SEGA**, who made the game.

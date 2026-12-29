@@ -14,8 +14,8 @@ static const char *const k_size[PH_SIZES] = { "SS", "S", "M", "L", "XL" };
 typedef struct { signed char d; unsigned char t; } Run;
 static const Run k_peek[] = { { PH_D_RISE0, 2 }, { PH_D_RISE1, 2 }, { PH_D_RISE2, 2 }, { PH_D_RISE3, 2 },
                               { PH_D_PEEK, 98 }, { PH_D_SHUT4, 2 }, { PH_D_SHUT5, 2 }, { -1, 0 } };
-/* The watch's own: up, and down again, square to you all the way. */
-static const Run k_peek_watch[] = { { PH_D_RISE0, 2 }, { PH_D_RISE1, 2 }, { PH_D_RISE2, 2 }, { PH_D_RISE3, 2 },
+/* The watch's and the radio's: up, and down again, square to you all the way. */
+static const Run k_peek_one[] = { { PH_D_RISE0, 2 }, { PH_D_RISE1, 2 }, { PH_D_RISE2, 2 }, { PH_D_RISE3, 2 },
                                     { PH_D_PEEK, 98 }, { PH_D_RISE1, 2 }, { PH_D_RISE0, 2 }, { -1, 0 } };
 static const Run k_open[] = { { PH_D_FLIP0, 2 }, { PH_D_FLIP1, 2 }, { PH_D_FLIP2, 2 }, { PH_D_FLIP3, 2 },
                               { PH_D_FLIP4, 2 }, { PH_D_FLIP5, 2 }, { PH_D_FLIP6, 3 }, { -1, 0 } };
@@ -35,7 +35,7 @@ static const Run k_snap[] = { { PH_D_SHUT1, 2 }, { PH_D_SHUT5, 2 }, { -1, 0 } };
 
 static const Run *run_of(int state, int shell)
 {
-    return state == PHS_PEEK ? shell == PH_SHELL_WATCH ? k_peek_watch : k_peek : state == PHS_OPENING ? k_open : state == PHS_SHUTTING ? k_shut : k_snap;
+    return state == PHS_PEEK ? shell != PH_SHELL_PHONE ? k_peek_one : k_peek : state == PHS_OPENING ? k_open : state == PHS_SHUTTING ? k_shut : k_snap;
 }
 
 static void go(Phone *p, int state)
@@ -266,7 +266,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     }
     if (s == S_PLACE) {
         PhPlacePage a = { 0 };
-        a.clock = clock; a.at = h->place ? h->place() : 0; a.touch = p->by_touch; a.watch = p->shell == PH_SHELL_WATCH;
+        a.clock = clock; a.at = h->place ? h->place() : 0; a.touch = p->by_touch; a.shell = p->shell;
         a.keys.left = p->key == PH_LEFT && p->key_t > 0; a.keys.right = p->key == PH_RIGHT && p->key_t > 0;
         ph_lcd_place(out, &a);
         return;
@@ -599,7 +599,7 @@ static void put(Phone *p, int k)
 static void tap(Phone *p, const PhHost *h, float x, float y)
 {
     int s = here(p), row = -1, v;
-    if (p->shell == PH_SHELL_WATCH) {           /* two keys, and two buttons on the right edge */
+    if (p->shell != PH_SHELL_PHONE) {           /* two buttons on the right edge; under the screen, each half for the caption over it */
         if (x > 74 && y > -174 && y < -72) { put(p, y < -123 ? PH_UP : PH_DOWN); return; }
         if (y > -10) { if (y < 34) put(p, x < 0 ? PH_LEFT : PH_RIGHT); return; }
     }
@@ -804,7 +804,7 @@ static void note_info(Phone *p, const PhInfo *in)
     if (strcmp(a, p->goal)) { memcpy(p->goal, a, sizeof p->goal); p->dirty = 1; }
 }
 
-/* What a new song shows on the shut phone, and on the watch. */
+/* What a new song shows on the shut phone, and on the others. */
 static const char *song_line(const Phone *p) { return *p->track ? p->track : *p->area_name ? p->area_name : "ENCORE"; }
 
 const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
@@ -865,7 +865,7 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
                     if (p->f.drawing <= PH_D_FLIP3) ph_lcd_dark(&p->lcd);
                     else if (p->f.drawing == PH_D_FLIP4) ph_lcd_flash(&p->lcd);
                     else ph_lcd_bars(&p->lcd);
-                } else if (p->state == PHS_PEEK) {      /* the watch: it has no outer display */
+                } else if (p->state == PHS_PEEK) {      /* the watch and the radio: they have no outer display */
                     char clock[16];
                     snprintf(clock, sizeof clock, "%d:%02d", in->hour % 24, in->minute % 60);
                     ph_lcd_peek(&p->lcd, clock, song_line(p), (int)(p->track_t * .75));

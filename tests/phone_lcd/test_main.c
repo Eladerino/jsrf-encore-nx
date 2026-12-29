@@ -143,7 +143,8 @@ int main(int argc, char **argv)
         ph_lcd_peek(&s, "21:47", track, 90); put(f);
         ph_lcd_peek(&s, "9:05", "SIDE B", 90); put(f);
         ph_lcd_place(&s, &a); put(f);
-        a.watch = 1; ph_lcd_place(&s, &a); put(f);
+        a.shell = 1; ph_lcd_place(&s, &a); put(f);
+        a.shell = 2; ph_lcd_place(&s, &a); put(f);
         for (i = 0; i < 500; i++) ph_lcd_peek(&s, "21:47", i & 1 ? "" : "A NAME THAT GOES ON AND ON AND ON WELL PAST THE EDGE OF THE SCREEN AND THEN SOME", i * 7);
     }
     ph_lcd_outer(&o, "21:47", track, 0, 0); fwrite(o.px, 1, sizeof o.px, f);

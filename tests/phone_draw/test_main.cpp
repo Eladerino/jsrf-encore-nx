@@ -193,8 +193,8 @@ static void screen_sharp(int ax, int u)
 int main(int argc, char **argv)
 {
     const char *dir = argc > 2 ? argv[2] : nullptr;
-    const char *const who = argc > 1 && !strcmp(argv[1], "watch") ? "watch-" : "";
-    const int shell = g_shell = *who ? PH_SHELL_WATCH : PH_SHELL_PHONE;
+    const char *const who = argc < 2 || !strcmp(argv[1], "phone") ? "" : !strcmp(argv[1], "watch") ? "watch-" : "radio-";
+    const int shell = g_shell = !*who ? PH_SHELL_PHONE : *who == 'w' ? PH_SHELL_WATCH : PH_SHELL_RADIO;
     static const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 }, { 2560, 1440 }, { 2340, 1080 }, { 960, 540 } };
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -338,9 +338,9 @@ int main(int argc, char **argv)
             snprintf(n, sizeof n, "%smusic-%dx%d", who, W, H); shot(dir, n);
             CHECK(g_up_bytes > was);
         }
-        /* turned over while it is open, and back: it stays up, is whole at once, and its keys show in both */
-        for (int k = 0; k < 2; k++) {
-            g_shell ^= 1; frames(3); CHECK(on_screen()); frame(true); screen_sharp(ax, u);
+        /* changed while it is open, all the way round: it stays up, is whole at once, and its keys show in each */
+        for (int k = 0; k < PH_SHELLS; k++) {
+            g_shell = (g_shell + 1) % PH_SHELLS; frames(3); CHECK(on_screen()); frame(true); screen_sharp(ax, u);
             for (int q : { PH_LEFT, PH_UP, PH_DOWN }) {
                 const std::vector<float> was = g_fb;
                 int lit = 0;
