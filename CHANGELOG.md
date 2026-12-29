@@ -45,13 +45,14 @@ Not in any build yet: tested on a computer only.
   and at the right the tag counter and the speed band move beside it. The
   Classic HUD's pieces are the game's own and stay put, and a touch button
   the phone lies under still works as the button.
-- **A watch in place of the phone.** SHELL, in SETUP on the phone, turns the
-  whole thing into a watch and back: a screen of the same size with the same
+- **A watch or a radio box in place of the phone.** SHELL, in SETUP on the
+  phone, turns the whole thing into a watch: a screen of the same size with the same
   pages, on a grey strap, tipping up at you like checking the time. Up and
-  Down are on its side, and a speaker is all there is under it. The covers, the
+  Down are on its side, and a speaker is all there is under it. Once more and
+  it's a radio box, with an antenna, two keys and a bigger speaker. The covers, the
   charms, PLACE and touch all carry over, and a new song comes up on its own
-  screen. PHONE is the default. The idea is Marouanbou's, from issues 81 to 83,
-  after the watch Professor K calls in on; the drawing is Encore's own. The
+  screen. PHONE is the default. The ideas are Marouanbou's, from issues 81 to 83,
+  after the watch Professor K calls in on; the drawings are Encore's own. The
   phone's cover called WATCH in 0.7.2 is now SILVER, the same as it was.
 - **CANS FROM TRICKS** pays for every trick done during a grind or chained
   in midair, in every area. It takes the game's own score for each trick in

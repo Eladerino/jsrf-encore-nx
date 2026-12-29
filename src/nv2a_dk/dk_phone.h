@@ -6,9 +6,9 @@
  * stays the skater's. A new track makes the shut phone look in from the
  * bottom edge with the name on its outer display.
  *
- * It has two shells (PH_SHELL_*): the flip phone, and a watch with the same
- * screens inside, which Marouanbou asked for (issue 82). The watch has other
- * drawings, tips up like a raised wrist, and shows a new song on its one screen.
+ * It has three shells (PH_SHELL_*): the flip phone, and a watch and a radio
+ * with the same screens inside, which Marouanbou asked for (issues 81 to 83).
+ * Those two have other drawings and one screen, where a new song shows too.
  *
  * ph_step runs it at 60 steps a second whatever the frame rate and says
  * which drawing to show and what is on the two displays (dk_phone_lcd.h);
@@ -28,7 +28,7 @@ enum { PH_UP = 1, PH_DOWN = 2, PH_LEFT = 4, PH_RIGHT = 8 };
 
 enum { PH_CHARM_CASSETTE, PH_CHARM_CAN, PH_CHARM_WHEEL, PH_CHARM_RICE, PH_CHARM_NONE, PH_CHARMS };
 enum { PH_COVER_PEARL, PH_COVER_DECK, PH_COVER_SPRAY, PH_COVER_CYAN, PH_COVER_SILVER, PH_COVERS };
-enum { PH_SHELL_PHONE, PH_SHELL_WATCH, PH_SHELLS };
+enum { PH_SHELL_PHONE, PH_SHELL_WATCH, PH_SHELL_RADIO, PH_SHELLS };
 
 /* Switches the HUD and SETUP rows turn over. */
 enum {

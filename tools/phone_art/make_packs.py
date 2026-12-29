@@ -1,6 +1,6 @@
 """Draw the Encore phone and pack it into src/nv2a_dk/phone/*.eph.
 
-    python3 tools/phone_art/make_packs.py [--check] [--shots DIR] [phone-pearl-x2 watch-deck-x3 ...]
+    python3 tools/phone_art/make_packs.py [--check] [--shots DIR] [phone-pearl-x2 watch-deck-x3 radio-cyan-x2 ...]
 
 The phone is a model made of numbers (model.py), coloured and inked
 (shade.py), with its key legends, paint and maker's label drawn on
@@ -10,12 +10,12 @@ pixel, goes into one pack, with the four charms. dk_phone_geom.h, where the
 two displays and the charm's cord sit on each drawing, comes from the same
 numbers.
 
-The watch (watch.py), the phone's other shell, has packs of its own. It is
-the same all through a move but for how far it tips, so it has four drawings,
-each shown at several heights, and one for each key held; its charms are the
-phone's packs'.
+The watch (watch.py) and the radio (radio.py), the phone's other shells, have
+packs of their own. Each is the same all through a move but for how far it
+tips or turns, so it has four drawings, each shown at several heights, and one
+for each key held; their charms are the phone's packs'.
 
-With no names it makes all twenty and the header. --check writes nothing and
+With no names it makes all thirty and the header. --check writes nothing and
 fails if what is in the tree is not what these files make. --shots also
 leaves every drawing as a PNG in DIR. It needs numpy, Pillow and numba, and
 takes some minutes; the game's build needs none of it.
@@ -33,6 +33,7 @@ import numpy as np
 from PIL import Image
 
 import decals
+import radio
 import watch
 from model import CHARMS, EYE, ID, LCD, SUB, Mesh, build, strap
 from shade import F, VPY, pose, render, rotx, roty, rotz
@@ -40,6 +41,7 @@ from shade import F, VPY, pose, render, rotx, roty, rotz
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 ART, GEOM = ROOT / "src/nv2a_dk/phone", ROOT / "src/nv2a_dk/dk_phone_geom.h"
 COVERS = ("pearl", "deck", "spray", "cyan", "silver")
+OTHER = {"watch": watch, "radio": radio}         # the shells beside the phone
 SS = 3                          # samples a side in each pixel
 
 # The hinge axis' height, the base's tilt, the lid's angle from open, and the whole phone's turn and lean.
@@ -86,16 +88,17 @@ def body(job):
     return int(x0 - CX * z), int(y0 - hinge * z), im[y0:y1, x0:x1]
 
 
-def watch_body(job):
-    """One of the watch's drawings, down to the lowest part of it that any of its places shows."""
-    cover, z, name, key = job
+def other_body(job):
+    """One of the watch's or the radio's drawings, down to the lowest part of it that any of its places shows."""
+    shell, cover, z, name, key = job
+    art = OTHER[shell]
     press, lit = {None: ("", None), "left": ("L", None), "right": ("R", None), "up": ("U", 0), "down": ("D", 1)}[key]
-    pitch, yaw, roll = watch.PICS[name]
-    hinge = min(h for n, h in watch.SHOW.values() if n == name)
+    pitch, yaw, roll = art.PICS[name]
+    hinge = min(h for n, h in art.SHOW.values() if n == name)
     none = Mesh()
     none.add(np.zeros((3, 3)), np.tile([0, 0, 1.], (3, 1)), np.array([[0, 1, 2]]), 0)
-    rgb, a = straight(render(pose(watch.build(press), none, None, 0, 0, yaw=yaw, roll=roll, pitch=pitch), W * z, H * z, CX * z, hinge * z, z, ss=SS,
-                             decals=watch.print_on(cover, lit), lcd=np.zeros((176, 132, 3), np.uint8) + np.array((10, 10, 15), np.uint8),
+    rgb, a = straight(render(pose(art.build(press), none, None, 0, 0, yaw=yaw, roll=roll, pitch=pitch), W * z, H * z, CX * z, hinge * z, z, ss=SS,
+                             decals=art.print_on(cover, lit), lcd=np.zeros((176, 132, 3), np.uint8) + np.array((10, 10, 15), np.uint8),
                              cover=cover, zplane=watch.ZLCD))
     im = np.dstack([rgb, a]).clip(0, 255).round().astype(np.uint8)
     yy, xx = np.nonzero(im[..., 3])
@@ -224,20 +227,21 @@ def geom():
         quad = ["{ " + ", ".join(map(row, c)) + " }" if on else "{ { 0 } }" for on, c in zip(faces, corners)]
         out += (f'    {{ "{name}", {f(hinge)}, {f(lid_open)}, {faces[0]}, {faces[1]}, {int(55 < lid_open < 165)}, {row(cord)},\n'
                 f"      {quad[0]},\n      {quad[1]} }},\n")
-    out += "};\n\nstatic const PhGeom k_ph_geom_watch[PH_D_COUNT] = {\n"
-    for name in names:
-        pic, hinge = watch.SHOW[name]
-        G = watch.turned(pic)
-        x, y, w, h = LCD
-        V = np.array([(x, y, watch.ZLCD), (x + w, y, watch.ZLCD), (x + w, y + h, watch.ZLCD), (x, y + h, watch.ZLCD)], float) @ G.T
-        k = F / (F - (V[:, 2] - watch.ZLCD))
-        sc = [(round(float(a), 2), round(float(b), 2), round(float(c), 5)) for a, b, c in zip(V[:, 0] * k, VPY + (V[:, 1] - VPY) * k, k)]
-        v = (watch.EYE + [0, .9, 0]) @ G.T
-        k = F / (F - (v[2] - watch.ZLCD))
-        cord = round(float(v[0] * k), 2), round(float(VPY + (v[1] - VPY) * k), 2), round(float(k), 4)
-        # lid: what the turn is worth to the charm's swing
-        out += (f'    {{ "{pic}", {f(hinge)}, {f(1.25 * watch.PICS[pic][0])}, 1, 0, 0, {row(cord)},\n'
-                f"      {{ {', '.join(map(row, sc))} }},\n      {{ {{ 0 }} }} }},\n")
+    for shell, art in OTHER.items():
+        out += f"}};\n\nstatic const PhGeom k_ph_geom_{shell}[PH_D_COUNT] = {{\n"
+        for name in names:
+            pic, hinge = art.SHOW[name]
+            G = watch.turned(pic, art.PICS)
+            x, y, w, h = LCD
+            V = np.array([(x, y, watch.ZLCD), (x + w, y, watch.ZLCD), (x + w, y + h, watch.ZLCD), (x, y + h, watch.ZLCD)], float) @ G.T
+            k = F / (F - (V[:, 2] - watch.ZLCD))
+            sc = [(round(float(a), 2), round(float(b), 2), round(float(c), 5)) for a, b, c in zip(V[:, 0] * k, VPY + (V[:, 1] - VPY) * k, k)]
+            v = (art.EYE + [0, .9, 0]) @ G.T
+            k = F / (F - (v[2] - watch.ZLCD))
+            cord = round(float(v[0] * k), 2), round(float(VPY + (v[1] - VPY) * k), 2), round(float(k), 4)
+            # lid: what the turn is worth to the charm's swing
+            out += (f'    {{ "{pic}", {f(hinge)}, {f(art.swing(pic))}, 1, 0, 0, {row(cord)},\n'
+                    f"      {{ {', '.join(map(row, sc))} }},\n      {{ {{ 0 }} }} }},\n")
     old = GEOM.read_text(encoding="utf-8")
     at, to = "static const PhGeom k_ph_geom[PH_D_COUNT] = {\n", "};\n\n/* The table for a shell"
     return old[:old.index(at) + len(at)] + out + old[old.index(to):]
@@ -245,11 +249,11 @@ def geom():
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("packs", nargs="*", help="such as phone-pearl-x2; all twenty by default")
+    ap.add_argument("packs", nargs="*", help="such as phone-pearl-x2; all thirty by default")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--shots", type=pathlib.Path)
     a = ap.parse_args()
-    every = [f"{s}-{c}-x{z}" for s in ("phone", "watch") for c in COVERS for z in (2, 3)]
+    every = [f"{s}-{c}-x{z}" for s in ("phone", *OTHER) for c in COVERS for z in (2, 3)]
     want = a.packs or every
     if set(want) - set(every):
         ap.error("the packs are " + " ".join(every))
@@ -264,8 +268,8 @@ def main():
     with Pool() as pool:
         for one in want:
             shell, cover, z = one[:5], one[6:-3], int(one[-1])
-            jobs = [("rest", None)] + [("rest", k) for k in KEYS] + [(n, None) for n in (POSE if shell == "phone" else watch.PICS) if n != "rest"]
-            drawn = dict(zip(jobs, pool.map(body if shell == "phone" else watch_body, [(cover, z, n, k) for n, k in jobs], chunksize=1)))
+            jobs = [("rest", None)] + [("rest", k) for k in KEYS] + [(n, None) for n in (POSE if shell == "phone" else OTHER[shell].PICS) if n != "rest"]
+            drawn = dict(zip(jobs, pool.map(*((body, [(cover, z, n, k) for n, k in jobs]) if shell == "phone" else (other_body, [(shell, cover, z, n, k) for n, k in jobs])), chunksize=1)))
             rx, ry, rest = drawn["rest", None]
             pics = []
             for (n, key), d in drawn.items():
@@ -276,7 +280,7 @@ def main():
                     yy, xx = np.nonzero((im != rest).any(2))
                     x0, x1, y0, y1 = xx.min(), xx.max() + 1, yy.min(), yy.max() + 1
                     n, x, y, im = "key_" + key, rx + int(x0), ry + int(y0), im[y0:y1, x0:x1]
-                    if shell == "watch":    # a side button's patch goes past the case: only what changed is in it
+                    if shell != "phone":    # a side button's patch goes past the case: only what changed is in it
                         im = im.copy()
                         same = (im == rest[y0:y1, x0:x1]).all(2)
                         assert (im[~same][:, 3] == 255).all()

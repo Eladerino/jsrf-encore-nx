@@ -819,7 +819,7 @@ void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
     static const unsigned char roof[] = { 14, 22, 9, 17, 27, 12, 20, 8, 24, 15, 11, 19 };
     static const char *const you[] = { "..##..", "..##..", ".####.", "######", "#.##.#", "..##..", ".####.", ".#..#.", ".#..#.", "##..##" };
     const int x0 = 7, y0 = 34, w = 118, hh = 66, y1 = y0 + hh, pw = 30;
-    const char *say = a->touch ? a->watch ? "Drag the watch across" : "Drag the phone across" : "Left and Right move it";
+    const char *say = a->touch ? a->shell == 2 ? "Drag the radio across" : a->shell == 1 ? "Drag the watch across" : "Drag the phone across" : "Left and Right move it";
     const float at = a->at < 0 ? 0 : a->at > 1 ? 1 : a->at;
     const int x = x0 + 2 + (int)(at * (float)(w - 4 - pw) + .5f);
     Surf s = lcd(p);
@@ -832,9 +832,9 @@ void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
     for (i = 0; i < 12; i++) box(s, x0 + i * 10, y0 + 42 - roof[i], x0 + i * 10 + 8, y0 + 42, far);
     box(s, x0, y0 + 42, x0 + w, y1, road);
     for (j = 0; j < 10; j++) for (i = 0; i < 6; i++) if (you[j][i] == '#') box(s, x0 + w / 2 - 6 + i * 2, y0 + 32 + j * 2, x0 + w / 2 - 4 + i * 2, y0 + 34 + j * 2, C2);
-    /* the phone or the watch, in the size it is on the picture */
+    /* the phone, the watch or the radio, in the size it is on the picture */
     y = y0 + 14;
-    if (a->watch) {
+    if (a->shell == 1) {
         box(s, x + 5, y - 6, x + pw - 5, y1, INK);
         box(s, x + 6, y - 5, x + pw - 6, y1, GREY); box(s, x + pw / 2 - 1, y - 4, x + pw / 2 + 1, y - 2, INK); box(s, x + pw / 2 - 1, y1 - 4, x + pw / 2 + 1, y1 - 2, INK);
         box(s, x + pw - 1, y + 10, x + pw + 1, y + 15, INK); box(s, x + pw - 1, y + 20, x + pw + 1, y + 25, INK);
@@ -846,6 +846,19 @@ void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
         box(s, x + 5, y + 24, x + pw - 8, y + 25, GREY);
         box(s, x + 5, y + 29, x + pw - 11, y + 30, GREY);
         for (i = 0; i < 3; i++) box(s, x + 11, y + 40 + i * 2, x + pw - 11, y + 41 + i * 2, INK);
+    } else if (a->shell == 2) {
+        box(s, x + 21, y - 6, x + 25, y + 2, INK);
+        box(s, x + 22, y - 5, x + 24, y + 2, GREY);
+        box(s, x + pw - 1, y + 10, x + pw + 1, y + 15, INK); box(s, x + pw - 1, y + 20, x + pw + 1, y + 25, INK);
+        rbox(s, x, y, x + pw, y + 20, INK, 3); box(s, x, y + 10, x + pw, y1, INK);
+        rbox(s, x + 1, y + 1, x + pw - 1, y + 20, WHITE, 2); box(s, x + 1, y + 10, x + pw - 1, y1, WHITE);
+        box(s, x + 9, y + 2, x + pw - 9, y + 4, Y1);
+        box(s, x + 3, y + 5, x + pw - 3, y + 38, glass);
+        box(s, x + 5, y + 16, x + pw - 5, y + 20, Y1);
+        box(s, x + 5, y + 24, x + pw - 8, y + 25, GREY);
+        box(s, x + 5, y + 29, x + pw - 11, y + 30, GREY);
+        box(s, x + 3, y + 40, x + 10, y + 43, GREY); box(s, x + pw - 10, y + 40, x + pw - 3, y + 43, GREY);
+        for (j = 0; j < 3; j++) for (i = 0; i < 9; i++) if (y + 45 + j * 2 < y1) box(s, x + 6 + i * 2, y + 45 + j * 2, x + 7 + i * 2, y + 46 + j * 2, INK);
     } else {
         box(s, x + 22, y - 6, x + 25, y + 2, INK);
         box(s, x + 23, y - 5, x + 24, y + 2, WHITE);

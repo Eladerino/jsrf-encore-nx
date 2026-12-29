@@ -118,7 +118,7 @@ typedef struct {
     float at;                           /* how far across it stands, 0 to 1 */
     int   touch;                        /* say it for a finger */
     PhKeys keys;
-    int   watch;                        /* it is the watch that stands there */
+    int   shell;                        /* what stands there: 0 the phone, 1 the watch, 2 the radio */
 } PhPlacePage;
 
 void ph_lcd_place(PhLcd *s, const PhPlacePage *a);
@@ -133,7 +133,7 @@ void ph_lcd_flash(PhLcd *s);            /* the one bright frame of the light com
 void ph_lcd_bars(PhLcd *s);             /* the bars alone, before standby */
 /* Step k (0 to 3) of one screen pushing another off; back comes from the left. */
 void ph_lcd_push(PhLcd *out, const PhLcd *from, const PhLcd *to, int k, int back);
-/* The watch up for a new song: the song's name in the part of the screen that shows. */
+/* The watch or the radio up for a new song: the song's name in the part of the screen that shows. */
 void ph_lcd_peek(PhLcd *s, const char *clock, const char *line, int scroll);
 void ph_lcd_outer(PhOuter *s, const char *clock, const char *line, int scroll, int note);
 

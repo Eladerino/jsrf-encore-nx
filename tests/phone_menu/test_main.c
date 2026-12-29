@@ -73,9 +73,10 @@ int main(int argc, char **argv)
         for (i = 0; i < 2; i++) h->sw_next(PH_SW_COVER);
         for (i = 0; i < 4; i++) h->sw_next(PH_SW_CHARM);
         CHECK(file_has("phone_cover=2") == 1 && file_has("phone_charm=4") == 1 && file_has("volume=3") == 1);
-        /* SHELL: the phone until it is the watch, and round again. */
+        /* SHELL: the phone, the watch, the radio box, and round again. */
         CHECK(dk_menu_phone_shell() == PH_SHELL_PHONE && !strcmp(h->sw_text(PH_SW_SHELL), "PHONE"));
         h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_WATCH && !strcmp(h->sw_text(PH_SW_SHELL), "WATCH"));
+        h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_RADIO && !strcmp(h->sw_text(PH_SW_SHELL), "RADIO BOX"));
         h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_PHONE); h->sw_next(PH_SW_SHELL); CHECK(file_has("phone_shell=1") == 1);
         /* With FLIP PHONE off, its HUD row hides nothing: the row has no
          * way back once the phone is off. */
