@@ -54,6 +54,16 @@ static int land_kind = 1;
 /* scratch registers are the callee's to spoil; the rest are not */
 static void spoil(void) { g_eax = 0xDEAD; g_ecx = 0xBEEF; g_edx = 0xF00D; }
 
+/* The stack as the lifted code keeps it: a call pushes a return address, and
+ * the callee's ret takes it off again, its arguments with it. A hook that
+ * answers a call without running the game's function has to do the same: one
+ * that doesn't leaves the caller popping its saved registers a word out,
+ * which is what froze the first phone build of this. */
+#define RA 0x000A06EAu
+static void push(uint32_t v) { g_esp -= 4; *U(g_esp) = v; }
+static uint32_t pop(void) { const uint32_t v = *U(g_esp); g_esp += 4; return v; }
+static void ret(int args) { const uint32_t at = *U(g_esp); OK(at == RA || at == 0x9C350u); g_esp += 4u + 4u * (uint32_t)args; }
+
 void sub_0009C350_gen(void)
 {
     const uint32_t who = g_ecx;
@@ -64,23 +74,27 @@ void sub_0009C350_gen(void)
     *I(WHO + 0xC4C) = *I(WHO + 0xC50) = *I(WHO + 0x104C) = 0; COUNT = 0; *I(WHO + 0x1B8) = 0;
     spoil();
     depth--;
+    ret(0);
 }
 void sub_000A0610_gen(void)     /* onto the ground */
 {
     const uint32_t kind = *U(g_esp + 4);
-    (void)kind;
+    push(g_esi); push(g_edi); g_esi = WHO;       /* kept over the call, as the game does */
     SLIDE = 0; LEAN = 0; *U(WHO + 0x134) = 0; *U(WHO + 0x118) = 1; *U(WHO + 0x120) = 0;
-    if (kind != 10) { g_ecx = WHO; sub_0009C350(); STATE = 1; }
+    if (kind != 10) { g_ecx = WHO; push(RA); sub_0009C350(); STATE = 1; }
     else STATE = 10;
+    g_edi = pop(); g_esi = pop();
     spoil();
+    ret(1);
 }
-void sub_0009B190_gen(void) { EQ(g_ecx, WHO); STATE = 2; COUNT++; *I(WHO + 0x104C) += 20; spoil(); }  /* a jump, a trick in it */
+void sub_0009B190_gen(void) { EQ(g_ecx, WHO); STATE = 2; COUNT++; *I(WHO + 0x104C) += 20; spoil(); ret(1); }  /* a jump, a trick in it */
 void sub_0009C690_gen(void)     /* the boost button */
 {
     if (*I(WHO + 0xFB4) < 0 && (WORD & 0x20000u) && !TIMER && CANS >= 10) {
         CANS -= 10; TIMER = 180; SLIDE = 0; *I(WHO + 0xE64) = -1;
     }
     spoil();
+    ret(1);
 }
 static int adiff(int a, int b) { return (int16_t)(uint16_t)(b - a); }
 void sub_000A0F10_gen(void)
@@ -112,8 +126,9 @@ void sub_000A0F10_gen(void)
         if (held) YAW = d > 500 ? YAW + 500 : d < -500 ? YAW - 500 : stick;
     }
     spoil();
+    ret(0);
 }
-void sub_0009A170_gen(void) { spoil(); }
+void sub_0009A170_gen(void) { spoil(); ret(0); }
 void sub_00094AB0_gen(void) {}
 void sub_000A2960_gen(void) {}
 void sub_00013A80_gen(void) {}
@@ -126,7 +141,8 @@ static int was, cam_last = 1, land_now, land_from = 2;
 static void call(void (*fn)(void), int arg)
 {
     g_ecx = WHO; g_ebx = 0x11; g_esi = 0x22; g_edi = 0x33; g_esp = STACK;
-    if (arg >= 0) *U(STACK + 4) = (uint32_t)arg;
+    if (arg >= 0) push((uint32_t)arg);
+    push(RA);
     fn();
     EQ(g_esp, STACK); EQ(g_ebx, 0x11); EQ(g_esi, 0x22); EQ(g_edi, 0x33);
 }
