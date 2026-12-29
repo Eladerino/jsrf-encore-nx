@@ -246,6 +246,15 @@ int main(void)
       EQ(n, (int)((SKATE - 0.1f) * 160)); NEAR(m0, 0, 0); EQ(COUNT, 0); EQ(counts, 1); EQ(SLIDE, 1);
       stick(30, 1); run(12, 0); NEAR(YAW & 0xFFFF, DEG(30), 1); EQ(SLIDE, 1);
       n = 0; while (SLIDE && n < 2000) { update(0); n++; } OK(n > 300 && n < 2000); run(50, 0); EQ(ends, 1); }
+    /* the tape on the HUD: the hold while it holds a combo on the ground, and
+     * nothing in the air, on a rail, with no combo, or with COMBO put away */
+    fresh(2); run(5, 0); NEAR(xbox_hud_combo_hold(), 0, 0); update(B_CLICK); land(0); NEAR(xbox_hud_combo_hold(), 0, 0);
+    update(0); NEAR(xbox_hud_combo_hold(), 1, 1e-6); run(100, 0); NEAR(xbox_hud_combo_hold(), combo_slide_meter(&s_combo), 0); OK(xbox_hud_combo_hold() < 0.7f);
+    shmode = 0; NEAR(xbox_hud_combo_hold(), 0, 0); shmode = 2; run(140, 0); OK(xbox_hud_combo_hold() > 0); run(5, 0); EQ(COUNT, 0); EQ(SLIDE, 1); NEAR(xbox_hud_combo_hold(), 0, 0);
+    landed_sliding(); OK(xbox_hud_combo_hold() > 0); update(B_JUMP); NEAR(xbox_hud_combo_hold(), 0, 0); run(9, 0); NEAR(xbox_hud_combo_hold(), 0, 0);
+    landed_sliding(); STATE = 3; SLIDE = 0; update(0); EQ(COUNT, 5); NEAR(xbox_hud_combo_hold(), 0, 0);
+    fresh(2); COUNT = 0; update(B_CLICK); land(0); run(3, 0); EQ(SLIDE, 1); NEAR(xbox_hud_combo_hold(), 0, 0);
+    landed_sliding(); combo_slide_frame(M, 0); NEAR(xbox_hud_combo_hold(), 0, 0);
     /* slower in, shorter; and never under a second */
     fresh(2); SPEED = 0.8f; run(1, 0); SPEED = 0.8f; update(B_CLICK); land(0); update(0); OK(s_combo.full > 100 && s_combo.full < 125);
     fresh(2); *F(PARAMS + 0x14) = 0.2f; update(B_CLICK); land(0); SPEED = 0.3f; update(0); EQ(s_combo.full, 60);

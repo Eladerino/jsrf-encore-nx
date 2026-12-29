@@ -13318,11 +13318,20 @@ static uint32_t *combo_buttons(uint8_t *m, uint32_t who)
     return (uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS);
 }
 
-/* Once a frame from the camera: a tap is there for one update, and in the
- * air nothing of the game's asks for it. */
+/* What is left of a slide's hold on the combo, 1 to 0, for the Deck HUD's
+ * combo tape; 0 off the ground, with nothing to hold, or with no slide. */
+static volatile float s_combo_meter;
+float xbox_hud_combo_hold(void);
+float xbox_hud_combo_hold(void) { return shuffle_combo() ? s_combo_meter : 0; }
+
+/* Once a frame from the camera: the tape's length, and the tap, which is
+ * there for one update, and in the air nothing of the game's asks for it. */
 static void combo_slide_frame(const uint8_t *m, uint32_t who)
 {
-    if (!combo_skater(m, who)
+    const int ours = combo_skater(m, who);
+    s_combo_meter = ours && s_combo.who == who && *(const uint32_t *)(m + who + CHR_STATE) <= 1u
+                    && *(const int32_t *)(m + who + CHR_COMBO_COUNT) > 0 ? combo_slide_meter(&s_combo) : 0;
+    if (!ours
         || !(*(const uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS) & BUTTON_SHUFFLE_NEW)) return;
     s_combo_tap = 1;
     s_combo_tap_who = who;

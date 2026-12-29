@@ -1435,6 +1435,7 @@ static uint32_t hot_col(float f, void *ctx)
 #define DK_HEAL_S     0.35f    /* a heal sprays on over this */
 #define DK_HIT_S      0.30f    /* a hit's jolt dies away over this */
 #define DK_POP_S      0.32f    /* BOOST! pops in and settles */
+#define DK_HOLD_S     0.12f    /* the combo tape pulls out to its full run */
 #define DK_FLASH_S    0.45f    /* a filled lamp's flash */
 #define DK_PULSE_HZ   1.6f     /* low health pulses this many times a second */
 #define DK_LONG_AGO   99.0f
@@ -1530,6 +1531,17 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->can_age = 0;
     a->trick_cans = s->trick_cans;
     for (k = 0; k < 4; k++) a->lamp_age[k] += dt;
+    /* the combo tape is pulled out as a slide takes the combo and snaps back
+     * if a jump does; between the two it is as long as the hold that's left */
+    {
+        const float to = !s->show_combo || s->combo_finished || !(s->combo_hold > 0) ? 0
+                         : s->combo_hold > 1 ? 1 : s->combo_hold;
+        const float most = dt / DK_HOLD_S;
+        if (!s->show_combo) a->hold = 0;
+        else if (to > a->hold + most) a->hold += most;
+        else if (to < a->hold - most) a->hold -= most;
+        else a->hold = to;
+    }
     if (s->show_health) {
         if (hp > a->last_health + 0.02f) {        /* a heal: spray from where the paint is drawn */
             a->heal_from = a->shown_health;
@@ -3214,6 +3226,8 @@ static void take_tail(HkBuf *b, const HkState *s, float x, float y, float u)
     }
 }
 
+#define HOLD_TAPE 90            /* how far past its numbers a full hold runs the combo's tape */
+
 /* The total large and loose in white, with a
  * thin yellow line under it. The combo plays in a small tape window of
  * the deck's own (dark, rounded, a reel at each end turning while it
@@ -3240,12 +3254,16 @@ static void deck_score(HkBuf *b, const HkState *s, float u)
          * a touch crooked. */
         const int n0 = b->n;
         const float cs = 10 * u, wh = 20 * u, pad = 9 * u;
-        float tw, cx;
+        float tw, cx, hold;
         grouped(pts, sizeof pts, s->combo_base, s->group);
         grouped(acc, sizeof acc, s->combo_accum, s->group);
         snprintf(mul, sizeof mul, "x%u", s->combo_mult);
         tw = text_width(pts, cs) + 6 * u + text_width(mul, cs) + 6 * u + text_width(acc, cs);
-        masking_tape(b, x - 2 * u, by, tw + 2 * pad, wh, u, 23);
+        /* While a slide holds the combo the tape runs on past the numbers,
+         * and shortens to them as the hold runs out (Dec 28, 2026, the
+         * owner's pick of two). The numbers don't move. */
+        hold = s->anim ? s->anim->hold : s->combo_hold;
+        masking_tape(b, x - 2 * u, by, tw + 2 * pad + HOLD_TAPE * u * hold, wh, u, 23);
         cx = x - 2 * u + pad;
         cx += label(b, pts, cx, by + (wh - cs) / 2, cs, C_INK) + 6 * u;
         cx += label(b, mul, cx, by + (wh - cs) / 2, cs, C_TAPE_BLUE) + 6 * u;

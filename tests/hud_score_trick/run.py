@@ -3,7 +3,9 @@ score block without the game.
 
 running: a live combo's strip (base, multiplier, accumulated) at full
 alpha under the streak-total headline. x16: the multiplier's second
-digit widens the strip instead of truncating. finished: the strip is
+digit widens the strip instead of truncating. hold: a slide holding the
+combo (SHUFFLE: COMBO) runs the strip on past its numbers, by what is
+left of it, and the numbers stay put. finished: the strip is
 gone and the headline alone is the finished total, its alpha
 following the trio fade. tricks: the trick count is its own flag and
 draws only when set. nopublish: with no score published (the core
@@ -24,6 +26,7 @@ cc = shlex.split(os.environ.get("CC", "gcc"))
 cases = {
     "running": ["running: strip to", "alpha 255"],
     "x16": ["x16: strip"],
+    "hold": ["hold: strip"],
     "finished": ["finished: headline only"],
     "tricks": ["tricks:"],
     "nopublish": ["nopublish: nothing drawn"],
