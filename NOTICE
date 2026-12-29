@@ -403,15 +403,17 @@ OFL-1.1 -- Sedgwick Ave Display
 Encore phone -- drawings, lettering and picture packs
 -----------------------------------------------------
 
-  The flip phone (src/nv2a_dk/dk_phone*.c, .cpp and .h, and the pictures
-  in src/nv2a_dk/phone) was drawn and written for JSRF Encore: the body,
-  its covers, the four charms, the icons and both alphabets on its
-  displays. Nothing in it comes from a game's files. The small kana on
-  the keys are set in M PLUS 1p (Copyright 2016 The M+ Project Authors,
+  The flip phone (src/nv2a_dk/dk_phone*.c, .cpp and .h, and the
+  pictures in src/nv2a_dk/phone) was drawn and written for JSRF
+  Encore: the body, its covers, the four charms, the icons and both
+  alphabets on its displays, and the watch that can stand in for it.
+  Marouanbou asked for the watch; its drawing is this project's own
+  too. Nothing in it comes from a game's files. The small kana on the
+  keys are set in M PLUS 1p (Copyright 2016 The M+ Project Authors,
   SIL Open Font License, Version 1.1; the full text is in
-  LICENSES/OFL-MPLUS1p.txt). The files that draw the phone and make its
-  picture packs are in tools/phone_art/, with those eleven kana as a font
-  file; no font file is in the download. The packs' compression
+  LICENSES/OFL-MPLUS1p.txt). The files that draw the phone and make
+  its picture packs are in tools/phone_art/, with those eleven kana as
+  a font file; no font file is in the download. The packs' compression
   follows the QOI image format's published specification
   (https://qoiformat.org, by Dominic Szablewski); the reader in
   src/nv2a_dk/dk_phone_art.h is this project's own.

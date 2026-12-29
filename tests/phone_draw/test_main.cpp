@@ -20,7 +20,7 @@ static int fails, checks;
 #define CHECK(x) do { checks++; if (!(x)) { fails++; printf("%s:%d: %s\n", __func__, __LINE__, #x); } } while (0)
 
 /* ---- the game ---- */
-static int g_on = 1, g_cover, g_charm, g_play = 1, g_sounds = 1;
+static int g_on = 1, g_shell, g_cover, g_charm, g_play = 1, g_sounds = 1;
 static unsigned g_tones;
 static std::vector<unsigned char> g_keys;
 static unsigned g_serial = 1;
@@ -37,6 +37,7 @@ extern "C" {
 const PhHost *dk_menu_phone_host(void) { return &host; }
 int dk_menu_phone_on(void) { return g_on; }
 int dk_menu_phone_cover(void) { return g_cover; }
+int dk_menu_phone_shell(void) { return g_shell; }
 int dk_menu_phone_charm(void) { return g_charm; }
 int dk_menu_phone_sounds(void) { return g_sounds; }
 static float g_place[2] = { -1, -1 };
@@ -70,7 +71,8 @@ extern "C" struct tm *__wrap_localtime(const time_t *)
 /* ---- the renderer ---- */
 struct Img { int w, h; std::vector<uint8_t> px; };
 static std::vector<Img *> g_gpu(1, nullptr);
-static int g_up_bytes, g_live, g_live_max;
+static long long g_up_bytes;
+static int g_live, g_live_max;
 static void textures()
 {
     for (ImTextureData *t : ImGui::GetPlatformIO().Textures) {
@@ -190,7 +192,9 @@ static void screen_sharp(int ax, int u)
 
 int main(int argc, char **argv)
 {
-    const char *dir = argc > 1 ? argv[1] : nullptr;
+    const char *dir = argc > 2 ? argv[2] : nullptr;
+    const char *const who = argc > 1 && !strcmp(argv[1], "watch") ? "watch-" : "";
+    const int shell = g_shell = *who ? PH_SHELL_WATCH : PH_SHELL_PHONE;
     static const int sizes[][2] = { { 1280, 720 }, { 1920, 1080 }, { 2560, 1440 }, { 2340, 1080 }, { 960, 540 } };
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -205,7 +209,7 @@ int main(int argc, char **argv)
          * the mixer's four levels, MUTE, MENU MUSIC, SOUNDS, HOME), so the
          * count is the rows' own and moves when SETUP gains a row. */
         for (int k : { PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_DOWN, PH_RIGHT }) { key(k); frames(24); }
-        frame(true); shot(dir, "place-page");
+        frame(true); snprintf(n, sizeof n, "%splace-page", who); shot(dir, n);
         CHECK(dk_phone_where(b) == 2 && g_place[0] < 0);
         was = b[0] * W;
         key(PH_RIGHT); frames(6); CHECK(dk_phone_where(b) == 2 && fabsf(b[0] * W - was - 9) < 1.5f && g_place[0] > 0 && g_place[1] < 0 && !g_kept);
@@ -256,21 +260,21 @@ int main(int argc, char **argv)
         for (int i = 0; i < 30; i++) {
             const bool see = i == 3 || i == 5 || i == 9 || i == 29;
             frame(see);
-            if (see && H == 1080 && W == 1920) { snprintf(n, sizeof n, "open%02d", i); shot(dir, n); }
+            if (see && H == 1080 && W == 1920) { snprintf(n, sizeof n, "%sopen%02d", who, i); shot(dir, n); }
         }
         CHECK(on_screen());
         frame(true);
         screen_sharp(ax, u);
-        snprintf(n, sizeof n, "rest-%dx%d", W, H); shot(dir, n);
+        snprintf(n, sizeof n, "%srest-%dx%d", who, W, H); shot(dir, n);
         /* nothing past the phone's own ground */
         { int out = 0; for (int y = 0; y < H; y++) for (int x = 230 * u; x < W; x++) out += fabsf(at(x, y)[0] - 100) > .5f; CHECK(!out); }
-        key(PH_RIGHT); frame(); frame(true); snprintf(n, sizeof n, "press-%dx%d", W, H); shot(dir, n);
-        frames(40); frame(true); snprintf(n, sizeof n, "menu-%dx%d", W, H); shot(dir, n);
+        key(PH_RIGHT); frame(); frame(true); snprintf(n, sizeof n, "%spress-%dx%d", who, W, H); shot(dir, n);
+        frames(40); frame(true); snprintf(n, sizeof n, "%smenu-%dx%d", who, W, H); shot(dir, n);
         screen_sharp(ax, u);
-        for (int c = 1; c <= PH_COVERS; c++) { g_cover = c % PH_COVERS; frames(12); frame(true); if (H == 1080 && W == 1920) { snprintf(n, sizeof n, "cover%d", g_cover); shot(dir, n); } }
+        for (int c = 1; c <= PH_COVERS; c++) { g_cover = c % PH_COVERS; frames(12); frame(true); if (H == 1080 && W == 1920) { snprintf(n, sizeof n, "%scover%d", who, g_cover); shot(dir, n); } }
         g_charm = PH_CHARM_NONE; frame(true);
         const std::vector<float> bare = g_fb;
-        g_box[0] = ax + 78 * u; g_box[1] = H - 62 * u; g_box[2] = ax + 130 * u; g_box[3] = H;
+        g_box[0] = ax + 78 * u; g_box[1] = H - 80 * u; g_box[2] = ax + 130 * u; g_box[3] = H;
         for (int c = 0; c < PH_CHARM_NONE; c++) {
             int far = 0, some = 0;
             g_charm = c;
@@ -278,38 +282,44 @@ int main(int argc, char **argv)
                 if (i == 0) key(PH_DOWN);
                 if (i == 12) key(PH_UP);
                 frame(true);
-                for (int y = H - 62 * u; y < H; y++) for (int x = ax + 78 * u; x < ax + 130 * u; x++)
+                for (int y = H - 80 * u; y < H; y++) for (int x = ax + 78 * u; x < ax + 130 * u; x++)
                     if (fabsf(at(x, y)[0] - bare[size_t(y * W + x) * 3]) > 3) { some++; far = ImMax(far, x - ax); }
             }
             CHECK(some > 0);
-            CHECK(far < 116 * u);                   /* it keeps to itself: the skater's side is clear */
+            CHECK(far < (shell ? 120 : 116) * u);                   /* it keeps to itself: the skater's side is clear */
             if (H == 1080 && W == 1920) { printf("charm %d reaches %.1f past the hinge's middle\n", c, far / float(u)); }
         }
         memset(g_box, 0, sizeof g_box);
         g_charm = PH_CHARM_CASSETTE;
-        g_ctl = .45f * H; frames(30); frame(true); snprintf(n, sizeof n, "touch-%dx%d", W, H); shot(dir, n);
+        g_ctl = .45f * H; frames(30); frame(true); snprintf(n, sizeof n, "%stouch-%dx%d", who, W, H); shot(dir, n);
         {   /* past the controls, clear of the skater, and as large as fits */
             float b[4];
             CHECK(dk_phone_where(b) == 2 && b[1] >= 0 && b[3] == 1);
             CHECK(b[0] * W >= g_ctl + u && b[0] * W < g_ctl + 6 * u + 1);
-            CHECK(b[2] * W <= W / 2.f - .107f * H || u <= 2);
+            if (shell == PH_SHELL_PHONE) CHECK(b[2] * W <= W / 2.f - .107f * H || u <= 2);
+            else {                                  /* the box has room for a finger round its side buttons: go by what shows */
+                int right = 0;
+                g_charm = PH_CHARM_NONE; frames(30); frame(true); g_charm = PH_CHARM_CASSETTE;
+                for (int y = 0; y < H; y++) for (int x = right; x < W; x++) if (fabsf(at(x, y)[0] - 100) > .5f) right = x;
+                CHECK(right > b[0] * W && right < b[2] * W && (right + 1 <= W / 2.f - .107f * H + 1 || u <= 2));
+            }
         }
         g_ctl = 0; frames(30);
         {   /* where the player put it: from edge to edge, always full size, whole pixels, and a finger lands where it stands */
             float b[4], x0, x1;
             for (int q = 0; q <= 4; q++) {
-                g_place[0] = float(q) / 4; frames(3); frame(true); snprintf(n, sizeof n, "place%d-%dx%d", q, W, H); shot(dir, n);
+                g_place[0] = float(q) / 4; frames(3); frame(true); snprintf(n, sizeof n, "%splace%d-%dx%d", who, q, W, H); shot(dir, n);
                 CHECK(dk_phone_where(b) == 2 && b[3] == 1 && dk_phone_span(&x0, &x1));
                 CHECK(x0 >= 0 && x1 <= W && b[0] * W >= x0 && b[2] * W <= x1);
                 if (q == 0) CHECK(x0 < 14 * u);
                 if (q == 4) CHECK(x1 > W - 4 * u);
                 CHECK(fabsf(dk_phone_place_now() - float(q) / 4) < 1.5f / W * 2);
-                const int axis = int((b[0] + b[2]) / 2 * W + .5f);
+                const int axis = int(b[0] * W + 82 * u + .5f);
                 screen_sharp(axis, u);
                 int off = 0;
                 for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) if (x < x0 - 12 * u || x >= x1 + 4 * u) off += fabsf(at(x, y)[0] - 100) > .5f;
                 CHECK(!off);
-                const int was = g_up_bytes;
+                const long long was = g_up_bytes;
                 const float X = float(axis) / W, Y = float(H - (360 - 298 + 198 - 50) * u) / H;
                 dk_phone_finger(X, Y, PH_TOUCH_DOWN); frame(); dk_phone_finger(X, Y, PH_TOUCH_UP); frames(30);
                 CHECK(g_up_bytes > was);
@@ -317,22 +327,36 @@ int main(int argc, char **argv)
             }
             /* the touch controls' own place, which the other one isn't */
             g_ctl = .45f * H; dk_phone_set_controls(.45f * H / W);
-            g_place[1] = .8f; frames(30); CHECK(fabsf(dk_phone_place_now() - .8f) < .01f && dk_phone_where(b) == 2 && fabsf((b[2] - b[0]) * W - 164 * u) < 1);
+            g_place[1] = .8f; frames(30); CHECK(fabsf(dk_phone_place_now() - .8f) < .01f && dk_phone_where(b) == 2 && fabsf((b[2] - b[0]) * W - (shell ? 178 : 164) * u) < 1);
             g_ctl = 0; dk_phone_set_controls(0);
             g_place[0] = g_place[1] = -1; frames(30); CHECK(dk_phone_place_now() < .001f);
         }
         {   /* a finger: the MUSIC row is under the pick, so a tap goes in */
             const float X = float(ax) / W, Y = float(H - (360 - 298 + 198 - 50) * u) / H;
-            const int was = g_up_bytes;
+            const long long was = g_up_bytes;
             dk_phone_finger(X, Y, PH_TOUCH_DOWN); frame(); dk_phone_finger(X, Y, PH_TOUCH_UP); frames(30); frame(true);
-            snprintf(n, sizeof n, "music-%dx%d", W, H); shot(dir, n);
+            snprintf(n, sizeof n, "%smusic-%dx%d", who, W, H); shot(dir, n);
             CHECK(g_up_bytes > was);
+        }
+        /* turned over while it is open, and back: it stays up, is whole at once, and its keys show in both */
+        for (int k = 0; k < 2; k++) {
+            g_shell ^= 1; frames(3); CHECK(on_screen()); frame(true); screen_sharp(ax, u);
+            for (int q : { PH_LEFT, PH_UP, PH_DOWN }) {
+                const std::vector<float> was = g_fb;
+                int lit = 0;
+                key(q); frames(2); frame(true);
+                for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)         /* off the screen: on the shell itself */
+                    if (x < ax - 66 * u || x >= ax + 66 * u || y >= H - 84 * u) lit += fabsf(at(x, y)[0] - was[size_t(y * W + x) * 3]) > 40;
+                CHECK(lit > 4 * u * u);
+                frames(30); frame(true);
+                if (q == PH_LEFT) { key(PH_RIGHT); frames(30); frame(true); }
+            }
         }
         g_play = 0; frames(1); frames(12); CHECK(!on_screen()); g_play = 1;
         g_serial++;
-        frames(40); frame(true); snprintf(n, sizeof n, "peek-%dx%d", W, H); shot(dir, n); CHECK(on_screen());
+        frames(40); frame(true); snprintf(n, sizeof n, "%speek-%dx%d", who, W, H); shot(dir, n); CHECK(on_screen());
         frames(120); CHECK(!on_screen());
-        { const int was = g_up_bytes; frames(60); CHECK(g_up_bytes == was); }   /* shut: no work */
+        { const long long was = g_up_bytes; frames(60); CHECK(g_up_bytes == was); }   /* shut: no work */
         g_tones = 0; dk_phone_button(); frames(30); CHECK(on_screen() && g_tones == 1u << PH_TONE_OPEN);
         g_sounds = 0; g_tones = 0; dk_phone_button(); frames(20); CHECK(!on_screen() && !g_tones); g_sounds = 1;
     }
@@ -365,6 +389,7 @@ int main(int argc, char **argv)
             at = e;
         }
     }
+    CHECK(g_shell == shell);
     CHECK(g_live_max <= 4);                         /* the font and the phone's three */
     g_on = 0; frames(20);
     CHECK(!dk_phone_tick());

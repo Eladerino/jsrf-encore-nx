@@ -36,7 +36,7 @@ int main(int argc, char **argv)
     int i;
     CHECK(!strcmp(h->version, "0.0.0-test"));
     if (argc > 1 && !strcmp(argv[1], "again")) {        /* a restart: what was picked is still picked */
-        CHECK(dk_menu_phone_on() == 1 && dk_menu_phone_cover() == PH_COVER_SPRAY && dk_menu_phone_charm() == PH_CHARM_NONE);
+        CHECK(dk_menu_phone_on() == 1 && dk_menu_phone_cover() == PH_COVER_SPRAY && dk_menu_phone_charm() == PH_CHARM_NONE && dk_menu_phone_shell() == PH_SHELL_WATCH);
         CHECK(!strcmp(h->sw_text(PH_SW_COVER), "SPRAY") && !strcmp(h->sw_text(PH_SW_CHARM), "NONE"));
         CHECK(!dk_menu_phone_sounds() && !strcmp(h->sw_text(PH_SW_SHUFFLE), "BOTH"));
         CHECK(dk_menu_phone_home() == 1 && !strcmp(h->sw_text(PH_SW_HOME), "MAP"));
@@ -45,7 +45,7 @@ int main(int argc, char **argv)
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 1);   /* with the phone on, the row works */
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 0);
     } else if (argc > 1 && !strcmp(argv[1], "odd")) {   /* numbers from no version of ours */
-        CHECK(dk_menu_phone_cover() == PH_COVER_PEARL && dk_menu_phone_charm() == PH_CHARM_CASSETTE);
+        CHECK(dk_menu_phone_cover() == PH_COVER_PEARL && dk_menu_phone_charm() == PH_CHARM_CASSETTE && dk_menu_phone_shell() == PH_SHELL_PHONE);
         CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME ONLY") && !dk_menu_phone_home());
         CHECK(dk_menu_phone_place(0) == -1 && dk_menu_phone_place(1) == -1);
     } else {
@@ -73,6 +73,10 @@ int main(int argc, char **argv)
         for (i = 0; i < 2; i++) h->sw_next(PH_SW_COVER);
         for (i = 0; i < 4; i++) h->sw_next(PH_SW_CHARM);
         CHECK(file_has("phone_cover=2") == 1 && file_has("phone_charm=4") == 1 && file_has("volume=3") == 1);
+        /* SHELL: the phone until it is the watch, and round again. */
+        CHECK(dk_menu_phone_shell() == PH_SHELL_PHONE && !strcmp(h->sw_text(PH_SW_SHELL), "PHONE"));
+        h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_WATCH && !strcmp(h->sw_text(PH_SW_SHELL), "WATCH"));
+        h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_PHONE); h->sw_next(PH_SW_SHELL); CHECK(file_has("phone_shell=1") == 1);
         /* With FLIP PHONE off, its HUD row hides nothing: the row has no
          * way back once the phone is off. */
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 0);

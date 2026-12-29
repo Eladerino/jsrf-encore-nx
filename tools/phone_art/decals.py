@@ -94,7 +94,7 @@ def make(cover,painted=True,lit=None):
         a=k*math.pi/3+math.pi/6; d.line([S(rx+math.cos(a)*6.6,ry+math.sin(a)*6.6),S(rx+math.cos(a)*11,ry+math.sin(a)*11)],fill=INK,width=int(2.1*D))
     keys=np.array(im)
     out.append((['key_num','key_soft','key_side','key_pill','ring','hub'],keys,ox,oy,DPI,False))
-    if painted and cover=='watch':
+    if painted and cover=='silver':
         # the broadcast box's base across the foot of the keypad half:
         # a dark block, and the speaker grille in it as rows of slots,
         # each slot lit along its lower edge
@@ -114,7 +114,7 @@ def make(cover,painted=True,lit=None):
         out.append((['base','basetop','bump','mic'],a,ox,oy,DPI,False))
     # --- lid front: maker's line and the paint on its shoulder
     w,h=168,236; ox,oy=-84,-230; im=canvas(w,h)
-    if painted and cover!='watch':
+    if painted and cover!='silver':
         a=spray(w,h,[(96,-6),(128,8),(150,30),(172,62)],11.5,9,drips=((141,26,22,1.5),(154,46,20,1.7),(127,12,13,1.2)),mist=300)
         out.append((['lid','antcol','bump'],a,ox,oy,DPI,False)); out.append((['lidpanel'],a*np.array([1,1,1,1],np.uint8),ox,oy,DPI,False))
     # maker's name: Encore's yellow label, wrapped round the middle knuckle
@@ -124,9 +124,9 @@ def make(cover,painted=True,lit=None):
     out.append((['hinge_l'],np.array(im),-40,-10,DPI,False))
     # --- lid back (seen closed): sprayed name. y runs up from the hinge, so the picture is flipped
     w,h=168,236; ox,oy=-84,-230; im0=np.zeros((h*D,w*D,4),np.uint8)
-    if painted and cover!='watch': im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
+    if painted and cover!='silver': im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
     im=Image.fromarray(im0); t=canvas(w,h)
-    if cover=='watch':
+    if cover=='silver':
         # Professor K's broadcast box on the lid's back. A screenshot
         # from the game itself (Dec 27) caught what Marouanbou meant: not a
         # wristwatch, but the little silver unit K speaks through,
