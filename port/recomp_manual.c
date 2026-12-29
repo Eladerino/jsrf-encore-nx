@@ -3850,7 +3850,15 @@ static void music_back_step(uint32_t flow, double state_at, double now)
  *
  * The re-fire is a plain PlayBGM(resume, 0, 1) through the same
  * guest call the track consumer uses, never with the redirect
- * armed: the stream that opens is the game's own file. */
+ * armed: the stream that opens is the game's own file.
+ *
+ * The machine also watches the jingle episode (custom_handback.h
+ * has the whole account): this side reads the jingle player's
+ * busy field and the two channels' gains and fades into the
+ * facts each step, answers a stranded theft with the same
+ * re-fire the natural end gets, and answers a duck whose restore
+ * never landed by writing the restore's own fade (target and
+ * rate verbatim) on the carrier's channel. */
 static struct custom_handback s_handback;
 static char s_handback_leaf[96];
 static const char *s_handback_kind;
@@ -3864,6 +3872,7 @@ static const char *handback_drop_name(int drop)
     case CUSTOM_HANDBACK_DROP_GAME_STOPPED:  return "the game stopped the music";
     case CUSTOM_HANDBACK_DROP_NEVER_CURRENT: return "the fire never landed";
     case CUSTOM_HANDBACK_DROP_NO_TARGET:     return "nothing was playing before it";
+    case CUSTOM_HANDBACK_DROP_EPISODE_LOST:  return "the jingle's outcome never settled";
     default:                                 return "no reason recorded";
     }
 }
@@ -3970,6 +3979,16 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
     { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
       if (h && xbox_guest_span(h, 2u)) f.adx1 = *(int8_t *)(m + h + 1); }
     { char path[640]; f.on_carrier = xbox_custom_track_on_carrier(path, sizeof path); }
+    /* The jingle episode's facts: +0xCC is the jingle player's own
+     * busy field, and the gains and fades are the two BGM channels'
+     * (the duck and the restore both live there). */
+    f.jingle_busy = *(uint32_t *)(m + sm + 0xCCu) != 0;
+    f.gain0 = *(const float *)(m + sm + 0x8Cu);
+    f.gain1 = *(const float *)(m + sm + 0x90u);
+    f.fade0_on = *(uint32_t *)(m + sm + 0xF0u) != 0;
+    f.fade1_on = *(uint32_t *)(m + sm + 0xF4u) != 0;
+    f.fade0_to = *(const float *)(m + sm + 0xE0u);
+    f.fade1_to = *(const float *)(m + sm + 0xE4u);
     f.mission = mission;
     f.now = now;
     act = custom_handback_step(&s_handback, &f, &fire_id);
@@ -3988,6 +4007,23 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
             { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
               fprintf(stderr, "[HANDBACK] PlayBGM(%u) returned %08X\n", fire_id, r);
               xbox_now_playing_notify_id(fire_id); }
+        }
+    } else if (act == CUSTOM_HANDBACK_ACT_GAIN) {
+        /* The jingle ducked the carrier's channel and the game's
+         * own restore (the frame update's +0x110 latch, fed by the
+         * +0xCC clear) never landed: set the fade it would have
+         * set, its target and its rate verbatim, on the carrier's
+         * channel. The stream itself never stopped; only its gain
+         * was taken. */
+        int ch = s_handback.carrier_ch >= 0 ? s_handback.carrier_ch
+                 : (int)*(uint32_t *)(m + sm + 0x78u);
+        if (ch == 0 || ch == 1) {
+            uint32_t o = 4u * (uint32_t)ch;
+            *(uint32_t *)(m + sm + 0xE0u + o) = 0x3F800000u;   /* fade target: full */
+            *(uint32_t *)(m + sm + 0xD0u + o) = 0x3D088889u;   /* the restore's own rate */
+            *(uint32_t *)(m + sm + 0xF0u + o) = 1u;            /* the fade runs */
+            fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': the jingle took channel %d's gain and never gave it back; the fade back up is set\n",
+                    now, s_handback_kind, s_handback_leaf, ch);
         }
     } else if (act == CUSTOM_HANDBACK_ACT_DROP) {
         /* The no-target drop is the other natural end: the draw

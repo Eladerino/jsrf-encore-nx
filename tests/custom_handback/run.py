@@ -21,6 +21,20 @@ fade, do not fire; the settled end does.
 staged: a carrier staged by the fast path waits for promotion,
 then its end fires.
 stagedother: an end with another id already staged does not fire.
+jingleduck: a jingle ducks the custom's channel; if the game's
+restore never lands, the machine answers with the gain restore,
+and the arm (mission re-based) still fires at the custom's end.
+jingleduckhealed: a restore already landing is left alone.
+jingletheft: a jingle on the carrier's own channel replaces its
+stream; the settled, stranded end fires the hand-back.
+jingletheftnotarget: the same over prior silence is the no-target
+drop (the draw answers over it, as at a natural end).
+jinglegamefires: the game's own fire inside an episode still
+stands and drops the arm.
+jinglecarriertaken: the game re-firing its own set stream under
+a jingle is the carrier-taken drop, judged after the grace.
+jinglelost: an episode that never settles is given up at its
+timeout, and is not a natural end.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -47,6 +61,13 @@ cases = {
     "fading": ["fading: only the carrier's own settled end fires"],
     "staged": ["staged: a staged carrier waits for promotion, then fires"],
     "stagedother": ["stagedother: another id staged at the end does not fire"],
+    "jingleduck": ["jingleduck: a ducked custom whose restore never lands gets its gain back"],
+    "jingleduckhealed": ["jingleduckhealed: a restore already landing is left alone"],
+    "jingletheft": ["jingletheft: a stolen carrier's stranded end fires the hand-back"],
+    "jingletheftnotarget": ["jingletheftnotarget: a stolen end over prior silence resumes nothing"],
+    "jinglegamefires": ["jinglegamefires: the game's own fire inside an episode still stands"],
+    "jinglecarriertaken": ["jinglecarriertaken: the game's own set stream under a jingle is its business"],
+    "jinglelost": ["jinglelost: an episode that never settles is given up"],
 }
 
 with tempfile.TemporaryDirectory(prefix="custom_handback-") as directory:
