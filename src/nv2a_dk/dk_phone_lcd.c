@@ -836,7 +836,7 @@ void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
     y = y0 + 14;
     if (a->watch) {
         box(s, x + 5, y - 6, x + pw - 5, y1, INK);
-        box(s, x + 9, y - 5, x + 10, y1, Y1); box(s, x + pw - 10, y - 5, x + pw - 9, y1, Y1);
+        box(s, x + 6, y - 5, x + pw - 6, y1, GREY); box(s, x + pw / 2 - 1, y - 4, x + pw / 2 + 1, y - 2, INK); box(s, x + pw / 2 - 1, y1 - 4, x + pw / 2 + 1, y1 - 2, INK);
         box(s, x + pw - 1, y + 10, x + pw + 1, y + 15, INK); box(s, x + pw - 1, y + 20, x + pw + 1, y + 25, INK);
         rbox(s, x, y, x + pw, y + 47, INK, 4);
         rbox(s, x + 1, y + 1, x + pw - 1, y + 46, WHITE, 3);

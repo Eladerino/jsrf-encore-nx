@@ -599,7 +599,7 @@ static void put(Phone *p, int k)
 static void tap(Phone *p, const PhHost *h, float x, float y)
 {
     int s = here(p), row = -1, v;
-    if (p->shell == PH_SHELL_WATCH) {           /* two keys, and two buttons on the right edge */
+    if (p->shell == PH_SHELL_WATCH) {           /* two buttons on the right edge; under the screen, each half for the caption over it */
         if (x > 74 && y > -174 && y < -72) { put(p, y < -123 ? PH_UP : PH_DOWN); return; }
         if (y > -10) { if (y < 34) put(p, x < 0 ? PH_LEFT : PH_RIGHT); return; }
     }

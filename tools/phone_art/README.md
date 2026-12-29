@@ -15,7 +15,7 @@ All twenty take some minutes. The game's build doesn't run any of this.
 | File | What is in it |
 | --- | --- |
 | `model.py` | The phone and the charms: every outline and size, in phone pixels |
-| `watch.py` | The watch: its outlines, what is printed on it and how it turns on its way up |
+| `watch.py` | The watch: its outlines, what is printed on it and how it tips up |
 | `shade.py` | The covers' colours, the light, the flat shading and the camera |
 | `decals.py` | What is printed and painted on: key legends, the maker's label, the spray |
 | `letters.py` | The block capitals, as strokes (the HUD kit's, `dk_hudkit.c`) |
@@ -26,8 +26,8 @@ All twenty take some minutes. The game's build doesn't run any of this.
 What the phone's displays show is not here: that is drawn as it runs, by
 `src/nv2a_dk/dk_phone_lcd.c`.
 
-The watch keeps still but for a turn on its way up and down, so its packs hold
-four drawings of it, each shown at several heights, and its keys. Its charms
+The watch only tips on its way up and down, so its packs hold four drawings of
+it, each shown at several heights, and one for each key held. Its charms
 are the ones in the phone's packs.
 
 On 25 December 2026 `--check` gave the phone's packs byte for byte, with

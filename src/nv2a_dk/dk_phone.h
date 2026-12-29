@@ -8,7 +8,7 @@
  *
  * It has two shells (PH_SHELL_*): the flip phone, and a watch with the same
  * screens inside, which Marouanbou asked for (issue 82). The watch has other
- * drawings, comes round like a wrist, and shows a new song on its one screen.
+ * drawings, tips up like a raised wrist, and shows a new song on its one screen.
  *
  * ph_step runs it at 60 steps a second whatever the frame rate and says
  * which drawing to show and what is on the two displays (dk_phone_lcd.h);

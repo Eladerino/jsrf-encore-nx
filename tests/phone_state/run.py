@@ -16,4 +16,5 @@ with tempfile.TemporaryDirectory(prefix="phone_state-") as d:
     san = [] if os.name == "nt" else ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     subprocess.run(cc + ["-std=c11", "-O1", "-g", "-Wall", "-Wextra", *san, "-Isrc/nv2a_dk", "src/nv2a_dk/dk_phone.c",
                          "src/nv2a_dk/dk_phone_lcd.c", "src/nv2a_dk/dk_phone_map.c", "src/nv2a_dk/dk_phone_tag.c", "tests/phone_state/test_main.c", "-o", exe, "-lm"], cwd=root, check=True)
-    raise SystemExit(subprocess.run([exe], timeout=120).returncode)
+    runs = [subprocess.Popen([exe, shell]) for shell in ("phone", "watch")]     # a run for each shell, at the same time
+    raise SystemExit(max(abs(r.wait(timeout=240)) for r in runs))

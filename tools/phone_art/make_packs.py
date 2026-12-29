@@ -11,8 +11,9 @@ two displays and the charm's cord sit on each drawing, comes from the same
 numbers.
 
 The watch (watch.py), the phone's other shell, has packs of its own. It is
-the same all through a move but for its turn, so it has four drawings and the
-keys, each shown at several heights; its charms are the phone's packs'.
+the same all through a move but for how far it tips, so it has four drawings,
+each shown at several heights, and one for each key held; its charms are the
+phone's packs'.
 
 With no names it makes all twenty and the header. --check writes nothing and
 fails if what is in the tree is not what these files make. --shots also
@@ -89,11 +90,11 @@ def watch_body(job):
     """One of the watch's drawings, down to the lowest part of it that any of its places shows."""
     cover, z, name, key = job
     press, lit = {None: ("", None), "left": ("L", None), "right": ("R", None), "up": ("U", 0), "down": ("D", 1)}[key]
-    yaw, roll = watch.PICS[name]
+    pitch, yaw, roll = watch.PICS[name]
     hinge = min(h for n, h in watch.SHOW.values() if n == name)
     none = Mesh()
     none.add(np.zeros((3, 3)), np.tile([0, 0, 1.], (3, 1)), np.array([[0, 1, 2]]), 0)
-    rgb, a = straight(render(pose(watch.build(press), none, None, 0, 0, yaw=yaw, roll=roll), W * z, H * z, CX * z, hinge * z, z, ss=SS,
+    rgb, a = straight(render(pose(watch.build(press), none, None, 0, 0, yaw=yaw, roll=roll, pitch=pitch), W * z, H * z, CX * z, hinge * z, z, ss=SS,
                              decals=watch.print_on(cover, lit), lcd=np.zeros((176, 132, 3), np.uint8) + np.array((10, 10, 15), np.uint8),
                              cover=cover, zplane=watch.ZLCD))
     im = np.dstack([rgb, a]).clip(0, 255).round().astype(np.uint8)
@@ -226,8 +227,7 @@ def geom():
     out += "};\n\nstatic const PhGeom k_ph_geom_watch[PH_D_COUNT] = {\n"
     for name in names:
         pic, hinge = watch.SHOW[name]
-        yaw, roll = watch.PICS[pic]
-        G = rotz(np.radians(roll)) @ roty(np.radians(yaw))
+        G = watch.turned(pic)
         x, y, w, h = LCD
         V = np.array([(x, y, watch.ZLCD), (x + w, y, watch.ZLCD), (x + w, y + h, watch.ZLCD), (x, y + h, watch.ZLCD)], float) @ G.T
         k = F / (F - (V[:, 2] - watch.ZLCD))
@@ -236,7 +236,7 @@ def geom():
         k = F / (F - (v[2] - watch.ZLCD))
         cord = round(float(v[0] * k), 2), round(float(VPY + (v[1] - VPY) * k), 2), round(float(k), 4)
         # lid: what the turn is worth to the charm's swing
-        out += (f'    {{ "{pic}", {f(hinge)}, {f(-2 * yaw)}, 1, 0, 0, {row(cord)},\n'
+        out += (f'    {{ "{pic}", {f(hinge)}, {f(1.25 * watch.PICS[pic][0])}, 1, 0, 0, {row(cord)},\n'
                 f"      {{ {', '.join(map(row, sc))} }},\n      {{ {{ 0 }} }} }},\n")
     old = GEOM.read_text(encoding="utf-8")
     at, to = "static const PhGeom k_ph_geom[PH_D_COUNT] = {\n", "};\n\n/* The table for a shell"

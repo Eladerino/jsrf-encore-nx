@@ -7,7 +7,7 @@ from mesh import _patch
 # part ids ---------------------------------------------------------------
 NAMES='''lid lidpanel glass lcd bump earwell earslot led label base basetop keywell key_soft key_side ring hub key_pill key_num
 hinge_b hinge_l pin antcol ant antrib lidback lens sublcd lensrim cordloop cord bead_y bead_c charm charmlab charmreel charmhub vol screw mic port medal ringlip hubwell charmwin canbody canband candome cancap wheeltyre wheelhub wheelwell wheelbore rice nori eye lug eyelet
-wcase wback wring wbezel wglass wplate wled wspk wslot wkey wscrew wneck wpush wpushlit wstrap wlug wring2'''.split()   # the last row is the watch's (watch.py)
+wcase wback wring wbezel wglass wplate wled wspk wslot wslotlit wscrew wneck wpush wpushlit wstrap whole wlug wring2'''.split()   # the last row is the watch's (watch.py)
 ID={n:i for i,n in enumerate(NAMES)}
 
 LCD=(-66,-198,132,176)          # x,y,w,h in lid space: 132 x 176
