@@ -57,9 +57,9 @@ recomp_func_t recomp_lookup(uint32_t va)
 }
 
 /* the combo end: banks the count event, then clears the fields. The
- * port does not wrap it any more: this is the game's own function, and
- * the scenarios call it the way the game does. */
-void sub_0009C350(void)
+ * port wraps it for COMBO alone (tests/combo_slide): in the two modes here
+ * the scenarios call it the way the game does and must get the game's. */
+void sub_0009C350_gen(void)
 {
     end_calls++;
     if (COUNT > 0) bank_events++;
@@ -132,6 +132,8 @@ void sub_0009A170_gen(void) {}
 void sub_00094AB0_gen(void) {}
 void sub_000A2960_gen(void) {}
 void sub_00013A80_gen(void) {}
+void sub_000A0610_gen(void) {}
+void sub_0009B190_gen(void) {}
 void sub_000A5070_gen(void) {}
 int kernel_flipq_on(void) { return 0; }
 

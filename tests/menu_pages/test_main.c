@@ -179,6 +179,22 @@ int main(int argc, char **argv)
       k_pages[c].rows[row[0]].set(0, 0); CHECK(nv_window_pref_air_steer() == 100);
       CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
       remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
+    /* SHUFFLE: three choices, ORIGINAL unless the file names another, and
+     * the rows that are only there for the ones that read them. */
+    { static const struct { const char *file; int mode, tuned, lean; } old[] = {
+          { "", 0, 0, 0 }, { "shuffle_mode=1\n", 1, 1, 1 }, { "shuffle_mode=2\n", 2, 1, 0 }, { "shuffle_mode=3\n", 0, 0, 0 }, { "shuffle_mode=-4\n", 0, 0, 0 } };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int c = page_find("CONTROLLER"), at = row_find(c, "SHUFFLE");
+      CHECK(at >= 0 && row_find(c, "SHUFFLE STEERING") == at + 1 && row_find(c, "SHUFFLE SPEED") == at + 2 && row_find(c, "SHUFFLE LEAN") == at + 3);
+      for (int i = 0; i < (int)(sizeof old / sizeof *old); i++) {
+          FILE *f = fopen(path, "w"); fputs(old[i].file, f); fclose(f);
+          s_shuffle_mode = -1;
+          CHECK(k_pages[c].rows[at].get(0) == old[i].mode && nv_window_pref_shuffle_mode() == old[i].mode);
+          CHECK((k_pages[c].rows[at + 1].enabled(0) != 0) == old[i].tuned && (k_pages[c].rows[at + 2].enabled(0) != 0) == old[i].tuned);
+          CHECK((k_pages[c].rows[at + 3].enabled(0) != 0) == old[i].lean);
+      }
+      for (int i = 0; i < 3; i++) { k_pages[c].rows[at].set(0, i); s_shuffle_mode = -1; CHECK(k_pages[c].rows[at].get(0) == i); }
+      remove(path); s_shuffle_mode = -1; }
     /* The four levels: after VOLUME, 100 until moved, kept, and sent on. */
     { static const char *const name[4] = { "MUSIC VOLUME", "EFFECTS VOLUME", "CHARACTER VOLUME", "NPC VOLUME" };
       static const char *const key[4] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };

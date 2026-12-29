@@ -585,7 +585,7 @@ int nv_window_pref_air_dash(void)
     if (s_air_dash_on < 0) s_air_dash_on = cfg_get("air_dash", cfg_get("air_control", 0) == 2) != 0;
     return s_air_dash_on;
 }
-/* SHUFFLE (port/shuffle.h): ORIGINAL or ENHANCED, and the three rows as
+/* SHUFFLE (port/shuffle.h, port/combo_slide.h): the mode, and the three rows as
  * shares of the skater's own numbers in percent, 100 for the game's.
  * The rows offer 50 to 300 in steps of 10; a file value between steps
  * reads as the step below it. */
@@ -601,7 +601,10 @@ static int shuffle_pct_at(int i)
 int nv_window_pref_shuffle_mode(void);
 int nv_window_pref_shuffle_mode(void)
 {
-    if (s_shuffle_mode < 0) s_shuffle_mode = cfg_get("shuffle_mode", 0) != 0;
+    if (s_shuffle_mode < 0) {
+        s_shuffle_mode = cfg_get("shuffle_mode", 0);
+        if (s_shuffle_mode < 0 || s_shuffle_mode > 2) s_shuffle_mode = 0;
+    }
     return s_shuffle_mode;
 }
 int nv_window_pref_shuffle_steer(void);
@@ -1541,20 +1544,21 @@ static int  bsteer_get(intptr_t a) { (void)a; return steer_step(nv_window_pref_b
 static void bsteer_set(intptr_t a, int i) { (void)a; s_boost_steer = k_steer_pct[i < 0 || i >= STEER_STEPS ? 0 : i]; cfg_set("boost_steering", s_boost_steer); }
 static int  adash_get(intptr_t a) { (void)a; return nv_window_pref_air_dash(); }
 static void adash_set(intptr_t a, int on) { (void)a; s_air_dash_on = !!on; cfg_set("air_dash", s_air_dash_on); }
-static const char *k_shuffle_mode_choices[] = { "ORIGINAL", "ENHANCED" };
+static const char *k_shuffle_mode_choices[] = { "ORIGINAL", "ENHANCED", "COMBO" };
 static const char *k_shuffle_pct_choices[] = { "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%",
                                                "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%",
                                                "210%", "220%", "230%", "240%", "250%", "260%", "270%", "280%",
                                                "290%", "300%" };
-static int  shmode_get(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() ? 1 : 0; }
-static void shmode_set(intptr_t a, int i) { (void)a; s_shuffle_mode = i ? 1 : 0; cfg_set("shuffle_mode", s_shuffle_mode); }
+static int  shmode_get(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode(); }
+static void shmode_set(intptr_t a, int i) { (void)a; s_shuffle_mode = i > 0 && i < 3 ? i : 0; cfg_set("shuffle_mode", s_shuffle_mode); }
 static int  shsteer_get(intptr_t a) { (void)a; return shuffle_pct_step(nv_window_pref_shuffle_steer()); }
 static void shsteer_set(intptr_t a, int i) { (void)a; s_shuffle_steer = shuffle_pct_at(i); cfg_set("shuffle_steering", s_shuffle_steer); }
 static int  shspeed_get(intptr_t a) { (void)a; return shuffle_pct_step(nv_window_pref_shuffle_speed()); }
 static void shspeed_set(intptr_t a, int i) { (void)a; s_shuffle_speed = shuffle_pct_at(i); cfg_set("shuffle_speed", s_shuffle_speed); }
 static int  shlean_get(intptr_t a) { (void)a; return shuffle_pct_step(nv_window_pref_shuffle_lean()); }
 static void shlean_set(intptr_t a, int i) { (void)a; s_shuffle_lean = shuffle_pct_at(i); cfg_set("shuffle_lean", s_shuffle_lean); }
-static int  shuffle_enh_on(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() != 0; }
+static int  shuffle_tuned(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() != 0; }
+static int  shuffle_enh_on(intptr_t a) { (void)a; return nv_window_pref_shuffle_mode() == 1; }
 static const char *k_tcans_choices[] = { "OFF", "RAILS", "AIR", "BOTH" };
 static int  boost_is_hold(intptr_t a) { (void)a; return nv_window_pref_boost_hold(); }
 static int  tcans_get(intptr_t a) { (void)a; return nv_window_pref_trick_cans(); }
@@ -1902,9 +1906,9 @@ static const DkRow k_controller_rows[] = {
     CHOICE("BOOST STEERING", "How sharply you turn while you boost. The original turns far less than skating; 5X is about the same as skating. Not in versus.", bsteer_get, bsteer_set, k_steer_choices),
     CHOICE("AIR STEERING", "How sharply you turn in the air. The original bends a whole jump by about 30 degrees; 3X makes that 90. Not in versus.", asteer_get, asteer_set, k_steer_choices),
     CHECK("AIR DASH", "Press boost in the air for a push the way you hold the stick, longer if you hold the button. Once a jump, no cans. Not in versus.", adash_get, adash_set),
-    CHOICE("SHUFFLE", "Click the left stick while you move and you slide, keeping your speed. ORIGINAL is the game's own shuffle, untouched. ENHANCED tunes the slide itself: SHUFFLE STEERING changes how fast it turns, SHUFFLE SPEED how much speed it keeps and SHUFFLE LEAN how fast the lean builds. The slide still starts and ends the game's way, and your combo is the game's to keep or bank. This is the ground slide, not the music shuffle. Not in versus.", shmode_get, shmode_set, k_shuffle_mode_choices),
-    CHOICEA("SHUFFLE STEERING", "How fast the slide turns, as a share of the original: the game's own turn rate for the lean, scaled. The original turns about a degree an update at full lean, so 300% is about three. 100% is the original. ENHANCED only.", shsteer_get, shsteer_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
-    CHOICEA("SHUFFLE SPEED", "How much speed a shuffle keeps, as a share of the original: more keeps more of it and bleeds it slower, less bites harder. 100% is the original. ENHANCED only.", shspeed_get, shspeed_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
+    CHOICE("SHUFFLE", "Click the left stick while you move and you slide, keeping your speed. ORIGINAL is the game's own shuffle, untouched. ENHANCED tunes the slide with the rows below. COMBO keeps your combo going: tap it just before or after you land, and the slide holds the combo for about four seconds, longer the faster you come in. It turns with the stick, downhill costs nothing, and a boost starts it over for its usual cans. Jump or grind to carry the combo on. This is the ground slide, not the music shuffle. Not in versus.", shmode_get, shmode_set, k_shuffle_mode_choices),
+    CHOICEA("SHUFFLE STEERING", "How fast the slide turns, as a share of the original: the game's own turn rate for the lean, scaled. The original turns about a degree an update at full lean, so 300% is about three. With COMBO, 100% turns the way you skate. For ENHANCED and COMBO.", shsteer_get, shsteer_set, k_shuffle_pct_choices, 0, shuffle_tuned),
+    CHOICEA("SHUFFLE SPEED", "How much speed a shuffle keeps, as a share of the original: more keeps more of it and bleeds it slower, less bites harder. 100% is the original. For ENHANCED and COMBO, where more also holds the combo longer.", shspeed_get, shspeed_set, k_shuffle_pct_choices, 0, shuffle_tuned),
     CHOICEA("SHUFFLE LEAN", "How fast the slide's lean builds, as a share of the original: the lean is the slide's steering, and the game charges it over about ten updates. More builds it sooner, so the turn comes in quicker; SHUFFLE STEERING sets how hard a built lean turns. 100% is the original. ENHANCED only.", shlean_get, shlean_set, k_shuffle_pct_choices, 0, shuffle_enh_on),
 };
 

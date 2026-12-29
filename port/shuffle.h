@@ -35,7 +35,9 @@
  * after his PC session froze at the moment the auto-start activated on
  * a landing; the BRC-style hold is parked for a fresh look with Claude
  * rather than redesigned here. The slide starts, ends, holds a combo
- * and takes a boost exactly as the game does them.
+ * and takes a boost exactly as the game does them. The hold came back on
+ * Dec 28 as a choice of its own, COMBO, built another way: see
+ * port/combo_slide.h.
  *
  * This is the part with no guest memory in it, so it can be checked on a
  * computer (tests/shuffle). */
