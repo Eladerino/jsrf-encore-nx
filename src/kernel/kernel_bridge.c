@@ -9595,6 +9595,9 @@ static void kernel_freeze_watch(void)
                         "the APU interrupt\n", (long)q, g_dpc_here_runs);
         if (manual_vsw_frozen_line) manual_vsw_frozen_line();
     }
+    {   extern void combo_slide_frozen_lines(void) __attribute__((weak));
+        if (combo_slide_frozen_lines) combo_slide_frozen_lines();
+    }
     kthread_report();
     {   extern void mcpx_apu_frozen_voices(void) __attribute__((weak));
         if (mcpx_apu_frozen_voices) mcpx_apu_frozen_voices();

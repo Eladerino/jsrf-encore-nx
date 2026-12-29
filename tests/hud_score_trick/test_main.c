@@ -123,6 +123,58 @@ int main(int argc, char **argv)
         w16 = band_max_x(&b);
         if (!(w16 > w9)) fail("x16: strip did not widen for the second digit");
         printf("x16: strip %.1f at x9, %.1f at x16\n", w9, w16);
+    } else if (!strcmp(argv[1], "hold")) {
+        /* a slide holding the combo: the tape runs on past the numbers by
+         * what is left of it, and nothing else on it moves */
+        static HkVert still[HK_MAX_VERTS];
+        HkDeckAnim an;
+        float w0, w1, wh, last;
+        int i, n, moved = 0;
+        n = draw(&b, &s);
+        w0 = band_max_x(&b);
+        memcpy(still, s_verts, sizeof(HkVert) * (size_t)n);
+        s.combo_hold = 0.5f;
+        if (draw(&b, &s) != n) fail("hold: the tape changed its pieces");
+        wh = band_max_x(&b);
+        for (i = 0; i < n; i++)
+            if (still[i].col == C_INK || still[i].col == RGBA(0, 95, 215, 255))
+                moved += still[i].x - s_verts[i].x > 1.0f || s_verts[i].x - still[i].x > 1.0f;
+        if (moved) fail("hold: the numbers moved");
+        s.combo_hold = 1;
+        draw(&b, &s);
+        w1 = band_max_x(&b);
+        if (w1 - w0 < 86 || w1 - w0 > 94 || wh - w0 < 43 || wh - w0 > 47) fail("hold: the tape is not as long as the hold");
+        /* in motion: out within an eighth of a second, never past it, then
+         * the hold's own pace, back at a jump, and none on a finished combo */
+        memset(&an, 0, sizeof an);
+        s.anim = &an; s.combo_hold = 0;
+        hk_deck_step(&an, &s, 1.0f / 60); hk_deck_step(&an, &s, 1.0f / 60);
+        if (an.hold != 0) fail("hold: some with no slide");
+        s.combo_hold = 1;
+        for (i = 0, last = 0; i < 8; i++, last = an.hold) {
+            hk_deck_step(&an, &s, 1.0f / 60);
+            if (an.hold <= last && last < 1) fail("hold: the tape does not run out");
+        }
+        if (an.hold != 1) fail("hold: the tape is slow to run out");
+        for (i = 240; i-- > 0;) {
+            s.combo_hold = (float)i / 240;
+            hk_deck_step(&an, &s, 1.0f / 60);
+            if (an.hold != s.combo_hold) fail("hold: the tape is behind the slide");
+        }
+        s.combo_hold = 1;
+        for (i = 0; i < 9; i++) hk_deck_step(&an, &s, 1.0f / 60);
+        s.combo_hold = 0;
+        hk_deck_step(&an, &s, 1.0f / 60);
+        if (!(an.hold > 0 && an.hold < 1)) fail("hold: the tape jumps back");
+        for (i = 0; i < 8; i++) hk_deck_step(&an, &s, 1.0f / 60);
+        if (an.hold != 0) fail("hold: the tape stays out");
+        s.combo_hold = 7; for (i = 0; i < 9; i++) hk_deck_step(&an, &s, 1.0f / 60);
+        if (an.hold != 1) fail("hold: past its full run");
+        s.combo_hold = 0.0f / 0.0f; for (i = 0; i < 9; i++) hk_deck_step(&an, &s, 1.0f / 60);
+        if (an.hold != 0) fail("hold: a bad number drew a tape");
+        s.combo_hold = 1; hk_deck_step(&an, &s, 1.0f / 60); s.show_combo = 0; hk_deck_step(&an, &s, 1.0f / 60);
+        if (an.hold != 0) fail("hold: left over for the next combo");
+        printf("hold: strip %.1f, %.1f at half, %.1f at full\n", w0, wh, w1);
     } else if (!strcmp(argv[1], "finished")) {
         s.combo_finished = 1;
         s.combo_fade = 0.5f;
