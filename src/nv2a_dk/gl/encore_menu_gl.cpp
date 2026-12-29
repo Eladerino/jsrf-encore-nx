@@ -1,17 +1,21 @@
 /*
- * encore_menu_gl.cpp -- hosts JSRF Encore's settings menu on Android.
+ * encore_menu_gl.cpp -- hosts JSRF Encore's settings menu on Android
+ * and on Windows.
  *
  * The menu itself is the Switch's: its core (nv2a_dk_menu.c: the
  * pages, rows, settings files and the music, map and cheat state
  * machines) and its Dear ImGui front-end (nv2a_dk_menu_imgui.cpp: the
  * Graffiti look and the Deck and Classic HUDs).
  * Both talk to their renderer through nv2a_dk_ui.h; on the Switch that
- * is nv2a_dk.c, here it is this file, over nv2a_gl's GL ES context.
+ * is nv2a_dk.c, here it is this file, over nv2a_gl's GL context
+ * (GL ES on Android, desktop GL on Windows).
  *
  *   - Rendering: Dear ImGui's own OpenGL 3 backend (third_party/imgui),
  *     drawn into the window's framebuffer just before the swap.
- *   - Placement: docked to the right side, the game visible beside it
- *     (dk_ui_menu_panel), the way Phantom Tracks' Android menu sits.
+ *   - Placement: on Android, docked to the right side, the game
+ *     visible beside it (dk_ui_menu_panel), the way Phantom Tracks'
+ *     Android menu sits; on Windows the panel sits as it does on the
+ *     Switch (centred, 86% of the frame), the big screen's layout.
  *   - Input: the pad reaches the core through xinput_device.c, as on the
  *     Switch; the finger comes from the activity (encore_menu_touch) and
  *     is queued, every down, move and up, for the front-end (dk_ui_pointer_events).
@@ -92,12 +96,21 @@ std::vector<TouchEv> g_tq;
 
 /* ── The front-end's backend (nv2a_dk_imgui_dk.h on the Switch) ─────── */
 
+/* The shader dialect the ImGui backend is started with: GL ES on
+ * Android, desktop core on Windows, whose renderer context is GL 3.3
+ * core (src/menu's OV_GLSL makes the same choice for the GL menu). */
+#if defined(_WIN32)
+#define DK_GL_GLSL "#version 330 core"
+#else
+#define DK_GL_GLSL "#version 300 es"
+#endif
+
 static bool g_gl_ready = false;  // the backend's shader and buffers exist
 
 bool dk_imgui_backend_init(void)
 {
-    if (!ImGui_ImplOpenGL3_Init("#version 300 es")) {
-        fprintf(stderr, "[MENU] Encore menu: the OpenGL ES backend did not start\n");
+    if (!ImGui_ImplOpenGL3_Init(DK_GL_GLSL)) {
+        fprintf(stderr, "[MENU] Encore menu: the GL backend did not start\n");
         return false;
     }
     /* The backend makes its shader and its vertex and index buffers
@@ -109,12 +122,16 @@ bool dk_imgui_backend_init(void)
      * and context that draws the menu, and keep the menu shut if they
      * cannot be made. */
     if (!ImGui_ImplOpenGL3_CreateDeviceObjects()) {
-        fprintf(stderr, "[MENU] Encore menu: the OpenGL ES shader or buffers could not be made; menu off\n");
+        fprintf(stderr, "[MENU] Encore menu: the GL shader or buffers could not be made; menu off\n");
         ImGui_ImplOpenGL3_Shutdown();
         return false;
     }
     g_gl_ready = true;
+#if defined(_WIN32)
+    ImGui::GetIO().BackendPlatformName = "jsrf_windows";
+#else
     ImGui::GetIO().BackendPlatformName = "jsrf_android";
+#endif
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;
     return true;
 }
@@ -132,6 +149,7 @@ static std::atomic<int> g_want_back{0};  // the phone's Back, for the draw threa
 
 extern "C" void dk_ui_menu_panel(int fb_w, int fb_h, float *x, float *y, float *w, float *h)
 {
+#if defined(__ANDROID__)
     /* Phantom Tracks' side panel: flush to the right edge, the full
      * height, a little over half the width (62% since Dec 21, 2026:
      * the owner asked for the menu out a bit further, so its bottom
@@ -149,12 +167,36 @@ extern "C" void dk_ui_menu_panel(int fb_w, int fb_h, float *x, float *y, float *
     *h = float(fb_h);
     *x = float(fb_w) - pw;
     *y = 0.0f;
+#else
+    /* Every non-Android host gets the Switch's arrangement: the
+     * front-end's own default when no host places the panel (the
+     * Switch provides no hook) -- centred, 86% of the frame each
+     * way. The side dock above is the phone's answer to a small
+     * screen; a desktop has the big screen, as the Switch does. */
+    *w = fb_w * 0.86f;
+    *h = fb_h * 0.86f;
+    *x = (fb_w - *w) * 0.5f;
+    *y = (fb_h - *h) * 0.5f;
+#endif
 }
 
 /* The touch panel's manners (Phantom Tracks' GameMenu): a scrim over
  * the game, tabs and a close button that answer a tap, a footer that
  * talks to a finger, not a pad, while no controller is connected. */
-extern "C" int dk_ui_touch_overlay(void) { return 1; }
+/* 1 only where the menu really is a touch screen's side panel:
+ * Android. On Windows the front-end takes its pad-screen path, as
+ * on the Switch (which has no such hook): the standard scale step,
+ * the thin scrollbar, no tap-outside-to-close and a footer that
+ * talks to a pad. The hook steers layout only; the phone has its
+ * own front-end and is untouched by it. */
+extern "C" int dk_ui_touch_overlay(void)
+{
+#if defined(__ANDROID__)
+    return 1;
+#else
+    return 0;
+#endif
+}
 
 /* The touch panel's scale step, sized for a finger: the menu's 17 px
  * body type lands near 15 dp on the phone's own screen (Android's
@@ -165,6 +207,10 @@ extern "C" int dk_ui_touch_overlay(void) { return 1; }
  * fitting the height (about 470 menu pixels at u = 1). */
 extern "C" float dk_ui_touch_scale(int fb_w, int fb_h)
 {
+#if !defined(__ANDROID__)
+    (void)fb_w;
+    return fb_h >= 1000 ? 1.5f : 1.0f;  /* the front-end's standard step */
+#else
     static float density = -1.0f;
     static int screen_short = 0;
     if (density < 0.0f) {
@@ -192,6 +238,7 @@ extern "C" float dk_ui_touch_scale(int fb_w, int fb_h)
     if (u > fit) u = fit;
     if (u < 1.0f) u = 1.0f;
     return u;
+#endif
 }
 
 static std::atomic<int> g_pad_seen{0};
@@ -393,9 +440,12 @@ static void corner_tick(void)
 int xbox_MenuInit(SDL_Window *window, void *, const char *gpu, const char *gl)
 {
     g_win = window;
-    fprintf(stderr, "[MENU] Encore menu on GL ES (%s, %s)\n", gpu ? gpu : "?", gl ? gl : "?");
+    fprintf(stderr, "[MENU] Encore menu on GL (%s, %s)\n", gpu ? gpu : "?", gl ? gl : "?");
     return 1;
 }
+
+/* The pad's toggle, defined below; the Windows menu key calls it. */
+void encore_menu_request_toggle(void);
 
 int xbox_MenuEvent(const SDL_Event *ev)
 {
@@ -403,6 +453,16 @@ int xbox_MenuEvent(const SDL_Event *ev)
     /* Every key event passes here on its way to the window's key
      * state, so this is where "a keyboard is in" is learned. */
     if (ev->type == SDL_KEYDOWN) g_key_seen.store(1, std::memory_order_relaxed);
+#endif
+#if defined(_WIN32)
+    /* The desktop's menu key: F1, the key the GL window menu opens
+     * with (src/menu/menu_sdl.cpp). The toggle is applied on the
+     * draw thread, like the pad's. */
+    if (ev->type == SDL_KEYDOWN && !ev->key.repeat
+        && ev->key.keysym.scancode == SDL_SCANCODE_F1) {
+        encore_menu_request_toggle();
+        return 1;
+    }
 #endif
     /* The phone's Back: opens the menu in game, shuts it when open. */
     if ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP)

@@ -1982,9 +1982,61 @@ static void nv_window_set_vsync(int on)
  *   Return     Start                    Esc  Back (and Android's Back)
  *   C / V      left / right stick click
  * F11 or Alt+Return: full screen. F10: widescreen. F9: resolution. F8:
- * anti-aliasing. F7: the camera on the right stick. */
+ * anti-aliasing. F7: the camera on the right stick.
+ * The mouse is the right stick too: captured while playing, it looks
+ * (below). While the Encore phone is up, the arrows work the phone
+ * instead of the right stick (kb_merge, src/input/xinput_device.c). */
 static volatile unsigned short g_sdl_kb_buttons;
 static volatile unsigned char  g_sdl_kb_analog[8];
+
+#if defined(_WIN32) && (defined(XBOXRECOMP_ENCORE_MENU) || defined(XBOXRECOMP_MENU))
+/* Mouse look. While the game has the window's focus and the full menu
+ * is shut, the pointer is captured (SDL's relative mode: hidden, and
+ * its motion arrives as deltas) and the deltas are spent as the right
+ * stick by nv_window_mouse_stick, below. The Encore phone does not
+ * free the pointer -- it is a while-you-play surface, worked from the
+ * pad and the arrow keys -- so only the menu, the modal boxes and
+ * losing the window's focus let the cursor go. RECOMP_MOUSE_LOOK=0
+ * turns the capture off entirely; RECOMP_MOUSE_SENS is a percentage
+ * (100: full deflection for 30 px of motion in one poll). */
+static volatile long g_sdl_mouse_dx, g_sdl_mouse_dy;
+static volatile int  g_sdl_mouse_held;          /* relative mode is on */
+
+static void sdl_mouse_release(void)
+{
+    if (!g_sdl_mouse_held) return;
+    SDL_SetRelativeMouseMode(SDL_FALSE);
+    g_sdl_mouse_held = 0;
+    g_sdl_mouse_dx = 0;
+    g_sdl_mouse_dy = 0;
+    fprintf(stderr, "[WIN] mouse look: pointer free\n");
+    fflush(stderr);   /* a state line is a witness: it must not sit in a buffer */
+}
+
+static void sdl_mouse_sync(void)
+{
+    const char *e = getenv("RECOMP_MOUSE_LOOK");
+    int want = g_window && !(e && e[0] == '0') && !xbox_MenuIsOpen()
+        && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    if (want == g_sdl_mouse_held) return;
+    if (!want) { sdl_mouse_release(); return; }
+    if (SDL_SetRelativeMouseMode(SDL_TRUE) == 0) {
+        g_sdl_mouse_held = 1;
+        fprintf(stderr, "[WIN] mouse look: pointer captured\n");
+        fflush(stderr);
+    } else {
+        /* Refused (a session with no pointer, say): say so once, or a
+         * run that never captures is indistinguishable from a bug. */
+        static int said;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "[WIN] mouse look: relative mode refused: %s\n",
+                    SDL_GetError());
+            fflush(stderr);
+        }
+    }
+}
+#endif
 
 static void sdl_key(SDL_Scancode sc, int down)
 {
@@ -2049,6 +2101,47 @@ int nv_window_keys(unsigned short *buttons, unsigned char *analog)
     }
     return any;
 }
+
+#if defined(_WIN32) && (defined(XBOXRECOMP_ENCORE_MENU) || defined(XBOXRECOMP_MENU))
+/* The mouse as the right stick, read by the input layer
+ * (xinput_device.c) with the on-screen sticks' signature: 1, and where
+ * it points, when the pointer moved since the last poll. The pixels
+ * are spent either way, so a still mouse says nothing and lets the
+ * arrows stand. Up on the mouse is up on the stick. What the game and
+ * its camera-speed setting do with a right stick, they do with this:
+ * it becomes the stick before any of that sees it. */
+int nv_window_mouse_stick(short *x, short *y)
+{
+    static int sens = -1, log = -1;
+    long dx, dy;
+    long long vx, vy;
+    if (sens < 0) {
+        const char *e = getenv("RECOMP_MOUSE_SENS");
+        sens = e ? atoi(e) : 100;
+        if (sens < 0) sens = 0;
+    }
+    if (log < 0) {
+        const char *e = getenv("RECOMP_MOUSE_LOG");
+        log = e && e[0] == '1' ? 1 : 0;
+    }
+    dx = g_sdl_mouse_dx;
+    dy = g_sdl_mouse_dy;
+    if (!dx && !dy) return 0;
+    g_sdl_mouse_dx = 0;
+    g_sdl_mouse_dy = 0;
+    vx = (long long)dx * sens * 32767 / 3000;   /* 30 px at 100%: full */
+    vy = (long long)(-dy) * sens * 32767 / 3000;
+    if (vx > 32767) vx = 32767; else if (vx < -32767) vx = -32767;
+    if (vy > 32767) vy = 32767; else if (vy < -32767) vy = -32767;
+    *x = (short)vx;
+    *y = (short)vy;
+    if (log)
+        fprintf(stderr, "[MOUSE] %ld,%ld px -> right stick %d,%d\n",
+                dx, dy, (int)*x, (int)*y);
+        fflush(stderr);
+    return 1;
+}
+#endif
 
 #if defined(_WIN32)
 static void sdl_menu_show(int on);
@@ -3150,6 +3243,12 @@ static void sdl_menu_command(unsigned id)
 }
 #endif
 
+#if defined(_WIN32)
+/* write_bmp is defined further down, with the frame dumps; the window
+ * dump in sdl_present names it. */
+static void write_bmp(const char *nm, const uint8_t *buf, uint32_t pw, uint32_t ph);
+#endif
+
 /* The frame, fitted into the window between black bars: a widened scene at
  * 16:9 (the 640x480 surface holds a 16:9 view squeezed), anything else at its
  * own shape. One blit; every piece of GL state the renderer caches is put
@@ -3211,6 +3310,41 @@ static void sdl_present(GLuint src_fbo, int sw, int sh)
      * before the swap. Both calls are a flag test while it is shut. */
     xbox_MenuFrame();
     xbox_MenuDraw();
+#endif
+#if defined(_WIN32)
+    /* RECOMP_GL_DUMP_WIN=<prefix>: the window's own framebuffer, read
+     * back before the swap, with the menu and the HUD overlay over the
+     * fitted frame. The frame dumps (RECOMP_GL_DUMP_FB) read the game's
+     * render targets, so what the host draws has no other witness, and
+     * a machine driven over SSH has no desktop to photograph. One
+     * frame every 300 presents, 40 at most: sparse enough to leave a
+     * run's speed alone, dense enough that a menu opened for half a
+     * minute and the in-game HUD both land in the set. */
+    { static const char *pfx; static int taken; static uint32_t presents;
+      if (!pfx) { const char *v = getenv("RECOMP_GL_DUMP_WIN"); pfx = v ? v : ""; }
+      presents++;
+      if (*pfx && taken < 40 && ww > 0 && wh > 0 && presents % 300 == 0) {
+          uint8_t *buf = (uint8_t *)malloc((size_t)ww * (size_t)wh * 4);
+          if (buf) {
+              GLint rb = 0; char nm[256];
+              glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rb);
+              glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+              glReadBuffer(GL_BACK);
+              /* BGRA, as write_bmp takes it -- the same readback
+               * glx_target_read makes of a render target on desktop
+               * GL. This read RGBA until Dec 26, 2026, so every
+               * window dump had its red and blue exchanged in the
+               * file alone (the SEGA logo, blue in the render target,
+               * photographed red) while the frame dumps, which read
+               * BGRA, told the truth. */
+              glReadPixels(0, 0, ww, wh, GL_BGRA, GL_UNSIGNED_INT_8_8_8_8_REV, buf);
+              glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)rb);
+              snprintf(nm, sizeof nm, "%s%03d.bmp", pfx, taken++);
+              write_bmp(nm, buf, (uint32_t)ww, (uint32_t)wh);
+              fprintf(stderr, "  [GL] wrote window dump %s\n", nm);
+              free(buf);
+          }
+      } }
 #endif
     SDL_GL_SwapWindow(g_window);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)rfb);
@@ -3528,7 +3662,16 @@ static void pres_start(void)
 {
     const char *e = getenv("RECOMP_GL_PRESENTER");
     SDL_DisplayMode m;
-#if defined(_WIN32)
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    /* The Encore menu and its HUD are drawn over the fitted frame in
+     * sdl_present, at the flip; the presenter thread blits the frame
+     * and swaps without ever drawing them, so a build carrying that
+     * menu does not start the presenter and presents at the flip,
+     * the way Android does. (The plain GL window menu build keeps
+     * the presenter, and its own latent gap with it, unchanged.) */
+    int want = 0;
+    (void)e;
+#elif defined(_WIN32)
     int want = !(e && e[0] == '0');
 #else
     int want = e && e[0] == '1';
@@ -3663,6 +3806,9 @@ static void sdl_pump(void)
         g_sdl_want_rcam = -1;
         if (want != nv_window_pref_rstick_camera()) sdl_set_rstick_camera(want);
     }
+#if defined(_WIN32) && (defined(XBOXRECOMP_ENCORE_MENU) || defined(XBOXRECOMP_MENU))
+    sdl_mouse_sync();   /* the pointer is the game's while it plays */
+#endif
     while (SDL_PollEvent(&ev)) {
 #if defined(XBOXRECOMP_MENU)
         if (xbox_MenuEvent(&ev)) continue;      /* the menu's event, not the game's */
@@ -3682,8 +3828,13 @@ static void sdl_pump(void)
                     break;
                 }
                 if (k == SDL_SCANCODE_F10) { sdl_set_picture((sdl_picture_now() + 1) % 3); break; }
+#if defined(_WIN32) && (defined(XBOXRECOMP_ENCORE_MENU) || defined(XBOXRECOMP_MENU))
+                if (k == SDL_SCANCODE_F9)  { sdl_mouse_release(); sdl_choose_scale(); break; }
+                if (k == SDL_SCANCODE_F8)  { sdl_mouse_release(); sdl_choose_aa(); break; }
+#else
                 if (k == SDL_SCANCODE_F9)  { sdl_choose_scale(); break; }
                 if (k == SDL_SCANCODE_F8)  { sdl_choose_aa(); break; }
+#endif
                 if (k == SDL_SCANCODE_F7)  {   /* the camera -> tracking -> locked -> off -> the camera */
                     int m = nv_window_pref_rstick_camera();
                     sdl_set_rstick_camera(m == 1 ? 2 : m == 2 ? 3 : m == 3 ? 0 : 1); break; }
@@ -3693,11 +3844,25 @@ static void sdl_pump(void)
         case SDL_KEYUP:
             sdl_key(ev.key.keysym.scancode, 0);
             break;
+#if defined(_WIN32) && (defined(XBOXRECOMP_ENCORE_MENU) || defined(XBOXRECOMP_MENU))
+        case SDL_MOUSEMOTION:
+            /* Only while captured. With the menu up the motion is the
+             * menu's: xbox_MenuEvent took the event above, and the
+             * pointer is free besides, so nothing lands here. */
+            if (g_sdl_mouse_held) {
+                g_sdl_mouse_dx += ev.motion.xrel;
+                g_sdl_mouse_dy += ev.motion.yrel;
+            }
+            break;
+#endif
         case SDL_WINDOWEVENT:
             /* Losing focus with a key held never delivers its key-up. */
             if (ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
                 int i;
                 g_sdl_kb_buttons = 0;
+#if defined(_WIN32) && (defined(XBOXRECOMP_ENCORE_MENU) || defined(XBOXRECOMP_MENU))
+                sdl_mouse_release();   /* the cursor is the player's again */
+#endif
                 for (i = 0; i < 8; i++) g_sdl_kb_analog[i] = 0;
                 /* D5: the app is in the background (MUTE IN BACKGROUND
                  * decides whether the APU's gain stage silences it). */

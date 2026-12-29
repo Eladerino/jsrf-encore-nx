@@ -1032,6 +1032,8 @@ static int host_main(void)
               if (sf && *sf) {
                   char opt[1100], led[1100];
                   const char *slash = strrchr(sf, '/');
+                  const char *bslash = strrchr(sf, '\\');
+                  if (bslash && (!slash || bslash > slash)) slash = bslash;
                   const char *le = getenv("JSRF_GRAFFITI_LEDGER");
                   safe_restore_missing(sf);
                   if (slash && (size_t)(slash - sf) + 13 < sizeof opt) {
@@ -1199,6 +1201,80 @@ static int unpack_progress(void *ctx, uint64_t done, uint64_t total)
 #define main SDL_main
 int SDL_main(int argc, char **argv);
 #endif
+#if defined(_WIN32)
+/* Windows: options.txt, the file beside the settings file. The Android
+ * and Switch launchers turn its lines back into environment before the
+ * engine starts; the Windows launcher does not, and nothing else here
+ * did either, so a choice the menu keeps only in options.txt (WIDE
+ * MENUS is one: RECOMP_WIDE_MENUS) silently fell back to its default
+ * at every relaunch. Read it the way the Android launcher reads it
+ * (port/android/jsrf_android.c, read_options): raw RECOMP_/JSRF_ lines
+ * pass through, the friendly names map to their variables, and scale
+ * stays the settings file's. Runs before host_main, so the values are
+ * in the environment everything else reads. */
+static void win_read_options(void)
+{
+    static const struct { const char *name, *var; int presence; } k_opts[] = {
+        { "widescreen",      "RECOMP_WIDESCREEN",      0 },
+        { "stretch",         "JSRF_WIDE_STRETCH",      0 },
+        { "aniso",           "RECOMP_GL_ANISO",        0 },
+        { "fps",             "RECOMP_FPS",             0 },
+        { "mute",            "RECOMP_MUTE",            0 },
+        { "profile",         "RECOMP_GL_PROFILE",      1 },
+        { "sample",          "JSRF_SAMPLE",            0 },
+        { "log_direct",      "JSRF_LOG_DIRECT",        0 },
+        { "log",             "JSRF_LOG",               0 },
+        { "fast_gpu",        "RECOMP_NV2A_FLUSH_ACK",  0 },
+        { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
+        { "show_fps",        "RECOMP_SHOW_FPS",        0 },
+        { "show_fps_ms",     "RECOMP_DK_FPS_MS",       0 },
+        { "show_fps_drw",    "RECOMP_DK_FPS_DRW",      0 },
+        { "save_backups",    "JSRF_SAVE_BACKUPS",      0 },
+        { "precise_depth",   "RECOMP_DK_PRECISE_DEPTH", 0 },
+    };
+    const char *sf = getenv("JSRF_SETTINGS_FILE");
+    char path[1100], line[1200];
+    const char *slash, *bs;
+    FILE *f;
+    size_t i;
+    if (!sf || !*sf) return;
+    slash = strrchr(sf, '/');
+    bs = strrchr(sf, '\\');
+    if (bs && (!slash || bs > slash)) slash = bs;
+    if (!slash || (size_t)(slash - sf) + 13 >= sizeof path) return;
+    memcpy(path, sf, (size_t)(slash - sf));
+    strcpy(path + (slash - sf), "/options.txt");
+    f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *k = line, *eq, *v, *end;
+        if (!memcmp(k, "\xEF\xBB\xBF", 3)) k += 3;   /* a UTF-8 mark */
+        while (*k == ' ' || *k == '\t') k++;
+        eq = strchr(k, '=');
+        if (*k == '#' || !eq || eq == k) continue;
+        for (end = eq; end > k && (end[-1] == ' ' || end[-1] == '\t'); end--) ;
+        *end = 0;
+        v = eq + 1;
+        while (*v == ' ' || *v == '\t') v++;
+        end = v + strcspn(v, "\r\n#");
+        while (end > v && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        *end = 0;
+        if (!_stricmp(k, "scale")) continue;        /* the settings file's */
+        for (i = 0; i < sizeof k_opts / sizeof k_opts[0]; i++)
+            if (!_stricmp(k, k_opts[i].name)) break;
+        if (i < sizeof k_opts / sizeof k_opts[0]) {
+            if (k_opts[i].presence && (!*v || !strcmp(v, "0"))) _putenv_s(k_opts[i].var, "");
+            else _putenv_s(k_opts[i].var, v);
+        } else if (!strncmp(k, "RECOMP_", 7) || !strncmp(k, "JSRF_", 5)) {
+            _putenv_s(k, v);
+        }
+    }
+    fclose(f);
+    { const char *wm = getenv("RECOMP_WIDE_MENUS");
+      fprintf(stderr, "[WIN] options.txt: RECOMP_WIDE_MENUS=%s\n", wm ? wm : "(unset)"); }
+}
+#endif
+
 int main(int argc, char **argv)
 {
     /* --version: the version this engine was built as (port/CMakeLists.txt:
@@ -1283,6 +1359,9 @@ int main(int argc, char **argv)
         extern int nv_switch_main(int argc, char **argv, int (*host)(void));
         return nv_switch_main(argc, argv, host_main);
     }
+#endif
+#if defined(_WIN32)
+    win_read_options();
 #endif
     if (argc > 1) g_game_dir_arg = argv[1];
     return host_main();
