@@ -52,6 +52,48 @@
  * original resume target across chained customs), so a newer pick
  * supersedes instead of stacking.
  *
+ * The jingle episode (the mission-boundary case). A mission's
+ * clear and game-over cues are not BGM ids in the flow's hands:
+ * inside the stage dispatcher, ids 0x0A to 0x13 divert to a
+ * separate jingle player that never writes +0x9C or +0xB8, so the
+ * watcher never publishes them and the machine above never sees
+ * them -- except in what they break. The jingle player plays on
+ * the +0x6C handle, which is BGM channel 1's own handle; it ducks
+ * channel 0 by setting a fade of its gain to zero (rate from the
+ * cue's length), sets sndmgr+0xCC while it plays and +0x110 as
+ * the restore latch, and the per-frame update clears +0xCC when
+ * the +0x6C stream ends, which is what lets the update set
+ * channel 0's fade back up. Two strands follow for a custom:
+ *
+ *   - On channel 0 (the duck): the custom's stream is never
+ *     touched; only its gain is taken. The game's restore is the
+ *     only thing that gives the gain back, and it hangs on the
+ *     +0xCC handshake. If the fade back up is not running a grace
+ *     after the jingle clears, the machine says so (ACT_GAIN) and
+ *     the host sets the same fade the game's restore sets.
+ *   - On channel 1 (the theft): the jingle replaces the custom's
+ *     stream on its own handle. When it ends, the update's BGM
+ *     end check reads that handle as the current channel's and
+ *     clears +0x9C for the jingle's end, while the game's return
+ *     request has either already bailed on the still-current
+ *     carrier id or names it and bails the same way -- nothing
+ *     re-fires anything, and the pre-fix machine had either
+ *     already dropped on the completion's own mission-field
+ *     change or read the settled state as the game's stop. The
+ *     judge below answers a stranded end (id cleared, nothing
+ *     sounding, the watcher quiet) with the natural-end response:
+ *     the draw first, then the resume id.
+ *
+ * While an episode is open the mission drop is deferred: a
+ * completion's mission-field change lands mid-jingle, and it is
+ * the boundary's own bookkeeping, not a change of musical hands.
+ * Every game-change witness still outranks the episode on every
+ * step. An episode that resolves with the carrier still current
+ * and sounding re-bases the arm's mission instead of dropping:
+ * the music never changed hands inside it. An episode that
+ * never settles inside its timeout drops, so the arm cannot
+ * outlive the boundary that opened it.
+ *
  * The machine is pure: the host side (recomp_manual.c) reads the
  * guest fields into the facts struct each flow step and carries
  * out the one action the machine returns. tests/custom_handback
@@ -77,10 +119,30 @@
  * in that case, and no music is invented for it. */
 #define CUSTOM_HANDBACK_NEVER_CURRENT_S 10.0
 
+/* A jingle episode: after the jingle clears, the game's own answer
+ * (its return fire, or its gain restore) gets this long to land
+ * before the machine judges the outcome itself. The game's restore
+ * fade, once set up, finishes in about half a second, and a return
+ * fire lands with the load that precedes the jingle's end, so a
+ * second of quiet on both witnesses is a settled outcome. */
+#define CUSTOM_HANDBACK_JINGLE_GRACE_S 1.0
+
+/* An episode that has not settled this long after it opened is
+ * given up: the boundary it belonged to is long past. */
+#define CUSTOM_HANDBACK_EPISODE_TIMEOUT_S 30.0
+
+/* A channel gain under this is silence for the gain judge's
+ * purposes: the duck takes the gain to exactly zero, and a fade
+ * back up passes this line in its first frames. */
+#define CUSTOM_HANDBACK_GAIN_EPS 0.05f
+
 enum custom_handback_action {
     CUSTOM_HANDBACK_ACT_NONE = 0,
     CUSTOM_HANDBACK_ACT_FIRE,   /* re-fire the resume id now */
-    CUSTOM_HANDBACK_ACT_DROP    /* give the arm up; drop says why */
+    CUSTOM_HANDBACK_ACT_DROP,   /* give the arm up; drop says why */
+    CUSTOM_HANDBACK_ACT_GAIN    /* the jingle took the carrier channel's
+                                 * gain and never gave it back: the host
+                                 * sets the fade back up; the arm lives */
 };
 
 enum custom_handback_drop {
@@ -90,7 +152,8 @@ enum custom_handback_drop {
     CUSTOM_HANDBACK_DROP_CARRIER_TAKEN, /* the carrier stream is the game's own again */
     CUSTOM_HANDBACK_DROP_GAME_STOPPED,  /* the game stopped the music itself */
     CUSTOM_HANDBACK_DROP_NEVER_CURRENT, /* the fire never landed */
-    CUSTOM_HANDBACK_DROP_NO_TARGET      /* it ended; nothing was playing before */
+    CUSTOM_HANDBACK_DROP_NO_TARGET,     /* it ended; nothing was playing before */
+    CUSTOM_HANDBACK_DROP_EPISODE_LOST   /* a jingle episode never settled */
 };
 
 struct custom_handback {
@@ -104,6 +167,9 @@ struct custom_handback {
     int      sounded;       /* a BGM handle was heard playing out the fire */
     int      carrier_ch;    /* the channel the carrier plays on, -1 until known */
     int      drop;          /* enum custom_handback_drop, once dropped */
+    int      jingle_seen;   /* a jingle episode opened over this arm */
+    double   jingle_at;     /* when the episode opened */
+    double   jingle_over_at;/* when the jingle last cleared, 0 while busy */
 };
 
 /* One step's worth of guest state, read by the host side. The ADX
@@ -118,6 +184,13 @@ struct custom_handback_facts {
     int      adx1;      /* channel 1's ADX status byte, or -1 */
     int      cur_ch;    /* sndmgr+0x78: the game's current channel */
     int      on_carrier;/* the carrier stream last opened as a custom file */
+    int      jingle_busy;/* sndmgr+0xCC: a jingle holds its channel */
+    float    gain0;     /* sndmgr+0x8C: channel 0's gain */
+    float    gain1;     /* sndmgr+0x90: channel 1's gain */
+    int      fade0_on;  /* sndmgr+0xF0: a fade is running on channel 0 */
+    int      fade1_on;  /* sndmgr+0xF4: a fade is running on channel 1 */
+    float    fade0_to;  /* sndmgr+0xE0: channel 0's fade target */
+    float    fade1_to;  /* sndmgr+0xE4: channel 1's fade target */
     uint32_t mission;   /* the flow's mission now */
     double   now;
 };
@@ -137,6 +210,9 @@ static inline void custom_handback_arm(struct custom_handback *hb,
     hb->sounded = 0;
     hb->carrier_ch = -1;
     hb->drop = CUSTOM_HANDBACK_DROP_NONE;
+    hb->jingle_seen = 0;
+    hb->jingle_at = 0;
+    hb->jingle_over_at = 0;
 }
 
 static inline int custom_handback_drop(struct custom_handback *hb, int why)
@@ -163,8 +239,11 @@ static inline int custom_handback_step(struct custom_handback *hb,
     if (!hb->active) return CUSTOM_HANDBACK_ACT_NONE;
 
     /* The area (or the mission inside it) moved on: the game's own
-     * entry machinery owns the music from here. */
-    if (f->mission != hb->fire_mission)
+     * entry machinery owns the music from here. A jingle episode
+     * defers this verdict (see the header): the mission change a
+     * completion lands mid-jingle is the boundary's own, and the
+     * episode's judge reads the outcome before this drop may. */
+    if (!hb->jingle_seen && f->mission != hb->fire_mission)
         return custom_handback_drop(hb, CUSTOM_HANDBACK_DROP_MISSION);
 
     /* The watcher published a different real id after our fire:
@@ -200,6 +279,75 @@ static inline int custom_handback_step(struct custom_handback *hb,
             || custom_handback_sounding(f->adx1);
     if (sounding && (hb->current_seen || f->idb8 == CUSTOM_HANDBACK_CARRIER))
         hb->sounded = 1;
+
+    /* A jingle starts over the confirmed carrier: the episode
+     * opens. Until it is judged, the end and stop branches below
+     * are suspended -- on the jingle's own handle their evidence
+     * is the jingle's, not the custom's. */
+    if (!hb->jingle_seen && hb->current_seen && f->jingle_busy) {
+        hb->jingle_seen = 1;
+        hb->jingle_at = f->now;
+        hb->jingle_over_at = 0;
+    }
+    if (hb->jingle_seen) {
+        int ch = hb->carrier_ch >= 0 ? hb->carrier_ch : f->cur_ch;
+        int adx_ch = ch == 1 ? f->adx1 : f->adx0;
+        float gain = ch == 1 ? f->gain1 : f->gain0;
+        int fade_on = ch == 1 ? f->fade1_on : f->fade0_on;
+        float fade_to = ch == 1 ? f->fade1_to : f->fade0_to;
+
+        if (f->now - hb->jingle_at > CUSTOM_HANDBACK_EPISODE_TIMEOUT_S)
+            return custom_handback_drop(hb, CUSTOM_HANDBACK_DROP_EPISODE_LOST);
+        if (f->jingle_busy) {
+            hb->jingle_over_at = 0;
+            return CUSTOM_HANDBACK_ACT_NONE;
+        }
+        if (!hb->jingle_over_at) hb->jingle_over_at = f->now;
+        if (f->now - hb->jingle_over_at < CUSTOM_HANDBACK_JINGLE_GRACE_S)
+            return CUSTOM_HANDBACK_ACT_NONE;
+
+        /* The judge. The carrier survived the jingle (the duck):
+         * its stream is still the game's current music and still
+         * sounding. Only its gain can be missing; a fade running
+         * back up toward full is the game's own restore landing,
+         * and a gain still at the floor with no such fade is the
+         * restore that never came. Either way the music never
+         * changed hands, so the arm's mission re-bases. */
+        if (f->id9c == CUSTOM_HANDBACK_CARRIER && f->on_carrier
+         && custom_handback_sounding(adx_ch)) {
+            hb->jingle_seen = 0;
+            hb->jingle_over_at = 0;
+            hb->fire_mission = f->mission;
+            if (gain < CUSTOM_HANDBACK_GAIN_EPS
+             && !(fade_on && fade_to > 0.5f))
+                return CUSTOM_HANDBACK_ACT_GAIN;
+            return CUSTOM_HANDBACK_ACT_NONE;
+        }
+        /* The game re-fired its own set stream under the jingle:
+         * the carrier is the game's again, as ever. */
+        if (f->id9c == CUSTOM_HANDBACK_CARRIER && !f->on_carrier)
+            return custom_handback_drop(hb, CUSTOM_HANDBACK_DROP_CARRIER_TAKEN);
+        /* The theft, settled: the jingle took the carrier's own
+         * stream, the game committed its end by clearing the id,
+         * and nothing has been fired since (the staged-id guard
+         * is the natural end's). The answer is the natural end's:
+         * the draw first, then the resume id -- or, with nothing
+         * before the custom, the no-target drop the draw answers
+         * over. */
+        if (f->id9c == CUSTOM_HANDBACK_NONE_ID && !sounding
+         && (f->idb8 == CUSTOM_HANDBACK_NONE_ID
+             || f->idb8 == CUSTOM_HANDBACK_CARRIER)) {
+            if (!hb->resume_valid)
+                return custom_handback_drop(hb, CUSTOM_HANDBACK_DROP_NO_TARGET);
+            if (fire_id) *fire_id = hb->resume_id;
+            hb->active = 0;
+            hb->jingle_seen = 0;
+            return CUSTOM_HANDBACK_ACT_FIRE;
+        }
+        /* Not settled yet (a fade still sounding out, a staged id
+         * in flight): wait; the timeout above bounds the wait. */
+        return CUSTOM_HANDBACK_ACT_NONE;
+    }
 
     /* The stream sounding on the carrier is not a custom file any
      * more: the game re-took its own set stream. What plays is the
@@ -258,12 +406,15 @@ static inline int custom_handback_step(struct custom_handback *hb,
 /* Is a terminal outcome the custom's own natural end? Only two
  * are: the fire (what was playing before comes back) and the
  * no-target drop (nothing was playing; the silence stood). The
- * machine reaches both only from the PLAYEND branch above --
- * the file finished on its own. Every other drop is the game
- * taking its music back (a change, a stop, a mission moving
- * on), and no other consumer may answer those. The auto-draw's
- * wiring reads this table and tests/custom_handback pins it,
- * so the mapping cannot drift from the machine. */
+ * machine reaches the PLAYEND branch's pair only when the file
+ * finished on its own, and the jingle judge's pair when the
+ * boundary stranded the music the same way; both read the same
+ * here. The gain restore is not an end at all (the arm lives),
+ * and every other drop is the game taking its music back (a
+ * change, a stop, a mission moving on), which no other consumer
+ * may answer. The auto-draw's wiring reads this table and
+ * tests/custom_handback pins it, so the mapping cannot drift
+ * from the machine. */
 static inline int custom_handback_natural_end(int act, int drop)
 {
     return act == CUSTOM_HANDBACK_ACT_FIRE
