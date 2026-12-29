@@ -21,6 +21,14 @@ Not in any build yet: tested on a computer only.
   each size, so the tags of that size you've already sprayed change with it,
   as they did after a reload. It no longer waits for you to be on your feet
   with every button up; only a wall being sprayed is finished first.
+- **SHUFFLE: COMBO.** A third choice beside ORIGINAL, still the default, and
+  ENHANCED. Tap the shuffle button just before or after you land and the
+  slide holds your combo for about four seconds, longer the faster you come
+  in: jump or grind to carry it on, or run out and it counts as usual. The
+  Deck HUD's combo tape runs long while it holds and shortens to the numbers
+  as it runs out. The slide turns with the stick, downhill costs nothing, and
+  a boost starts it over for its usual cans. SHUFFLE STEERING and SHUFFLE
+  SPEED tune it. Not in versus.
 - **Volume mixer.** MUSIC VOLUME, EFFECTS VOLUME and VOICE VOLUME, under
   VOLUME on the Music page, each from 0 to 100 and all at 100 to begin with.
   VOICE VOLUME is for everyone who speaks or shouts: the people in the
