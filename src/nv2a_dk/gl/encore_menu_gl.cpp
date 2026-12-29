@@ -286,6 +286,70 @@ extern "C" void encore_menu_touch(float fx, float fy, int down)
     g_tq.push_back(TouchEv{fx, fy, down ? 1 : 0, t});
 }
 
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+/* The desktop mouse, for the menu: xbox_MenuEvent queues every move,
+ * press and wheel step while the menu is open, and the front-end
+ * drains the queue at the top of each menu frame (dk_ui_mouse_events
+ * below) -- the finger's arrangement over again, so the thread that
+ * pumps SDL's events and the thread that draws the menu never share
+ * ImGui's state. Positions are framebuffer pixels; a wheel event's x
+ * and y are the wheel's own steps, across and up. The kinds are the
+ * front-end's (nv2a_dk_menu_imgui.cpp, feed_mouse), mirrored here. */
+enum {
+    DK_MOUSE_MOVE = 0,
+    DK_MOUSE_LEFT_DOWN,
+    DK_MOUSE_LEFT_UP,
+    DK_MOUSE_RIGHT_DOWN,
+    DK_MOUSE_WHEEL,
+    DK_MOUSE_RESET,
+};
+struct MouseEv { float x, y; int kind; };
+std::mutex g_mmu;
+std::vector<MouseEv> g_mq;
+
+static void menu_mouse_push(float x, float y, int kind)
+{
+    std::lock_guard<std::mutex> lk(g_mmu);
+    /* A move after a move keeps only the newer one, as the finger's
+     * queue does; wheel steps add up instead of replacing. */
+    if ((kind == DK_MOUSE_MOVE || kind == DK_MOUSE_WHEEL) && !g_mq.empty()
+        && g_mq.back().kind == kind) {
+        if (kind == DK_MOUSE_MOVE) g_mq.back() = MouseEv{x, y, kind};
+        else { g_mq.back().x += x; g_mq.back().y += y; }
+        return;
+    }
+    if (g_mq.size() >= 256) g_mq.erase(g_mq.begin());
+    g_mq.push_back(MouseEv{x, y, kind});
+}
+
+/* Window coordinates to the framebuffer's: the drawable can be a
+ * different size from the window (a scaled display). */
+static void menu_mouse_xy(int wx, int wy, float *fx, float *fy)
+{
+    int ww = 0, wh = 0;
+    if (g_win) SDL_GetWindowSize(g_win, &ww, &wh);
+    *fx = ww > 0 ? float(wx) * float(g_fb_w.load()) / float(ww) : float(wx);
+    *fy = wh > 0 ? float(wy) * float(g_fb_h.load()) / float(wh) : float(wy);
+}
+
+/* The front-end's side of the queue: up to max events, oldest first;
+ * how many were taken. Defined only where the mouse is the menu's
+ * (the Windows GL build): the front-end's weak hook stays unanswered
+ * on Android, and every mouse manner there stays off. */
+extern "C" int dk_ui_mouse_events(float *x, float *y, int *kind, int max)
+{
+    std::lock_guard<std::mutex> lk(g_mmu);
+    const int n = int(g_mq.size()) < max ? int(g_mq.size()) : max;
+    for (int i = 0; i < n; i++) {
+        x[i] = g_mq[i].x;
+        y[i] = g_mq[i].y;
+        kind[i] = g_mq[i].kind;
+    }
+    g_mq.erase(g_mq.begin(), g_mq.begin() + n);
+    return n;
+}
+#endif
+
 extern "C" void encore_menu_set_pic_rect(int x, int y, int w, int h)
 {
     g_pic[0] = x; g_pic[1] = y; g_pic[2] = w; g_pic[3] = h;
@@ -464,6 +528,59 @@ int xbox_MenuEvent(const SDL_Event *ev)
         return 1;
     }
 #endif
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+    /* The desktop mouse is the menu's while it is open: every move,
+     * press and wheel step is queued for the front-end and eaten
+     * here, so none of it reaches the game. (While the menu is up
+     * the pointer is free besides: mouse look stands down, and the
+     * pump's motion case only counts a captured pointer.) With the
+     * menu shut, mouse events are not the menu's at all and fall
+     * through untouched. */
+    if (xbox_MenuIsOpen() > 0) {
+        float fx, fy;
+        switch (ev->type) {
+        case SDL_MOUSEMOTION:
+            menu_mouse_xy(ev->motion.x, ev->motion.y, &fx, &fy);
+            menu_mouse_push(fx, fy, DK_MOUSE_MOVE);
+            return 1;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            if (ev->button.button == SDL_BUTTON_LEFT) {
+                menu_mouse_xy(ev->button.x, ev->button.y, &fx, &fy);
+                menu_mouse_push(fx, fy, ev->type == SDL_MOUSEBUTTONDOWN
+                                            ? DK_MOUSE_LEFT_DOWN : DK_MOUSE_LEFT_UP);
+                return 1;
+            }
+            if (ev->button.button == SDL_BUTTON_RIGHT) {
+                /* The press is the menu's Back (the front-end spends
+                 * it so); the release is eaten with it, so a right
+                 * click arrives as one whole gesture and nothing
+                 * below ever sees half of it. */
+                if (ev->type == SDL_MOUSEBUTTONDOWN) {
+                    menu_mouse_xy(ev->button.x, ev->button.y, &fx, &fy);
+                    menu_mouse_push(fx, fy, DK_MOUSE_RIGHT_DOWN);
+                }
+                return 1;
+            }
+            break;
+        case SDL_MOUSEWHEEL: {
+            float wx = ev->wheel.preciseX != 0.0f ? ev->wheel.preciseX : float(ev->wheel.x);
+            float wy = ev->wheel.preciseY != 0.0f ? ev->wheel.preciseY : float(ev->wheel.y);
+            if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) { wx = -wx; wy = -wy; }
+            menu_mouse_push(wx, wy, DK_MOUSE_WHEEL);
+            return 1;
+        }
+        default:
+            break;
+        }
+    }
+    /* Focus lost with a button held delivers no release: the queue
+     * is told to lift everything, and the front-end sorts its mouse
+     * state out at the next menu frame. */
+    if (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST
+        && xbox_MenuIsOpen() > 0)
+        menu_mouse_push(0.0f, 0.0f, DK_MOUSE_RESET);
+#endif
     /* The phone's Back: opens the menu in game, shuts it when open. */
     if ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP)
         && (ev->key.keysym.scancode == SDL_SCANCODE_AC_BACK || ev->key.keysym.sym == SDLK_AC_BACK)) {
@@ -511,6 +628,31 @@ void xbox_MenuDraw(void)
         if (!xbox_MenuIsOpen()) xbox_MenuSetOpen(1);
         else dk_imgui_menu_back();
     }
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+    /* The cursor is the player's while the menu is up, and the
+     * game's again when it shuts: mouse look already stands down on
+     * an open menu (sdl_mouse_sync in nv2a_gl.c), and the pointer it
+     * frees is shown here; on a shut it goes back to the window's
+     * own rule (shown, unless the window is full screen, where the
+     * game keeps it hidden), so closing hands control back exactly
+     * as it was. A shut that lands mid-click also queues the mouse
+     * a reset: the front-end must not open again believing a button
+     * is still held. */
+    {
+        static int s_was_open = 0, s_cursor = -1;
+        const int open = xbox_MenuIsOpen() > 0;
+        if (s_was_open && !open) menu_mouse_push(0.0f, 0.0f, DK_MOUSE_RESET);
+        s_was_open = open;
+        if (g_win) {
+            const int fs = (SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+            const int want = open || !fs;
+            if (want != s_cursor) {
+                s_cursor = want;
+                SDL_ShowCursor(want ? SDL_ENABLE : SDL_DISABLE);
+            }
+        }
+    }
+#endif
     /* Whether a controller is in, for the footer; looked at twice a
      * second, not every frame. */
     if ((g_frames.load() & 31u) == 0) {
