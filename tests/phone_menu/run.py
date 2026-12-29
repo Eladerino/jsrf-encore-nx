@@ -36,5 +36,5 @@ with tempfile.TemporaryDirectory(prefix="phone_menu-") as d:
     with cfg.open("a") as f:
         f.write("phone=1\n")
     subprocess.run([exe, "again"], env=env, cwd=d, check=True, timeout=30)
-    cfg.write_text("phone_cover=77\nphone_charm=-3\nphone_home=7\nphone_place=2000\nphone_place_touch=-9\nshuffle_pool=9\n")
+    cfg.write_text("phone_cover=77\nphone_shell=9\nphone_charm=-3\nphone_home=7\nphone_place=2000\nphone_place_touch=-9\nshuffle_pool=9\n")
     subprocess.run([exe, "odd"], env=env, cwd=d, check=True, timeout=30)

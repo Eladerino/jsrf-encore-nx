@@ -1,7 +1,8 @@
 """The Encore phone on the overlay (src/nv2a_dk/dk_phone_imgui.cpp), drawn by
 the real Dear ImGui into a picture on this computer: every pixel of its screen
 is one sharp block at each size, nothing lands outside it, its textures come
-and go inside the renderer's few places, and it does no work while shut.
+and go inside the renderer's few places, and it does no work while shut. The
+phone and the watch each get a run of their own, at the same time.
 PHONE_SHOTS, when set, is a folder to write what it drew into (.ppm).
 IMGUI=switch uses the Switch build's copy of ImGui instead of Android's.
 Requires GCC on PATH. CC and CXX, when set, are the compilers instead.
@@ -35,4 +36,6 @@ with tempfile.TemporaryDirectory(prefix="phone_draw-") as d:
     exe = f"{d}/test.exe"
     subprocess.run(cxx + ["-fsanitize=address,undefined", *sorted(str(p) for p in pathlib.Path(d).glob("*.o")), "-o", exe, "-lpthread", "-lm",
                           "-Wl,--wrap=clock_gettime,--wrap=time,--wrap=localtime"], check=True)
-    raise SystemExit(subprocess.run([exe, *([os.environ["PHONE_SHOTS"]] if os.environ.get("PHONE_SHOTS") else [])], timeout=300).returncode)
+    shots = [os.environ["PHONE_SHOTS"]] if os.environ.get("PHONE_SHOTS") else []
+    runs = [subprocess.Popen([exe, shell, *shots]) for shell in ("phone", "watch")]
+    raise SystemExit(max(abs(r.wait(timeout=300)) for r in runs))

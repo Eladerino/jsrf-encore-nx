@@ -1,5 +1,5 @@
 /* dk_phone_packs.c -- the phone's art packs, taken in by the assembler
- * (.incbin), so four megabytes of pictures never pass through the compiler.
+ * (.incbin), so seven megabytes of pictures never pass through the compiler.
  * PHONE_ART_DIR is the folder they are in, from CMakeLists.txt. */
 #include "dk_phone_packs.h"
 
@@ -30,19 +30,28 @@ PACK(dk_phone_spray2, "phone-spray-x2.eph");
 PACK(dk_phone_spray3, "phone-spray-x3.eph");
 PACK(dk_phone_cyan2, "phone-cyan-x2.eph");
 PACK(dk_phone_cyan3, "phone-cyan-x3.eph");
-PACK(dk_phone_watch2, "phone-watch-x2.eph");
-PACK(dk_phone_watch3, "phone-watch-x3.eph");
+PACK(dk_phone_silver2, "phone-silver-x2.eph");
+PACK(dk_phone_silver3, "phone-silver-x3.eph");
+PACK(dk_watch_pearl2, "watch-pearl-x2.eph");
+PACK(dk_watch_pearl3, "watch-pearl-x3.eph");
+PACK(dk_watch_deck2, "watch-deck-x2.eph");
+PACK(dk_watch_deck3, "watch-deck-x3.eph");
+PACK(dk_watch_spray2, "watch-spray-x2.eph");
+PACK(dk_watch_spray3, "watch-spray-x3.eph");
+PACK(dk_watch_cyan2, "watch-cyan-x2.eph");
+PACK(dk_watch_cyan3, "watch-cyan-x3.eph");
+PACK(dk_watch_silver2, "watch-silver-x2.eph");
+PACK(dk_watch_silver3, "watch-silver-x3.eph");
 
-const uint8_t *dk_phone_pack(int cover, int scale, size_t *size)
+const uint8_t *dk_phone_pack(int shell, int cover, int scale, size_t *size)
 {
-    static const uint8_t *const at[5][2][2] = {
-        { { dk_phone_pearl2, dk_phone_pearl2_end }, { dk_phone_pearl3, dk_phone_pearl3_end } },
-        { { dk_phone_deck2, dk_phone_deck2_end }, { dk_phone_deck3, dk_phone_deck3_end } },
-        { { dk_phone_spray2, dk_phone_spray2_end }, { dk_phone_spray3, dk_phone_spray3_end } },
-        { { dk_phone_cyan2, dk_phone_cyan2_end }, { dk_phone_cyan3, dk_phone_cyan3_end } },
-        { { dk_phone_watch2, dk_phone_watch2_end }, { dk_phone_watch3, dk_phone_watch3_end } },
+#define BOTH(n) { { n##2, n##2_end }, { n##3, n##3_end } }
+    static const uint8_t *const at[2][5][2][2] = {
+        { BOTH(dk_phone_pearl), BOTH(dk_phone_deck), BOTH(dk_phone_spray), BOTH(dk_phone_cyan), BOTH(dk_phone_silver) },
+        { BOTH(dk_watch_pearl), BOTH(dk_watch_deck), BOTH(dk_watch_spray), BOTH(dk_watch_cyan), BOTH(dk_watch_silver) },
     };
-    const uint8_t *const *p = at[cover < 0 || cover >= 5 ? 0 : cover][scale > 2];
+#undef BOTH
+    const uint8_t *const *p = at[shell == 1][cover < 0 || cover >= 5 ? 0 : cover][scale > 2];
     *size = (size_t)(p[1] - p[0]);
     return p[0];
 }

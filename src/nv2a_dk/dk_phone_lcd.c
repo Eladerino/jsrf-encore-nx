@@ -819,7 +819,7 @@ void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
     static const unsigned char roof[] = { 14, 22, 9, 17, 27, 12, 20, 8, 24, 15, 11, 19 };
     static const char *const you[] = { "..##..", "..##..", ".####.", "######", "#.##.#", "..##..", ".####.", ".#..#.", ".#..#.", "##..##" };
     const int x0 = 7, y0 = 34, w = 118, hh = 66, y1 = y0 + hh, pw = 30;
-    const char *say = a->touch ? "Drag the phone across" : "Left and Right move it";
+    const char *say = a->touch ? a->watch ? "Drag the watch across" : "Drag the phone across" : "Left and Right move it";
     const float at = a->at < 0 ? 0 : a->at > 1 ? 1 : a->at;
     const int x = x0 + 2 + (int)(at * (float)(w - 4 - pw) + .5f);
     Surf s = lcd(p);
@@ -832,22 +832,36 @@ void ph_lcd_place(PhLcd *p, const PhPlacePage *a)
     for (i = 0; i < 12; i++) box(s, x0 + i * 10, y0 + 42 - roof[i], x0 + i * 10 + 8, y0 + 42, far);
     box(s, x0, y0 + 42, x0 + w, y1, road);
     for (j = 0; j < 10; j++) for (i = 0; i < 6; i++) if (you[j][i] == '#') box(s, x0 + w / 2 - 6 + i * 2, y0 + 32 + j * 2, x0 + w / 2 - 4 + i * 2, y0 + 34 + j * 2, C2);
-    /* the phone, in the size it is on the picture */
+    /* the phone or the watch, in the size it is on the picture */
     y = y0 + 14;
-    box(s, x + 22, y - 6, x + 25, y + 2, INK);
-    box(s, x + 23, y - 5, x + 24, y + 2, WHITE);
-    rbox(s, x, y, x + pw, y + 36, INK, 3);
-    rbox(s, x + 1, y + 1, x + pw - 1, y + 35, WHITE, 2);
-    box(s, x + 3, y + 5, x + pw - 3, y + 32, glass);
-    box(s, x + 5, y + 14, x + pw - 5, y + 18, Y1);
-    box(s, x + 5, y + 21, x + pw - 8, y + 22, GREY);
-    box(s, x + 5, y + 25, x + pw - 11, y + 26, GREY);
-    box(s, x, y + 35, x + pw, y + 39, INK);
-    box(s, x + 9, y + 36, x + pw - 9, y + 38, Y1);
-    box(s, x, y + 39, x + pw, y1, INK);
-    box(s, x + 1, y + 39, x + pw - 1, y1, WHITE);
-    disc_in(s, x + pw / 2, y + 47, 4, INK, x, y, x + pw, y1);
-    disc_in(s, x + pw / 2, y + 47, 2.6, C2, x, y, x + pw, y1);
+    if (a->watch) {
+        box(s, x + 5, y - 6, x + pw - 5, y1, INK);
+        box(s, x + 9, y - 5, x + 10, y1, Y1); box(s, x + pw - 10, y - 5, x + pw - 9, y1, Y1);
+        box(s, x + pw - 1, y + 10, x + pw + 1, y + 15, INK); box(s, x + pw - 1, y + 20, x + pw + 1, y + 25, INK);
+        rbox(s, x, y, x + pw, y + 47, INK, 4);
+        rbox(s, x + 1, y + 1, x + pw - 1, y + 46, WHITE, 3);
+        box(s, x + 9, y + 2, x + pw - 9, y + 4, Y1);
+        rbox(s, x + 3, y + 5, x + pw - 3, y + 38, glass, 1);
+        box(s, x + 5, y + 16, x + pw - 5, y + 20, Y1);
+        box(s, x + 5, y + 24, x + pw - 8, y + 25, GREY);
+        box(s, x + 5, y + 29, x + pw - 11, y + 30, GREY);
+        for (i = 0; i < 3; i++) box(s, x + 11, y + 40 + i * 2, x + pw - 11, y + 41 + i * 2, INK);
+    } else {
+        box(s, x + 22, y - 6, x + 25, y + 2, INK);
+        box(s, x + 23, y - 5, x + 24, y + 2, WHITE);
+        rbox(s, x, y, x + pw, y + 36, INK, 3);
+        rbox(s, x + 1, y + 1, x + pw - 1, y + 35, WHITE, 2);
+        box(s, x + 3, y + 5, x + pw - 3, y + 32, glass);
+        box(s, x + 5, y + 14, x + pw - 5, y + 18, Y1);
+        box(s, x + 5, y + 21, x + pw - 8, y + 22, GREY);
+        box(s, x + 5, y + 25, x + pw - 11, y + 26, GREY);
+        box(s, x, y + 35, x + pw, y + 39, INK);
+        box(s, x + 9, y + 36, x + pw - 9, y + 38, Y1);
+        box(s, x, y + 39, x + pw, y1, INK);
+        box(s, x + 1, y + 39, x + pw - 1, y1, WHITE);
+        disc_in(s, x + pw / 2, y + 47, 4, INK, x, y, x + pw, y1);
+        disc_in(s, x + pw / 2, y + 47, 2.6, C2, x, y, x + pw, y1);
+    }
     small(s, say, (s.w - ph_text_width(say)) / 2, 104, WHITE);
     for (i = 0; i < 2; i++) {
         y = PH_PLACE_ROWS + 15 * i;
@@ -1005,5 +1019,22 @@ void ph_lcd_outer(PhOuter *p, const char *clock, const char *line, int scroll, i
         i = scroll % (w + 18);
         kit(s, line, 4 - i, 14, k, KIT4);
         kit(s, line, 4 - i + w + 18, 14, k, KIT4);
+    }
+}
+
+void ph_lcd_peek(PhLcd *p, const char *clock, const char *line, int scroll)
+{
+    static const Drip d[2] = { { .2, 3 }, { .72, 4 } };
+    static const Kit k = { 6, 9, 2, 2, 4 };
+    Surf s = lcd(p);
+    const int w = kit_width(line, k.cw);
+    ground_plain(s);
+    status(s, clock);
+    paint(s, 3, 19, 129, 39, 3, d, 2, 1, 0);
+    if (w <= 114) kit(s, line, (PH_LCD_W - w) / 2, 24, INK, k);
+    else {
+        const int at = 9 - scroll % (w + 24);
+        kit_in(s, line, at, 24, INK, k, 9, 123);
+        kit_in(s, line, at + w + 24, 24, INK, k, 9, 123);
     }
 }

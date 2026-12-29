@@ -137,6 +137,15 @@ int main(int argc, char **argv)
         ph_lcd_map(&s, &a); a.close = 0; ph_lcd_map(&s, &a); ph_lcd_standby(&s, &h);
         ph_map_free(map);
     }
+    {   /* the watch: up for a new song, a long name and a short one, and on PLACE's page beside the phone */
+        PhPlacePage a = { .clock = "21:47", .at = .2f };
+        ph_lcd_peek(&s, "21:47", track, 0); put(f);
+        ph_lcd_peek(&s, "21:47", track, 90); put(f);
+        ph_lcd_peek(&s, "9:05", "SIDE B", 90); put(f);
+        ph_lcd_place(&s, &a); put(f);
+        a.watch = 1; ph_lcd_place(&s, &a); put(f);
+        for (i = 0; i < 500; i++) ph_lcd_peek(&s, "21:47", i & 1 ? "" : "A NAME THAT GOES ON AND ON AND ON WELL PAST THE EDGE OF THE SCREEN AND THEN SOME", i * 7);
+    }
     ph_lcd_outer(&o, "21:47", track, 0, 0); fwrite(o.px, 1, sizeof o.px, f);
     ph_lcd_outer(&o, "21:47", track, 37, 1); fwrite(o.px, 1, sizeof o.px, f);
     ph_lcd_outer(&o, "21:48", "FUTURE", 0, 0); fwrite(o.px, 1, sizeof o.px, f);

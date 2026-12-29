@@ -18,7 +18,7 @@ COVERS={
                key=[(10,110,162),(30,168,216),(134,230,250)],leg=(12,12,18),kana=(8,72,112),hinge=[(112,118,140),(178,184,200),(236,238,240)],ant=[(120,126,146),(188,193,206),(236,238,240)]),
  # Professor K's broadcast box, as a cover (Dec 27, 2026, Marouanbou's
  # request): silver case, black face and keys, the light gone red.
- 'watch': dict(shell=[(104,108,118),(178,182,192),(240,242,246)],panel=[(10,10,14),(24,24,30),(44,46,54)],top=[(16,16,20),(34,35,42),(60,62,72)],
+ 'silver': dict(shell=[(104,108,118),(178,182,192),(240,242,246)],panel=[(10,10,14),(24,24,30),(44,46,54)],top=[(16,16,20),(34,35,42),(60,62,72)],
                key=[(26,26,32),(58,60,68),(96,98,108)],leg=(242,242,238),kana=(150,152,162),hinge=[(96,100,110),(170,174,184),(238,240,242)],ant=[(104,108,118),(178,182,192),(240,242,246)]),
 }
 def mats(cv):
@@ -36,15 +36,23 @@ def mats(cv):
       wheeltyre=[(10,130,184),(40,188,236),(160,240,255)],wheelhub=[(196,198,204),(248,248,242),(255,255,255)],wheelwell=[(12,12,18),(34,35,44),(74,77,94)],wheelbore='chrome',
       lug=c['shell'],eyelet='chrome',rice=[(190,194,206),(248,248,242),(255,255,255)],nori=[(10,18,18),(24,40,38),(52,78,70)],eye=[(12,12,18)]*3)
     if cv=='cyan': M['key_side']=COVERS['pearl']['key']
-    if cv=='watch':
+    if cv=='silver':
         M['led']=[(150,14,14),(214,26,26),(255,110,96)]       # the broadcast light, red
         M['hub']=[(110,114,124),(182,186,196),(242,244,246)]  # the reel's hub in the case's silver
         M['pin']=[(110,114,124),(182,186,196),(242,244,246)]
+    # the watch (watch.py)
+    black=[(12,12,18),(34,35,44),(74,77,94)]; steel=[(110,114,124),(182,186,196),(242,244,246)]; s=c['shell']
+    M.update(wcase=s,wback=c['hinge'],wring=[s[1],tuple((a+b)/2 for a,b in zip(s[1],s[2])),s[2]],wbezel=[(10,10,14),(24,24,30),(52,54,66)],wglass=M['glass'],
+      wplate=[(246,172,0),(250,200,30),(255,230,70)],wled=[(150,14,14),(226,30,30),(255,120,104)],
+      wspk=[s[2]]*3 if cv=='deck' else [tuple(int(v*.8) for v in s[0]),s[0],s[1]],wslot=dark,wkey='chrome',wscrew='chrome',wneck=dark,
+      wpush=steel if cv=='silver' else c['key'],wpushlit=[(246,172,0),(255,214,50),(255,244,170)],wlug=s,wring2='chrome',
+      wstrap={'deck':COVERS['spray']['shell'],'cyan':COVERS['pearl']['top']}.get(cv,black))
     return M
 GRP=np.arange(len(NAMES)).astype(np.int64)
 for n in('sublcd','lcd'): GRP[ID[n]]=ID['glass' if n=='lcd' else 'lens']
-for n in('earslot','mic','keywell','eye'): GRP[ID[n]]=-1
+for n in('earslot','mic','keywell','eye','wslot','wneck'): GRP[ID[n]]=-1
 GRP[ID['lens']]=ID['lens']
+GRP[ID['wglass']]=ID['glass']
 
 def pose(lid,base,strap_m,base_pitch,lid_open,roll=0,yaw=0,pitch=0,off=(0,0,0)):
     """base_pitch: tilt of the keypad half (deg, + brings its foot to the player); lid_open: angle of the lid from
