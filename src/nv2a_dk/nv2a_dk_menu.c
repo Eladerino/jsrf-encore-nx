@@ -1410,7 +1410,7 @@ static void soulind_set(intptr_t a, int on) { (void)a; s_soulind_cache = !!on; c
  * which its own SETUP page turns over. The settings file's phone,
  * phone_cover and phone_charm keys, read every frame, so cached. */
 static const char *const k_phone_covers[PH_COVERS] = { "PEARL", "DECK", "SPRAY", "CYAN", "SILVER" };    /* SILVER was WATCH in v0.7.2, before there was a watch */
-static const char *const k_phone_shells[PH_SHELLS] = { "PHONE", "WATCH" };
+static const char *const k_phone_shells[PH_SHELLS] = { "PHONE", "WATCH", "RADIO BOX" };
 static const char *const k_phone_charms[PH_CHARMS] = { "CASSETTE", "SPRAY CAN", "WHEEL", "RICE BALL", "NONE" };
 static int  phone_get(intptr_t a) { (void)a; if (s_phone_cache < 0) s_phone_cache = cfg_get("phone", 0) != 0; return s_phone_cache; }
 static float s_pplace[2] = { -2, -2 };          /* -2: not read yet */
@@ -1431,7 +1431,8 @@ void dk_menu_phone_place_keep(void)
 }
 static void phone_set(intptr_t a, int on) { (void)a; cfg_set("phone", !!on); }
 int dk_menu_phone_on(void) { return phone_get(0); }
-int dk_menu_phone_shell(void) { if (s_pshell_cache < 0) s_pshell_cache = cfg_get("phone_shell", 0) == PH_SHELL_WATCH; return s_pshell_cache; }
+int dk_menu_phone_shell(void)
+{ if (s_pshell_cache < 0) s_pshell_cache = cfg_get("phone_shell", 0); return s_pshell_cache < 0 || s_pshell_cache >= PH_SHELLS ? 0 : s_pshell_cache; }
 int dk_menu_phone_cover(void)
 { if (s_pcover_cache < 0) s_pcover_cache = cfg_get("phone_cover", 0); return s_pcover_cache < 0 || s_pcover_cache >= PH_COVERS ? 0 : s_pcover_cache; }
 int dk_menu_phone_charm(void)
@@ -1529,7 +1530,7 @@ static const DkRow k_graphics_rows[] = {
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW MISSION", "The DECK HUD keeps the mission's line up above it: what the game last asked you to do.", mis_get, mis_set),
     CHECK("SOUL INDICATOR", "While a graffiti soul challenge is under way and on track, the soul's badge shows at the bottom left of the HUD, in every HUD style; it turns red when the challenge fails, and fades out when the soul is awarded. The challenge is read from the mission's own script, so the badge only ever shows what the game itself knows. Off by default. Applies at once; kept in the settings file.", soulind_get, soulind_set),
-    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP, where SHELL makes it a watch. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. PLACE there slides the phone to anywhere across the screen. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
+    CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP, where SHELL makes it a watch or a radio box. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. PLACE there slides the phone to anywhere across the screen. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
 };
 
 /* Controller */
@@ -4739,7 +4740,7 @@ static void phone_sw_next(int sw)
     case PH_SW_VOLUME:     vol_set(0, vol_get(0) >= 20 ? 20 : vol_get(0) + 1); break;   /* stops at 100, as the overlay row does */
     case PH_SW_MUTE:       mute_set(0, !mute_get(0)); break;
     case PH_SW_MENU_MUSIC: duck_set(0, (duck_get(0) + 1) % 3); break;
-    case PH_SW_SHELL:      cfg_set("phone_shell", !dk_menu_phone_shell()); break;
+    case PH_SW_SHELL:      cfg_set("phone_shell", (dk_menu_phone_shell() + 1) % PH_SHELLS); break;
     case PH_SW_COVER:      cfg_set("phone_cover", (dk_menu_phone_cover() + 1) % PH_COVERS); break;
     case PH_SW_CHARM:      cfg_set("phone_charm", (dk_menu_phone_charm() + 1) % PH_CHARMS); break;
     case PH_SW_SOUNDS:     cfg_set("phone_sounds", !dk_menu_phone_sounds()); break;
