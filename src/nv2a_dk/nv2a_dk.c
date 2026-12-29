@@ -6205,16 +6205,18 @@ static int av_final(const UboFsDraw *fd, const int st[4], int v0, int v1, uint32
 }
 
 /* The see-through fix's switch: the menu's ask stands over
- * RECOMP_DK_SEETHRU, and no word at all is on -- a fix, on by
- * default, as spriteice's ships his. Read at every apply_state,
- * so a change in the menu applies at once. */
+ * RECOMP_DK_SEETHRU, and no word at all is off. It shipped on in
+ * 0.7.2 and drew characters black or white on a Switch (issue #83);
+ * turned off there, they came back. This state point can't tell a
+ * character's draw from a pane of glass, so it stays opt-in. Read at
+ * every apply_state, so a change in the menu applies at once. */
 static int seethru_on(void)
 {
     int req = __atomic_load_n(&s_seethru_req, __ATOMIC_ACQUIRE);
     if (req >= 0) return req;
     if (s_seethru_on < 0) {
         const char *e = encore_env_get("RECOMP_DK_SEETHRU");
-        s_seethru_on = !(e && *e == '0');
+        s_seethru_on = e && *e == '1';
     }
     return s_seethru_on;
 }
