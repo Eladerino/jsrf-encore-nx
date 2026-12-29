@@ -94,7 +94,8 @@ if [ -n "${JSRF_APP_LABEL:-}" ]; then
     sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">'"$JSRF_APP_LABEL"'</string>|' "$R/values/strings.xml"
 fi
 # Encore's own Side B icon (docs/branding), the same image as the Switch .nro.
-ICON="$repo/port/switch/icon.jpg"
+# A variant's own icon (JSRF_ICON, the trainer's badged one) replaces it.
+ICON="${JSRF_ICON:-$repo/port/switch/icon.jpg}"
 for d in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
     mkdir -p "$R/mipmap-${d%%:*}"
     out="$R/mipmap-${d%%:*}/ic_launcher.png"

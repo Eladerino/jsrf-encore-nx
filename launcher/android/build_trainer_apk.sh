@@ -5,8 +5,10 @@
 # (JSRF_PGO_GENERATE), stamped as its own app so it installs beside
 # the normal build instead of replacing it -- its own applicationId
 # (AndroidManifest.trainer.xml) and its own name, "JSRF Encore
-# (Trainer)". The same arguments as build_apk.sh; everything
-# trainer-specific is the environment below.
+# (Trainer)". Its icon carries the trainer badge too: the navy T disc
+# over the Side B art (icon_trainer.png, the legacy flattening of the
+# 432 master in icon_trainer_432.png). The same arguments as
+# build_apk.sh; everything trainer-specific is the environment below.
 #
 # The recording design is the Switch trainer's (port/switch/
 # jsrf_pgo.c) on Clang's profile runtime (port/android/jsrf_pgo.c):
@@ -20,5 +22,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 export JSRF_MANIFEST="$here/AndroidManifest.trainer.xml"
 export JSRF_CUSTOM_PACKAGE="io.github.eladerino.jsrfencore"
 export JSRF_APP_LABEL="JSRF Encore (Trainer)"
+export JSRF_ICON="$here/icon_trainer.png"
 export JSRF_PGO_GENERATE=1
 exec "$here/build_apk.sh" "$@"
