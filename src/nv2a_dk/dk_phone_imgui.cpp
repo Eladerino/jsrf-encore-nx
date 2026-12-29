@@ -53,7 +53,7 @@ constexpr int kSide = 86;                       /* and from the touch controls: 
 constexpr int kTall = 330;                      /* what it needs of the picture's height, with room over it */
 constexpr int kWide = 182;                      /* and what it needs between the controls and the skater, charm and all */
 constexpr double kGlide = .2;                   /* seconds back to where it starts */
-constexpr int kButtons = kWide - kSide;          /* right of the axis: the charm's room, and the watch's side buttons */
+constexpr int kButtons = kWide - kSide;          /* right of the axis: the charm's room, and the watch's and the radio's side buttons */
 constexpr float kSkater = .107f;                /* half the skater's width, as a part of the picture's height */
 constexpr int kBodyW = 248, kBodyH = 360, kAxis = 124;   /* BODY, and the axis in it */
 constexpr int kSmall = 4 + PH_CHARM_NONE;                 /* the keys and the charms */
@@ -100,7 +100,7 @@ struct Art {
     const uint8_t *pack = nullptr;
     size_t size = 0;
     PhonePic pic[kPics];
-    unsigned char first[PH_D_COUNT];            /* the first drawing with the same picture: the watch's share a few */
+    unsigned char first[PH_D_COUNT];            /* the first drawing with the same picture: the watch's and the radio's share a few */
     uint8_t *px[PH_D_COUNT] = {};               /* unpacked, by first; stored with release by the thread */
     pthread_t thread;
     bool running = false;
@@ -258,7 +258,7 @@ void tex_changed(Tex &t, int x, int y, int w, int h)
 
 struct Box { int x, y, w, h; };
 
-/* Where a drawing lies in BODY, down to the picture's bottom edge: the watch's go on past it. */
+/* Where a drawing lies in BODY, down to the picture's bottom edge: the others' go on past it. */
 Box body_box(int d)
 {
     const PhonePic &p = g_art.pic[d];
@@ -295,7 +295,7 @@ void body_put(int d)
     g_body_cover = g_art.cover;
 }
 
-/* How large SMALL is made: room for either shell's keys, so a change of shell keeps it. */
+/* How large SMALL is made: room for any shell's keys, so a change of shell keeps it. */
 constexpr int kSmallW = 56, kSmallH = 260;
 
 void small_size(int *w, int *h)
@@ -488,7 +488,7 @@ void log_open(double now)
     char where[48];
     snprintf(where, sizeof where, "moved to %.1f%% across%s", double(part) * 100, touch ? ", touch controls up" : "");
     fprintf(stderr, "[PHONE] opened: cover %s, charm %s, %s%s\n", c ? c : "?", k ? k : "?",
-            dk_menu_phone_shell() == PH_SHELL_WATCH ? "the watch, " : "",
+            dk_menu_phone_shell() == PH_SHELL_RADIO ? "the radio, " : dk_menu_phone_shell() == PH_SHELL_WATCH ? "the watch, " : "",
             part >= 0 ? where : touch ? "beside the touch controls" : "in the corner");
 }
 
@@ -669,10 +669,10 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
     place_it(at, dk_menu_phone_place(at.controls > 0), &u, &ax, g_run);
     g_u = u;
     g_at = g_run[1] > g_run[0] ? ImClamp((ax - g_run[0]) / (g_run[1] - g_run[0]), 0.f, 1.f) : -1;
-    const bool watch = dk_menu_phone_shell() == PH_SHELL_WATCH;
+    const bool sided = dk_menu_phone_shell() != PH_SHELL_PHONE;     /* it has buttons on its side */
     /* Where it is going, not where it is on the way: the HUD's pieces move once. */
     g_span[0] = ax - float(kSide * u);
-    g_span[1] = ax + float((watch || dk_menu_phone_charm() < PH_CHARM_NONE ? kButtons : kSide) * u);
+    g_span[1] = ax + float((sided || dk_menu_phone_charm() < PH_CHARM_NONE ? kButtons : kSide) * u);
     ax = glide(ax, u);
     const int z = u > 2 ? 3 : 2, m = ImMin(u, 4);
     if (z != g_tex_z || m != g_tex_m) {
@@ -718,7 +718,7 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
     g_axis_y = (top + 298 * U) / fb_h;
     g_px = U / fb_w;
     g_aspect = float(fb_w) / fb_h;
-    if (ph_is_up(&g_phone)) where_put(2, (ax - 82 * U) / fb_w, (top + 74 * U) / fb_h, (ax + float(watch ? kButtons : 82) * U) / fb_w, bottom / fb_h);
+    if (ph_is_up(&g_phone)) where_put(2, (ax - 82 * U) / fb_w, (top + 74 * U) / fb_h, (ax + float(sided ? kButtons : 82) * U) / fb_w, bottom / fb_h);
     dl->PushClipRect(ImVec2(at.x, at.y), ImVec2(at.x + at.w, at.y + at.h));
     quad(dl, g_body.td->GetTexRef(), b, 0, 0, W, H, bx - 5 * U, by + 4 * U, k, IM_COL32(0, 0, 0, 115));
     if (g.charm_behind) charm(dl, g, f, ax, hy, U);
