@@ -102,6 +102,8 @@
 #define SOUL_LIVE_OUT_TO     1.15
 #define SOUL_LIVE_RED_MOST   0.5f
 
+static int (*soul_live_readable_hook)(uint32_t va, uint32_t len);
+
 static inline uint32_t soul_live_guest32(const uint8_t *mem, uint32_t va)
 {
     uint32_t v;
@@ -111,7 +113,22 @@ static inline uint32_t soul_live_guest32(const uint8_t *mem, uint32_t va)
 
 static inline int soul_live_in_guest(uint32_t va, uint32_t size, uint32_t top)
 {
-    return va >= 0x10000u && size <= top && va <= top - size;
+    if (!(va >= 0x10000u && size <= top && va <= top - size)) return 0;
+    if (soul_live_readable_hook && !soul_live_readable_hook(va, size)) return 0;
+    return 1;
+}
+
+/* The live build's page-taken check, wired in by the flow step's TU
+ * (soul_live_set_readable_hook below, with xbox_guest_readable): a
+ * range can pass the span check above and still sit on a page the
+ * game has since decommitted, and reading it faults -- the Rokkaku
+ * exit crash, where the course record's page went away mid-teardown
+ * while the tracker kept sampling its cached challenge. The header
+ * stays pure for its host tests (tests/hud_pieces), which leave the
+ * hook unset and get the span check alone, as before. */
+static inline void soul_live_set_readable_hook(int (*fn)(uint32_t va, uint32_t len))
+{
+    soul_live_readable_hook = fn;
 }
 
 /* The flag manager's banks, by bank number. */
