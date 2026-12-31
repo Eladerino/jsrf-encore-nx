@@ -51,7 +51,13 @@ Not in any build yet: tested on a computer only.
   reason, the game's own box comes straight back. In English and with one
   player; split screen keeps the game's scores.
 - **A mission's spoken call is never left out.** Deck could hide the caller's
-  words along with the pieces it replaces.
+  words along with the pieces it replaces. It is on the cassette now too, a
+  long one in parts, and the game's own box comes back if its words can't be
+  read.
+- **The last counts are on tape.** When something other than your own tags is
+  counted, the police in a fight for one, the Deck has it on a strip under
+  the tags. Jet Technique's score is in the Deck's own lettering, and stays
+  up.
 
 ## 0.7.5
 

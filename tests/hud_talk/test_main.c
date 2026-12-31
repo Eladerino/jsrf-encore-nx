@@ -152,9 +152,35 @@ static void picture(void)
     }
 }
 
+/* Whatever the length and wherever its spaces are: no letter lost, none twice,
+ * no part longer than there is room for. */
+static void parts(void)
+{
+    static char t[700];
+    int n, seed, i;
+    for (seed = 1; seed < 40; seed++)
+        for (n = 1; n < 640; n += 37) {
+            unsigned r = (unsigned)seed * 7919u + (unsigned)n;
+            int a, z, end = 0, shown, seen = 0;
+            double at;
+            for (i = 0; i < n; i++) { r = r * 1103515245u + 12345u; t[i] = seed > 1 && i && i < n - 1 && t[i - 1] != ' ' && (r >> 16) % (unsigned)seed == 0 ? ' ' : (r >> 20) % 9 ? 'A' : '.'; }
+            t[n] = 0;
+            for (at = 0; at < 90; at += 0.05) {
+                shown = talk_part(t, n, at, &a, &z);
+                if (a != seen) {
+                    for (i = end; i < a; i++) CHECK(t[i] == ' ');
+                    CHECK(a >= end && a > seen);
+                }
+                seen = a; end = z;
+                if (z - a > TALK_PART || z <= a || shown < 0 || shown > z - a) { bad++; printf("FAIL part %d..%d of %d\n", a, z, n); return; }
+            }
+            CHECK(end == n && shown == z - a);
+        }
+}
+
 int main(void)
 {
-    words(); rules(); scan(); picture();
+    parts(); words(); rules(); scan(); picture();
     if (bad) return 1;
     printf("hud_talk: the words, the rules, the scan and 16 kinds of picture all hold\n");
     return 0;

@@ -41,6 +41,18 @@
 #define TALK_FACE    0x44u      /* the portrait's node (0xFFA80): whose picture */
 #define TALK_FACE_NEED 0x48u
 
+/* A mission's spoken call (0xFB380), a node of its own: its box and face are
+ * one model, and its words a line that runs through it. */
+#define SPOKEN_STATE     0x94u      /* 3 to 5 while it is up */
+#define SPOKEN_UP        3u
+#define SPOKEN_UP_LAST   5u
+#define SPOKEN_LINE      0xB4u      /* the line's node (0x115F40) */
+#define SPOKEN_NEED      0xB8u
+#define SPOKEN_RUN_WORDS 0x44u      /* and in that, where its words are */
+#define SPOKEN_RUN_NEED  0x48u
+#define SPOKEN_TEXT      640
+#define SPOKEN_NOBODY    ~0u        /* no picture of theirs is known */
+
 enum { TALK_CALL, TALK_BUBBLE, TALK_NOTICE, TALK_KINDS };
 
 /* The two-byte punctuation the words use, as the plain letter for it; 0 for
@@ -156,6 +168,37 @@ static inline int talk_step(uint32_t state, int asks, int before)
     /* starting or closing: nothing to read, and what was decided stands, so
      * the game's own box never shows for a moment at either end */
     return before == 0 ? TALK_GAMES : TALK_KEEP;
+}
+
+/* A long line dealt out in parts the cassette has room for, a new one each time
+ * the last has been up long enough to read: which part t's n letters are on
+ * after `at` seconds, *a to *z, and how many of it are typed. Each part ends at
+ * a full stop, or a word, and the last one stays. */
+#define TALK_PART 120
+static inline int talk_part(const char *t, int n, double at, int *a, int *z)
+{
+    int from = 0, to, stop, i, shown;
+    if (at < 0) at = 0;
+    for (;;) {
+        double held;
+        to = n;
+        if (n - from > TALK_PART) {
+            for (to = stop = 0, i = from + 1; i <= from + TALK_PART; i++)
+                if (t[i] == ' ') {
+                    to = i;
+                    if (strchr(".!?", t[i - 1])) stop = i;
+                }
+            if (stop > from + TALK_PART / 2) to = stop;
+            if (!to) to = from + TALK_PART;
+        }
+        held = 1.0 + (to - from) / 18.0;
+        if (to == n || at < held) break;
+        at -= held;
+        for (from = to; from < n && t[from] == ' '; from++) {}
+    }
+    *a = from; *z = to;
+    shown = (int)(at * 40);
+    return shown < to - from ? shown : to - from;
 }
 
 /* Who joined, out of a notice's words: "BEAT" HAS JOINED YOU! The name, or 0

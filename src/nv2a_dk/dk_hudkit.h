@@ -110,6 +110,8 @@ typedef struct {
     float ask_age, pick_age;        /* since it came, and since the answer changed */
     int   msg;
     float msg_age;
+    int   sprayed;          /* the other count as last shown, -1 none */
+    float sprayed_age;      /* since it came or went up */
 } HkDeckAnim;
 
 typedef struct {
@@ -142,6 +144,9 @@ typedef struct {
     int   tags_done, tags_total;
     int   tags_left;        /* total - done: the Deck counter's headline */
     float tags_pulse;       /* seconds since a tag was done; <0 none */
+    int   show_sprayed;     /* another count of things sprayed, as the police in a fight */
+    int   sprayed, sprayed_total;
+    float sprayed_in;       /* 0..1, the game's own fade */
     int   show_area;
     char  area[40];         /* upper case; the kit draws A-Z, 0-9 and a little punctuation */
     int   show_mission;

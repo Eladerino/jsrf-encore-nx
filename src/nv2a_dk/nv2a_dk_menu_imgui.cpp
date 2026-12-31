@@ -3705,6 +3705,8 @@ __attribute__((weak)) int xbox_save_protect_notice(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
 __attribute__((weak)) void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *word, float *in);
+__attribute__((weak)) int xbox_hud_read_count(int *done, int *total, float *in);       /* sprayed, but not the area's tags */
+__attribute__((weak)) int xbox_hud_read_jet(unsigned *score);                          /* Jet Technique's, on show throughout */
 __attribute__((weak)) void xbox_hud_read_pickup(int *show, int *pickup, int *spin, float *fade);
 __attribute__((weak)) int xbox_hud_read_talk(int kind, char *text, unsigned char *marked, size_t cap, int *shown,
                                              int *button, const char **who);    /* 0 a call, 1 a speech bubble, 2 a notice */
@@ -3872,6 +3874,12 @@ static int hud_pending(void)
         xbox_hud_read_race(&st, &t, &sr, &pl, &lp, &lps);
         if (st || sr) return 1;
     }
+    {
+        int d, t;
+        float in;
+        unsigned sc;
+        if ((xbox_hud_read_count && xbox_hud_read_count(&d, &t, &in)) || (xbox_hud_read_jet && xbox_hud_read_jet(&sc))) return 1;
+    }
     if (xbox_hud_read_score) {
         /* A combo, or a finished combo's count, can be the only piece
          * live: it still needs frames. */
@@ -3928,6 +3936,11 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         s.combo_finished = fin;
         if (xbox_hud_combo_hold) s.combo_hold = xbox_hud_combo_hold();
     }
+    if (style == 3 && xbox_hud_read_jet && xbox_hud_read_jet(&s.score)) {
+        /* it stays where a combo's total would go, and the combo under it */
+        s.show_score = 1;
+        if (s.combo_finished) s.show_combo = s.combo_finished = 0;
+    }
     if (xbox_hud_read_name)
         xbox_hud_read_name(&s.show_name, s.name, sizeof s.name,
                            &s.name_fade, &s.name_slide);
@@ -3939,6 +3952,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         xbox_hud_read_item(&s.item_known, &s.item);   /* BOOST! from the item stat */
     if (xbox_hud_read_tags)
         xbox_hud_read_tags(&s.show_tags, &s.tags_done, &s.tags_total, &s.tags_left, &s.tags_pulse);   /* under the deck */
+    if (style == 3 && xbox_hud_read_count)
+        s.show_sprayed = xbox_hud_read_count(&s.sprayed, &s.sprayed_total, &s.sprayed_in);
     if (style == 3 && xbox_hud_area && dk_menu_hud_location())
         s.show_area = xbox_hud_area(s.area, sizeof s.area);           /* bottom left */
     if (style == 3 && xbox_phone_goal && dk_menu_hud_mission()

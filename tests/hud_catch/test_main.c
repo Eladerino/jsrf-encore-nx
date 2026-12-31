@@ -20,14 +20,15 @@ static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 #define PHONE_GOAL_LANG 0x100u
 
 typedef void (*recomp_func_t)(void);
-enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_PIECES };
+enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
-static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u };
+static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u,
+                                       0xFB380u, 0x115F40u, 0x10A750u };
 static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
-                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED };
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u };
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
 static double t_now = 100;
@@ -55,6 +56,16 @@ static void face_game(void)
 static void game(void) { ran++; g_esp += (uint32_t)pops; if (g_ecx == 0x8200u) face_game(); }
 static recomp_func_t recomp_lookup(uint32_t va) { (void)va; return game; }
 static void hud_px_through(int piece) { (void)piece; s_cnt_through++; game(); }
+
+enum { ST_SCORE = 6 };
+static int stat_known = 1;
+static int32_t stat_score = 4200;
+static int32_t hud_race_stat(uint32_t id, double now, int *known) { (void)now; *known = stat_known && id == ST_SCORE; return *known ? stat_score : -1; }
+static int hud_race_entry(int piece, uint32_t node)
+{
+    if (MEM32(g_esp + 4u) != s_hud_lk[LK_DRAW_PASS] || !hud_ptr_ok(node, s_px_need[piece])) { hud_px_through(piece); return 0; }
+    return 1;
+}
 
 /* The runner: a line of its own, up or not, and the read four times a second
  * of it, which can be behind. */
@@ -361,6 +372,110 @@ static void talk(void)
     { const uint32_t one = WORDS; CHECK(!walk(&one, 1)); CHECK(!up(TALK_NOTICE)); }
 }
 
+/* ---- A mission's spoken call, the other counts, Jet Technique's score ---- */
+enum { LINE = 0x8E00, SAID = 0xA000 };
+int xbox_hud_read_count(int *done, int *total, float *in);
+int xbox_hud_read_jet(uint32_t *score);
+/* A frame of the call, its box and then its line: how many of the two were the game's. */
+static int spoken_frame(uint32_t state)
+{
+    int all;
+    t_now += 1.0 / 60;
+    MEM32(NODE + SPOKEN_STATE) = state;
+    all = !call(hud_hook_call, 1, 0);
+    ran = 0; pops = 8; g_esp = SP; g_ecx = LINE; MEM32(SP + 4) = 0;
+    hud_hook_run();
+    CHECK(g_esp == SP + 8u);
+    return all + ran;
+}
+/* From its first frame to its last: how many frames the game's box or its
+ * line showed of it while it was up, and whether Encore's ever did. */
+static int spoken_life(int frames, int *ours)
+{
+    int k, n = 0;
+    *ours = 0;
+    MEM32(NODE + SPOKEN_LINE) = 0;
+    for (k = 0; k < 5; k++) { CHECK(spoken_frame(1) == 2); CHECK(!up(TALK_CALL)); }
+    MEM32(NODE + SPOKEN_LINE) = LINE;
+    for (k = 0; k < frames; k++) { n += spoken_frame(3u + (uint32_t)(k > 20)); *ours += up(TALK_CALL); }
+    k = n;
+    n += spoken_frame(6);
+    if (!k) for (k = 0; k < 9; k++) { CHECK(!spoken_frame(6)); }
+    CHECK(!k || !up(TALK_CALL));
+    t_now += 1;
+    return n;
+}
+static void spoken(void)
+{
+    char all[700] = "";
+    int ours, k, at;
+    memset(ram + NODE, 0, 0x100); memset(ram + LINE, 0, 0x100); memset(ram + SAID, 0, 0x400);
+    vt(LINE, 0x7260, 0x115F40u);
+    MEM32(LINE + SPOKEN_RUN_WORDS) = SAID;
+    strcpy((char *)ram + SAID, "$c2Yo$c1, the next one$nis on the roof!");
+    CHECK(!spoken_life(120, &ours) && ours == 120);
+    CHECK(!strcmp(t_text, "YO, THE NEXT ONE IS ON THE ROOF!") && t_marked[0] && !t_marked[4] && !*t_who);
+    spoken_frame(3); CHECK(xbox_hud_call()); t_now += 1; CHECK(!xbox_hud_call());
+    /* a long one: every word of it, in parts, each typed whole before the next */
+    memset(ram + SAID, 0, 0x400);
+    for (k = 0; k < 22; k++) sprintf((char *)ram + SAID + strlen((char *)ram + SAID), "Line %d of it is here.%s", k, k < 21 ? " " : "");
+    MEM32(NODE + SPOKEN_LINE) = LINE;
+    for (k = at = 0; k < 60 * 60; k++) {
+        static char last[256]; static int typed;
+        CHECK(!spoken_frame(4) && up(TALK_CALL));
+        if (strcmp(last, t_text)) { CHECK(!at || typed == (int)strlen(last)); strcpy(last, t_text); if (at++) strcat(all, " "); strcat(all, t_text); }
+        typed = t_shown;
+    }
+    CHECK(at == 5 && !strcmp(all, "LINE 0 OF IT IS HERE. LINE 1 OF IT IS HERE. LINE 2 OF IT IS HERE. LINE 3 OF IT IS HERE. LINE 4 OF IT IS HERE. "
+                 "LINE 5 OF IT IS HERE. LINE 6 OF IT IS HERE. LINE 7 OF IT IS HERE. LINE 8 OF IT IS HERE. LINE 9 OF IT IS HERE. "
+                 "LINE 10 OF IT IS HERE. LINE 11 OF IT IS HERE. LINE 12 OF IT IS HERE. LINE 13 OF IT IS HERE. LINE 14 OF IT IS HERE. "
+                 "LINE 15 OF IT IS HERE. LINE 16 OF IT IS HERE. LINE 17 OF IT IS HERE. LINE 18 OF IT IS HERE. LINE 19 OF IT IS HERE. "
+                 "LINE 20 OF IT IS HERE. LINE 21 OF IT IS HERE."));
+    t_now += 1;
+    /* never nobody's: whatever can't be read or shown is the game's whole */
+#define NOT_OURS(on, off) do { on; k = spoken_life(60, &ours); CHECK(k == 122 && !ours); off; } while (0)
+    NOT_OURS(style = 0, style = 3); NOT_OURS(hidden = 1, hidden = 0); NOT_OURS(phone_off = 1, phone_off = 0);
+    NOT_OURS(MEM32(PHONE_GOAL_LANG) = 3, MEM32(PHONE_GOAL_LANG) = 1);
+    NOT_OURS(vt(LINE, 0x7260, 0x115F44u), vt(LINE, 0x7260, 0x115F40u));
+    NOT_OURS(MEM32(LINE + SPOKEN_RUN_WORDS) = 0, MEM32(LINE + SPOKEN_RUN_WORDS) = SAID);
+    NOT_OURS(ram[SAID] = 0, ram[SAID] = 'L'); NOT_OURS(ram[SAID] = 0xE9, ram[SAID] = 'L');
+    /* its words gone while it is up: the game's box at once, both halves */
+    MEM32(NODE + SPOKEN_LINE) = LINE;
+    CHECK(!spoken_frame(3));
+    MEM32(LINE + SPOKEN_RUN_WORDS) = 4; CHECK(spoken_frame(3) >= 1); t_now += 0.2; MEM32(LINE + SPOKEN_RUN_WORDS) = SAID;
+    /* another call has the cassette: this one stays the game's, and the other is left alone */
+    s_talk[TALK_CALL].seen = t_now + 1.0 / 60; s_talk_by[TALK_CALL] = 0x8400;
+    CHECK(spoken_frame(3) == 2 && s_talk_by[TALK_CALL] == 0x8400);
+    t_now += 1;
+    /* the map's own line is never touched */
+    CHECK(!call(hud_hook_run, 1, 0));
+    memset(ram + NODE, 0, 0x100);
+}
+static void counts(void)
+{
+    const float one = 1, half = 0.5f;
+    uint32_t f1, f5, sc;
+    int d, t;
+    float in;
+    memcpy(&f1, &one, 4); memcpy(&f5, &half, 4);
+    t_now += 1;
+    CHECK(!xbox_hud_read_count(&d, &t, &in) && !xbox_hud_read_jet(&sc));
+    CHECK(hud_count_ours(6, 21, f1, t_now) && xbox_hud_read_count(&d, &t, &in) && d == 6 && t == 21 && in == 1);
+    CHECK(hud_count_ours(6, 21, f5, t_now) && xbox_hud_read_count(&d, &t, &in) && in == 0.5f);
+    CHECK(hud_count_ours(6, 21, 200, t_now) && xbox_hud_read_count(&d, &t, &in) && in == 1);    /* no share of one: whole */
+    t_now += 0.2; CHECK(!xbox_hud_read_count(&d, &t, &in));
+    CHECK(!hud_count_ours(6, 21, 0, t_now) && !hud_count_ours(22, 21, f1, t_now) && !hud_count_ours(-1, 21, f1, t_now) && !hud_count_ours(0, 0, f1, t_now));
+    style = 0; CHECK(!hud_count_ours(6, 21, f1, t_now)); style = 3;
+    hidden = 1; CHECK(!hud_count_ours(6, 21, f1, t_now)); hidden = 0;
+    CHECK(!xbox_hud_read_count(&d, &t, &in));
+    CHECK(call(hud_hook_jet, 1, 0) && xbox_hud_read_jet(&sc) && sc == 4200);
+    CHECK(!call(hud_hook_jet, 1, 4));
+    t_now += 0.2; CHECK(!xbox_hud_read_jet(&sc));
+    stat_known = 0; CHECK(!call(hud_hook_jet, 1, 0)); stat_known = 1;
+    stat_score = -1; CHECK(!call(hud_hook_jet, 1, 0)); stat_score = 0; CHECK(call(hud_hook_jet, 1, 0));
+    style = 0; CHECK(!call(hud_hook_jet, 1, 0)); style = 3;
+}
+
 /* ---- Score boxes, questions, Retry and messages ---- */
 int xbox_hud_read_scores(int *middle, const char *name[SCORE_SIDES], int count[SCORE_SIDES], int colour[SCORE_SIDES]);
 int xbox_hud_read_box(int kind, int *pick, int *port, int *waits);
@@ -551,6 +666,8 @@ int main(void)
     phone_off = 0;
     banner();
     talk();
+    spoken();
+    counts();
     scores();
     boxes();
     if (bad) return 1;

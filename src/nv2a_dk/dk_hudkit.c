@@ -1526,6 +1526,8 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->bubble_up = s->bubble.show ? 1 : 0;
         a->notice_age = s->news.show ? DK_LONG_AGO : 0;
         a->notice_out = s->news.show ? 0 : 1;
+        a->sprayed = -1;
+        a->sprayed_age = DK_LONG_AGO;
         a->pickup_age = DK_LONG_AGO;
         a->was_pickup = s->show_pickup ? s->pickup + (s->pickup_spin ? 100 : 0) : -1;
         a->scores = s->scores;
@@ -1619,6 +1621,10 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         if (k < s->scores.n && k < a->scores.n && a->scores_up > 0 && s->scores.side[k].count != a->scores.side[k].count)
             a->count_age[k] = 0;
     }
+    /* and another count, as it comes and as it goes up */
+    k = s->show_sprayed ? s->sprayed : -1;
+    a->sprayed_age = k >= 0 && k != a->sprayed ? 0 : a->sprayed_age + dt;
+    a->sprayed = k;
     if (s->scores.n) a->scores = s->scores;
     a->scores_up += (s->scores.n ? dt : -dt) / DK_SCORES_S;
     a->scores_up = a->scores_up < 0 ? 0 : a->scores_up > 1 ? 1 : a->scores_up;
@@ -3032,6 +3038,25 @@ static void deck_tags(HkBuf *b, const HkState *s, float w, float u)
         rect(b, x, mid - bh / 2, x + bw * f, mid + bh / 2, C_YEL_T, C_YEL_B);
 }
 
+/* Things sprayed that aren't the area's tags (the police in a fight, say): a
+ * strip of tape under the tags' plate, for as long as the game has its own
+ * up. It says what is true of all of them and no more, since the game's count
+ * doesn't say what it counts. */
+static void deck_sprayed(HkBuf *b, const HkState *s, float w, float u)
+{
+    char line[32];
+    const HkDeckAnim *an = s->anim;
+    const float lh = 10 * u, R = w - EDGE * u - s->tags_aside + 3 * u, y = (9 + 73 + 7 + 25 + 9) * u;
+    const int n0 = b->n;
+    float wide;
+    snprintf(line, sizeof line, "SPRAYED %d/%d", s->sprayed, s->sprayed_total);
+    wide = text_width(line, lh) + 16 * u;
+    hk_tape_label(b, line, R - wide, y, lh, u, 67, 0.02f, 0);
+    if (an && an->sprayed_age < DK_POP_S)
+        scale_since(b, n0, R - wide / 2, y + 9 * u, 0.7f + 0.3f * ease_back(an->sprayed_age / DK_POP_S));
+    fade_since(b, n0, s->sprayed_in);
+}
+
 /* A graffiti soul found: GET No. N, large in the middle of the screen, as
  * a cassette label on the deck's own plate (its screws, ink lettering
  * on the yellow label), tilted a little like BOOST!. It pops in when a
@@ -3791,6 +3816,7 @@ static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int b
     if (s->show_area && s->area[0]) deck_area(b, s, h, u);
     if (s->show_mission && s->mission[0] && !s->show_race) deck_mission(b, s, w, h, u);
     if (s->show_tags)   deck_tags(b, s, w, u);
+    if (s->show_sprayed) deck_sprayed(b, s, w, u);
     if (s->show_pickup) deck_pickup(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);

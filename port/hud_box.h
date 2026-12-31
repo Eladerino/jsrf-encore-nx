@@ -175,4 +175,9 @@ static inline int box_hold(BoxHold *h, uint32_t node, int can_draw, unsigned dra
     return 1;
 }
 
+/* ---- The other counts (0x1040B0's, when they aren't the player's tags) ---- */
+static inline int count_ok(int32_t done, int32_t total) { return done >= 0 && total > 0 && done <= total && total <= 999; }
+/* The popup's fade: as strong as it says, whole where that is no share of one. */
+static inline float count_in(float f) { return f > 1e-6f && f <= 1 ? f : 1; }
+
 #endif

@@ -11,6 +11,7 @@
  *  9 a character's speech bubble           10 notices, with a name and without
  * 11 a match's scores, two and four sides  12 the questions, and Retry
  * 13 the message box, saying each thing it can
+ * 14 another count of things sprayed, and a score that stays up
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -21,7 +22,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 13
+#define HK_TESTS 14
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -138,6 +139,17 @@ static inline void hk_test_state(HkState *s, int n, float t)
         s->msg = f < 3.0f ? 1 + (int)(t / 3.5f) % (HK_MSGS - 1) : HK_MSG_NONE;
         s->msg_port = 1;
         s->msg_button = s->msg >= HK_MSG_LOADED && s->msg <= HK_MSG_NO_TAGS;
+        break;
+    case 14:                    /* the count 1 to 6 of 21, 5 s of 7 */
+        f = fmodf(t, 7.0f);
+        s->show_sprayed = f < 5.0f;
+        s->sprayed = 1 + (int)f;
+        s->sprayed_total = 21;
+        s->sprayed_in = f < 4.5f ? 1 : (5.0f - f) / 0.5f;
+        s->show_score = 1;
+        s->score = 1250u * (unsigned)t;
+        s->show_combo = f > 3.0f;
+        s->combo_base = 340; s->combo_mult = 4; s->combo_accum = 1360; s->combo_fade = 1;
         break;
     default:
         break;
