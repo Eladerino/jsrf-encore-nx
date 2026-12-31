@@ -10,9 +10,22 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
-## After 0.7.4 - in development
+## After 0.7.5 - in development
 
 Not in any build yet: tested on a computer only.
+
+- **Windows is back in step.** The keyboard and the mouse work the menu, and
+  a Windows build has everything up to 0.7.5.
+- **Your own songs and the DJ mix on Windows.** Both used to play the game's
+  own SET 01A there. A song of yours goes in `custom_tracks`, beside the
+  settings file; a `custom_tracks` already in the game's folder is used
+  where it is.
+- **Menu choices stay on Windows.** The ones kept in `options.txt` were lost
+  when the game closed, and an imported tag could not be removed.
+- **The Windows settings file is safe on a full disk.** If a new copy can't
+  be written whole, the old one stays.
+
+## 0.7.5
 
 - **A second song of your own plays.** In 0.7.4, picking another of your own
   songs while one was playing started the first one again. So did SHUFFLE on
@@ -35,7 +48,7 @@ Not in any build yet: tested on a computer only.
   the combo looked as if it had lost it. Rolling off a kerb or down steps no
   longer drops the slide or asks for a new tap, and the tap can come a third
   of a second before the ground or a quarter after. The log now has a [COMBO]
-  line for each landing, slide and end. Not run on a phone yet.
+  line for each landing, slide and end.
 
 ## 0.7.4
 
