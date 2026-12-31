@@ -1123,6 +1123,46 @@ static void refined_soul(HkBuf *b, const HkState *s, float w, float h, float u)
     heavy(b, t, tw, h * 0.32f, dh, C_YEL_T);
 }
 
+/* The live soul indicator's badge: a soul disc at the bottom left,
+ * level with the gauge at the bottom right and as far from its edge
+ * (53 of 640 across, centred on 414.5 of 480 down, 40 across), cyan
+ * on track and turning red as the challenge fails, at the fade and
+ * size port/soul_live.h's state gives it. The disc is the kit's own
+ * shape -- a fan of triangles with a bright core -- not the game's
+ * badge art, which stays on the player's disc. */
+static void soul_live_block(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    float a = s->soul_live_alpha, red = s->soul_live_red, scale = s->soul_live_scale;
+    float cx, cy, r;
+    uint32_t body, core;
+    int k;
+    (void)w;
+    if (a <= 0.0f) return;
+    if (a > 1.0f) a = 1.0f;
+    if (red < 0.0f) red = 0.0f;
+    if (red > 1.0f) red = 1.0f;
+    if (scale < 0.5f) scale = 0.5f;
+    if (scale > 1.5f) scale = 1.5f;
+    cx = 73.0f * u;
+    cy = h * (414.5f / 480.0f);
+    r = 20.0f * u * scale;
+    body = mix(RGBA(64, 200, 255, 255), RGBA(255, 64, 48, 255), red);
+    body = (body & 0x00FFFFFFu) | (uint32_t)(a * 255.0f + 0.5f) << 24;
+    core = (RGBA(240, 252, 255, 255) & 0x00FFFFFFu) | (uint32_t)(a * 255.0f + 0.5f) << 24;
+    for (k = 0; k < 8; k++) {
+        float a0 = (float)k * 0.7853982f, a1 = (float)(k + 1) * 0.7853982f;
+        tri(b, cx, cy, body,
+            cx + r * cosf(a0), cy + r * sinf(a0), body,
+            cx + r * cosf(a1), cy + r * sinf(a1), body);
+    }
+    for (k = 0; k < 8; k++) {
+        float a0 = (float)k * 0.7853982f, a1 = (float)(k + 1) * 0.7853982f;
+        tri(b, cx, cy, core,
+            cx + r * 0.45f * cosf(a0), cy + r * 0.45f * sinf(a0), core,
+            cx + r * 0.45f * cosf(a1), cy + r * 0.45f * sinf(a1), core);
+    }
+}
+
 int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h)
 {
     const float u = h / 480.0f;
@@ -1134,6 +1174,7 @@ int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   refined_tags(b, s, w, u);
     if (s->show_speed)  refined_speed(b, s, w, h, u);
     if (s->show_soul)   refined_soul(b, s, w, h, u);
+    if (s->show_soul_live) soul_live_block(b, s, w, h, u);
     if (s->show_notice && s->notice[0]) notice_block(b, s, w, u);
     return b->n - n0;
 }
@@ -1151,6 +1192,7 @@ int hk_draw(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   tags_block(b, s, h, u);
     if (s->show_speed)  speed_meter(b, s, w, h, u);
     if (s->show_soul)   soul_block(b, s, w, h, u);
+    if (s->show_soul_live) soul_live_block(b, s, w, h, u);
     if (s->show_notice && s->notice[0]) notice_block(b, s, w, u);
     return b->n - n0;
 }
@@ -1393,9 +1435,14 @@ static uint32_t hot_col(float f, void *ctx)
 #define DK_HEAL_S     0.35f    /* a heal sprays on over this */
 #define DK_HIT_S      0.30f    /* a hit's jolt dies away over this */
 #define DK_POP_S      0.32f    /* BOOST! pops in and settles */
+#define DK_HOLD_S     0.12f    /* the combo tape pulls out to its full run */
 #define DK_FLASH_S    0.45f    /* a filled lamp's flash */
 #define DK_PULSE_HZ   1.6f     /* low health pulses this many times a second */
 #define DK_LONG_AGO   99.0f
+#define DK_BANNER_IN_S   0.24f   /* the centre banner's slap: the flight and the stick */
+#define DK_BANNER_HIT_S  0.13f   /* ... the label lands at this age, at full speed */
+#define DK_BANNER_HOLD_S 3.6f    /* ... then holds, settled */
+#define DK_BANNER_OUT_S  0.55f   /* ... and slides away over this */
 
 static float ease_out(float t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return 1 - (1 - t) * (1 - t) * (1 - t); }
 
@@ -1435,6 +1482,7 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->soul_no = s->soul_no;
         a->tag_age = DK_LONG_AGO;
         a->tag_done = s->tags_done;
+        a->banner_age = DK_LONG_AGO;
         return;
     }
     a->clock += dt;
@@ -1450,6 +1498,31 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
     if (s->show_tags && s->tags_done == a->tag_done + 1)
         a->tag_age = 0;
     a->tag_done = s->tags_done;
+    /* the centre banner: a mission line that is new (appeared or
+     * changed) slaps it on. The line going away (the mission done, a
+     * race up, the row switched off) cuts the hold short and starts the
+     * slide away, with the copy kept so the exit still has its line;
+     * the same line coming back during that exit slaps it on again.
+     * Once the banner is long gone and the line is not current, the
+     * copy is dropped, so the line returning later shows it afresh. */
+    a->banner_age += dt;
+    if (s->show_mission && s->mission[0] && !s->show_race) {
+        if (strcmp(s->mission, a->banner_line)) {
+            snprintf(a->banner_line, sizeof a->banner_line, "%s", s->mission);
+            a->banner_age = 0;
+            a->banner_cut = 0;
+        } else if (a->banner_cut) {
+            a->banner_age = 0;
+            a->banner_cut = 0;
+        }
+    } else {
+        if (a->banner_line[0] && a->banner_age < DK_BANNER_IN_S + DK_BANNER_HOLD_S) {
+            a->banner_age = DK_BANNER_IN_S + DK_BANNER_HOLD_S;
+            a->banner_cut = 1;
+        }
+        if (a->banner_age >= DK_BANNER_IN_S + DK_BANNER_HOLD_S + DK_BANNER_OUT_S)
+            a->banner_line[0] = 0;
+    }
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -1458,6 +1531,17 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->can_age = 0;
     a->trick_cans = s->trick_cans;
     for (k = 0; k < 4; k++) a->lamp_age[k] += dt;
+    /* the combo tape is pulled out as a slide takes the combo and snaps back
+     * if a jump does; between the two it is as long as the hold that's left */
+    {
+        const float to = !s->show_combo || s->combo_finished || !(s->combo_hold > 0) ? 0
+                         : s->combo_hold > 1 ? 1 : s->combo_hold;
+        const float most = dt / DK_HOLD_S;
+        if (!s->show_combo) a->hold = 0;
+        else if (to > a->hold + most) a->hold += most;
+        else if (to < a->hold - most) a->hold -= most;
+        else a->hold = to;
+    }
     if (s->show_health) {
         if (hp > a->last_health + 0.02f) {        /* a heal: spray from where the paint is drawn */
             a->heal_from = a->shown_health;
@@ -2988,6 +3072,123 @@ static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
     }
 }
 
+/* The mission's line across the middle of the frame, a touch below
+ * centre (lowered on the owner's word, Dec 26, 2026), on a wide strip
+ * of the same masking tape as the corner strip's, with the yellow
+ * MISSION chip
+ * on its top edge (mockup A v3's composition; the owner's tape slap,
+ * Dec 26, 2026). It slaps on when the line appears or changes: thrown
+ * in tilted from up-left, gathering speed, it lands hard a touch past
+ * home, spreads under the slap and snaps through level as it sticks,
+ * all of it inside a few frames. It holds, then slides up and fades. The corner strip keeps the line
+ * for as long as the mission runs. The text is the anim's own copy of
+ * the line, so the banner can finish leaving after the mission ends.
+ * With no anim there is no banner. Returns the vertices written.
+ * (Drawn a touch smaller since the owner's first hands-on with it,
+ * Dec 26, 2026: the same banner at about seven eighths the size.) */
+static int deck_banner(HkBuf *b, const HkState *s, float w, float u)
+{
+    const HkDeckAnim *an = s->anim;
+    const int start = b->n;
+    const float out_at = DK_BANNER_IN_S + DK_BANNER_HOLD_S, total = out_at + DK_BANNER_OUT_S;
+    const float pad = 21 * u, room = w * 0.92f;
+    char row[2][sizeof s->mission + 4];
+    float size = 19.5f * u, tw = 0, th, x, y = 0, dx = 0, dy = 0, ang = -0.015f, alpha = 1, scl = 1;
+    int n = 0, pass, n0;
+    if (!an || !an->banner_line[0] || an->banner_age >= total) return 0;
+    /* the line at full size if it fits, shrunk to the room if not, and
+     * over two rows past that (the corner strip's own way with it) */
+    for (pass = 0; pass < 2 && !n; pass++, size = 13 * u) {
+        const char *p = an->banner_line;
+        int rows = 0;
+        tw = 0;
+        while (rows < 2 && *p) {
+            size_t end = 0, k;
+            for (k = 1; ; k++) {            /* the most whole words that fit */
+                if (p[k] && p[k] != ' ') continue;
+                memcpy(row[rows], p, k); row[rows][k] = 0;
+                if (text_width(row[rows], size) > room - 2 * pad) break;
+                end = k;
+                if (!p[k]) break;
+            }
+            if (!end) end = strcspn(p, " ");    /* one word wider than the room */
+            memcpy(row[rows], p, end); row[rows][end] = 0;
+            if (text_width(row[rows], size) > tw) tw = text_width(row[rows], size);
+            rows++;
+            p += end;
+            while (*p == ' ') p++;
+        }
+        if (!*p) n = rows;
+        else if (pass == 1) {
+            float w1;
+            n = 2;
+            strcat(row[1], "...");
+            w1 = text_width(row[1], size);
+            if (w1 > tw) tw = w1;
+        }
+    }
+    if (!n) return 0;
+    th = n * size + (n - 1) * 5 * u + 17 * u;
+    /* settled around the frame's vertical middle, a touch below it:
+     * the frame stands 480u tall by the kit's own measure (u = h/480),
+     * and the middle is clear of the score at the top and of the
+     * corner strip and combo tape at the bottom */
+    y = (480.0f * u - th) / 2 + 20.0f * u;
+    x = (w - (tw + 2 * pad)) / 2;
+    n0 = b->n;
+    masking_tape(b, x, y, tw + 2 * pad, th, u, 79);
+    /* the cyan marker line along the lower edge, as on the mission's
+     * corner strip: the line points to a place */
+    rect(b, x + 3 * u, y + th - 3.2f * u, x + tw + 2 * pad - 4 * u, y + th - 2 * u, C_CYAN_T, C_CYAN_B);
+    {
+        const float block = n * size + (n - 1) * 5 * u;
+        float ty = y + (th - block) / 2 - 0.6f * u;
+        int k;
+        for (k = 0; k < n; k++, ty += size + 5 * u)
+            label(b, row[k], x + (tw + 2 * pad - text_width(row[k], size)) / 2, ty, size, C_INK);
+    }
+    /* the chip: yellow with an ink keyline, MISSION in block capitals,
+     * straddling the tape's top edge at the left (the sheet's label) */
+    {
+        const float cs = 8.5f * u, cw = text_width("MISSION", cs) + 11.5f * u, ch = 14.5f * u;
+        const float cx = x + 13 * u, cy = y - 5.5f * u;
+        rect(b, cx + 2 * u, cy + 2.5f * u, cx + cw + 2 * u, cy + ch + 2.5f * u, C_SHADOW, C_SHADOW);
+        rect(b, cx - 1.3f * u, cy - 1.3f * u, cx + cw + 1.3f * u, cy + ch + 1.3f * u, C_INK, C_INK);
+        rect(b, cx, cy, cx + cw, cy + ch, C_YEL_T, C_YEL_B);
+        label(b, "MISSION", cx + (cw - text_width("MISSION", cs)) / 2, cy + (ch - cs) / 2, cs, C_INK);
+    }
+    if (an->banner_age < DK_BANNER_HIT_S) {
+        /* the flight: thrown in from up-left, gathering speed the whole
+         * way, so it reaches the screen at full pace and sticks, instead
+         * of easing in like it was placed there */
+        const float q = an->banner_age / DK_BANNER_HIT_S, e = q * q;
+        dx = -64 * u * (1 - e);
+        dy = -42 * u * (1 - e);
+        ang = -0.065f - 0.21f * (1 - e);
+        scl = 1.18f - 0.18f * e;
+    } else if (an->banner_age < DK_BANNER_IN_S) {
+        /* the stick: planted a hair past home along its travel, spread
+         * by the slap, the angle snapping through level and back, and
+         * every bit of it spent inside a few frames */
+        const float r = (an->banner_age - DK_BANNER_HIT_S) / (DK_BANNER_IN_S - DK_BANNER_HIT_S);
+        const float press = sinf(r * 3.14159265f) * (1 - r);
+        dx = 6 * u * press;
+        dy = 7 * u * press;
+        ang = -0.015f - 0.05f * (1 - r) * (1 - r) * (1 - r) + 0.05f * press;
+        scl = 1 + 0.13f * sinf(r * 3.14159265f) * (1 - 0.35f * r);
+    } else if (an->banner_age >= out_at) {
+        const float f = (an->banner_age - out_at) / DK_BANNER_OUT_S;
+        dy = -34 * u * ease_out(f);
+        ang = -0.015f - 0.05f * f;
+        alpha = 1 - f;
+    }
+    move_since(b, n0, dx, dy);
+    if (scl != 1) scale_since(b, n0, x + (tw + 2 * pad) * 0.22f + dx, y + th / 2 + dy, scl);
+    rotate_since(b, n0, x + (tw + 2 * pad) * 0.22f + dx, y + th / 2 + dy, ang);
+    if (alpha < 1) fade_since(b, n0, alpha);
+    return b->n - start;
+}
+
 /* A name or label on masking tape, for any piece that takes the tape:
  * text in ink at size, the tape `pad` wider than the text each side,
  * tilted by ang. pointer draws a thin cyan marker line along the tape's
@@ -3025,6 +3226,8 @@ static void take_tail(HkBuf *b, const HkState *s, float x, float y, float u)
     }
 }
 
+#define HOLD_TAPE 90            /* how far past its numbers a full hold runs the combo's tape */
+
 /* The total large and loose in white, with a
  * thin yellow line under it. The combo plays in a small tape window of
  * the deck's own (dark, rounded, a reel at each end turning while it
@@ -3051,12 +3254,16 @@ static void deck_score(HkBuf *b, const HkState *s, float u)
          * a touch crooked. */
         const int n0 = b->n;
         const float cs = 10 * u, wh = 20 * u, pad = 9 * u;
-        float tw, cx;
+        float tw, cx, hold;
         grouped(pts, sizeof pts, s->combo_base, s->group);
         grouped(acc, sizeof acc, s->combo_accum, s->group);
         snprintf(mul, sizeof mul, "x%u", s->combo_mult);
         tw = text_width(pts, cs) + 6 * u + text_width(mul, cs) + 6 * u + text_width(acc, cs);
-        masking_tape(b, x - 2 * u, by, tw + 2 * pad, wh, u, 23);
+        /* While a slide holds the combo the tape runs on past the numbers,
+         * and shortens to them as the hold runs out (Dec 28, 2026, the
+         * owner's pick of two). The numbers don't move. */
+        hold = s->anim ? s->anim->hold : s->combo_hold;
+        masking_tape(b, x - 2 * u, by, tw + 2 * pad + HOLD_TAPE * u * hold, wh, u, 23);
         cx = x - 2 * u + pad;
         cx += label(b, pts, cx, by + (wh - cs) / 2, cs, C_INK) + 6 * u;
         cx += label(b, mul, cx, by + (wh - cs) / 2, cs, C_TAPE_BLUE) + 6 * u;
@@ -3142,13 +3349,14 @@ static void deck_race_timer(HkBuf *b, const HkState *s, float w, float u)
     }
 }
 
-int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
+static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int banner)
 {
     const float u = h / 480.0f;
-    int n0 = b->n;
+    int n0 = b->n, banner_used = 0;
     deck_race_timer(b, s, w, u);         /* the race place and laps take the score's place */
     if (!s->show_race && (s->show_score || s->show_combo || s->show_name || s->show_tricks))
         deck_score(b, s, u);
+    if (banner) banner_used = deck_banner(b, s, w, u);   /* the centre banner, under the deck that follows */
     if (s->show_health || s->show_cans) {
         const HkDeckAnim *an = s->anim;
         const int n1 = b->n;
@@ -3166,7 +3374,24 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
     if (s->show_tags)   deck_tags(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);
+    if (s->show_soul_live) soul_live_block(b, s, w, h, u);
     if (s->show_notice && s->notice[0]) notice_block(b, s, w, u);
+    (void)n0;
+    return banner_used;
+}
+
+int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
+{
+    const int n0 = b->n, d0 = b->dropped;
+    if (hk_draw_deck_pass(b, s, w, h, 1) > 0 && b->dropped > d0) {
+        /* The fullest deck there is, with the banner on top of it, runs
+         * past the vertex buffer and pieces drop. The banner gives its
+         * room back and the deck is drawn again without it; the corner
+         * strip still shows the line, so nothing is lost. */
+        b->n = n0;
+        b->dropped = d0;
+        hk_draw_deck_pass(b, s, w, h, 0);
+    }
     return b->n - n0;
 }
 

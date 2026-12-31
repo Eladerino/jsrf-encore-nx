@@ -2360,8 +2360,9 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param)
     }
     /* Widescreen producer marker: a NO_OPERATION the port injects in
      * stream order around a HUD function whose direct draws the guest
-     * transform setup resets the viewport offset for (the boost icon).
-     * Intercepted here, never a software-method trap. */
+     * transform setup resets the viewport offset for (the boost icon
+     * first; the VS lap count, race position and trick name take tags
+     * of their own, issue #82). Intercepted here, never a trap. */
     if (subch == 0 && method == 0x0100 && (param & 0xFFFFFF00u) == 0x57534200u) {
         s_gpu.ws_tag = param & 0xFFu;
         return;

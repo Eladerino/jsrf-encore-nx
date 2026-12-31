@@ -7,6 +7,9 @@
  * stops the rotation after one pass instead of looping at every
  * start; and a backup written with the clock behind the older
  * stamps is never pruned by its own run.
+ * Game code pass 31 adds the collect side of the link rule: a
+ * symlink inside the save tree itself is neither followed nor
+ * collected, so only the real save files reach the backup.
  * All fixtures are its own, in a temp dir. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -348,6 +351,44 @@ int main(void)
         CHECK(is_dir(p), "skew: the newest of the old family stays");
         snprintf(p, sizeof p, "%s/save-backups", base4);
         CHECK(count_family(p, "-launch") == 5, "skew: the family is still 5");
+    }
+
+    /* --- Game code pass 31: the collect walk does not follow
+     * links out of the save set. A symlink planted in the save
+     * tree pointing at an outside folder, and one pointing at an
+     * outside file, are neither recursed into nor collected: only
+     * the real save files are backed up. (The gc31 probe's fixture,
+     * as a suite case.) --- */
+    {
+        char tmpl5[] = "/tmp/save-backup-collect-link-test-XXXXXX";
+        char *base5 = mkdtemp(tmpl5);
+        char outside5[1024];
+        CHECK(base5 != NULL, "collect-link: fixture dir made");
+        snprintf(p, sizeof p, "%s/game/UDATA/5345000a/JSRFDATA.SAV", base5);
+        put(p, (const unsigned char *)"REAL-SAVE", 9);
+        snprintf(outside5, sizeof outside5, "%s-outside", base5);
+        snprintf(p, sizeof p, "%s/SECRET.txt", outside5);
+        put(p, (const unsigned char *)"OUTSIDE-THE-SAVE-SET", 20);
+        snprintf(p, sizeof p, "%s/game/UDATA/5345000a/escape", base5);
+        CHECK(symlink(outside5, p) == 0, "collect-link: folder link made");
+        snprintf(p, sizeof p, "%s/leaked.txt", outside5);
+        put(p, (const unsigned char *)"leaked", 6);
+        { char q[1024];
+          snprintf(q, sizeof q, "%s/game/UDATA/5345000a/leaked-link.txt", base5);
+          CHECK(symlink(p, q) == 0, "collect-link: file link made"); }
+        rc = save_backup_run(base5, "20261227-090000", 5, report, sizeof report);
+        printf("collect-link: rc=%d report=%s\n", rc, report);
+        CHECK(rc == 1, "collect-link: launch makes its backup");
+        CHECK(strstr(report, "1 file(s)") != NULL,
+              "collect-link: only the one real save file is collected");
+        snprintf(p, sizeof p, "%s/save-backups/20261227-090000-launch/game/UDATA/5345000a/JSRFDATA.SAV", base5);
+        CHECK(exists(p), "collect-link: the real save is in the backup");
+        snprintf(p, sizeof p, "%s/save-backups/20261227-090000-launch/game/UDATA/5345000a/escape/SECRET.txt", base5);
+        CHECK(!exists(p), "collect-link: the outside file is not in the backup");
+        snprintf(p, sizeof p, "%s/save-backups/20261227-090000-launch/game/UDATA/5345000a/leaked-link.txt", base5);
+        CHECK(!exists(p), "collect-link: the file link is not in the backup");
+        snprintf(p, sizeof p, "%s/SECRET.txt", outside5);
+        CHECK(exists(p), "collect-link: the outside folder is untouched");
     }
 
     printf("save_backup_android host test: %d checks, %d failure(s)\n", checks, failures);

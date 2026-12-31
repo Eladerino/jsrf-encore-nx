@@ -16,6 +16,7 @@ uint32_t nv2a_pb_scan(uint32_t start_va, uint32_t end_va);
 #define BEGIN_END  0x17FCu
 #define ELEM32     0x1808u
 #define FLIP_INC   0x012Cu
+#define TAG(id)    (0x57534200u | (id))
 
 static uint8_t *s_guest;
 static uint32_t s_put;
@@ -115,6 +116,27 @@ int main(void)
     CHECK(s_batch[0].ws_mark == nv2a_wide_hud_mark(7, NV2A_WIDE_HUD_LEFT, 0));
     CHECK(s_batch[1].ws_mark == nv2a_wide_hud_mark(0, NV2A_WIDE_HUD_NONE, 0));
     CHECK(s_batch[1].ws_menu_fill == nv2a_wide_hud_mark(4, NV2A_WIDE_HUD_FILL, 0));
+
+    /* The producer tag rides the same executor on its own batch field
+     * (issue #82): the lap count's tag 3 reaches its draw and the
+     * closing marker clears it for the next; the trick name's tag 5,
+     * left open, is dropped by the flip. */
+    put(NOP, TAG(3));
+    draw();
+    put(NOP, TAG(0));
+    draw();
+    walk();
+    CHECK(s_nb == 2);
+    CHECK(s_batch[0].ws_tag == 3 && s_batch[1].ws_tag == 0);
+    CHECK(s_swm == 0);              /* a tag never becomes a software method */
+
+    put(NOP, TAG(5));
+    draw();
+    put(FLIP_INC, 0);
+    draw();
+    walk();
+    CHECK(s_nb == 2);
+    CHECK(s_batch[0].ws_tag == 5 && s_batch[1].ws_tag == 0);
 
     /* The flip drops all three fields: a fill left open never fills
      * the next frame. */

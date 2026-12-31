@@ -23,6 +23,26 @@ void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
 static int g_vol_push, g_vol_pushes;
 void encore_audio_set_volume(int pct) { g_vol_push = pct; g_vol_pushes++; }
 
+/* The renderer's doors the preset setters knock on: the menu core
+ * declares them, the renderer is not linked, so they land here. */
+static int g_post_aa_v, g_post_sharp_v, g_scale_choice = 2;
+int dk_ui_post_aa(void) { return g_post_aa_v; }
+void dk_ui_set_post_aa(int step) { g_post_aa_v = step; }
+int dk_ui_post_sharp(void) { return g_post_sharp_v; }
+void dk_ui_set_post_sharp(int step) { g_post_sharp_v = step; }
+float dk_ui_scale_fixed(void) { return -1.0f; }
+int dk_ui_scale_choice(void) { return g_scale_choice; }
+void dk_ui_request_scale(int choice) { g_scale_choice = choice; }
+int dk_ui_aniso_index(void) { return 2; }
+int nv2a_widescreen(void) { return 1; }   /* options_set asks, through wide_choice_init */
+int nv2a_wide_stretch(void) { return 1; }
+void encore_env_set(const char *k, const char *v) { if (v) setenv(k, v, 1); else unsetenv(k); }
+
+/* What a preset wrote, caught: id and value per call, in order. */
+static int g_rec_id[PSET_COUNT], g_rec_val[PSET_COUNT], g_rec_n;
+static void rec_fn(void *ctx, int setting, int value)
+{ (void)ctx; if (g_rec_n < PSET_COUNT) { g_rec_id[g_rec_n] = setting; g_rec_val[g_rec_n] = value; } g_rec_n++; }
+
 /* The same catch for the stick bridge's camera-speed setter. */
 static int g_cspd_push, g_cspd_pushes;
 void encore_stick_set_cam_speed(int pct) { g_cspd_push = pct; g_cspd_pushes++; }
@@ -84,6 +104,15 @@ int main(int argc, char **argv)
     s_custom_count = 1; CHECK(text_is(custom_folder, "1 SONG READY"));
     s_custom_count = 12; s_custom_invalid = 2; CHECK(text_is(custom_folder, "12 SONGS READY\n2 LEFT OUT: NOT .ADX"));
     s_custom_count = s_custom_invalid = 0; CHECK(!strncmp(custom_folder(0, b, sizeof b), "NO SONGS YET.", 13));
+
+    /* MUTE IN BACKGROUND is not in the Switch menu (row 1584):
+     * the GL window layer reports another app in front, nothing on
+     * the Switch does, so there the row would do nothing. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    CHECK(row_find(music, "MUTE IN BACKGROUND") >= 0);
+#else
+    CHECK(row_find(music, "MUTE IN BACKGROUND") < 0);
+#endif
 
     /* HOW MUSIC WORKS, whole, with the folder last. */
     CHECK(strstr(music_help(0, b, sizeof b), "FOLDER: SDMC:/SWITCH/JSRF-ENCORE/CUSTOM_TRACKS") != NULL);
@@ -150,6 +179,22 @@ int main(int argc, char **argv)
       k_pages[c].rows[row[0]].set(0, 0); CHECK(nv_window_pref_air_steer() == 100);
       CHECK(sizeof k_steer_choices / sizeof *k_steer_choices == STEER_STEPS);
       remove(path); s_air_steer = s_boost_steer = s_air_dash_on = s_trick_cans = -1; }
+    /* SHUFFLE: three choices, ORIGINAL unless the file names another, and
+     * the rows that are only there for the ones that read them. */
+    { static const struct { const char *file; int mode, tuned, lean; } old[] = {
+          { "", 0, 0, 0 }, { "shuffle_mode=1\n", 1, 1, 1 }, { "shuffle_mode=2\n", 2, 1, 0 }, { "shuffle_mode=3\n", 0, 0, 0 }, { "shuffle_mode=-4\n", 0, 0, 0 } };
+      const char *path = getenv("JSRF_SETTINGS_FILE");
+      const int c = page_find("CONTROLLER"), at = row_find(c, "SHUFFLE");
+      CHECK(at >= 0 && row_find(c, "SHUFFLE STEERING") == at + 1 && row_find(c, "SHUFFLE SPEED") == at + 2 && row_find(c, "SHUFFLE LEAN") == at + 3);
+      for (int i = 0; i < (int)(sizeof old / sizeof *old); i++) {
+          FILE *f = fopen(path, "w"); fputs(old[i].file, f); fclose(f);
+          s_shuffle_mode = -1;
+          CHECK(k_pages[c].rows[at].get(0) == old[i].mode && nv_window_pref_shuffle_mode() == old[i].mode);
+          CHECK((k_pages[c].rows[at + 1].enabled(0) != 0) == old[i].tuned && (k_pages[c].rows[at + 2].enabled(0) != 0) == old[i].tuned);
+          CHECK((k_pages[c].rows[at + 3].enabled(0) != 0) == old[i].lean);
+      }
+      for (int i = 0; i < 3; i++) { k_pages[c].rows[at].set(0, i); s_shuffle_mode = -1; CHECK(k_pages[c].rows[at].get(0) == i); }
+      remove(path); s_shuffle_mode = -1; }
     /* The four levels: after VOLUME, 100 until moved, kept, and sent on. */
     { static const char *const name[4] = { "MUSIC VOLUME", "EFFECTS VOLUME", "CHARACTER VOLUME", "NPC VOLUME" };
       static const char *const key[4] = { "vol_music", "vol_effects", "vol_character", "vol_npc" };
@@ -203,6 +248,30 @@ int main(int argc, char **argv)
       r->set(0, 0);  CHECK(g_cspd_push == 50);
       r->set(0, 30); CHECK(g_cspd_push == 200 && g_cspd_pushes == 3);
       remove(path); s_cspd_cache = -1; }
+    /* The GRAFFITI page is in both builds (row 1584): the same rows
+     * in the same order, HOW GRAFFITI WORKS last. ADD GRAFFITI is
+     * the page's one Android-only row (its picker is the app's),
+     * and the HOW text names it only where it is. */
+    { const int g = page_find("GRAFFITI");
+      static const char *const rows[] = { "DESIGN", "CHANGE GRAFFITI", "RANDOM GRAFFITI", "POOL",
+          "IMPORT", "GRAFFITI IMPORT", "REMOVE", "ALLOW TAG REMOVAL", "REMOVE IMPORTED TAG",
+          "HELP", "HOW GRAFFITI WORKS" };
+      CHECK(g >= 0);
+      for (int i = 0; i < (int)(sizeof rows / sizeof *rows); i++)
+          CHECK(row_find(g, rows[i]) >= 0);
+      CHECK(row_find(g, "CHANGE GRAFFITI") < row_find(g, "RANDOM GRAFFITI")
+            && row_find(g, "RANDOM GRAFFITI") < row_find(g, "POOL"));
+      CHECK(row_find(g, "ALLOW TAG REMOVAL") < row_find(g, "REMOVE IMPORTED TAG"));
+      CHECK(row_find(g, "HOW GRAFFITI WORKS") == k_pages[g].nrows - 1);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(row_find(g, "ADD GRAFFITI") >= 0);
+      CHECK(strstr(graffiti_about(0, b, sizeof b), "PICK .EGT TAGS WITH ADD GRAFFITI") != NULL);
+#else
+      CHECK(row_find(g, "ADD GRAFFITI") < 0);
+      CHECK(strstr(graffiti_about(0, b, sizeof b), "ENCORE STUDIO: COPY .EGT TAGS TO THE FOLDER BY USB.") != NULL);
+      CHECK(strstr(graffiti_about(0, b, sizeof b), "ADD GRAFFITI") == NULL);
+#endif
+    }
 #if defined(XBOXRECOMP_ENCORE_MENU)
     /* TOUCH shows the same eight, the same value behind each. */
     { static const char *const both[] = { "CAMERA FEEL", "TURN THE CAMERA", "WHEN YOU LET GO", "CAMERA SPEED", "INVERT LEFT AND RIGHT", "INVERT UP AND DOWN",
@@ -228,6 +297,56 @@ int main(int argc, char **argv)
         if (!hit) { fails++; printf("no section is called %s\n", k_android_skip_sections[k]); }
     }
 #endif
+    /* PRESETS: the header's table is written exactly, and the DISPLAY
+     * rows write it through the real setters. */
+    for (int p = 0; p < PRESET_COUNT; p++) {
+        g_rec_n = 0;
+        CHECK(preset_apply(p, rec_fn, NULL) == PSET_COUNT);
+        CHECK(g_rec_n == PSET_COUNT);
+        for (int i = 0; i < PSET_COUNT; i++)
+            CHECK(g_rec_id[i] == i && g_rec_val[i] == k_preset_table[p][i]);
+    }
+    g_rec_n = 0;
+    CHECK(preset_apply(PRESET_COUNT, rec_fn, NULL) == -1 && g_rec_n == 0);
+    CHECK(preset_apply(-1, rec_fn, NULL) == -1 && g_rec_n == 0);
+    { const int d = page_find("DISPLAY");
+      const int perf = row_find(d, "PERFORMANCE"), bal = row_find(d, "BALANCED"),
+                qual = row_find(d, "QUALITY");
+      const int fps_before = fpscap_get(0);
+      CHECK(perf >= 0 && bal >= 0 && qual >= 0);
+      CHECK(k_pages[d].rows[perf].kind == R_BUTTON && k_pages[d].rows[perf].run == preset_run);
+      k_pages[d].rows[perf].run(k_pages[d].rows[perf].arg);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(gscale_get(0) == 0);
+      CHECK(ganiso_get(0) == 1);
+#else
+      CHECK(scale_get(0) == 2);
+      CHECK(aniso_get(0) == 1);
+#endif
+      CHECK(postaa_get(0) == 0 && postsharp_get(0) == 0 && pdepth_get(0) == 0);
+      CHECK(gpubudget_get(0) == 1 && switch_get(&k_sw[SW_FASTGPU]) == 1);
+      CHECK(fpscap_get(0) == fps_before);   /* nothing outside the table moved */
+      k_pages[d].rows[qual].run(k_pages[d].rows[qual].arg);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(gscale_get(0) == 3);
+      CHECK(ganiso_get(0) == 4);
+#else
+      CHECK(scale_get(0) == 1);
+      CHECK(aniso_get(0) == 4);
+#endif
+      CHECK(postaa_get(0) == 1 && postsharp_get(0) == 2 && pdepth_get(0) == 1);
+      CHECK(gpubudget_get(0) == 4 && switch_get(&k_sw[SW_FASTGPU]) == 1);
+      k_pages[d].rows[bal].run(k_pages[d].rows[bal].arg);
+#if defined(XBOXRECOMP_ENCORE_MENU)
+      CHECK(gscale_get(0) == 1);
+      CHECK(ganiso_get(0) == 2);
+#else
+      CHECK(scale_get(0) == 0);
+      CHECK(aniso_get(0) == 2);
+#endif
+      CHECK(postaa_get(0) == 1 && postsharp_get(0) == 1 && pdepth_get(0) == 0);
+      CHECK(gpubudget_get(0) == 2);
+    }
     printf("menu_pages %s: %d checks, %d failed\n", argc > 1 ? argv[1] : "", checks, fails);
     return fails != 0;
 }

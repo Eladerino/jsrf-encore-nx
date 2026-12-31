@@ -36,7 +36,7 @@ int main(int argc, char **argv)
     int i;
     CHECK(!strcmp(h->version, "0.0.0-test"));
     if (argc > 1 && !strcmp(argv[1], "again")) {        /* a restart: what was picked is still picked */
-        CHECK(dk_menu_phone_on() == 1 && dk_menu_phone_cover() == PH_COVER_SPRAY && dk_menu_phone_charm() == PH_CHARM_NONE);
+        CHECK(dk_menu_phone_on() == 1 && dk_menu_phone_cover() == PH_COVER_SPRAY && dk_menu_phone_charm() == PH_CHARM_NONE && dk_menu_phone_shell() == PH_SHELL_WATCH);
         CHECK(!strcmp(h->sw_text(PH_SW_COVER), "SPRAY") && !strcmp(h->sw_text(PH_SW_CHARM), "NONE"));
         CHECK(!dk_menu_phone_sounds() && !strcmp(h->sw_text(PH_SW_SHUFFLE), "BOTH"));
         CHECK(dk_menu_phone_home() == 1 && !strcmp(h->sw_text(PH_SW_HOME), "MAP"));
@@ -45,13 +45,13 @@ int main(int argc, char **argv)
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 1);   /* with the phone on, the row works */
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 0);
     } else if (argc > 1 && !strcmp(argv[1], "odd")) {   /* numbers from no version of ours */
-        CHECK(dk_menu_phone_cover() == PH_COVER_PEARL && dk_menu_phone_charm() == PH_CHARM_CASSETTE);
-        CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME") && !dk_menu_phone_home());
+        CHECK(dk_menu_phone_cover() == PH_COVER_PEARL && dk_menu_phone_charm() == PH_CHARM_CASSETTE && dk_menu_phone_shell() == PH_SHELL_PHONE);
+        CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME ONLY") && !dk_menu_phone_home());
         CHECK(dk_menu_phone_place(0) == -1 && dk_menu_phone_place(1) == -1);
     } else {
         /* KEY SOUNDS on, SHUFFLE on the game's own; both turn over and are kept. */
-        CHECK(dk_menu_phone_sounds() == 1 && !strcmp(h->sw_text(PH_SW_SOUNDS), "ON") && !strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME"));
-        h->sw_next(PH_SW_SOUNDS); h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "CUSTOM"));
+        CHECK(dk_menu_phone_sounds() == 1 && !strcmp(h->sw_text(PH_SW_SOUNDS), "ON") && !strcmp(h->sw_text(PH_SW_SHUFFLE), "GAME ONLY"));
+        h->sw_next(PH_SW_SOUNDS); h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "CUSTOM ONLY"));
         h->sw_next(PH_SW_SHUFFLE); CHECK(!strcmp(h->sw_text(PH_SW_SHUFFLE), "BOTH"));
         CHECK(dk_menu_phone_sounds() == 0 && file_has("phone_sounds=0") == 1 && file_has("shuffle_pool=2") == 1);
         /* PLACE: never moved until it is; then one place for each way of holding on, written down when asked. */
@@ -73,6 +73,11 @@ int main(int argc, char **argv)
         for (i = 0; i < 2; i++) h->sw_next(PH_SW_COVER);
         for (i = 0; i < 4; i++) h->sw_next(PH_SW_CHARM);
         CHECK(file_has("phone_cover=2") == 1 && file_has("phone_charm=4") == 1 && file_has("volume=3") == 1);
+        /* SHELL: the phone, the watch, the radio box, and round again. */
+        CHECK(dk_menu_phone_shell() == PH_SHELL_PHONE && !strcmp(h->sw_text(PH_SW_SHELL), "PHONE"));
+        h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_WATCH && !strcmp(h->sw_text(PH_SW_SHELL), "WATCH"));
+        h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_RADIO && !strcmp(h->sw_text(PH_SW_SHELL), "RADIO BOX"));
+        h->sw_next(PH_SW_SHELL); CHECK(dk_menu_phone_shell() == PH_SHELL_PHONE); h->sw_next(PH_SW_SHELL); CHECK(file_has("phone_shell=1") == 1);
         /* With FLIP PHONE off, its HUD row hides nothing: the row has no
          * way back once the phone is off. */
         h->sw_next(PH_SW_HUD); CHECK(dk_menu_phone_hud_off() == 0);

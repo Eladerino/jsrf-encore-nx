@@ -14,6 +14,9 @@ static const char *const k_size[PH_SIZES] = { "SS", "S", "M", "L", "XL" };
 typedef struct { signed char d; unsigned char t; } Run;
 static const Run k_peek[] = { { PH_D_RISE0, 2 }, { PH_D_RISE1, 2 }, { PH_D_RISE2, 2 }, { PH_D_RISE3, 2 },
                               { PH_D_PEEK, 98 }, { PH_D_SHUT4, 2 }, { PH_D_SHUT5, 2 }, { -1, 0 } };
+/* The watch's and the radio's: up, and down again, square to you all the way. */
+static const Run k_peek_one[] = { { PH_D_RISE0, 2 }, { PH_D_RISE1, 2 }, { PH_D_RISE2, 2 }, { PH_D_RISE3, 2 },
+                                    { PH_D_PEEK, 98 }, { PH_D_RISE1, 2 }, { PH_D_RISE0, 2 }, { -1, 0 } };
 static const Run k_open[] = { { PH_D_FLIP0, 2 }, { PH_D_FLIP1, 2 }, { PH_D_FLIP2, 2 }, { PH_D_FLIP3, 2 },
                               { PH_D_FLIP4, 2 }, { PH_D_FLIP5, 2 }, { PH_D_FLIP6, 3 }, { -1, 0 } };
 static const Run k_shut[] = { { PH_D_SHUT0, 2 }, { PH_D_SHUT1, 2 }, { PH_D_SHUT2, 2 }, { PH_D_SHUT3, 2 },
@@ -30,9 +33,9 @@ static const Run k_snap[] = { { PH_D_SHUT1, 2 }, { PH_D_SHUT5, 2 }, { -1, 0 } };
 #define NUDGE   3       /* PLACE: phone pixels a press moves it */
 #define SAY_T   240     /* how a change of graffiti ended, in the status bar's place */
 
-static const Run *run_of(int state)
+static const Run *run_of(int state, int shell)
 {
-    return state == PHS_PEEK ? k_peek : state == PHS_OPENING ? k_open : state == PHS_SHUTTING ? k_shut : k_snap;
+    return state == PHS_PEEK ? shell != PH_SHELL_PHONE ? k_peek_one : k_peek : state == PHS_OPENING ? k_open : state == PHS_SHUTTING ? k_shut : k_snap;
 }
 
 static void go(Phone *p, int state)
@@ -83,9 +86,9 @@ static const char *sw(const PhHost *h, int s) { return h->sw_text ? h->sw_text(s
 /* The fixed pages' rows, in order, leaving out what this build hasn't got. */
 static int page_rows(const PhHost *h, int s, int *id)
 {
-    static const int hud[] = { PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION };
+    static const int hud[] = { PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION, PH_SW_SOUL };
     static const int set[] = { PH_SW_VOLUME, PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC,
-                               PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_COVER, PH_SW_CHARM };
+                               PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_SOUNDS, PH_SW_HOME, PH_SW_SHELL, PH_SW_COVER, PH_SW_CHARM };
     int n = 0, i;
     if (s == S_MUSIC) {
         if (h->track_next) id[n++] = R_NEXT;
@@ -96,7 +99,7 @@ static int page_rows(const PhHost *h, int s, int *id)
         if (h->own) id[n++] = R_OWN;
         if (h->areas) id[n++] = R_AREAS;
     } else if (s == S_HUD) {
-        for (i = 0; i < 6; i++) if (sw(h, hud[i])) id[n++] = R_SW + hud[i];
+        for (i = 0; i < (int)(sizeof hud / sizeof hud[0]); i++) if (sw(h, hud[i])) id[n++] = R_SW + hud[i];
     } else if (s == S_SETUP) {
         for (i = 0; i < (int)(sizeof set / sizeof set[0]); i++) {
             if (sw(h, set[i])) id[n++] = R_SW + set[i];
@@ -213,9 +216,9 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     static const char *const dow[7] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
     static const char *const sw_name[PH_SW_COUNT] = { "HUD", "FRAME RATE", "FRAME TIME", "DRAWS", "TAPE LABEL", "LOCATION",
                                                       "VOLUME", "MUTE", "MENU MUSIC", "COVER", "CHARM",
-                                                      "KEY SOUNDS", "SHUFFLE", "HOME",
-                                                      "MUSIC", "EFFECTS", "CHARACTER", "NPC" };
-    char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24];
+                                                      "KEY SOUNDS", "SHUFFLE POOL", "HOME",
+                                                      "MUSIC", "EFFECTS", "CHARACTER", "NPC", "SOUL INDICATOR", "SHELL" };
+    char clock[16], day[16], text[PH_ROWS][80], vtext[PH_ROWS][40], foot[32], title[12], note[24], tags[24];
     PhKeys keys = { p->press == PH_LEFT && p->press_t > 0, p->press == PH_RIGHT && p->press_t > 0 };
     int flash = keys.right, idle = p->clock_t / 4 * 4, i;
     double grow = p->grow_t < GROW_T ? .35 : p->grow_t < GROW_T * 2 ? .8 : 1;
@@ -229,6 +232,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
         PhStandby a = { 0 };
         a.clock = clock; a.dow = dow[(in->wday % 7 + 7) % 7]; a.day = day;
         a.area = p->area_name; a.goal = p->goal; a.track = p->track;
+        if (in->tags_show && in->tags_total > 0) { snprintf(tags, sizeof tags, "%d/%d", in->tags_done, in->tags_total); a.tags = tags; }
         a.reel = p->reel; a.prog = (float)prog; a.scroll = scroll; a.frames = p->row_t; a.keys = keys;
         a.up = p->key == PH_UP && p->key_t > 0; a.down = p->key == PH_DOWN && p->key_t > 0;
         if (home_is_map(h)) {
@@ -262,7 +266,7 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
     }
     if (s == S_PLACE) {
         PhPlacePage a = { 0 };
-        a.clock = clock; a.at = h->place ? h->place() : 0; a.touch = p->by_touch;
+        a.clock = clock; a.at = h->place ? h->place() : 0; a.touch = p->by_touch; a.shell = p->shell;
         a.keys.left = p->key == PH_LEFT && p->key_t > 0; a.keys.right = p->key == PH_RIGHT && p->key_t > 0;
         ph_lcd_place(out, &a);
         return;
@@ -360,8 +364,8 @@ static void draw(Phone *p, const PhHost *h, const PhInfo *in, int s, PhLcd *out)
             const char *name = "", *val = "";
             if (s == S_TRACKS) { name = h->track(at); val = h->track_now && h->track_now() == at ? "NOW" : ""; }
             else if (s == S_OWN) name = h->own_name(at);
-            else if (s == S_AREAS) { int j = h->area_get(at); name = h->area(at); val = j > 0 && j < h->choices() ? h->choice(j) : ""; }
-            else if (s == S_CHOICES) { name = at ? h->choice(at) : "GAME'S OWN MUSIC"; val = h->area_get(p->area) == at ? "NOW" : ""; }
+            else if (s == S_AREAS) { int j = h->area_get(at); name = h->area(at); val = j >= 0 && j < h->choices() ? h->choice(j) : ""; }
+            else if (s == S_CHOICES) { name = h->choice(at); val = h->area_get(p->area) == at ? "NOW" : ""; }
             else if (s == S_SKATERS) { name = h->skater(at); val = h->skater_now() == at ? "NOW" : ""; }
             else if (id[at] >= R_SW) { name = sw_name[id[at] - R_SW]; val = sw(h, id[at] - R_SW); }
             else {
@@ -595,6 +599,10 @@ static void put(Phone *p, int k)
 static void tap(Phone *p, const PhHost *h, float x, float y)
 {
     int s = here(p), row = -1, v;
+    if (p->shell != PH_SHELL_PHONE) {           /* two buttons on the right edge; under the screen, each half for the caption over it */
+        if (x > 74 && y > -174 && y < -72) { put(p, y < -123 ? PH_UP : PH_DOWN); return; }
+        if (y > -10) { if (y < 34) put(p, x < 0 ? PH_LEFT : PH_RIGHT); return; }
+    }
     if (y > -10) {                              /* the keys */
         if (x > -28 && x < 28 && y > 10 && y < 64) put(p, y < 30 ? PH_UP : y > 44 || s == S_PLACE ? PH_DOWN : PH_RIGHT);
         else if (y < 64) put(p, x < 0 ? PH_LEFT : PH_RIGHT);
@@ -676,9 +684,9 @@ static void charm(Phone *p, int drawing, int kick_dir)
     const PhGeom *g, *q;
     double kick = 0;
     if (drawing < 0) { p->a = p->v = p->b = p->w = 0; return; }
-    g = &k_ph_geom[drawing];
+    g = &ph_geom(p->shell)[drawing];
     if (p->last_drawing >= 0) {
-        q = &k_ph_geom[p->last_drawing];
+        q = &ph_geom(p->shell)[p->last_drawing];
         kick = -(g->lid - q->lid) * .10 + (g->hinge - q->hinge) * .16;
     }
     kick -= kick_dir * 1.6;
@@ -755,7 +763,7 @@ static void one_step(Phone *p, const PhHost *h, const PhInfo *in)
     case PHS_OPEN: d = PH_D_REST; break;
     case PHS_SHUT: break;
     default: {
-        const Run *r = run_of(p->state);
+        const Run *r = run_of(p->state, p->shell);
         if (++p->tick > r[p->step].t) { p->tick = 1; p->step++; }
         if (r[p->step].d < 0) {
             if (p->state == PHS_OPENING) { go(p, PHS_OPEN); d = PH_D_REST; }
@@ -796,10 +804,14 @@ static void note_info(Phone *p, const PhInfo *in)
     if (strcmp(a, p->goal)) { memcpy(p->goal, a, sizeof p->goal); p->dirty = 1; }
 }
 
+/* What a new song shows on the shut phone, and on the others. */
+static const char *song_line(const Phone *p) { return *p->track ? p->track : *p->area_name ? p->area_name : "ENCORE"; }
+
 const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
 {
     int i, n, was_state = p->state, was_step = p->step;
 
+    if (p->shell != in->shell) { p->shell = in->shell; p->dirty = 1; }
     note_info(p, in);
     p->held = in->held & 15u;
     for (i = 0; i < in->presses; i++) {
@@ -842,7 +854,7 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
     p->f.screen = p->f.outer = 0;
     if (p->f.drawing < 0) return &p->f;
     {
-        const PhGeom *g = &k_ph_geom[p->f.drawing];
+        const PhGeom *g = &ph_geom(p->shell)[p->f.drawing];
         p->f.screen = g->screen;
         p->f.outer = g->outer;
         if (p->state != was_state || p->step != was_step) p->dirty = 1;
@@ -853,6 +865,10 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
                     if (p->f.drawing <= PH_D_FLIP3) ph_lcd_dark(&p->lcd);
                     else if (p->f.drawing == PH_D_FLIP4) ph_lcd_flash(&p->lcd);
                     else ph_lcd_bars(&p->lcd);
+                } else if (p->state == PHS_PEEK) {      /* the watch and the radio: they have no outer display */
+                    char clock[16];
+                    snprintf(clock, sizeof clock, "%d:%02d", in->hour % 24, in->minute % 60);
+                    ph_lcd_peek(&p->lcd, clock, song_line(p), (int)(p->track_t * .75));
                 } else if (p->state != PHS_OPEN) ph_lcd_dark(&p->lcd);
                 else if (p->push_t >= 0) ph_lcd_push(&p->lcd, &p->from, &p->to, p->push_t / PUSH_T, p->push_back);
                 else draw(p, h, in, here(p), &p->lcd);
@@ -862,9 +878,8 @@ const PhFrame *ph_step(Phone *p, const PhHost *h, const PhInfo *in, float dt)
         }
         if (g->outer && n && (p->dirty || p->clock_t / 4 != (p->clock_t - n) / 4)) {
             char clock[16];
-            const char *line = *p->track ? p->track : *p->area_name ? p->area_name : "ENCORE";
             snprintf(clock, sizeof clock, "%d:%02d", in->hour % 24, in->minute % 60);
-            ph_lcd_outer(&p->out, clock, line, (int)(p->track_t * .75), p->state == PHS_PEEK && p->clock_t / 12 % 2 == 0);
+            ph_lcd_outer(&p->out, clock, song_line(p), (int)(p->track_t * .75), p->state == PHS_PEEK && p->clock_t / 12 % 2 == 0);
             p->f.outer_serial++;
             p->dirty = 0;
         }

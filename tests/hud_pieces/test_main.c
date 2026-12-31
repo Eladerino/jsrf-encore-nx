@@ -39,6 +39,7 @@
 #include <string.h>
 #include "dk_hudkit.h"
 #include "hud_rules.h"
+#include "soul_live.h"
 
 static HkVert s_verts[HK_MAX_VERTS];
 
@@ -653,6 +654,446 @@ static void name_draw(void)
     printf("name_draw: under the strip, sliding in, fading with the node\n");
 }
 
+/* ---- soul_live: the live indicator's reading and state --------------- */
+
+static uint8_t s_live_mem[8u << 20];
+#define LIVE_TOP ((uint32_t)sizeof s_live_mem)
+
+static void live_put(uint32_t at, uint32_t v) { memcpy(s_live_mem + at, &v, sizeof v); }
+static uint32_t live_word(uint32_t bank, uint32_t index, uint32_t value)
+{ return bank | (index << 3) | (value << 19); }
+static void live_flag_set(uint32_t bank, uint32_t index)
+{
+    static const uint32_t off[4] = { 0x6A14u, 0x18u, 0x58u, 0x98u };
+    uint32_t at = 0x001EFFB0u + off[bank] + (index >> 5) * 4u;
+    uint32_t v;
+    memcpy(&v, s_live_mem + at, sizeof v);
+    v |= 1u << (index & 31u);
+    memcpy(s_live_mem + at, &v, sizeof v);
+}
+/* A course mission in fake guest memory: flow 0x10000, script 0x20000,
+ * triggers 0x40000, course 0x60000, its record 0x63000. */
+static void live_course_build(int first_step_fails)
+{
+    memset(s_live_mem, 0, sizeof s_live_mem);
+    live_put(0x10000 + 0x58, 0x910);
+    live_put(0x10000 + 0x1040, 0x20000);
+    live_put(0x10000 + 0x94, 0x30000);
+    live_put(0x20000 + 0x17C, 0x40000);
+    live_put(0x20000 + 0x17C + 4, 1);
+    live_put(0x20000 + 0xB4 + 4, 1);
+    live_put(0x40000 + 0x10, 0x11);                 /* op: course */
+    live_put(0x40000 + 0x14, 0);                    /* player 0 */
+    live_put(0x40000 + 0x18, 0);                    /* course 0 */
+    live_put(0x40000 + 0x00, 0x50000);              /* IF list */
+    live_put(0x40000 + 0x04, 1);
+    live_put(0x50000, live_word(0, 5, 1));          /* MF[5] = 1 */
+    live_put(0x40000 + 0x08, 0x50100);              /* SETS list */
+    live_put(0x40000 + 0x0C, 1);
+    live_put(0x50100, live_word(3, 0xC0, 1));       /* RT[C0] = 1 */
+    live_put(0x30000, 0x60000);
+    live_put(0x60000 + 0x00, 0x61000);
+    live_put(0x60000 + 0x04, 0x63000);   /* player 0's record, a pointer each */
+    live_put(0x61000, 0x64000);
+    live_put(0x61000 + 4, 2);
+    live_put(0x64000 + 0x1C, first_step_fails ? 1 : 0);
+}
+
+static void live_read_case(void)
+{
+    SoulLiveChallenge c;
+    SoulLiveSample s;
+
+    /* No challenge in empty memory, and none from a bad flow. */
+    memset(s_live_mem, 0, sizeof s_live_mem);
+    if (soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_read: challenge in empty memory");
+    if (soul_live_read(s_live_mem, LIVE_TOP, 0x40, &c)) fail("soul_live_read: challenge from a low flow");
+
+    live_course_build(0);
+    if (!soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_read: the course not found");
+    if (c.kind != SOUL_LIVE_COURSE || c.course != 0 || c.player != 0) fail("soul_live_read: the course's ids");
+    if (c.nif != 1 || c.cond[0] != live_word(0, 5, 1)) fail("soul_live_read: the course's condition");
+    if (c.award != live_word(3, 0xC0, 1)) fail("soul_live_read: the course's award");
+
+    /* Not under way until its condition holds. */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: the course not sampled");
+    if (s.under_way || s.progress) fail("soul_live_read: under way with no condition");
+    live_flag_set(0, 5);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: the course not sampled 2");
+    if (!s.under_way) fail("soul_live_read: not under way with its condition set");
+    if (s.progress) fail("soul_live_read: progress before the game can fail it");
+
+    /* Partway through a first step with no fail boxes: still nothing.
+     * With fail boxes, the same motion is progress. */
+    live_put(0x63000 + 0x0C, 0x3F800000u);          /* the timer, 1.0f */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 3");
+    if (!s.moving || s.progress) fail("soul_live_read: a safe first step counted");
+    live_put(0x64000 + 0x1C, 1);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 4");
+    if (!s.progress) fail("soul_live_read: a failable first step not counted");
+
+    /* Past the first step: progress, whatever the boxes. */
+    live_put(0x64000 + 0x1C, 0);
+    live_put(0x63000 + 0x08, 1);                    /* step 1 */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 5");
+    if (!s.progress || s.done) fail("soul_live_read: step 1 not progress");
+
+    /* The award reads awarded. */
+    live_flag_set(3, 0xC0);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sample 6");
+    if (!s.awarded) fail("soul_live_read: the award not read");
+
+    /* Sheets: the touch-set condition is the progress, the other is
+     * the gate. */
+    memset(s_live_mem, 0, sizeof s_live_mem);
+    live_put(0x10000 + 0x1040, 0x20000);
+    live_put(0x20000 + 0x17C, 0x40000);
+    live_put(0x20000 + 0x17C + 4, 2);
+    live_put(0x40000 + 0x10, 0x20);                 /* op: sheets */
+    live_put(0x40000 + 0x00, 0x50000);
+    live_put(0x40000 + 0x04, 2);
+    live_put(0x50000, live_word(0, 7, 1));          /* a sheet (touch-set) */
+    live_put(0x50004, live_word(0, 9, 1));          /* the gate */
+    live_put(0x40000 + 0x08, 0x50100);
+    live_put(0x40000 + 0x0C, 1);
+    live_put(0x50100, live_word(3, 0xC1, 1));
+    live_put(0x40054 + 0x10, 0x01);                 /* op: touch */
+    live_put(0x40054 + 0x08, 0x50200);
+    live_put(0x40054 + 0x0C, 1);
+    live_put(0x50200, live_word(0, 7, 1));
+    if (!soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_read: the sheets not found");
+    if (c.kind != SOUL_LIVE_SHEETS || c.nsheets != 1 || c.nif != 1) fail("soul_live_read: the sheets split wrong");
+    live_flag_set(0, 9);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sheets sample");
+    if (!s.under_way || s.progress) fail("soul_live_read: sheets under way wrong");
+    live_flag_set(0, 7);
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) fail("soul_live_read: sheets sample 2");
+    if (s.progress != 1 || !s.done) fail("soul_live_read: the one sheet not done");
+    printf("soul_live_read: course and sheets read from the mission's own script\n");
+}
+
+/* A page the game has given back, as the kernel's bitmap tells it: what
+ * faulted on the way out of Rokkaku-dai Heights. Reading it here is
+ * seen by its word: a record there says step 1. */
+static uint32_t s_live_gone;
+static int live_readable(uint32_t va, uint32_t len)
+{ return va + len <= s_live_gone || va >= s_live_gone + 0x1000u; }
+
+static void live_gone_case(void)
+{
+    static const uint32_t pages[] = { 0x30000, 0x60000, 0x61000, 0x63000, 0x64000, 0x10000, 0x20000 };
+    SoulLiveChallenge c, none;
+    SoulLiveSample s;
+    unsigned i;
+    live_course_build(1);
+    live_flag_set(0, 5);
+    live_put(0x63000 + 0x08, 1);                    /* step 1 */
+    live_put(0x63000 + 0x0C, 0x3F800000u);
+    if (!soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_gone: the course not found");
+    soul_live_set_readable_hook(live_readable);
+    s_live_gone = 0x700000;                         /* a page nobody asks for */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s) || s.step != 1) fail("soul_live_gone: a course in memory not read");
+    for (i = 0; i < sizeof pages / sizeof pages[0]; i++) {
+        s_live_gone = pages[i];
+        if (soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) {
+            if (pages[i] == 0x10000 || pages[i] == 0x20000) fail("soul_live_gone: the flow or the script read off a page given back");
+            if (pages[i] <= 0x60000 && s.step) fail("soul_live_gone: the record found through a page given back");
+            if (pages[i] == 0x63000 && (s.step || s.moving)) fail("soul_live_gone: the record read off a page given back");
+        }
+    }
+    s_live_gone = 0x40000;                          /* the triggers */
+    if (soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &none)) fail("soul_live_gone: a challenge read off a page given back");
+    soul_live_set_readable_hook(NULL);
+    printf("soul_live_gone: nothing is read off a page the game gave back\n");
+}
+
+static void live_state_case(void)
+{
+    SoulLiveShow show;
+    SoulLiveSample s;
+    float alpha, red, scale;
+
+    soul_live_reset(&show);
+    memset(&s, 0, sizeof s);
+    s.under_way = 1;
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 0.0) != SOUL_LIVE_SAME) fail("soul_live_state: an event with no progress");
+    if (soul_live_quad(&show, 0.0, &alpha, &red, &scale)) fail("soul_live_state: shown with no progress");
+
+    s.progress = 1;
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 1.0) != SOUL_LIVE_SHOWN) fail("soul_live_state: not shown on progress");
+    if (!soul_live_quad(&show, 1.125, &alpha, &red, &scale) || !near(alpha, 0.5f)) fail("soul_live_state: the fade-in");
+    if (!soul_live_quad(&show, 1.3, &alpha, &red, &scale) || !near(alpha, 1.0f) || red != 0.0f) fail("soul_live_state: not on");
+
+    s.progress = 0;                                 /* back to nothing: failed */
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 2.0) != SOUL_LIVE_FAILED) fail("soul_live_state: the drop not a failure");
+    if (!soul_live_quad(&show, 2.1, &alpha, &red, &scale) || red <= 0.0f) fail("soul_live_state: not turning red");
+    soul_live_step(&show, SOUL_LIVE_COURSE, &s, 3.2);   /* the red hold ends: out */
+    if (!soul_live_quad(&show, 3.3, &alpha, &red, &scale) || alpha >= 1.0f || red <= 0.0f) fail("soul_live_state: the red fade-out");
+    if (soul_live_quad(&show, 3.6, &alpha, &red, &scale)) fail("soul_live_state: still up after failing");
+
+    /* The award fades it out with no red. */
+    soul_live_reset(&show);
+    memset(&s, 0, sizeof s);
+    s.under_way = 1; s.progress = 1;
+    soul_live_step(&show, SOUL_LIVE_COURSE, &s, 0.0);
+    s.awarded = 1;
+    if (soul_live_step(&show, SOUL_LIVE_COURSE, &s, 1.0) != SOUL_LIVE_DONE) fail("soul_live_state: the award not done");
+    if (!soul_live_quad(&show, 1.1, &alpha, &red, &scale) || red != 0.0f) fail("soul_live_state: red on the award");
+
+    /* A new sheet pulses the badge. */
+    soul_live_reset(&show);
+    memset(&s, 0, sizeof s);
+    s.under_way = 1; s.progress = 1;
+    soul_live_step(&show, SOUL_LIVE_SHEETS, &s, 0.0);
+    soul_live_step(&show, SOUL_LIVE_SHEETS, &s, 0.5);
+    s.progress = 2;
+    if (soul_live_step(&show, SOUL_LIVE_SHEETS, &s, 1.0) != SOUL_LIVE_PULSED) fail("soul_live_state: no pulse on a new sheet");
+    if (!soul_live_quad(&show, 1.15, &alpha, &red, &scale) || scale <= 1.0f) fail("soul_live_state: the pulse not grown");
+    printf("soul_live_state: shown on track, red on failure, out on the award\n");
+}
+
+static void live_draw_case(void)
+{
+    HkState s;
+    HkBuf b;
+    int i, red_diff = 0;
+
+    memset(&s, 0, sizeof s);
+    s.show_soul_live = 1;
+    s.soul_live_alpha = 1.0f;
+    s.soul_live_scale = 1.0f;
+    b.v = s_verts; b.cap = HK_MAX_VERTS;
+
+    b.n = 0; b.dropped = 0;
+    if (hk_draw(&b, &s, 640, 480) <= 0) fail("soul_live_draw: nothing in the classic HUD");
+    b.n = 0; b.dropped = 0;
+    if (hk_draw_refined(&b, &s, 640, 480) <= 0) fail("soul_live_draw: nothing in the refined HUD");
+    b.n = 0; b.dropped = 0;
+    if (hk_draw_deck(&b, &s, 640, 480) <= 0) fail("soul_live_draw: nothing in the Deck HUD");
+
+    /* Red is a colour change, not just a flag. */
+    b.n = 0; b.dropped = 0;
+    hk_draw_deck(&b, &s, 640, 480);
+    {
+        HkVert first[64];
+        int n0 = b.n < 64 ? b.n : 64;
+        memcpy(first, b.v, (size_t)n0 * sizeof first[0]);
+        s.soul_live_red = 0.5f;
+        b.n = 0; b.dropped = 0;
+        hk_draw_deck(&b, &s, 640, 480);
+        for (i = 0; i < n0 && i < b.n; i++)
+            if (first[i].col != b.v[i].col) red_diff = 1;
+    }
+    if (!red_diff) fail("soul_live_draw: red changed no colour");
+
+    /* Alpha 0 draws nothing. */
+    s.soul_live_red = 0.0f;
+    s.soul_live_alpha = 0.0f;
+    b.n = 0; b.dropped = 0;
+    if (hk_draw_deck(&b, &s, 640, 480) != 0) fail("soul_live_draw: drawn at alpha 0");
+    printf("soul_live_draw: the badge in all three HUD styles, red when failing\n");
+}
+
+/* Only the mission pieces: every other piece's flag off. */
+static void banner_state(HkState *s, const char *line)
+{
+    memset(s, 0, sizeof *s);
+    s->group = ',';
+    if (line) {
+        s->show_mission = 1;
+        snprintf(s->mission, sizeof s->mission, "%s", line);
+    }
+}
+
+static void banner_rules(void)
+{
+    HkState s;
+    HkDeckAnim an;
+    memset(&an, 0, sizeof an);
+    banner_state(&s, NULL);
+    hk_deck_step(&an, &s, 1.0f / 60);            /* primes, no mission */
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (an.banner_line[0]) fail("banner_rules: a banner with no mission");
+    if (an.banner_age < 90.0f) fail("banner_rules: the age moved with no mission");
+    banner_state(&s, "TAG ALL FIVE WALLS BY THE CANAL!");
+    hk_deck_step(&an, &s, 1.0f / 60);            /* the line appears */
+    if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the line was not taken");
+    if (an.banner_age != 0.0f) fail("banner_rules: the slap did not start");
+    hk_deck_step(&an, &s, 0.05f);
+    hk_deck_step(&an, &s, 0.05f);
+    if (near(an.banner_age, 0.0f)) fail("banner_rules: the age stuck");
+    if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the line was lost");
+    banner_state(&s, "NOW TAG THE ROOF!");
+    hk_deck_step(&an, &s, 0.05f);                /* the line changes */
+    if (an.banner_age != 0.0f) fail("banner_rules: a change did not slap again");
+    if (strcmp(an.banner_line, s.mission)) fail("banner_rules: the new line was not taken");
+    banner_state(&s, NULL);
+    hk_deck_step(&an, &s, 0.05f);                /* the mission ends mid-hold */
+    if (an.banner_age < 3.7f) fail("banner_rules: the end did not start the exit");
+    if (strcmp(an.banner_line, "NOW TAG THE ROOF!")) fail("banner_rules: the exit lost its line");
+    {
+        int i;
+        for (i = 0; i < 10; i++) hk_deck_step(&an, &s, 0.1f);
+    }
+    if (an.banner_line[0]) fail("banner_rules: the copy was kept past the exit");
+    banner_state(&s, "NOW TAG THE ROOF!");
+    hk_deck_step(&an, &s, 0.05f);                /* the same line, a new mission */
+    if (an.banner_age != 0.0f) fail("banner_rules: a returned line did not slap");
+    /* a race keeps the banner down */
+    memset(&an, 0, sizeof an);
+    banner_state(&s, "RACE THE TRAIN!");
+    s.show_race = 1;
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (an.banner_line[0]) fail("banner_rules: it slapped during a race");
+    printf("banner_rules: appear, change, end and race rules hold\n");
+}
+
+/* The banner's band across the middle of the frame (the corner strip lives at
+ * the bottom, so the band is the banner's alone): how many vertices sit
+ * in it, their mean x, their top alpha, and the band's own box. */
+static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb)
+{
+    int i, n = 0;
+    float sx = 0;
+    *amax = 0;
+    *bb = (Box){ 1e9f, 1e9f, -1e9f, -1e9f, 0 };
+    for (i = 0; i < b->n; i++) {
+        const HkVert *v = &b->v[i];
+        if (v->y < 190.0f || v->y > 320.0f) continue;
+        n++;
+        sx += v->x;
+        if ((v->col >> 24) > *amax) *amax = v->col >> 24;
+        if (v->x < bb->x0) bb->x0 = v->x;
+        if (v->y < bb->y0) bb->y0 = v->y;
+        if (v->x > bb->x1) bb->x1 = v->x;
+        if (v->y > bb->y1) bb->y1 = v->y;
+    }
+    *cx = n ? sx / n : 0;
+    return n;
+}
+
+static void banner_draw(void)
+{
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    Box mid, settled;
+    float cx;
+    unsigned amax;
+    int corner, i;
+    banner_state(&s, "TAG ALL FIVE WALLS BY THE CANAL!");
+    /* the corner strip alone: the banner long gone under the same line */
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (i = 0; i < 80; i++) hk_deck_step(&an, &s, 0.1f);
+    s.anim = &an;
+    corner = draw(&b, &s);
+    if (!corner) fail("banner_draw: the corner strip drew nothing");
+    if (b.dropped) fail("banner_draw: vertices dropped");
+    if (band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: a banner after its time");
+    /* no anim, no banner */
+    s.anim = NULL;
+    draw(&b, &s);
+    if (band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: a banner with no anim");
+    /* mid-slap: the band fills, swung taller than it settles */
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);            /* prime */
+    hk_deck_step(&an, &s, 1.0f / 60);            /* the slap starts */
+    hk_deck_step(&an, &s, 0.06f);
+    hk_deck_step(&an, &s, 0.06f);                /* age 0.12: still travelling, still tilted */
+    s.anim = &an;
+    if (draw(&b, &s) <= corner) fail("banner_draw: nothing extra mid-slap");
+    if (!band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: an empty band mid-slap");
+    /* settled in the hold: centred across the frame, at full alpha */
+    for (i = 0; i < 12; i++) hk_deck_step(&an, &s, 0.1f);
+    draw(&b, &s);
+    if (!band_verts(&b, &cx, &amax, &settled)) fail("banner_draw: an empty band in the hold");
+    if (fabsf((settled.x0 + settled.x1) / 2 - 320.0f) > 6.0f) fail("banner_draw: not centred across");
+    if (amax != 255) fail("banner_draw: not at full alpha in the hold");
+    if ((settled.y0 + settled.y1) / 2 < 245.0f || (settled.y0 + settled.y1) / 2 > 275.0f)
+        fail("banner_draw: not settled around the middle, a touch below centre");
+    if (!(mid.y1 - mid.y0 > settled.y1 - settled.y0 + 4.0f))
+        fail("banner_draw: the slap is no taller than the settle");
+    /* the mission ends: the banner leaves faded, then nothing is drawn */
+    banner_state(&s, NULL);
+    s.anim = &an;
+    hk_deck_step(&an, &s, 0.1f);                 /* the exit starts */
+    hk_deck_step(&an, &s, 0.2f);                 /* and is under way */
+    draw(&b, &s);
+    if (!band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: the exit drew nothing");
+    if (amax >= 255) fail("banner_draw: the exit did not fade");
+    for (i = 0; i < 10; i++) hk_deck_step(&an, &s, 0.1f);
+    if (draw(&b, &s)) fail("banner_draw: something left after the exit");
+    /* a line too long for one row still draws, on two, nothing dropped */
+    banner_state(&s, "GO BACK TO THE GARAGE AND TALK TO THE PROFESSOR THEN MEET EVERYONE BACK AT THE CANAL YARD BEFORE THE SUN GOES DOWN ON THE DISTRICT TODAY");
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (i = 0; i < 10; i++) hk_deck_step(&an, &s, 0.1f);
+    s.anim = &an;
+    if (!draw(&b, &s)) fail("banner_draw: a long line drew nothing");
+    if (b.dropped) fail("banner_draw: a long line dropped vertices");
+    if (!band_verts(&b, &cx, &amax, &mid)) fail("banner_draw: a long line has no banner");
+    /* the fullest deck there is, with the banner on top: nothing drops
+     * (the banner gives its room back; the strip still shows the line) */
+    banner_state(&s, "FIND COMBO BY THE BUS STATION, THEN FOLLOW HIM OVER THE ROOFTOPS TO THE OLD TERMINAL AND DOWN INTO THE SEWER BEFORE THE POLICE GET THERE AND SHUT THE GATE");
+    s.show_health = s.show_cans = s.show_speed = s.show_score = s.show_combo = 1;
+    s.show_tricks = s.show_name = s.show_tags = s.show_soul = s.show_area = 1;
+    s.boosting = 1; s.speed = s.health = 1; s.cans = s.cans_cap = 30;
+    s.score = 123456789; s.combo_base = s.combo_accum = 9999999; s.combo_mult = 99; s.combo_fade = 1;
+    s.tricks = 999; s.name_fade = s.name_slide = 1; s.tags_done = 38; s.tags_total = 40; s.soul_no = 99;
+    s.deck_fx = HK_FX_RAMP | HK_FX_HOTTIP | HK_FX_STREAKS | HK_FX_GLOW;
+    snprintf(s.area, sizeof s.area, "ROKKAKU EXPO STADIUM");
+    snprintf(s.name, sizeof s.name, "BACKSIDE ROYALE GRIND TRICK X");
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    s.anim = &an;
+    if (!draw(&b, &s)) fail("banner_draw: the full deck drew nothing");
+    if (b.dropped) fail("banner_draw: the full deck dropped pieces");
+    printf("banner_draw: slap, hold, exit and the long line hold\n");
+}
+
+/* The game's own mission banner (the text box draw, 0xF8130) stands down
+ * in Deck only while the box is provably showing the objective the
+ * mission reader published: the typed-so-far text, cleaned of the text
+ * box's codes the way the reader cleans the runner's string, is the
+ * start of that line. Every other shape calls the game's draw through.
+ * The catch itself (the guest reads, the freshness of the reader's
+ * line, the skip's stack work) is not in this harness; what is proven
+ * here is the decision the catch makes from what it read. */
+static void banner_skip(void)
+{
+    const char *goal = "TAG ALL FIVE WALLS BY THE CANAL!";
+    const uint32_t banner = HUD_BANNER_STYLE, talk = 0x00010000u;
+    /* the match: typed so far, the whole line, and a line with codes in it */
+    if (!hud_banner_is_objective(goal, "TAG ALL")) fail("banner_skip: a typed start is not the objective");
+    if (!hud_banner_is_objective(goal, goal)) fail("banner_skip: the whole line is not the objective");
+    if (!hud_banner_is_objective("GO TO THE CANAL", "GO TO $x120THE CANAL"))
+        fail("banner_skip: a position code broke the match");
+    if (!hud_banner_is_objective("GO TO THE CANAL", "$nGO TO"))
+        fail("banner_skip: a newline code broke the match");
+    if (!hud_banner_is_objective("PAY 5 CANS", "PAY $c3" "5 CANS"))
+        fail("banner_skip: a colour code broke the match");
+    /* no match: a different line, a line that only shares a start's
+     * letters by chance, nothing typed yet, no goal, a bad byte */
+    if (hud_banner_is_objective(goal, "TAG ALL SIX WALLS")) fail("banner_skip: a different line matched");
+    if (hud_banner_is_objective("TAKE THE ROOF", "TAG")) fail("banner_skip: a near start matched");
+    if (hud_banner_is_objective(goal, "")) fail("banner_skip: nothing typed matched");
+    if (hud_banner_is_objective("", "TAG")) fail("banner_skip: no goal matched");
+    if (hud_banner_is_objective(goal, "TAG \x82")) fail("banner_skip: a non-ASCII byte matched");
+    /* the decision: every term needed, any one missing calls through */
+    if (!hud_banner_skip(1, banner, 2, 1)) fail("banner_skip: Deck, banner, typing, the objective: not stood down");
+    if (!hud_banner_skip(1, banner, 7, 1)) fail("banner_skip: the last drawing state not stood down");
+    if (!hud_banner_skip(1, banner | talk, 4, 1)) fail("banner_skip: other style bits cost the stand-down");
+    if (hud_banner_skip(0, banner, 4, 1)) fail("banner_skip: Classic stood the game's banner down");
+    if (hud_banner_skip(1, talk, 4, 1)) fail("banner_skip: a talk box stood down");
+    if (hud_banner_skip(1, banner, 1, 1)) fail("banner_skip: a state the draw skips itself stood down");
+    if (hud_banner_skip(1, banner, 8, 1)) fail("banner_skip: a finished box stood down");
+    if (hud_banner_skip(1, banner, 4, 0)) fail("banner_skip: an unproven line stood down");
+    printf("banner_skip: the game's own banner stands down in Deck, on the objective's line only\n");
+}
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -668,6 +1109,13 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "race_rules")) race_rules();
     else if (!strcmp(argv[1], "race_draw")) race_draw();
     else if (!strcmp(argv[1], "name_draw")) name_draw();
+    else if (!strcmp(argv[1], "banner_rules")) banner_rules();
+    else if (!strcmp(argv[1], "banner_draw")) banner_draw();
+    else if (!strcmp(argv[1], "banner_skip")) banner_skip();
+    else if (!strcmp(argv[1], "soul_live_read")) live_read_case();
+    else if (!strcmp(argv[1], "soul_live_gone")) live_gone_case();
+    else if (!strcmp(argv[1], "soul_live_state")) live_state_case();
+    else if (!strcmp(argv[1], "soul_live_draw")) live_draw_case();
     else return 2;
     return 0;
 }

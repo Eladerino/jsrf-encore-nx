@@ -10,10 +10,10 @@ fix at the source and prints the page's coverage list:
 - every CHECK / CHECKA row in k_graffiti_rows is covered by
   reset_apply (a switch row by switch_reset on its index, a
   plain row by a call to its setter);
-- the two graffiti resets sit inside reset_apply's
-  XBOXRECOMP_ENCORE_MENU block, after its touch_forget() --
-  grfirow_set exists only in Encore builds, so outside the
-  guard the file would not compile in a stock build;
+- the two graffiti resets sit in reset_apply outside its
+  XBOXRECOMP_ENCORE_MENU block: the GRAFFITI page is in both
+  menu builds (row 1584) and grfirow_set is shared code, so a
+  stock build resets them too;
 - the page's remaining rows (BUTTON / CHOICEA pickers, INFO)
   hold no persisted setting, so there is nothing to reset.
 
@@ -90,16 +90,14 @@ for line in graffiti.splitlines():
 
 check(covered_any, "no graffiti toggle was found covered at all")
 
-# ---- the two resets sit in the Encore block, after touch_forget() -----
+# ---- the two resets sit outside the Encore block, so both builds run them ----
 e0 = reset.index("#if defined(XBOXRECOMP_ENCORE_MENU)")
 e1 = reset.index("#endif", e0)
-encore_block = reset[e0:e1]
-tf = encore_block.index("touch_forget();")
 for line_txt in ("switch_reset(&k_sw[SW_GRFI_REMOVE], 0);",
                  "grfirow_set(0, 1);"):
-    pos = encore_block.find(line_txt)
-    check(pos > tf, f"{line_txt} is not inside reset_apply's Encore "
-                    f"block after touch_forget()")
+    pos = reset.find(line_txt)
+    check(pos > e1, f"{line_txt} is not in reset_apply outside its "
+                    f"Encore block (both builds must run it)")
 
 # ---- the SOUND section: every row but the phone's is put back too ------
 m0 = menu.index("static const DkRow k_music_rows[]")

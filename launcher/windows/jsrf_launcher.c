@@ -1,24 +1,24 @@
 /*
- * JSRF Unleashed -- the Windows launcher ("JSRF Unleashed.exe").
+ * JSRF Encore -- the Windows launcher ("JSRF Encore.exe").
  *
  * Finds your copy of Jet Set Radio Future (the folder with default.xbe and
  * Media in it, or a disc image, which it unpacks once), remembers it, and
  * starts the engine (engine\jsrf_recomp.exe) with the settings it needs --
  * what launcher/linux/jsrf-unleashed does on Linux and the app does on a Mac.
  *
- *   JSRF Unleashed.exe                    play (asks where the game is, the first time)
- *   JSRF Unleashed.exe <folder or .iso>   use that, and remember it (dropping a
+ *   JSRF Encore.exe                    play (asks where the game is, the first time)
+ *   JSRF Encore.exe <folder or .iso>   use that, and remember it (dropping a
  *                                         folder or an image on the .exe does this)
- *   JSRF Unleashed.exe --choose           ask where the game is again
- *   JSRF Unleashed.exe --scale N          internal resolution, 1 to 6 times 640x480
+ *   JSRF Encore.exe --choose           ask where the game is again
+ *   JSRF Encore.exe --scale N          internal resolution, 1 to 6 times 640x480
  *                                         (default 2; 6 is for a 4K screen); remembered
- *   JSRF Unleashed.exe --fullscreen       start full screen this time
- *   JSRF Unleashed.exe --windowed         start in a window this time
- *   JSRF Unleashed.exe --portable         keep everything in this folder from now on
- *   JSRF Unleashed.exe --version          which version this is
+ *   JSRF Encore.exe --fullscreen       start full screen this time
+ *   JSRF Encore.exe --windowed         start in a window this time
+ *   JSRF Encore.exe --portable         keep everything in this folder from now on
+ *   JSRF Encore.exe --version          which version this is
  *
  * Settings, the cache, logs and unpacked disc images live in
- * %LOCALAPPDATA%\JSRF Unleashed -- or, portable, in the launcher's own folder
+ * %LOCALAPPDATA%\JSRF Encore -- or, portable, in the launcher's own folder
  * (see "portable" below). In game: F11 (or Alt+Enter) full screen, F10
  * the picture (4:3, 16:9, 21:9). The game starts the way it was left, in full
  * screen or in a window; --fullscreen and --windowed choose for one start.
@@ -44,10 +44,10 @@
 #include "xiso.h"
 #include "xbe_check.h"
 
-#define APP L"JSRF Unleashed"
+#define APP L"JSRF Encore"
 
 static wchar_t g_here[MAX_PATH];       /* the launcher's folder */
-static wchar_t g_base[MAX_PATH];       /* %LOCALAPPDATA%\JSRF Unleashed, or g_here when portable */
+static wchar_t g_base[MAX_PATH];       /* %LOCALAPPDATA%\JSRF Encore, or g_here when portable */
 static wchar_t g_cfg[MAX_PATH];        /* ...\settings, shared with the engine */
 static int     g_portable;             /* portable.txt beside the launcher */
 
@@ -164,10 +164,10 @@ static int find_image_in(const wchar_t *dir, wchar_t *out, size_t n);
 
 /* ---- portable ----------------------------------------------------------------
  *
- * With a file named portable.txt beside JSRF Unleashed.exe, everything the
+ * With a file named portable.txt beside JSRF Encore.exe, everything the
  * launcher and the engine keep -- the settings, the cache (shaders, the
  * game's own cache drive), the logs and unpacked disc images -- goes in this
- * folder instead of %LOCALAPPDATA%\JSRF Unleashed. Saves are in the game's
+ * folder instead of %LOCALAPPDATA%\JSRF Encore. Saves are in the game's
  * folder (UDATA) either way, so a game unpacked here keeps them here too, and
  * the whole folder can move: to another computer, onto a USB drive. A game
  * folder inside it is remembered relative to it for that reason.
@@ -231,12 +231,30 @@ static int choose_base(int want_portable)
     {
         PWSTR k = NULL;
         if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &k)) && k) {
-            join(la, MAX_PATH, k, L"JSRF Unleashed");
+            join(la, MAX_PATH, k, L"JSRF Encore");
             CoTaskMemFree(k);
         } else {
             const wchar_t *e = _wgetenv(L"LOCALAPPDATA");
-            join(la, MAX_PATH, e ? e : g_here, L"JSRF Unleashed");
+            join(la, MAX_PATH, e ? e : g_here, L"JSRF Encore");
         }
+    }
+    /* Renamed: the profile folder was L"JSRF Unleashed" before the app
+     * became JSRF Encore. An install that already keeps its settings
+     * under the old name keeps that folder; nothing is moved. */
+    {
+        wchar_t old_la[MAX_PATH], old_cfg[MAX_PATH * 2], new_cfg[MAX_PATH * 2];
+        PWSTR k = NULL;
+        const wchar_t *root = _wgetenv(L"LOCALAPPDATA");
+        if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &k)) && k)
+            root = k;
+        if (root) {
+            join(old_la, MAX_PATH, root, L"JSRF Unleashed");
+            join(old_cfg, MAX_PATH * 2, old_la, L"settings");
+            join(new_cfg, MAX_PATH * 2, la, L"settings");
+            if (is_file(old_cfg) && !is_file(new_cfg))
+                lstrcpynW(la, old_la, MAX_PATH);
+        }
+        if (k) CoTaskMemFree(k);
     }
     join(mark, MAX_PATH * 2, g_here, L"portable.txt");
     join(la_cfg, MAX_PATH * 2, la, L"settings");
@@ -244,11 +262,11 @@ static int choose_base(int want_portable)
     if (!is_file(mark) && !want_portable && !is_file(la_cfg) && !is_file(here_cfg)) {
         /* The very first start: ask, once. */
         int r = MessageBoxW(NULL,
-            L"Where should JSRF Unleashed keep its settings, cache, logs and unpacked "
+            L"Where should JSRF Encore keep its settings, cache, logs and unpacked "
             L"disc images?\n\n"
-            L"Yes -- in this folder, beside JSRF Unleashed.exe (portable: the whole folder "
+            L"Yes -- in this folder, beside JSRF Encore.exe (portable: the whole folder "
             L"can be moved, to another computer or onto a USB drive).\n\n"
-            L"No -- in your user profile (%LOCALAPPDATA%\\JSRF Unleashed).\n\n"
+            L"No -- in your user profile (%LOCALAPPDATA%\\JSRF Encore).\n\n"
             L"Saves are kept in the game's folder either way. You can change this later: "
             L"start with --portable, or delete portable.txt.",
             APP, MB_YESNOCANCEL | MB_ICONQUESTION | MB_SETFOREGROUND);
@@ -259,16 +277,16 @@ static int choose_base(int want_portable)
         FILE *f = _wfopen(mark, L"wb");
         if (!f) {
             wchar_t msg[1024];
-            _snwprintf(msg, 1024, L"This folder cannot be written to, so JSRF Unleashed cannot keep "
+            _snwprintf(msg, 1024, L"This folder cannot be written to, so JSRF Encore cannot keep "
                                   L"its files in it:\n\n%ls\n\nMove the folder somewhere you can write "
                                   L"to (not Program Files) for a portable install. For now everything "
                                   L"is kept in %ls.", g_here, la);
             msg[1023] = 0;
             say(msg, MB_ICONWARNING);
         } else {
-            fputs("While this file is here, JSRF Unleashed keeps its settings, cache, logs and\r\n"
+            fputs("While this file is here, JSRF Encore keeps its settings, cache, logs and\r\n"
                   "unpacked disc images in this folder. Delete it to keep them in\r\n"
-                  "%LOCALAPPDATA%\\JSRF Unleashed instead.\r\n", f);
+                  "%LOCALAPPDATA%\\JSRF Encore instead.\r\n", f);
             fclose(f);
             /* Switching with settings already kept in the profile: take them
              * along (the remembered game, the resolution, ...). */
@@ -470,7 +488,7 @@ static int unpack(const wchar_t *iso, const wchar_t *dest)
     return 0;
 }
 
-/* An image is unpacked into %LOCALAPPDATA%\JSRF Unleashed\<its name> (portable:
+/* An image is unpacked into %LOCALAPPDATA%\JSRF Encore\<its name> (portable:
  * into this folder), once. */
 static int game_from_image(const wchar_t *iso, wchar_t *game, size_t n)
 {
@@ -500,7 +518,7 @@ static int game_from_image(const wchar_t *iso, wchar_t *game, size_t n)
             return 1;
         }
     }
-    _snwprintf(msg, 1024, L"JSRF Unleashed will unpack your disc image once, into:\n\n%ls\n\n"
+    _snwprintf(msg, 1024, L"JSRF Encore will unpack your disc image once, into:\n\n%ls\n\n"
                           L"It takes a minute or two and needs about as much free space as "
                           L"the image. Go ahead?", game);
     msg[1023] = 0;
@@ -604,7 +622,7 @@ static int run(const wchar_t *game, int scale, int fullscreen)
     join(engine, MAX_PATH * 2, g_here, L"engine\\jsrf_recomp.exe");
     if (!is_file(engine))
         return fail(L"engine\\jsrf_recomp.exe is missing. Unzip the whole download "
-                    L"and keep the engine folder beside JSRF Unleashed.exe.");
+                    L"and keep the engine folder beside JSRF Encore.exe.");
     join(save, MAX_PATH * 2, g_base, L"save");
     SHCreateDirectoryExW(NULL, save, NULL);
     join(log, MAX_PATH * 2, g_base, L"last-run.log");
@@ -656,7 +674,7 @@ static int run(const wchar_t *game, int scale, int fullscreen)
         msg[2047] = 0;
         say(msg, MB_ICONWARNING);
     } else if (code != 0) {
-        _snwprintf(msg, 2048, L"JSRF Unleashed stopped unexpectedly (exit %lu).\n\n"
+        _snwprintf(msg, 2048, L"JSRF Encore stopped unexpectedly (exit %lu).\n\n"
                               L"The log is at:\n%ls\n\nIf you report the problem, please attach it.\n\n"
                               L"Show the log in its folder?", (unsigned long)code, log);
         msg[2047] = 0;
@@ -711,7 +729,7 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE prev, PWSTR cmdline, int show)
                 if (fgets(v, sizeof v, f)) { size_t l = strlen(v); while (l && (v[l-1] == '\n' || v[l-1] == '\r')) v[--l] = 0; }
                 fclose(f);
             }
-            _snwprintf(msg, 256, L"JSRF Unleashed %hs", v);
+            _snwprintf(msg, 256, L"JSRF Encore %hs", v);
             msg[255] = 0;
             say(msg, MB_ICONINFORMATION);
             return 0;

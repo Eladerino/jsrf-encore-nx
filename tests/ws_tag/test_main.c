@@ -103,6 +103,27 @@ int main(void)
     walk();
     CHECK(s_draws == 2 && s_drawn[0] == 2 && s_drawn[1] == 0);
 
+    /* The HUD family's own tags ride the same stream (issue #82): the
+     * lap count's 3 and the race position's 4 open and close around
+     * their draws, and the trick name's 5, left open, ends at the flip. */
+    put(NOP, TAG(3));
+    draw();
+    put(NOP, TAG(0));
+    put(NOP, TAG(4));
+    draw();
+    put(NOP, TAG(0));
+    walk();
+    CHECK(s_draws == 2 && s_drawn[0] == 3 && s_drawn[1] == 4);
+    CHECK(s_swm == 0);
+
+    put(NOP, TAG(5));
+    draw();
+    put(FLIP_STALL, 0);
+    draw();
+    walk();
+    CHECK(s_draws == 2 && s_drawn[0] == 5 && s_drawn[1] == 0);
+    CHECK(s_swm == 0);
+
     /* The menus marker, through the same walk: open, then close. */
     put(NOP, nv2a_wide_hud_mark(7, NV2A_WIDE_HUD_LEFT, 0));
     draw();

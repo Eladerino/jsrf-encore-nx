@@ -13,7 +13,11 @@
  *   - the game's own SET 01A, opened later, is named as itself again;
  *   - a queued carrier that becomes current long after its open still
  *     gets the custom name, with other songs opened in between;
- *   - an ordinary song is named as before.
+ *   - an ordinary song is named as before;
+ *   - with the standing map up (a custom playing), the game asking for
+ *     the carrier again gets that custom, a second pick over it gets the
+ *     second one's file, and once the map is down, or its file is gone,
+ *     the carrier is the game's own.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -34,6 +38,8 @@ int  xbox_now_playing_id_replaced(uint32_t id);
 int  xbox_custom_track_on_carrier(char *out, size_t n);
 void xbox_custom_track_arm(const char *abs_host_path);
 void xbox_custom_track_disarm(void);
+void xbox_custom_track_map(const char *abs_host_path);
+void xbox_custom_track_unmap(void);
 void xbox_music_mix_select(int set);
 
 static char s_root[400];
@@ -81,6 +87,14 @@ static void current(int32_t id)
     for (i = 0; i < 4; i++) npw_watch_frame(&s_w, 0x10E9A20u, id, notify_cb, NULL);
 }
 
+/* The map as the fire sites leave it once a custom has started. */
+static void stands(const char *leaf)
+{
+    char abs[512];
+    snprintf(abs, sizeof abs, "%s/custom_tracks/%s", s_root, leaf);
+    xbox_custom_track_map(abs);
+}
+
 /* What music_custom_step does: arm, PlayBGM(SET 01A), disarm. */
 static void plays_custom(const char *leaf)
 {
@@ -102,7 +116,7 @@ static void expect(const char *want)
 int main(int argc, char **argv)
 {
     static const char *k_leaf[] = { "g_park", "aisle10", "s_set_01a", "s_set_03a", "s_set_05a", NULL };
-    char game[512], save[512], rel[128];
+    char game[512], save[512], rel[640];
     int i;
     assert(argc == 2);
     snprintf(s_root, sizeof s_root, "%s", argv[1]);
@@ -170,6 +184,26 @@ int main(int argc, char **argv)
     expect("Jet Set Radio Future|Garage Theme");
     current(0x3C);
     expect("2 Mello|Acquire");
+
+    /* the standing map: the game asks for its carrier again */
+    stands("aisle10.adx");
+    guest_opens("g_park.adx"); guest_opens("s_set_01a.adx"); current(0x3C);
+    expect("2 Mello|Acquire");
+    /* a second custom over the first: its own file, not the first one's */
+    plays_custom("koto.adx"); current(0x3C);
+    expect("|Last Hoorah");
+    assert(xbox_custom_track_on_carrier(rel, sizeof rel) && strstr(rel, "koto.adx"));
+    stands("koto.adx");
+    guest_opens("s_set_01a.adx");
+    expect("|Last Hoorah");
+    /* down again, or with its file gone: the game's own */
+    xbox_custom_track_unmap();
+    guest_opens("s_set_01a.adx"); current(-1); current(0x3C);
+    expect("Professor K|DJ Mix 01A");
+    stands("not-there.adx");
+    guest_opens("s_set_01a.adx"); current(-1); current(0x3C);
+    expect("Professor K|DJ Mix 01A");
+    assert(!xbox_custom_track_on_carrier(rel, sizeof rel));
 
     printf("carrier names: all checks passed\n");
     return 0;

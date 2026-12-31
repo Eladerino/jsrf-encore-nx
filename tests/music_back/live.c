@@ -29,12 +29,17 @@ static char arm[640], heard[64], carrier[640];
 static uint32_t replaced;                               /* one id at a time is enough here */
 void xbox_custom_track_arm(const char *p) { snprintf(arm, sizeof arm, "%s", p); armed = 1; }
 void xbox_custom_track_disarm(void) { armed = 0; }
+static int mapped; static char map[640];                /* the standing map (kernel_file.c): the arm answers first */
+void xbox_custom_track_map(const char *p) { snprintf(map, sizeof map, "%s", p); mapped = 1; }
+void xbox_custom_track_unmap(void) { mapped = 0; }
+int  xbox_custom_track_mapped(void) { return mapped; }
 int  xbox_music_mix_override(void) { return mix; }
 void xbox_music_mix_select(int s) { mix = s; }
 void xbox_now_playing_notify_id(uint32_t id) { (void)id; }
 void xbox_now_playing_notify_custom(const char *p) { (void)p; }
 void xbox_custom_track_label(const char *p, char *a, size_t an, char *t, size_t tn) { (void)p; if (an) a[0] = 0; if (tn) t[0] = 0; }
-int  xbox_cutscene_live(void) { return 0; }   /* no cutscene in the stand-in's world */
+static int scene;
+int  xbox_cutscene_live(void) { return scene; }
 int  xbox_now_playing_id_replaced(uint32_t id) { return id == replaced || (id == 0x3C && on_custom); }
 int  xbox_custom_track_on_carrier(char *o, size_t n) { if (on_custom) snprintf(o, n, "%s", carrier); return on_custom; }
 
@@ -54,6 +59,7 @@ static uint32_t guest_call_cdecl(void (*fn)(void), uint32_t ra, int n, const uin
     plays++;
     if (mix > 0 && own >= 0) { snprintf(heard, sizeof heard, "mix %d", mix); replaced = mix == own ? 0xFFFFFFFFu : id; if (id == 0x3C) on_custom = 0; }
     else if (armed && id == 0x3C) { armed = 0; on_custom = 1; snprintf(carrier, sizeof carrier, "%s", arm); snprintf(heard, sizeof heard, "%s", strrchr(arm, '/') + 1); }
+    else if (mapped && id == 0x3C) { on_custom = 1; snprintf(carrier, sizeof carrier, "%s", map); snprintf(heard, sizeof heard, "%s", strrchr(map, '/') + 1); }
     else { snprintf(heard, sizeof heard, "%u", id); if (id == replaced) replaced = 0xFFFFFFFFu; if (id == 0x3C) on_custom = 0; }
     W(SM + 0x78) = next; W(SM + 0x7C + 4 * next) = 1; W(SM + 0x9C) = id;
     return 1;
@@ -61,6 +67,7 @@ static uint32_t guest_call_cdecl(void (*fn)(void), uint32_t ra, int n, const uin
 
 static double now;
 static uint32_t last;
+static int guarding;                                    /* the entry guard runs in its own part below: the rest has no ADX handles for it to read */
 static void frame(int n)
 {
     while (n-- > 0) {
@@ -70,6 +77,7 @@ static void frame(int n)
 #include "order.inc"
         music_district_step(flow, map_state_at, now);
         music_handback_step(flow, map_state_at, now);
+        if (guarding) music_entry_guard_step(flow, map_state_at, now);
         if (W(SM + 0x9C) != last) { last = W(SM + 0x9C); if (last != 0xFFFFFFFFu) bgm_now_publish(last); }
     }
 }
@@ -93,7 +101,7 @@ static void fresh(void)
     memset(mem, 0, sizeof mem); g_xbox_mem_offset = (uintptr_t)mem;
     W(FLOW + 0x5C) = 15; W(SM + 0x9C) = W(SM + 0x18) = 0xFFFFFFFFu; last = replaced = 0xFFFFFFFFu; s_bgm_sndmgr = SM;
     s_music_back.n = 0; s_music_back.next.id = MUSIC_BACK_NONE; s_music_back_request = 0; s_handback.active = 0; s_menu_custom_state = 0;
-    mix = armed = on_custom = plays = 0; now += 100; heard[0] = 0;
+    mix = armed = mapped = on_custom = plays = 0; now += 100; heard[0] = 0;
 }
 
 int main(void)
@@ -139,6 +147,32 @@ int main(void)
     /* the picks: the one playing is let be; TITLE, and SET 01A over a track of the player's own, are not */
     pick(0x26, 0); CHECK(!plays); pick(0x3A, 0); CHECK(is("58")); pick(0, 0); CHECK(is("0"));
     custom("one.adx"); CHECK(is("one.adx")); pick(0x3C, 1); CHECK(is("mix 1") && !on_custom);
+    /* the entry guard: a custom was playing when the area changed */
+    guarding = 1;
+    recomp_district_music_set(0x20000, DISTRICT_KIND_NONE, 0, NULL);
+    recomp_district_music_set(0x30000, DISTRICT_KIND_NONE, 0, NULL);
+#define ADX0 0x2800u
+#define ADX1 0x2810u
+#define ENTER(to, id) do { fresh(); W(SM + 0x68) = ADX0; W(SM + 0x6C) = ADX1; mem[ADX0 + 1] = mem[ADX1 + 1] = 3; \
+        area(0x10000, 0x1E); custom("one.adx"); CHECK(is("one.adx")); frame(60); \
+        W(FLOW + 0x58) = (to); game(id); plays = 0; heard[0] = 0; } while (0)
+#define SILENT() (mem[ADX0 + 1] = mem[ADX1 + 1] = 0)
+    ENTER(0x20000, 0x3E); frame(400); CHECK(!plays);                    /* it sounds: nothing to do */
+    ENTER(0x20000, 0x3E); SILENT(); frame(100); CHECK(!plays); frame(200); CHECK(is("62")); frame(400); CHECK(!plays);   /* stranded: once, and not at once */
+    ENTER(0x20000, 0x3C); SILENT(); frame(300); CHECK(is("60") && !on_custom);  /* SET 01A is the area's own: that, not the custom, and not silence */
+    ENTER(0x20000, 0x3E); SILENT(); scene = 1; frame(600); CHECK(!plays); scene = 0; frame(100); CHECK(!plays); frame(200); CHECK(is("62"));   /* not over a cutscene */
+    ENTER(0x20000, 0x3E); SILENT(); frame(5); W(SM + 0x9C) = 0x24; frame(300); CHECK(!plays);   /* something newer was asked for */
+    ENTER(0x20000, 0x3E); SILENT(); W(FLOW + 0x5C) = 14; frame(300); recomp_music_track_request(0x26); W(FLOW + 0x5C) = 15; frame(300);
+    CHECK(is("38"));                                                    /* a pick made during the load is let be */
+    ENTER(0x20000, 0x3E); SILENT(); W(FLOW + 0x5C) = 14; frame(300); recomp_custom_track_request("two.adx"); W(FLOW + 0x5C) = 15; frame(300);
+    CHECK(is("two.adx"));
+    /* from one area with a song of its own to the next: a custom over a custom, and the guard leaves it alone */
+    recomp_district_music_set(0x20000, DISTRICT_KIND_CUSTOM, 0, "one.adx");
+    recomp_district_music_set(0x30000, DISTRICT_KIND_CUSTOM, 0, "two.adx");
+    fresh(); W(SM + 0x68) = ADX0; W(SM + 0x6C) = ADX1; mem[ADX0 + 1] = mem[ADX1 + 1] = 3;
+    W(FLOW + 0x58) = 0x10000; game(0x1E); frame(5); W(FLOW + 0x58) = 0x20000; game(0x3E); plays = 0; frame(90); CHECK(is("one.adx")); frame(300); CHECK(!plays);
+    W(FLOW + 0x58) = 0x30000; W(FLOW + 0x5C) = 14; game(0x40); plays = 0; SILENT(); frame(300); W(FLOW + 0x5C) = 15; frame(300);
+    CHECK(is("two.adx"));
     printf("music_back, the steps: %s\n", fails ? "FAILED" : "pass");
     return fails != 0;
 }

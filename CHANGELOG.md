@@ -10,9 +10,51 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
-## After 0.7.0 - in development
+## After 0.7.4 - in development
 
 Not in any build yet: tested on a computer only.
+
+- **A second song of your own plays.** In 0.7.4, picking another of your own
+  songs while one was playing started the first one again. So did SHUFFLE on
+  the Music page, Down on the phone, and an area with its own song after
+  another such area. Each now plays the song you picked, and a song whose
+  file is gone leaves the game's own music instead of silence.
+
+## 0.7.4
+
+- **The crash on leaving Rokkaku-dai Heights is fixed.** Encore's graffiti
+  soul counter read a part of the game's memory that was already given back
+  as the area closed.
+- **Your own song carries over to the next area.** A song of yours playing
+  as you left the Garage could leave the next area silent until you picked
+  another. The area's music is now asked for again when that happens.
+
+## 0.7.3
+
+- **See-through fix off by default.** On a Switch it turned characters black
+  or white (issue #83). SEE-THROUGH FIX on the Graphics page still turns it
+  on. If you have used RESET ALL SETTINGS in 0.7.2, turn it off there once.
+- **SHUFFLE: COMBO.** A third choice beside ORIGINAL, still the default, and
+  ENHANCED. Tap the shuffle button just before or after you land and the
+  slide holds your combo for about four seconds, longer the faster you come
+  in: jump or grind to carry it on, or run out and it counts as usual. The
+  Deck HUD's combo tape runs long while it holds and shortens to the numbers
+  as it runs out. The slide turns with the stick, downhill costs nothing, and
+  a boost starts it over for its usual cans. SHUFFLE STEERING and SHUFFLE
+  SPEED tune it. Not in versus.
+- **A watch or a radio box in place of the phone.** SHELL, in SETUP on the
+  phone, turns the whole thing into a watch: a screen of the same size with the same
+  pages, on a grey strap, tipping up at you like checking the time. Up and
+  Down are on its side, and a speaker is all there is under it. Once more and
+  it's a radio box, with an antenna, two keys and a bigger speaker. The covers, the
+  charms, PLACE and touch all carry over, and a new song comes up on its own
+  screen. PHONE is the default. The ideas are Marouanbou's, from issues 81 to 83,
+  after the watch Professor K calls in on; the drawings are Encore's own. The
+  phone's cover called WATCH in 0.7.2 is now SILVER, the same as it was.
+- **Music after a mission's jingle.** The jingle at the end of a mission could
+  stop your own song for good. The music now picks up again after it.
+
+## 0.7.2
 
 - **Change graffiti, on the spot.** A design picked on the phone's GRAFFITI
   page or with CHANGE GRAFFITI is on the walls at once: the game's designs
@@ -30,6 +72,10 @@ Not in any build yet: tested on a computer only.
   cutscene's effects are on EFFECTS VOLUME, your own songs on MUSIC VOLUME,
   and the Phone's keys only on VOLUME. At 100 the sound is the game's own,
   and the levels work on top of the two in its Options.
+- **Stopped music stays stopped.** When the game stopped your own song on
+  purpose just after another track or a line of speech had ended, Encore
+  could take it for the song's end and start the area's music again. It now
+  listens only to the channel your song is on.
 - **Mods folder on the phone.** The phone's graffiti pictures and maps come
   from a pack in `mods/` when there is one, as the game's own do.
 - **Put the phone where you like.** PLACE, in SETUP on the phone, slides it
@@ -51,7 +97,7 @@ Not in any build yet: tested on a computer only.
 - **Touch page.** KEEP OUT OF WALLS and GRAFFITI CAMERA are there too, the
   same values as on the Controller page.
 
-## 0.7.0 - in development, not released
+## 0.7.0
 
 The next Encore version after 0.6.0. It takes in everything gathered for
 0.6.9, listed [below](#gathered-for-069-now-part-of-070), which never came
