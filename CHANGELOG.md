@@ -24,6 +24,21 @@ Not in any build yet: tested on a computer only.
   when the game closed, and an imported tag could not be removed.
 - **The Windows settings file is safe on a full disk.** If a new copy can't
   be written whole, the old one stays.
+- **The mission's line stays in the corner.** In Deck it no longer comes up
+  across the middle of the picture, where it showed twice if entering an area
+  set off a conversation, as in Rokkaku-dai Heights. The corner line types
+  itself in as the mission is given, slides out of the way while somebody
+  talks and slides back after, the way ReJet does it. The game's own banner
+  stays away from its first frame to its last.
+- **The countdown, GO, and the words at the end are painted.** In Deck: 3, 2,
+  1 and GO, the places, YOU WIN, TIME UP and the rest, in English and with
+  one player. In another language they are still the game's own.
+- **Pickups show on tape.** What you are carrying in a mode with items has a
+  strip of its own by the deck.
+- **The timer is Encore's in every timed mode.** It was the game's own in
+  some.
+- **A mission's spoken call is never left out.** Deck could hide the caller's
+  words along with the pieces it replaces.
 
 ## 0.7.5
 

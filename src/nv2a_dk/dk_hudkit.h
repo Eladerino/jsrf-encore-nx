@@ -62,6 +62,12 @@ typedef struct {
     float banner_age;       /* since the centre banner's line last changed */
     char  banner_line[200]; /* the line the centre banner is showing */
     int   banner_cut;       /* the line going away cut the banner's hold short */
+    float pickup_age;       /* since the pickup shown last changed or settled */
+    int   was_pickup;       /* HkState's pickup at the last step, -1 none, +100 while spinning */
+    float corner_away;      /* 0 the corner's strips in place, 1 slid out for a talk box */
+    float strip_age;        /* since the mission strip's line was new: it slides in */
+    char  strip_line[200];
+    unsigned banner_serial; /* HkState's mission_serial the banner last slapped on for */
     float hold;             /* HkState's combo_hold as drawn */
 } HkDeckAnim;
 
@@ -99,10 +105,23 @@ typedef struct {
     char  area[40];         /* upper case; the kit draws A-Z, 0-9 and a little punctuation */
     int   show_mission;
     char  mission[200];     /* the mission's line, upper case like area; long ones take two strips */
+    unsigned mission_serial;    /* goes up each time the line is given anew: the centre banner shows once for each. 0: not known, the text alone decides */
+    int   mission_typed;    /* letters of it the game has typed so far, 0: all of them. The strip types along */
+    int   mission_centre;   /* also slap the line across the middle as it comes (deck_banner); 0: the corner strip is all there is */
+    int   corner_busy;      /* a talk box is up, bottom left: the area and mission strips slide out of its way, and back after */
     int   show_race;        /* the race block replaces the score */
     int   race_pos, lap, laps;
     int   show_timer;
     float timer_s;
+    int   show_count;       /* a race's countdown: 3, 2, 1, GO! */
+    float count_bright[4];  /* how strongly each of the four shows, 0..1, the game's own */
+    float count_grow[4];    /* how far each still has to shrink to its size, 1..0, the game's own */
+    int   word;             /* HK_WORD_: the word at the end of a race or mission, or 0 */
+    float word_in;          /* how far it is in, 0..1, the game's own; it falls as the word leaves */
+    int   show_pickup;      /* the item slot holds a pickup, or spins through them */
+    int   pickup;           /* HK_PICK_ */
+    int   pickup_spin;
+    float pickup_fade;      /* 0..1 */
     int   show_soul;
     int   soul_no;
     float soul_out;         /* 0 while the soul popup holds, rising to 1 as it fades out */
@@ -120,6 +139,19 @@ typedef struct {
     float tags_aside, speed_aside;  /* how far left the Deck's tags and speed band have stepped for it (hk_deck_aside, eased) */
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;
+
+/* The words the game puts up around a race or a mission's end, and a
+ * lesson's GO and OK. hk_word_text gives each one's lettering. */
+enum { HK_WORD_NONE, HK_WORD_FINISH, HK_WORD_GAME_OVER, HK_WORD_GAME_SET, HK_WORD_YOU_LOSE,
+       HK_WORD_CLEARED, HK_WORD_PERFECT, HK_WORD_TIME_OVER, HK_WORD_YOU_WIN, HK_WORD_TIME_UP,
+       HK_WORD_COMPLETE, HK_WORD_FINAL_LAP, HK_WORD_1ST, HK_WORD_2ND, HK_WORD_3RD, HK_WORD_4TH,
+       HK_WORD_GO, HK_WORD_OK, HK_WORDS };
+const char *hk_word_text(int word);
+
+/* The item slot's pictures, by the game's own numbers. 1 is only ever seen
+ * going by in the spin; what it is has not been seen. */
+enum { HK_PICK_BOOST, HK_PICK_UNKNOWN, HK_PICK_BOLT, HK_PICK_SKULL, HK_PICK_BOMB1, HK_PICK_BOMB2,
+       HK_PICK_BOMB3, HK_PICK_TUBE, HK_PICK_CAN, HK_PICK_CANS, HK_PICK_BALL, HK_PICKS };
 
 /* Lay the HUD out for a w x h frame and append it to b. Pieces sit at the
  * frame's own edges, so a widescreen frame puts them in its corners rather

@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- colour ------------------------------------------------------------- */
@@ -270,6 +271,10 @@ static const signed char *glyph(char c, float *adv)
     static const signed char lpar[]  = { 2,0, 1,1, 1,5, 2,6, -1, -2 };
     static const signed char rpar[]  = { 0,0, 1,1, 1,5, 0,6, -1, -2 };
     static const signed char amp[]   = { 4,6, 0,2, 1,0, 2,1, 0,4, 0,6, 2,6, 4,3, -1, -2 };
+    /* for speech, which quotes and lists */
+    static const signed char quote[] = { 0,0, 0,2, -1, 2,0, 2,2, -1, -2 };
+    static const signed char semi[]  = { 1,2, 1,2, -1, 1,5, 0,7, -1, -2 };
+    static const signed char pct[]   = { 0,0, 1,0, 1,1, 0,1, 0,0, -1, 4,0, 0,6, -1, 3,5, 4,5, 4,6, 3,6, 3,5, -1, -2 };
     static const signed char qmark[] = { 0,1, 1,0, 3,0, 4,1, 4,2, 2,3, 2,4, -1, 2,6, 2,6, -1, -2 };
     *adv = 6.0f;
     if (c == '1') *adv = 3.8f;     /* a narrow one keeps numbers from gapping */
@@ -290,6 +295,9 @@ static const signed char *glyph(char c, float *adv)
     case ')': *adv = 4.0f; return rpar;
     case '&': return amp;
     case '?': return qmark;
+    case '"': *adv = 4.0f; return quote;
+    case ';': *adv = 3.2f; return semi;
+    case '%': return pct;
     default:  *adv = 4.0f; return NULL;     /* space and anything unknown */
     }
 }
@@ -1443,6 +1451,7 @@ static uint32_t hot_col(float f, void *ctx)
 #define DK_BANNER_HIT_S  0.13f   /* ... the label lands at this age, at full speed */
 #define DK_BANNER_HOLD_S 3.6f    /* ... then holds, settled */
 #define DK_BANNER_OUT_S  0.55f   /* ... and slides away over this */
+#define DK_ASIDE_S    0.20f    /* the corner's strips slide out for a talk box, and back, over this */
 
 static float ease_out(float t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return 1 - (1 - t) * (1 - t) * (1 - t); }
 
@@ -1483,12 +1492,22 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->tag_age = DK_LONG_AGO;
         a->tag_done = s->tags_done;
         a->banner_age = DK_LONG_AGO;
+        a->strip_age = DK_LONG_AGO;
+        snprintf(a->strip_line, sizeof a->strip_line, "%s", s->show_mission ? s->mission : "");
+        a->corner_away = s->corner_busy ? 1 : 0;
+        a->pickup_age = DK_LONG_AGO;
+        a->was_pickup = s->show_pickup ? s->pickup + (s->pickup_spin ? 100 : 0) : -1;
         return;
     }
     a->clock += dt;
     /* a soul pops in when it first shows, and again for a second soul
      * found while the first is still up */
     a->soul_age += dt;
+    /* a pickup kicks as it lands: when it first shows, and as the spin stops on it */
+    a->pickup_age += dt;
+    k = s->show_pickup ? s->pickup + (s->pickup_spin ? 100 : 0) : -1;
+    if (k >= 0 && k < 100 && k != a->was_pickup) a->pickup_age = 0;
+    a->was_pickup = k;
     if (s->show_soul && (!a->was_soul || s->soul_no != a->soul_no))
         a->soul_age = 0;
     a->was_soul = s->show_soul;
@@ -1504,10 +1523,17 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
      * slide away, with the copy kept so the exit still has its line;
      * the same line coming back during that exit slaps it on again.
      * Once the banner is long gone and the line is not current, the
-     * copy is dropped, so the line returning later shows it afresh. */
+     * copy is dropped, so the line returning later shows it afresh.
+     * Where the lines are counted (mission_serial), one that has had its
+     * banner never gets a second: entering Rokkaku-dai Heights used to
+     * slap it on, take it down as the police spoke, and slap the same one
+     * on again when they stopped. Only with mission_centre. */
     a->banner_age += dt;
-    if (s->show_mission && s->mission[0] && !s->show_race) {
-        if (strcmp(s->mission, a->banner_line)) {
+    if (s->mission_centre && s->show_mission && s->mission[0] && !s->show_race) {
+        if (s->mission_serial && s->mission_serial == a->banner_serial) {
+            /* shown already, or showing now */
+        } else if (s->mission_serial || strcmp(s->mission, a->banner_line)) {
+            a->banner_serial = s->mission_serial;
             snprintf(a->banner_line, sizeof a->banner_line, "%s", s->mission);
             a->banner_age = 0;
             a->banner_cut = 0;
@@ -1523,6 +1549,17 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         if (a->banner_age >= DK_BANNER_IN_S + DK_BANNER_HOLD_S + DK_BANNER_OUT_S)
             a->banner_line[0] = 0;
     }
+    /* the corner's strips: a new mission line slides in, and both slide out
+     * past the edge while a talk box has the corner and back after it */
+    a->strip_age += dt;
+    if (!s->show_mission) a->strip_line[0] = 0;
+    else if (strcmp(s->mission, a->strip_line)) {
+        snprintf(a->strip_line, sizeof a->strip_line, "%s", s->mission);
+        a->strip_age = 0;
+    }
+    a->corner_away += (s->corner_busy ? dt : -dt) / DK_ASIDE_S;
+    if (a->corner_away < 0) a->corner_away = 0;
+    if (a->corner_away > 1) a->corner_away = 1;
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -3020,6 +3057,14 @@ void hk_deck_aside(const HkState *s, float w, float h, float *tags, float *speed
         *out[i] = under_phone(s, R - wide[i], R) && to - wide[i] > w * 0.5f ? R - to : 0;
 }
 
+/* How far left a corner strip stands for a talk box: its own width and the
+ * margin it keeps, so a strip of any length is wholly past the edge. */
+static float corner_aside(const HkState *s, float wide, float u)
+{
+    const float t = s->anim ? s->anim->corner_away : s->corner_busy ? 1 : 0;
+    return t > 0 ? ease_out(t) * (EDGE * u + wide + 8 * u) : 0;
+}
+
 static void deck_area(HkBuf *b, const HkState *s, float h, float u)
 {
     const float lh = 9 * u, th = 17 * u, y = h - 38 * u, x = EDGE * u;
@@ -3029,6 +3074,7 @@ static void deck_area(HkBuf *b, const HkState *s, float h, float u)
     masking_tape(b, x - 3 * u, y, lw + 22 * u, th, u, 31);
     label(b, s->area, x + 8 * u, y + (th - lh) / 2, lh, C_INK);
     rotate_since(b, n0, x + lw / 2, y + th / 2, -0.03f);
+    move_since(b, n0, -corner_aside(s, lw + 22 * u, u), 0);
 }
 
 /* The mission's line, on tape of its own above the area's name (or in its
@@ -3063,12 +3109,29 @@ static void deck_mission(HkBuf *b, const HkState *s, float w, float h, float u)
     }
     if (n) {
         const float th = size + 8 * u, gap = 1.5f * u;
-        float y = h - (named ? 41 : 21) * u - n * (th + gap);
-        int k;
-        for (k = 0; k < n; k++)
-            if (under_phone(s, x, x + k * 5 * u + text_width(row[k], size) + 16 * u)) return;
-        for (k = 0; k < n; k++, y += th + gap)
-            hk_tape_label(b, row[k], x + k * 5 * u, y, size, u, 43 + 6 * k, k ? 0.008f : -0.012f, k == n - 1);
+        const HkDeckAnim *an = s->anim;
+        const int n0 = b->n;
+        float y = h - (named ? 41 : 21) * u - n * (th + gap), wide = 0;
+        int k, left = s->mission_typed > 0 ? s->mission_typed : (int)sizeof s->mission;
+        for (k = 0; k < n; k++) {
+            const float to = k * 5 * u + text_width(row[k], size) + 16 * u;
+            if (under_phone(s, x, x + to)) return;
+            if (to > wide) wide = to;
+        }
+        for (k = 0; k < n && left > 0; k++, y += th + gap) {
+            const int len = (int)strlen(row[k]);
+            if (left < len) {               /* the game is still typing it: the tape for what is up */
+                row[k][left] = 0;
+                while (left && row[k][left - 1] == ' ') row[k][--left] = 0;
+                if (!left) break;
+                left = 0;
+            } else left -= len + 1;         /* and the space the row ends at */
+            hk_tape_label(b, row[k], x + k * 5 * u, y, size, u, 43 + 6 * k, k ? 0.008f : -0.012f,
+                          k == n - 1 || left <= 0);
+        }
+        move_since(b, n0, -corner_aside(s, wide, u), 0);
+        if (an && an->strip_age < DK_ASIDE_S)
+            move_since(b, n0, -(1 - ease_out(an->strip_age / DK_ASIDE_S)) * (EDGE * u + wide + 8 * u), 0);
     }
 }
 
@@ -3349,6 +3412,287 @@ static void deck_race_timer(HkBuf *b, const HkState *s, float w, float u)
     }
 }
 
+/* ---- Wet paint words: the countdown and the words at the end --------------
+ * The owner's pick (Dec 31, 2026): the lettering sprayed large in BOOST!'s
+ * manner, an ink keyline and cyan behind it, with paint running from some
+ * of the letters. A run is always the letter's own paint carried on: it
+ * grows out of a bottom stroke (hk_drip), or it is the foot of an upright
+ * one stretching, so nothing is stuck on underneath. */
+
+/* Where a letter can run, in the glyph's grid: 1 and a place along a bottom
+ * stroke, 2 and the foot of an upright one, 0 nowhere. */
+static int run_at(char c, int right, float *at)
+{
+    float adv;
+    const signed char *g = glyph(c, &adv);
+    int kind = 0;
+    *at = 0;
+    while (g && *g != -2) {
+        while (*g >= 0) {
+            if (g[1] == 6) {
+                if (g[2] >= 0 && g[3] == 6 && abs(g[0] - g[2]) >= 3) {
+                    *at = (float)(g[0] < g[2] ? g[0] : g[2]) + (right ? 2.6f : 1.1f);
+                    return 1;
+                }
+                if (!kind || (right ? g[0] > *at : g[0] < *at)) { *at = g[0]; kind = 2; }
+            }
+            g += 2;
+        }
+        g++;                                /* the stroke's -1 */
+    }
+    return kind;
+}
+
+/* An upright stroke's foot, th wide, carried on down for len: as wide as the
+ * stroke where it leaves it and leaning with it, then hanging straight, a
+ * thin neck and a bead. g grows it all round, for the keyline. */
+static void foot_run(HkBuf *b, float x, float y, float len, float th, float g, uint32_t ct, uint32_t cb)
+{
+    enum { N = 12 };
+    const float ry = 0.42f * th, yb = y + len - ry;
+    float ph = 0, py = 0, pl = 0;
+    int i;
+    for (i = 0; i <= N; i++) {
+        const float t = (float)i / N, q = 1 - t, yy = y + (yb - y) * t, lean = -LEAN * (yy - y) * q;
+        const float half = 0.5f * th * (0.34f + 0.66f * q * q * q) + 0.17f * th * t * t * t * t + g;
+        if (i) {
+            const uint32_t c0 = mix_col(ct, cb, (float)(i - 1) / N), c1 = mix_col(ct, cb, t);
+            tri(b, x + pl - ph, py, c0, x + pl + ph, py, c0, x + lean + half, yy, c1);
+            tri(b, x + pl - ph, py, c0, x + lean + half, yy, c1, x + lean - half, yy, c1);
+        }
+        ph = half; py = yy; pl = lean;
+    }
+    disc(b, x, yb, 0.36f * th + g, ry + g, mix_col(ct, cb, 0.85f), cb);
+}
+
+/* The runs of a word's letters: bit i of which has letter i run. */
+static void word_runs(HkBuf *b, const char *t, float x, float y, float size, float th, float g,
+                      unsigned which, uint32_t ct, uint32_t cb)
+{
+    const float gu = size / 6.0f;
+    int i;
+    for (i = 0; t[i]; i++) {
+        const float len = (0.36f + 0.34f * hrand(i, 21)) * size;
+        float adv, at;
+        glyph(t[i], &adv);
+        if (which >> i & 1) {
+            const int kind = run_at(t[i], i & 1, &at);
+            if (kind == 1) hk_drip(b, x + at * gu, y + size + 0.5f * th - 0.01f * size, 0.8f * len, 0.125f * size, g, ct, cb);
+            else if (kind) foot_run(b, x + at * gu, y + size - 0.05f * size, len, th, g, ct, cb);
+        }
+        x += adv * gu;
+    }
+}
+
+/* t in wet paint, centred on (cx, cy): paint ct running to cb, back showing
+ * behind it, mist flecks of both round it. */
+static void paint_word(HkBuf *b, const char *t, float cx, float cy, float size, float ang,
+                       uint32_t ct, uint32_t cb, uint32_t back, unsigned which, int mist)
+{
+    const float th = size * 0.25f, k = size * 0.085f, o = size * 0.055f, tw = text_width(t, size);
+    const float x = cx - tw / 2, y = cy - size / 2;
+    const int n0 = b->n;
+    int i;
+    for (i = 0; i < mist; i++) {
+        const float a = hrand(i, 5) * 6.2831853f, r = 0.72f + 0.55f * hrand(i, 9);
+        dot(b, cx + cosf(a) * r * (tw / 2 + 0.2f * size), cy + sinf(a) * r * 0.78f * size,
+            (0.012f + 0.03f * hrand(i, 12)) * size, with_alpha(i & 1 ? ct : back, 210));
+    }
+    word_runs(b, t, x + o, y + o, size, th, k, which, back, back);
+    text_pass(b, t, x + o, y + o, size, th + 2 * k, back);
+    word_runs(b, t, x, y, size, th, k, which, C_INK, C_INK);
+    text_pass(b, t, x, y, size, th + 2 * k, C_INK);
+    text_pass(b, t, x, y, size, th, ct);
+    word_runs(b, t, x, y, size, th, 0, which, ct, cb);
+    rotate_since(b, n0, cx, cy, ang);
+}
+
+/* Each word: what it says, its size, its lean, which letters run, and its
+ * paint: yellow for good news, pink for bad, white in the middle of play. */
+enum { PAINT_YELLOW, PAINT_PINK, PAINT_WHITE };
+static const struct { const char *say; float size, ang; unsigned runs; int paint; } k_words[HK_WORDS] = {
+    [HK_WORD_FINISH]    = { "FINISH!",   64, -0.06f, 0x12, PAINT_YELLOW },
+    [HK_WORD_GAME_OVER] = { "GAME OVER", 56,  0.04f, 0x48, PAINT_PINK },
+    [HK_WORD_GAME_SET]  = { "GAME SET",  58, -0.05f, 0x48, PAINT_YELLOW },
+    [HK_WORD_YOU_LOSE]  = { "YOU LOSE",  58,  0.04f, 0x92, PAINT_PINK },
+    [HK_WORD_CLEARED]   = { "CLEARED!",  60, -0.06f, 0x4A, PAINT_YELLOW },
+    [HK_WORD_PERFECT]   = { "PERFECT!",  60, -0.06f, 0x49, PAINT_YELLOW },
+    [HK_WORD_TIME_OVER] = { "TIME OVER", 56,  0.04f, 0x12, PAINT_PINK },
+    [HK_WORD_YOU_WIN]   = { "YOU WIN!",  64, -0.06f, 0x4A, PAINT_YELLOW },
+    [HK_WORD_TIME_UP]   = { "TIME UP",   58,  0.04f, 0x42, PAINT_PINK },
+    [HK_WORD_COMPLETE]  = { "COMPLETE!", 56, -0.06f, 0x92, PAINT_YELLOW },
+    [HK_WORD_FINAL_LAP] = { "FINAL LAP", 30, -0.03f, 0x42, PAINT_WHITE },
+    [HK_WORD_1ST]       = { "1ST",      100, -0.07f, 0x5,  PAINT_YELLOW },
+    [HK_WORD_2ND]       = { "2ND",       96, -0.07f, 0x3,  PAINT_WHITE },
+    [HK_WORD_3RD]       = { "3RD",       96, -0.07f, 0x2,  PAINT_WHITE },
+    [HK_WORD_4TH]       = { "4TH",       96,  0.05f, 0x2,  PAINT_PINK },
+    [HK_WORD_GO]        = { "GO!",      112, -0.08f, 0x7,  PAINT_YELLOW },
+    [HK_WORD_OK]        = { "OK!",       84, -0.06f, 0x3,  PAINT_YELLOW },
+};
+
+const char *hk_word_text(int word)
+{
+    return word > HK_WORD_NONE && word < HK_WORDS ? k_words[word].say : "";
+}
+
+static void paint_word_as(HkBuf *b, const char *t, float cx, float cy, float size, float ang, unsigned which,
+                          int paint, int mist)
+{
+    const uint32_t deep = mix_col(C_YEL_T, C_YEL_B, 0.6f);
+    if (paint == PAINT_PINK) paint_word(b, t, cx, cy, size, ang, C_PINK_T, C_PINK_B, C_INK, which, mist);
+    else if (paint == PAINT_WHITE) paint_word(b, t, cx, cy, size, ang, C_WHITE, C_GREY_T, C_CYAN_B, which, mist);
+    else paint_word(b, t, cx, cy, size, ang, C_YEL_T, deep, C_CYAN_B, which, mist);
+}
+
+/* 3, 2, 1, GO!, each on the game's own strength and size, so it lands on
+ * the beat the game counts to: it comes in large and stamps down. */
+static void deck_count(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    static const char *const say[4] = { "3", "2", "1", "GO!" };
+    int i;
+    for (i = 0; i < 4; i++) {
+        const float br = s->count_bright[i], g = s->count_grow[i] < 0 ? 0 : s->count_grow[i] > 1 ? 1 : s->count_grow[i];
+        const int n0 = b->n;
+        if (!(br > 0.01f)) continue;
+        if (i == 3) paint_word_as(b, say[i], w / 2, h * 0.42f, 112 * u, -0.08f, 7, PAINT_YELLOW, 40);
+        else paint_word_as(b, say[i], w / 2, h * 0.42f, 118 * u, i & 1 ? 0.06f : -0.07f, 1, PAINT_WHITE, 24);
+        scale_since(b, n0, w / 2, h * 0.42f, 1 + 0.8f * g * g);
+        fade_since(b, n0, br);
+    }
+}
+
+static void deck_word(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    const float in = s->word_in < 0 ? 0 : s->word_in > 1 ? 1 : s->word_in;
+    const float cy = h * (s->word == HK_WORD_FINAL_LAP ? 0.27f : 0.42f);
+    const char *t = hk_word_text(s->word);
+    float size;
+    const int n0 = b->n;
+    if (!t[0] || in <= 0.01f) return;
+    size = k_words[s->word].size * u;
+    if (text_width(t, size) > w * 0.86f) size *= w * 0.86f / text_width(t, size);     /* 4:3 */
+    paint_word_as(b, t, w / 2, cy, size, k_words[s->word].ang, k_words[s->word].runs, k_words[s->word].paint,
+                  s->word == HK_WORD_FINAL_LAP ? 0 : 36);
+    scale_since(b, n0, w / 2, cy, 1 + 0.5f * (1 - ease_out(in)));
+    fade_since(b, n0, in * 1.6f);
+}
+
+/* ---- The pickup held ------------------------------------------------------
+ * A square of masking tape with the pickup inked on it, stuck under the
+ * deck's left corner (the owner's pick, Dec 31, 2026: tape, for contrast in
+ * that corner). The pictures are the kit's own. */
+static void fan(HkBuf *b, const float *p, int n, float cx, float cy, float s, uint32_t c)
+{
+    int i;
+    for (i = 1; i + 1 < n; i++)
+        tri(b, cx + p[0] * s, cy + p[1] * s, c, cx + p[2 * i] * s, cy + p[2 * i + 1] * s, c,
+            cx + p[2 * i + 2] * s, cy + p[2 * i + 3] * s, c);
+}
+
+/* One pickup's picture in a box s wide centred on (cx, cy), in ink with
+ * paper showing through where it is cut. */
+static void pick_glyph(HkBuf *b, int pick, float cx, float cy, float s, uint32_t ink, uint32_t paper)
+{
+    static const float bolt0[] = { 0.12f, -0.50f, -0.30f, 0.08f, 0.02f, 0.08f, 0.28f, -0.50f };
+    static const float bolt1[] = { -0.02f, -0.10f, 0.30f, -0.10f, -0.16f, 0.52f, -0.06f, 0.08f };
+    static const float nose[] = { 0, 0.07f, 0.055f, 0.18f, -0.055f, 0.18f };
+    static const float neck[] = { -0.13f, -0.32f, 0.13f, -0.32f, 0.20f, -0.20f, -0.20f, -0.20f };
+    static const float bombs[3][3][2] = { { { 0, 0.06f } }, { { -0.20f, 0.12f }, { 0.20f, 0.12f } },
+                                          { { 0, -0.14f }, { -0.23f, 0.22f }, { 0.23f, 0.22f } } };
+    const int n0 = b->n;
+    int i;
+    switch (pick) {
+    case HK_PICK_BOOST:                         /* only going by in the spin */
+        for (i = 0; i < 2; i++) {
+            const float a[] = { -0.36f + 0.34f * i, -0.32f, -0.12f + 0.34f * i, -0.32f, 0.12f + 0.34f * i, 0,
+                                -0.12f + 0.34f * i, 0 };
+            const float c[] = { -0.12f + 0.34f * i, 0, 0.12f + 0.34f * i, 0, -0.12f + 0.34f * i, 0.32f,
+                                -0.36f + 0.34f * i, 0.32f };
+            fan(b, a, 4, cx, cy, s, ink);
+            fan(b, c, 4, cx, cy, s, ink);
+        }
+        break;
+    case HK_PICK_BOLT:
+        fan(b, bolt0, 4, cx, cy, s, ink);
+        fan(b, bolt1, 4, cx, cy, s, ink);
+        break;
+    case HK_PICK_SKULL:
+        disc(b, cx, cy - 0.10f * s, 0.40f * s, 0.36f * s, ink, ink);
+        rect(b, cx - 0.22f * s, cy + 0.10f * s, cx + 0.22f * s, cy + 0.44f * s, ink, ink);
+        disc(b, cx - 0.16f * s, cy - 0.06f * s, 0.11f * s, 0.12f * s, paper, paper);
+        disc(b, cx + 0.16f * s, cy - 0.06f * s, 0.11f * s, 0.12f * s, paper, paper);
+        fan(b, nose, 3, cx, cy, s, paper);
+        for (i = -1; i < 2; i++)
+            rect(b, cx + (i * 0.11f - 0.018f) * s, cy + 0.27f * s, cx + (i * 0.11f + 0.018f) * s, cy + 0.45f * s, paper, paper);
+        break;
+    case HK_PICK_BOMB1: case HK_PICK_BOMB2: case HK_PICK_BOMB3: {
+        const int n = pick - HK_PICK_BOMB1 + 1;
+        const float r = (n == 1 ? 0.33f : n == 2 ? 0.22f : 0.20f) * s;
+        for (i = 0; i < n; i++) {
+            const float x = cx + bombs[n - 1][i][0] * s, y = cy + bombs[n - 1][i][1] * s;
+            stroke(b, x + 0.5f * r, y - 0.7f * r, x + 0.95f * r, y - 1.35f * r, 0.26f * r, ink);
+            disc(b, x + 1.05f * r, y - 1.45f * r, 0.24f * r, 0.24f * r, ink, ink);
+            disc(b, x, y, r, r, ink, ink);
+            stroke(b, x - 0.55f * r, y - 0.05f * r, x - 0.2f * r, y - 0.5f * r, 0.18f * r, paper);
+        }
+        break;
+    }
+    case HK_PICK_TUBE: {
+        const float hw = 0.15f * s, t = cy - 0.44f * s, bt = cy + 0.30f * s;
+        rect(b, cx - hw - 0.08f * s, t, cx + hw + 0.08f * s, t + 0.10f * s, ink, ink);
+        rect(b, cx - hw, t, cx + hw, bt, ink, ink);
+        disc(b, cx, bt, hw, hw, ink, ink);
+        rect(b, cx - hw + 0.05f * s, t + 0.14f * s, cx + hw - 0.05f * s, cy, paper, paper);
+        disc(b, cx + 0.01f * s, cy + 0.17f * s, 0.035f * s, 0.035f * s, paper, paper);
+        disc(b, cx - 0.04f * s, cy + 0.29f * s, 0.028f * s, 0.028f * s, paper, paper);
+        rotate_since(b, n0, cx, cy, 0.5f);
+        break;
+    }
+    case HK_PICK_CAN: case HK_PICK_CANS: {
+        const float x = pick == HK_PICK_CANS ? cx - 0.24f * s : cx;     /* the many: x20 beside it */
+        rect(b, x - 0.20f * s, cy - 0.20f * s, x + 0.20f * s, cy + 0.48f * s, ink, ink);
+        fan(b, neck, 4, x, cy, s, ink);
+        rect(b, x - 0.07f * s, cy - 0.47f * s, x + 0.07f * s, cy - 0.32f * s, ink, ink);
+        rect(b, x - 0.20f * s, cy - 0.15f * s, x + 0.20f * s, cy - 0.10f * s, paper, paper);
+        rect(b, x - 0.20f * s, cy + 0.32f * s, x + 0.20f * s, cy + 0.37f * s, paper, paper);
+        disc(b, x, cy + 0.10f * s, 0.10f * s, 0.10f * s, paper, paper);
+        if (pick == HK_PICK_CANS) label(b, "20", cx + 0.04f * s, cy - 0.06f * s, 0.34f * s, ink);
+        break;
+    }
+    case HK_PICK_BALL:
+        disc(b, cx, cy, 0.42f * s, 0.42f * s, ink, ink);
+        disc(b, cx, cy, 0.13f * s, 0.13f * s, paper, paper);
+        for (i = 0; i < 5; i++) {
+            const float a = -1.5707963f + 1.2566371f * i, ca = cosf(a) * s, sa = sinf(a) * s;
+            stroke(b, cx + 0.12f * ca, cy + 0.12f * sa, cx + 0.28f * ca, cy + 0.28f * sa, 0.04f * s, paper);
+            disc(b, cx + 0.34f * ca, cy + 0.34f * sa, 0.07f * s, 0.07f * s, paper, paper);
+        }
+        break;
+    default:
+        label(b, "?", cx - 0.32f * s, cy - 0.42f * s, 0.84f * s, ink);
+        break;
+    }
+}
+
+static void deck_pickup(HkBuf *b, const HkState *s, float w, float u)
+{
+    const float sd = 34 * u, cy = 102 * u;
+    const HkDeckAnim *an = s->anim;
+    const int n0 = b->n;
+    float cx = w - (EDGE + 220) * u + 22 * u;       /* the deck's left end */
+    if (s->show_tags) {                             /* and always clear of the tags' plate */
+        char pair[24];
+        const float left = w - EDGE * u - s->tags_aside - (TAGS_REST * u + deck_tags_pair(s, pair, sizeof pair, 14 * u));
+        if (cx > left - 8 * u - sd * 0.56f) cx = left - 8 * u - sd * 0.56f;
+    }
+    masking_tape(b, cx - sd * 0.56f, cy - sd * 0.48f, sd * 1.12f, sd * 0.96f, u, 31);
+    pick_glyph(b, s->pickup, cx, cy, sd * 0.72f, C_INK, C_TAPE_T);
+    rotate_since(b, n0, cx, cy, -0.05f);
+    if (an && !s->pickup_spin && an->pickup_age < DK_POP_S)
+        scale_since(b, n0, cx, cy, 0.6f + 0.4f * ease_back(an->pickup_age / DK_POP_S));
+    fade_since(b, n0, s->pickup_fade);
+}
+
 static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int banner)
 {
     const float u = h / 480.0f;
@@ -3356,6 +3700,8 @@ static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int b
     deck_race_timer(b, s, w, u);         /* the race place and laps take the score's place */
     if (!s->show_race && (s->show_score || s->show_combo || s->show_name || s->show_tricks))
         deck_score(b, s, u);
+    if (s->show_count) deck_count(b, s, w, h, u);   /* the middle's words first: the deck goes over them */
+    if (s->word) deck_word(b, s, w, h, u);
     if (banner) banner_used = deck_banner(b, s, w, u);   /* the centre banner, under the deck that follows */
     if (s->show_health || s->show_cans) {
         const HkDeckAnim *an = s->anim;
@@ -3372,6 +3718,7 @@ static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int b
     if (s->show_area && s->area[0]) deck_area(b, s, h, u);
     if (s->show_mission && s->mission[0] && !s->show_race) deck_mission(b, s, w, h, u);
     if (s->show_tags)   deck_tags(b, s, w, u);
+    if (s->show_pickup) deck_pickup(b, s, w, u);
     if (s->show_speed)  deck_speed(b, s, w, h, u);
     if (s->show_soul)   deck_soul(b, s, w, h, u);
     if (s->show_soul_live) soul_live_block(b, s, w, h, u);

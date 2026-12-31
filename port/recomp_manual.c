@@ -9381,24 +9381,23 @@ static int s_phone_goal_play, s_phone_goal_call;
  * game's own banner is showing this line (hud_banner_caught). */
 static char s_goal_now[sizeof s_phone_goal.line];
 static double s_goal_now_at = -1e9;
+static const PhoneGoalMem s_phone_goal_mem = { phone_goal_rd32, phone_goal_rd8, NULL };
 static void phone_goal_step(uint32_t mission, double now)
 {
-    static const PhoneGoalMem mem = { phone_goal_rd32, phone_goal_rd8, NULL };
     static double next;
     static int live;
     char line[sizeof s_phone_goal.line];
-    int fresh, play, call = 0;
+    int fresh, play;
+    play = (dk_menu_phone_on() || dk_menu_hud_mission()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
+    /* A call's flag every step, not four times a second: four reads, and the
+     * corner's strips are out of its box's way on the frame it opens. */
+    __atomic_store_n(&s_phone_goal_call, play && phone_goal_call(&s_phone_goal_mem), __ATOMIC_RELEASE);
     if (now >= next || now < next - 1.0) next = now + 0.25; else return;
     line[0] = 0;
-    play = (dk_menu_phone_on() || dk_menu_hud_mission()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE);
-    if (play) {
-        phone_goal_read(&mem, line, sizeof line);
-        call = phone_goal_call(&mem);
-    }
+    if (play) phone_goal_read(&s_phone_goal_mem, line, sizeof line);
     pthread_mutex_lock(&s_phone_goal_mu);
     fresh = mission_line_step(&s_phone_goal, line, mission, s_stage);
     s_phone_goal_play = play;
-    s_phone_goal_call = call;
     snprintf(s_goal_now, sizeof s_goal_now, "%s", line);
     s_goal_now_at = now;
     pthread_mutex_unlock(&s_phone_goal_mu);
@@ -9410,7 +9409,39 @@ static void phone_goal_step(uint32_t mission, double now)
 }
 /* 1 while a call's box is up, for the pieces it would cover. */
 int xbox_hud_call(void);
-int xbox_hud_call(void) { return s_phone_goal_call; }
+/* When the text box draw last put up a talk box: any window without the
+ * banner's style, DJ K's calls, the police and everyone else (the banner
+ * catch says so as it passes). The runner's flag knows only the calls that
+ * are a mission's own. */
+static uint32_t s_talk_box_ms;
+int xbox_hud_call(void)
+{
+    const uint32_t at = __atomic_load_n(&s_talk_box_ms, __ATOMIC_ACQUIRE);
+    if (at && (int32_t)((uint32_t)(jsrf_now() * 1000.0) - at) < 150) return 1;
+    return __atomic_load_n(&s_phone_goal_call, __ATOMIC_ACQUIRE);
+}
+/* The letters of the line the game's own banner has typed, while it types:
+ * the corner strip types along with it. 0 once it is whole, or not up. */
+static uint32_t s_goal_typed_ms;
+static int s_goal_typed;
+int xbox_phone_goal_typed(void);
+int xbox_phone_goal_typed(void)
+{
+    const uint32_t at = __atomic_load_n(&s_goal_typed_ms, __ATOMIC_ACQUIRE);
+    if (!at || (int32_t)((uint32_t)(jsrf_now() * 1000.0) - at) >= 150) return 0;
+    return __atomic_load_n(&s_goal_typed, __ATOMIC_ACQUIRE);
+}
+/* Counts the lines the centre banner has been given (phone_goal.h): it slaps
+ * on when this moves and not when a line it has shown comes back. */
+unsigned xbox_phone_goal_serial(void);
+unsigned xbox_phone_goal_serial(void)
+{
+    unsigned n;
+    pthread_mutex_lock(&s_phone_goal_mu);
+    n = s_phone_goal.serial;
+    pthread_mutex_unlock(&s_phone_goal_mu);
+    return n;
+}
 int xbox_phone_goal(char *out, size_t n);
 int xbox_phone_goal(char *out, size_t n)
 {
@@ -14686,15 +14717,19 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
  * from them. The addresses are this disc's, matched from the PAL disc by
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
-enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER, PX_PIECES };
+enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
+       PX_COUNT, PX_WORD, PX_NAMED, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
-    [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
+    [PX_CALL] = 0xFB380u,       /* a mission's spoken call: logged, never left out */
     [PX_TAGS] = 0x1040B0u,      /* "5/16": a tag done (or the police sprayed) */
     [PX_TIMER] = 0x10EC10u,     /* the race (or mission) timer */
     [PX_PLACE] = 0x102DB0u,     /* the race place */
     [PX_LAP] = 0x103AE0u,       /* the race lap, "LAP 2/3" */
     [PX_BANNER] = 0xF8130u,     /* the text box's draw: every window, the mission's among them */
+    [PX_COUNT] = 0x10E750u,     /* a race's countdown, and a lesson's GO and OK */
+    [PX_WORD] = 0xFD3E0u,       /* a sign's words: FINISH, YOU WIN, TIME UP, FINAL LAP... */
+    [PX_NAMED] = 0xFD190u,      /* a sign's names: areas and missions, and 1ST to 4TH */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14744,6 +14779,9 @@ static struct {
     int32_t score;
     int item_ok;                    /* item is the getter's, read this frame */
     int32_t item;
+    int pickup, pickup_spin;        /* the pickup ours draws in the slot's place, -1 none */
+    float pickup_fade;
+    double pickup_seen;
 } s_snap;
 static uint32_t s_snap_seq;
 /* The scoring snapshot, published by the trio/count catches and the
@@ -14906,6 +14944,8 @@ int xbox_hud_known(void)
             if (pc < PX_PIECES && s_hud_poff[j] + 4u > s_px_need[pc])
                 s_px_need[pc] = s_hud_poff[j] + 4u;
         }
+        s_px_need[PX_COUNT] = HUD_COUNT_NEED;               /* their fields are named in hud_rules.h */
+        s_px_need[PX_WORD] = s_px_need[PX_NAMED] = HUD_SIGN_NEED;
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
                 pok ? "configured" : "invalid, popups stay the game's");
@@ -15203,7 +15243,7 @@ static struct {
     int32_t place, lap, laps;
 } s_px;
 static uint32_t s_px_seq;
-static unsigned long s_cnt_soul_skip, s_cnt_title_skip, s_cnt_tags_skip;
+static unsigned long s_cnt_soul_skip, s_cnt_tags_skip;
 
 /* The area's tag count as the game's own summary last gave it, for the
  * stage it was given in (game thread only; s_px publishes it). */
@@ -15439,6 +15479,32 @@ static int hud_slot_idle(uint32_t node, uint32_t chr, double now, int would_skip
     return idle;
 }
 
+/* The pickup in the slot, put on Deck's own tape: 1 when it was, and the
+ * game's slot is left out. The fade is the slot's own. */
+static int hud_slot_pickup(uint32_t node, double now)
+{
+    uint32_t state;
+    int32_t item = s_stat.v[ST_ITEM];
+    int p;
+    float fade;
+    if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) <= 0 || recomp_hud_hidden()) return 0;
+    state = MEM32(node + s_hud_poff[PO_ITEM_STATE]);
+    p = hud_item_pickup(state, (int32_t)MEM32(node + s_hud_poff[PO_ITEM_HELD]),
+                        (int32_t)MEM32(node + s_hud_poff[PO_ITEM_ICON]),
+                        (int32_t)MEM32(node + s_hud_poff[PO_ITEM_SPIN]),
+                        s_stat.ok && hud_item_plausible(item), item);
+    if (p < 0) return 0;
+    fade = MEMF(node + s_hud_poff[PO_ITEM_FADE]);
+    if (!hud_unit(fade)) return 0;
+    hud_seq_begin();
+    s_snap.pickup = p;
+    s_snap.pickup_spin = state == HUD_ITEM_SPIN;
+    s_snap.pickup_fade = state == HUD_ITEM_SPIN ? 1.0f : fade;
+    s_snap.pickup_seen = now;
+    hud_seq_end();
+    return 1;
+}
+
 /* The health catch's read: the score and the held item, or under the
  * HUD log all seventeen. ses and chr have passed the core's lookup. */
 static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
@@ -15553,11 +15619,12 @@ static void hud_caught(int piece)
     if (skip && piece == HUD_BOOST
         && !(s_snap.visible[HUD_GAUGE] && now - s_snap.seen[HUD_GAUGE] < 0.1))
         skip = 0;
-    /* The same node is the game's item slot: Deck draws no pickups, so
-     * while one is held or spinning in, the slot is the game's own (the
-     * bit alone had Deck leave out every pickup, in practice races and
-     * Flag among them). */
-    if (piece == HUD_BOOST && !hud_slot_idle(node, chr, now, skip))
+    /* The same node is the game's item slot. A pickup held or spinning in
+     * goes on Deck's own tape (hud_slot_pickup); one that can't be told
+     * for sure keeps the game's slot (the bit alone once had Deck leave
+     * out every pickup, in practice races and Flag among them). */
+    if (piece == HUD_BOOST && !hud_slot_idle(node, chr, now, skip)
+        && !(skip && hud_slot_pickup(node, now)))
         skip = 0;
     /* HUD hide (item 39): while White has the HUD off, a visible
      * piece is left out whichever the style -- the host draws
@@ -15576,18 +15643,31 @@ static void hud_hook_trio(void);
 static void hud_hook_count(void);
 static void hud_hook_soul(void);
 static void hud_hook_name(void);   /* T3: the trick name's draw (0x1045D0) */
-static void hud_hook_title(void);
+static void hud_hook_call(void);
 static void hud_hook_tags(void);
 static void hud_hook_timer(void);
 static void hud_hook_place(void);
 static void hud_hook_lap(void);
 static void hud_hook_banner(void);
+static void hud_hook_count_word(void);
+static void hud_hook_word(void);
+static void hud_hook_named(void);
+static recomp_func_t hud_watch_hook(uint32_t va);
 
+#define HUD_CODE_LO 0xF8000u
+#define HUD_CODE_HI 0x110000u
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) <= 0)
         return (recomp_func_t)0;
+    if (hud_logging()) {
+        recomp_func_t w = hud_watch_hook(va);
+        if (w) return w;
+    }
+    /* Every draw caught lies in this run of the game's code, and most calls
+     * that come through here don't: one test for those. */
+    if (va - HUD_CODE_LO >= HUD_CODE_HI - HUD_CODE_LO) return (recomp_func_t)0;
     if (va == s_hud_va[HUD_HEALTH]) return hud_hook_health;
     if (va == s_hud_va[HUD_GAUGE])  return hud_hook_gauge;
     if (va == s_hud_va[HUD_SPRAY])  return hud_hook_spray;
@@ -15605,12 +15685,15 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     }
     if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
         if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
-        if (va == s_px_va[PX_TITLE]) return hud_hook_title;
+        if (va == s_px_va[PX_CALL])  return hud_logging() ? hud_hook_call : (recomp_func_t)0;
         if (va == s_px_va[PX_TAGS])  return hud_hook_tags;
         if (va == s_px_va[PX_TIMER]) return hud_hook_timer;
         if (va == s_px_va[PX_PLACE]) return hud_hook_place;
         if (va == s_px_va[PX_LAP])   return hud_hook_lap;
         if (va == s_px_va[PX_BANNER]) return hud_hook_banner;
+        if (va == s_px_va[PX_COUNT]) return hud_hook_count_word;
+        if (va == s_px_va[PX_WORD])  return hud_hook_word;
+        if (va == s_px_va[PX_NAMED]) return hud_hook_named;
     }
     return (recomp_func_t)0;
 }
@@ -16475,6 +16558,7 @@ static void hud_px_through(int piece)
     if (f) f(); else g_esp += 8;
 }
 
+static void hud_race_words(const char *what, uint32_t node, uint32_t from, int n, double now);
 static uint32_t hud_core_session(double now, uint32_t *bits)
 {
     uint32_t ses = s_core.ses;
@@ -16509,9 +16593,9 @@ static void hud_soul_log(uint32_t node, uint32_t no, uint32_t state, uint32_t fa
     l_node = node; l_no = no; l_state = state; l_found = found; l_ok = ok; l_bit = bit;
     l_at = now;
     fprintf(stderr, "[HUDSOUL] t=%.2f node %08X no %u state %u fade raw %08X (alpha %.2f) "
-            "stat 0xB %d (+1 = %d) flag %u confirmed %d style %d skipped %lu title skipped %lu\n",
+            "stat 0xB %d (+1 = %d) flag %u confirmed %d style %d skipped %lu\n",
             now, node, no, state, fade, hud_soul_alpha(fade), found, found + 1, bit, ok,
-            xbox_hud_style(), s_cnt_soul_skip, s_cnt_title_skip);
+            xbox_hud_style(), s_cnt_soul_skip);
 }
 
 static void hud_soul_caught(void)
@@ -16581,21 +16665,22 @@ static void hud_soul_caught(void)
 }
 static void hud_hook_soul(void) { hud_soul_caught(); }
 
-/* The 3D title the game shows with a soul popup. Its class may draw
- * other titles, so it is left out only beside ours: Deck, and ours
- * showing by the same rule the overlay uses. */
-static void hud_title_caught(void)
+/* A mission's spoken call: DJ K's box and the other characters', with its
+ * words. Until 0.7.5 this was taken for a 3D title shown with the soul popup
+ * and left out beside ours, so a call that came in while GET No. N was up
+ * had no box. It is always the game's own now; under the HUD log its words
+ * are written down, for the redraw that is to come. */
+static void hud_call_caught(void)
 {
-    double now = jsrf_now();
-    if (hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == s_hud_lk[LK_DRAW_PASS]
-        && (hud_skip_style() != 0 || recomp_hud_hidden()) && now >= s_snap.multi_until
-        && hud_soul_shown(s_px.soul_ok, s_px.soul_state, now - s_px.soul_seen)) {
-        s_cnt_title_skip++;
-        g_esp += 8; return;   /* ret 4 */
+    static uint32_t l_node;
+    uint32_t node = g_ecx;
+    if (node != l_node) {
+        l_node = node;
+        hud_race_words("mission call", node, 0x80u, 20, jsrf_now());
     }
-    hud_px_through(PX_TITLE);
+    hud_px_through(PX_CALL);
 }
-static void hud_hook_title(void) { hud_title_caught(); }
+static void hud_hook_call(void) { hud_call_caught(); }
 
 /* ---- The live graffiti soul indicator ----------------------------------
  * While a soul challenge is under way and on track, the soul's badge
@@ -17024,9 +17109,9 @@ void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *puls
 
 /* ---- The race: timer, place and lap ---------------------------------------
  * Caught at their draws like the popups. The timer needs no player of its
- * own: its flags say whether it shows, and it is taken only in a race (its
- * mode 3), where it is the race clock, and only while what it holds could
- * be a time; in any other mode the game's own timer draws. The place and
+ * own: its flags say whether it shows, and it is taken in every mode it
+ * runs in (a race, a timed mission, a test run), and only while what it
+ * holds could be a time. The place and
  * lap nodes are taken only where the stat getter's own count for the
  * player the core resolved agrees with them (single player), so an offset
  * that is wrong on this disc leaves the game's pieces drawing. Deck draws
@@ -17087,7 +17172,7 @@ static void hud_timer_caught(void)
     flags = MEM32(node + s_hud_poff[PO_TIMER_FLAGS]);
     secs = MEMF(node + s_hud_poff[PO_TIMER_SECS]);
     mode = MEM32(node + s_hud_poff[PO_TIMER_MODE]);
-    ok = mode == HUD_RACE_MODE && hud_timer_ok(secs, flags) && now >= s_snap.multi_until;
+    ok = hud_timer_mode_ok(mode) && hud_timer_ok(secs, flags) && now >= s_snap.multi_until;
     hud_race_publish(PX_TIMER, ok, now, secs, 0, 0);
     if (hud_logging()) {
         if (node != l_node) {
@@ -17186,6 +17271,208 @@ static void hud_lap_caught(void)
 }
 static void hud_hook_lap(void) { hud_lap_caught(); }
 
+/* The overlay's view of a pickup in the slot. */
+void xbox_hud_read_pickup(int *show, int *pickup, int *spin, float *fade)
+{
+    double now = jsrf_now();
+    int tries;
+    typeof(s_snap) sn;
+    memset(&sn, 0, sizeof sn);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sn = s_snap;
+        if (__atomic_load_n(&s_snap_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show = sn.pickup_seen > 0 && now - sn.pickup_seen < 0.1 && now >= sn.multi_until;
+    *pickup = sn.pickup; *spin = sn.pickup_spin; *fade = sn.pickup_fade;
+}
+
+/* ---- The countdown, and the words at the end ------------------------------
+ * Taken in Deck, one player, English (the words are pictures the game holds
+ * by language), and only while what the node holds could be one (hud_rules.h).
+ * Ours goes by the node's own strengths, so it keeps the game's beat. With
+ * the HUD hidden (White) they stay the game's, as they always have. */
+static struct {
+    double count_seen, word_seen[2];
+    int count, word[2];             /* [0] the words' own method, [1] the names': the places */
+    float bright[4], grow[4], in[2];
+} s_hud_say;
+static uint32_t s_hud_say_seq;
+static unsigned long s_cnt_count_word_skip, s_cnt_sign_skip;
+
+/* The phone's own HUD row off: nothing of ours is drawn, so the words that
+ * start and end a race stay the game's. */
+__attribute__((weak)) int dk_menu_phone_hud_off(void);
+__attribute__((weak)) int dk_menu_phone_hud_off(void) { return 0; }
+
+static int hud_say_ours(double now)
+{
+    return hud_skip_style() != 0 && !recomp_hud_hidden() && !dk_menu_phone_hud_off()
+        && now >= s_snap.multi_until
+        && MEM32(PHONE_GOAL_LANG) == 1u;
+}
+
+static void hud_count_word_caught(void)
+{
+    static uint32_t l_node, l_at, l_state;
+    static int l_take = -1;
+    uint32_t node = g_ecx, arg, kind, at, state;
+    float bright[4], grow[4];
+    double now = jsrf_now();
+    int i, take;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, s_px_need[PX_COUNT])
+        || ((arg = MEM32(g_esp + 4u)) != s_hud_lk[LK_DRAW_PASS] && arg != HUD_COUNT_PASS2)) {
+        hud_px_through(PX_COUNT);
+        return;
+    }
+    kind = MEM32(node + HUD_COUNT_KIND);
+    at = MEM32(node + HUD_COUNT_AT);
+    state = MEM32(node + HUD_COUNT_STATE);
+    for (i = 0; i < 4; i++) {
+        bright[i] = MEMF(node + HUD_COUNT_BRIGHT + 4u * (uint32_t)i);
+        grow[i] = MEMF(node + HUD_COUNT_GROW + 4u * (uint32_t)i);
+    }
+    take = hud_count_ok(kind, at, state, bright, grow) && hud_say_ours(now);
+    if (hud_logging() && (node != l_node || at != l_at || state != l_state || take != l_take)) {
+        if (node != l_node) hud_race_words("countdown", node, 0x40u, 29, now);
+        l_node = node; l_at = at; l_state = state; l_take = take;
+        fprintf(stderr, "[HUDCOUNT] t=%.2f node %08X pass %u kind %u at %u state %u bright %.2f %.2f %.2f %.2f "
+                "grow %.2f %.2f %.2f %.2f -> %s, left out %lu\n", now, node, arg, kind, at, state,
+                bright[0], bright[1], bright[2], bright[3], grow[0], grow[1], grow[2], grow[3],
+                take ? "taken" : "the game's", s_cnt_count_word_skip);
+    }
+    if (!take) { hud_px_through(PX_COUNT); return; }
+    __atomic_add_fetch(&s_hud_say_seq, 1u, __ATOMIC_ACQ_REL);
+    if (kind) {                                 /* a lesson's word: shown as the others are */
+        s_hud_say.word[0] = kind == 1u ? HUD_WORD_GO : HUD_WORD_OK;
+        s_hud_say.in[0] = bright[0];
+        s_hud_say.word_seen[0] = now;
+    } else {
+        s_hud_say.count = 1;
+        memcpy(s_hud_say.bright, bright, sizeof bright);
+        memcpy(s_hud_say.grow, grow, sizeof grow);
+        s_hud_say.count_seen = now;
+    }
+    __atomic_add_fetch(&s_hud_say_seq, 1u, __ATOMIC_RELEASE);
+    s_cnt_count_word_skip++;
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_count_word(void) { hud_count_word_caught(); }
+
+/* A sign's draw method, called with the sign in ecx and nothing on the stack
+ * but the way back. */
+static void hud_sign_caught(int piece)
+{
+    static uint32_t l_node, l_kind;
+    static int l_take = -1;
+    const int named = piece == PX_NAMED;
+    uint32_t node = g_ecx, kind;
+    float in, bar;
+    double now = jsrf_now();
+    recomp_func_t f;
+    int word, take;
+    if (hud_ptr_ok(g_esp, 4u) && hud_ptr_ok(node, s_px_need[piece])) {
+        kind = MEM32(node + HUD_SIGN_KIND);
+        in = MEMF(node + HUD_SIGN_IN);
+        bar = MEMF(node + HUD_SIGN_BAR);
+        word = hud_sign_word(named, kind);
+        take = word && hud_unit(in) && hud_unit(bar) && hud_say_ours(now);
+        if (hud_logging() && (node != l_node || kind != l_kind || take != l_take)) {
+            l_node = node; l_kind = kind; l_take = take;
+            fprintf(stderr, "[HUDSIGN] t=%.2f node %08X method %08X says %u (word %d) in %.2f bar %.2f "
+                    "-> %s, left out %lu\n", now, node, s_px_va[piece], kind, word, in, bar,
+                    take ? "taken" : "the game's", s_cnt_sign_skip);
+        }
+        if (take) {
+            __atomic_add_fetch(&s_hud_say_seq, 1u, __ATOMIC_ACQ_REL);
+            s_hud_say.word[named] = word;
+            s_hud_say.in[named] = in;
+            s_hud_say.word_seen[named] = now;
+            __atomic_add_fetch(&s_hud_say_seq, 1u, __ATOMIC_RELEASE);
+            s_cnt_sign_skip++;
+            g_esp += 4; return;                 /* ret: no argument to pop */
+        }
+    }
+    f = recomp_lookup(s_px_va[piece]);
+    s_cnt_through++;
+    if (f) f(); else g_esp += 4;
+}
+static void hud_hook_word(void)  { hud_sign_caught(PX_WORD); }
+static void hud_hook_named(void) { hud_sign_caught(PX_NAMED); }
+
+/* The overlay's view: the countdown, and one word, the place winning when a
+ * race's end has both up. */
+void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *word, float *in)
+{
+    double now = jsrf_now();
+    int tries, i;
+    typeof(s_hud_say) v;
+    memset(&v, 0, sizeof v);
+    for (tries = 0; tries < 1000; tries++) {
+        uint32_t a = __atomic_load_n(&s_hud_say_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        v = s_hud_say;
+        if (__atomic_load_n(&s_hud_say_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    *show_count = v.count && now - v.count_seen < 0.1;
+    memcpy(bright, v.bright, sizeof v.bright);
+    memcpy(grow, v.grow, sizeof v.grow);
+    *word = 0; *in = 0;
+    for (i = 1; i >= 0 && !*word; i--)
+        if (v.word[i] && now - v.word_seen[i] < 0.1) { *word = v.word[i]; *in = v.in[i]; }
+}
+
+/* ---- The pieces still to be redrawn, under the HUD log --------------------
+ * RECOMP_DK_HUD_LOG=1 writes down each of these as the game draws it: the
+ * words of its node when it is new, and a line when the one that says what it
+ * is or where it stands changes. It is how their fields get their names on
+ * this disc before anything is drawn in their place. Off, not one of these
+ * addresses is so much as compared. */
+static const struct { uint32_t va; const char *what; uint16_t from, n, on; } k_hud_watch[] = {
+    { 0x0FDCD0u, "talk box (a call or a speech bubble)", 0x40u, 24u, 0x7Cu },
+    { 0x0FFA80u, "a call's portrait",                    0x40u, 12u, 0x44u },
+    { 0x0FA580u, "a match's call",                       0x74u, 20u, 0x7Cu },
+    { 0x100D80u, "a marker (1 the talk icon)",           0x40u, 16u, 0x60u },
+    { 0x10CA60u, "the score boxes",                      0x130u, 8u, 0x46Cu },
+    { 0x10A750u, "Jet Technique's score",                0x40u, 16u, 0x48u },
+    { 0x0F9AE0u, "a yes or no question",                 0x40u, 24u, 0x64u },
+    { 0x06EC80u, "the message box",                      0x40u, 28u, 0x98u },
+    { 0x10F670u, "RETRY after a mission",                0x40u, 16u, 0x5Cu },
+};
+enum { HUD_WATCHES = sizeof k_hud_watch / sizeof k_hud_watch[0] };
+static void hud_watched(int i)
+{
+    static struct { uint32_t node, on; unsigned lines; } l[HUD_WATCHES];
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    if (l[i].lines < 400u && hud_ptr_ok(node, k_hud_watch[i].on + 4u)) {
+        const uint32_t on = MEM32(node + k_hud_watch[i].on);
+        if (node != l[i].node) {
+            hud_race_words(k_hud_watch[i].what, node, k_hud_watch[i].from, k_hud_watch[i].n, now);
+            l[i].lines++;
+        }
+        if (node != l[i].node || on != l[i].on) {
+            l[i].node = node; l[i].on = on; l[i].lines++;
+            fprintf(stderr, "[HUDWATCH] t=%.2f %s node %08X +0x%X %08X\n", now, k_hud_watch[i].what, node,
+                    k_hud_watch[i].on, on);
+        }
+    }
+    recomp_lookup(k_hud_watch[i].va)();         /* there: hud_watch_hook looked */
+}
+#define HUD_WATCHED(i) static void hud_watched_##i(void) { hud_watched(i); }
+HUD_WATCHED(0) HUD_WATCHED(1) HUD_WATCHED(2) HUD_WATCHED(3) HUD_WATCHED(4)
+HUD_WATCHED(5) HUD_WATCHED(6) HUD_WATCHED(7) HUD_WATCHED(8)
+static recomp_func_t hud_watch_hook(uint32_t va)
+{
+    static const recomp_func_t f[HUD_WATCHES] = { hud_watched_0, hud_watched_1, hud_watched_2, hud_watched_3,
+        hud_watched_4, hud_watched_5, hud_watched_6, hud_watched_7, hud_watched_8 };
+    int i;
+    for (i = 0; i < HUD_WATCHES; i++)
+        if (va == k_hud_watch[i].va) return recomp_lookup(va) ? f[i] : (recomp_func_t)0;
+    return (recomp_func_t)0;
+}
+
 /* ---- The game's own mission banner --------------------------------------
  * The text box draw (0xF8130) puts up every window the game shows. The
  * mission's window is the banner-styled one (the style word at +0x48),
@@ -17194,12 +17481,15 @@ static void hud_hook_lap(void) { hud_lap_caught(); }
  * gates on the same range and calls the rest through. What it draws is
  * the text typed so far, in the box at +0x54.
  *
- * In Deck the Encore banner and the corner strip carry the objective,
+ * In Deck the corner strip carries the objective (and Encore's own
+ * centre banner, where that is switched on),
  * so the game's own draw of it stands down (the owner's word, Dec 26,
  * 2026: replace, not cover up) -- the draw only, and only while the box
  * is provably showing the objective the mission reader published from
  * the runner's slot 2: the typed text, cleaned, is the start of that
- * line (hud_rules.h decides). The reader, the strip, the banner's
+ * line (hud_rules.h decides), or before there are letters enough to
+ * tell, or while the same window closes after the runner has let its
+ * line go: the game's never shows for a frame at either end. The reader, the strip, the banner's
  * trigger and the phone's goal all read the runner's fields, never this
  * draw, so standing it down touches nothing they read. A talk box, a
  * different banner, a line that does not match, split screen, Classic:
@@ -17216,8 +17506,12 @@ static void hud_banner_caught(void)
     uint32_t node = g_ecx, style, state;
     double now = jsrf_now();
     char goal[sizeof s_phone_goal.line], typed[HUD_BANNER_TEXT_MAX + 1];
+    /* The window last known to have the objective, by its node, text and time. */
+    static uint32_t held_node;
+    static char held[HUD_BANNER_TEXT_MAX + 1];
+    static double held_at = -1e9;
     size_t tn = 0;
-    int obj = 0, ours, nul = 0;
+    int obj = 0, ours;                          /* obj: -1 not known yet (hud_banner_shows) */
     typed[0] = 0;
     if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, s_px_need[PX_BANNER])) {
         hud_px_through(PX_BANNER);
@@ -17225,24 +17519,49 @@ static void hud_banner_caught(void)
     }
     style = MEM32(node + s_hud_poff[PO_BANNER_STYLE]);
     state = MEM32(node + s_hud_poff[PO_BANNER_STATE]);
-    if ((style & HUD_BANNER_STYLE) && state >= 2u && state <= 7u
-        && hud_goal_now(goal, sizeof goal, now)) {
+    if ((style & HUD_BANNER_STYLE) && state >= 2u && state <= 7u) {
         while (tn < HUD_BANNER_TEXT_MAX) {
             uint8_t c = MEM8(node + HUD_BANNER_TEXT_OFF + (uint32_t)tn);
-            if (!c) { nul = 1; break; }
+            if (!c) break;
             typed[tn++] = (char)c;
         }
-        typed[tn] = 0;
-        if (nul) obj = hud_banner_is_objective(goal, typed);
+        typed[tn] = 0;                          /* a longer line: its start is proof enough */
+        /* The line is read four times a second, so a banner just put up can
+         * be ahead of it, and the game's showed for a moment before ours.
+         * The runner's words are here to be read; do it now. */
+        if (!hud_goal_now(goal, sizeof goal, now) || (obj = hud_banner_shows(goal, typed, state)) != 1) {
+            if (!phone_goal_read(&s_phone_goal_mem, goal, sizeof goal)) goal[0] = 0;
+            obj = hud_banner_shows(goal, typed, state);
+        }
+        if (obj != 1 && node == held_node && now >= held_at && now - held_at < 0.25 && hud_banner_same(held, typed)) {
+            obj = 1;
+            goal[0] = 0;                        /* the strip has it whole already */
+        }
+        if (obj == 1) {
+            held_node = node;
+            held_at = now;
+            memcpy(held, typed, tn + 1u);
+        }
     }
-    ours = hud_banner_skip(hud_skip_style() != 0 || recomp_hud_hidden(), style, state, obj)
+    if (!(style & HUD_BANNER_STYLE) && hud_talk_box(state))
+        __atomic_store_n(&s_talk_box_ms, (uint32_t)(now * 1000.0) | 1u, __ATOMIC_RELEASE);
+    if (obj == 1) {
+        char clean[sizeof goal];
+        const int n = hud_banner_clean(clean, sizeof clean, typed) ? (int)strlen(clean) : 0;
+        __atomic_store_n(&s_goal_typed, n < (int)strlen(goal) ? n : 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_goal_typed_ms, (uint32_t)(now * 1000.0) | 1u, __ATOMIC_RELEASE);
+    }
+    /* With MISSION LINE off nothing of ours carries the objective, so the
+     * game's banner is the only one and stays. */
+    ours = hud_banner_skip((hud_skip_style() != 0 && dk_menu_hud_mission()) || recomp_hud_hidden(),
+                           style, state, obj != 0)
         && now >= s_snap.multi_until;
     if (hud_logging() && (node != l_node || style != l_style || state != l_state
                           || obj != l_obj || ours != l_ours)) {
         l_node = node; l_style = style; l_state = state; l_obj = obj; l_ours = ours;
         fprintf(stderr, "[HUDBANNER] t=%.2f node %08X style %08X state %u typed \"%s\" -> %s, left out %lu\n",
                 now, node, style, state, typed,
-                ours ? "stood down, Encore's banner carries the line" : "the game's own draw",
+                ours ? obj < 0 ? "held back, nothing to tell it by yet" : "stood down, Encore carries the line" : "the game's own draw",
                 s_cnt_banner_skip);
     }
     if (ours) {

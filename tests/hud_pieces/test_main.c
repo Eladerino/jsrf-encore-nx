@@ -39,6 +39,7 @@
 #include <string.h>
 #include "dk_hudkit.h"
 #include "hud_rules.h"
+#include "dk_hud_test.h"
 #include "soul_live.h"
 
 static HkVert s_verts[HK_MAX_VERTS];
@@ -251,6 +252,19 @@ static void item_rules(void)
     if (hud_boost_ready(1, -1, 30, 10)) fail("item_rules: ready with the stat saying nothing");
     if (!hud_boost_ready(0, 3, 12, 10) || hud_boost_ready(0, 0, 9, 10))
         fail("item_rules: the cans fallback");
+    /* the pickup on the tape: what the slot and the item agree on */
+    if (hud_item_pickup(2, 3, 3, 0, 1, 3) != 3) fail("item_rules: a held skull not taken");
+    if (hud_item_pickup(2, 3, 3, 0, 0, 0) != 3) fail("item_rules: not taken by the slot alone");
+    if (hud_item_pickup(2, 0, 3, 0, 1, 3) != 3) fail("item_rules: not taken by the stat alone");
+    if (hud_item_pickup(2, 10, 10, 0, 0, 10) != HUD_ITEM_BALL) fail("item_rules: the ball not taken");
+    if (hud_item_pickup(2, 0, 3, 0, 1, 0) != -1) fail("item_rules: a stale icon taken");
+    if (hud_item_pickup(2, 1, 1, 0, 1, 1) != -1) fail("item_rules: the unseen item taken");
+    if (hud_item_pickup(2, 11, 11, 0, 0, 0) != -1) fail("item_rules: an unknown item taken");
+    if (hud_item_pickup(7, -1, 5, 0, 1, -1) != 5) fail("item_rules: a pickup leaving not faded out");
+    if (hud_item_pickup(HUD_ITEM_SPIN, -1, -1, 0, 1, -1) != 0 || hud_item_pickup(HUD_ITEM_SPIN, -1, -1, 8, 1, -1) != 8)
+        fail("item_rules: the spin not taken");
+    if (hud_item_pickup(HUD_ITEM_SPIN, -1, -1, 9, 1, -1) != -1) fail("item_rules: a spin past its icons taken");
+    if (hud_item_pickup(0x41200000u, 3, 3, 0, 1, 3) != -1) fail("item_rules: a state that is none taken");
     printf("item_rules: slot and boost-ready rules hold\n");
 }
 
@@ -535,6 +549,9 @@ static void race_rules(void)
     if (hud_timer_ok(83.25f, HUD_TIMER_HIDDEN | 1u)) fail("race_rules: a hidden timer taken");
     if (hud_timer_ok(-1.0f, 0) || hud_timer_ok(6000.0f, 0) || hud_timer_ok(NAN, 0))
         fail("race_rules: a time the timer could not show taken");
+    /* every mode it runs in, and no word that is not a mode */
+    if (!hud_timer_mode_ok(0) || !hud_timer_mode_ok(3) || !hud_timer_mode_ok(7)) fail("race_rules: a mode not taken");
+    if (hud_timer_mode_ok(0x42A60000u) || hud_timer_mode_ok(~0u)) fail("race_rules: a word that is no mode taken");
     if (!hud_place_ok(2, 1, 2) || !hud_place_ok(2, 1, 1))
         fail("race_rules: a place agreeing from 1 or from 0 refused");
     if (hud_place_ok(2, 1, 3) || hud_place_ok(2, 0, 2) || hud_place_ok(0, 1, 0)
@@ -900,7 +917,7 @@ static void banner_state(HkState *s, const char *line)
     memset(s, 0, sizeof *s);
     s->group = ',';
     if (line) {
-        s->show_mission = 1;
+        s->show_mission = s->mission_centre = 1;
         snprintf(s->mission, sizeof s->mission, "%s", line);
     }
 }
@@ -947,6 +964,247 @@ static void banner_rules(void)
     hk_deck_step(&an, &s, 1.0f / 60);
     if (an.banner_line[0]) fail("banner_rules: it slapped during a race");
     printf("banner_rules: appear, change, end and race rules hold\n");
+}
+
+static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb);
+
+/* Entering Rokkaku-dai Heights (the owner, Dec 31, 2026: "I get it for a
+ * moment, then the dialog, then it's back again"): the line comes, a talk
+ * box has the corner from a moment later for longer than a banner lasts,
+ * another follows, and they stop. Nothing across the middle at any time: the
+ * corner's line types in with the game, stands aside for the talk, whole
+ * past the edge, and is back in its place after. With the centre banner
+ * switched on it shows once, whole, whatever is said. */
+static void banner_talk(void)
+{
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    Box box;
+    float cx, home = 0, up = 0;
+    unsigned amax;
+    int i, slaps = 0, centre;
+    for (centre = 0; centre < 2; centre++) {
+        memset(&an, 0, sizeof an);
+        banner_state(&s, NULL);
+        hk_deck_step(&an, &s, 1.0f / 60);
+        for (slaps = 0, up = 0, i = 0; i < 60 * 20; i++) {
+            const float t = i / 60.0f;
+            const int talk = (t >= 1.8f && t < 9) || (t >= 9.8f && t < 13), typed = (int)((t - 1) * 40);
+            banner_state(&s, t >= 1 ? "GO TO THE HEIGHTS!" : NULL);
+            s.mission_centre = centre;
+            s.mission_serial = t >= 1 ? 5 : 0;
+            s.mission_typed = t >= 1 && typed < 18 ? (typed < 1 ? 1 : typed) : 0;
+            s.show_area = 1;
+            strcpy(s.area, "ROKKAKU-DAI HEIGHTS");
+            s.corner_busy = talk;
+            hk_deck_step(&an, &s, 1.0f / 60);
+            if (an.banner_age == 0 && an.banner_line[0]) slaps++;
+            if (an.banner_line[0] && an.banner_age < 4.3f) up += 1.0f / 60;
+            s.anim = &an;
+            draw(&b, &s);
+            if (b.dropped) fail("banner_talk: pieces dropped");
+            if (!centre && band_verts(&b, &cx, &amax, &box)) fail("banner_talk: something across the middle");
+            if (centre) continue;
+            if (t > 1.02f && t < 1.1f) {                        /* the line alone */
+                s.show_area = 0;
+                draw(&b, &s);
+                if (box_of(&b).x1 > 110) fail("banner_talk: the line did not type in");
+                continue;
+            }
+            box = box_of(&b);
+            if (t > 1.6f && t < 1.75f) home = box.x1;           /* typed whole, in its place */
+            if (((t > 2.1f && t < 8.9f) || (t > 10.1f && t < 12.9f)) && box.x1 > 0) fail("banner_talk: the strips are in the talk box's way");
+            if (t > 13.3f && fabsf(box.x1 - home) > 0.5f) fail("banner_talk: the strips are not back in place");
+        }
+        if (slaps != centre) fail("banner_talk: the wrong number of banners");
+        if (centre && up < 4.2f) fail("banner_talk: the talk cut the banner short");
+    }
+    if (home < 150) fail("banner_talk: no line in the corner");
+    /* still, with no motion kept: in place, or not there at all */
+    banner_state(&s, "GO TO THE HEIGHTS!");
+    draw(&b, &s);
+    if (box_of(&b).x0 < 0) fail("banner_talk: the still strip is not in place");
+    s.corner_busy = 1;
+    draw(&b, &s);
+    if (box_of(&b).x1 > 0) fail("banner_talk: the still strip is in the way");
+    /* a long line's two rows, typed part way: the first whole, the second begun */
+    banner_state(&s, "GO BACK TO THE GARAGE AND TALK TO THE PROFESSOR THEN MEET EVERYONE");
+    draw(&b, &s);
+    i = b.n;
+    s.mission_typed = 50;
+    draw(&b, &s);
+    if (!(b.n < i && b.n > i / 2)) fail("banner_talk: two rows do not type in turn");
+    /* the centre banner: play stopping for a scene, then the same line, is no
+     * news; another area is */
+    memset(&an, 0, sizeof an);
+    banner_state(&s, NULL);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (slaps = 0, i = 0; i < 600; i++) {
+        banner_state(&s, i < 60 || i > 300 ? "GO TO THE HEIGHTS!" : NULL);
+        s.mission_serial = 9;
+        hk_deck_step(&an, &s, 1.0f / 60);
+        if (an.banner_age == 0 && an.banner_line[0]) slaps++;
+    }
+    if (slaps != 1) fail("banner_talk: slapped again after a scene");
+    s.mission_serial = 10;
+    hk_deck_step(&an, &s, 1.0f / 60);
+    if (an.banner_age != 0) fail("banner_talk: a new entry has no banner");
+    if (!hud_talk_box(1) || !hud_talk_box(7) || hud_talk_box(0) || hud_talk_box(8)) fail("banner_talk: a talk box's states");
+    printf("banner_talk: nothing across the middle, the corner's line out of the talk's way and back\n");
+}
+
+static void count_rules(void)
+{
+    const float on[4] = { 0, 1, 0, 0 }, small[4] = { 1, 0.5f, 1, 1 }, bad[4] = { 0, 83.25f, 0, 0 }, nan4[4] = { 0, NAN, 0, 0 };
+    unsigned k, w;
+    if (!hud_count_ok(0, 1, 2, on, small)) fail("count_rules: a countdown not taken");
+    if (hud_count_ok(0, 1, 5, on, small)) fail("count_rules: taken once done");
+    if (hud_count_ok(0, 4, 2, on, small) || hud_count_ok(3, 1, 2, on, small)) fail("count_rules: a word that is none taken");
+    if (hud_count_ok(0, 1, 2, bad, small) || hud_count_ok(0, 1, 2, nan4, small) || hud_count_ok(0, 1, 2, on, bad))
+        fail("count_rules: strengths that are none taken");
+    if (!hud_count_ok(1, 77, 2, on, bad) || !hud_count_ok(2, 0, 2, on, small)) fail("count_rules: a lesson's word not taken");
+    /* the numbers a sign says, against the kit's own words */
+    if (strcmp(hk_word_text(hud_sign_word(0, 0)), "FINISH!") || strcmp(hk_word_text(hud_sign_word(0, 3)), "YOU LOSE")
+        || strcmp(hk_word_text(hud_sign_word(0, 7)), "YOU WIN!") || strcmp(hk_word_text(hud_sign_word(0, 11)), "TIME UP")
+        || strcmp(hk_word_text(hud_sign_word(0, 12)), "COMPLETE!") || strcmp(hk_word_text(hud_sign_word(0, 0x2C)), "FINAL LAP")
+        || strcmp(hk_word_text(hud_sign_word(1, 0x28)), "1ST") || strcmp(hk_word_text(hud_sign_word(1, 0x2B)), "4TH"))
+        fail("count_rules: a sign says the wrong word");
+    if ((int)HUD_WORD_1ST != (int)HK_WORD_1ST || (int)HUD_WORD_GO != (int)HK_WORD_GO || (int)HUD_WORD_OK != (int)HK_WORD_OK)
+        fail("count_rules: the numbers differ");
+    for (k = 0; k < 256; k++) {
+        const int a = hud_sign_word(0, k), b = hud_sign_word(1, k);
+        if (a < 0 || a >= HK_WORDS || b < 0 || b >= HK_WORDS) fail("count_rules: a word out of range");
+        if (b && (k < 0x28 || k > 0x2B)) fail("count_rules: an area's name taken for a word");
+    }
+    if (hud_sign_word(0, 8) || hud_sign_word(0, 13) || hud_sign_word(0, 14) || hud_sign_word(0, ~0u)) fail("count_rules: an unknown sign taken");
+    for (w = 1; w < HK_WORDS; w++) if (!hk_word_text((int)w)[0]) fail("count_rules: a word with no lettering");
+    if (hk_word_text(0)[0] || hk_word_text(HK_WORDS)[0]) fail("count_rules: lettering for no word");
+    printf("count_rules: the countdown and the signs' words hold\n");
+}
+
+/* Every word and count, large in the middle at 16:9 and inside the frame at
+ * 4:3, fading on the game's own strength; and the fullest race HUD with GO!
+ * over it drops nothing. */
+static void say_draw(void)
+{
+    HkState s;
+    HkBuf b;
+    Box full, faint;
+    int w, i, most;
+    for (w = 1; w < HK_WORDS; w++) {
+        memset(&s, 0, sizeof s);
+        s.group = ',';
+        s.word = w;
+        s.word_in = 1;
+        if (!draw(&b, &s) || b.dropped) fail("say_draw: a word not drawn whole");
+        full = box_of(&b);
+        if (full.x0 < 0 || full.x1 > 640) fail("say_draw: a word past the 4:3 frame");
+        if (fabsf((full.x0 + full.x1) / 2 - 320) > 25) fail("say_draw: a word not in the middle");
+        s.word_in = 0.2f;
+        draw(&b, &s);
+        faint = box_of(&b);
+        if (faint.amax >= full.amax) fail("say_draw: a word leaving did not fade");
+        s.word_in = 0;
+        if (draw(&b, &s)) fail("say_draw: something left of a word gone");
+    }
+    memset(&s, 0, sizeof s);
+    s.group = ',';
+    s.show_count = 1;
+    s.count_bright[1] = 1;
+    if (!draw(&b, &s)) fail("say_draw: no count");
+    full = box_of(&b);
+    s.count_grow[1] = 1;
+    draw(&b, &s);
+    faint = box_of(&b);
+    if (!(faint.y1 - faint.y0 > 1.5f * (full.y1 - full.y0))) fail("say_draw: a count does not come in large");
+    /* the fullest race there is */
+    for (i = 0; i < 4; i++) { s.count_bright[i] = 1; s.count_grow[i] = 0; }
+    s.word = HK_WORD_GAME_OVER; s.word_in = 1;
+    s.show_health = s.show_cans = s.show_speed = s.show_race = s.show_timer = s.show_soul = s.show_pickup = 1;
+    s.boosting = 1; s.speed = s.health = 1; s.cans = s.cans_cap = 30; s.race_pos = 4; s.lap = s.laps = 9; s.soul_no = 119;
+    s.pickup = HK_PICK_BOMB3; s.pickup_fade = 1;
+    s.deck_fx = HK_FX_RAMP | HK_FX_HOTTIP | HK_FX_STREAKS | HK_FX_GLOW;
+    most = draw(&b, &s);
+    if (b.dropped) fail("say_draw: the fullest race drops pieces");
+    printf("say_draw: %d words and the count hold, %d verts at the fullest race\n", HK_WORDS - 1, most);
+}
+
+/* A pickup sits under the deck's left end, clear of the tags' plate however
+ * wide that is, kicks as it lands and fades with the slot. */
+static void pickup_draw(void)
+{
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    Box tape, tags;
+    int p, i;
+    memset(&s, 0, sizeof s);
+    s.group = ',';
+    s.show_pickup = 1; s.pickup_fade = 1;
+    for (p = 0; p < HK_PICKS; p++) {
+        s.pickup = p;
+        if (draw(&b, &s) < 60) fail("pickup_draw: a pickup with no picture");
+    }
+    s.pickup = HK_PICK_BOLT;
+    draw(&b, &s);
+    tape = box_of(&b);
+    if (tape.x0 < 380 || tape.x1 > 470 || tape.y0 < 80 || tape.y1 > 125) fail("pickup_draw: not under the deck's left end");
+    s.pickup_fade = 0.5f;
+    draw(&b, &s);
+    if (box_of(&b).amax > 140) fail("pickup_draw: does not fade with the slot");
+    s.pickup_fade = 1;
+    for (i = 0; i < 3; i++) {
+        HkState t = s;
+        t.show_pickup = 0; t.show_tags = 1; t.tags_done = i == 1 ? 188 : 5; t.tags_total = i == 1 ? 199 : 16;
+        t.tags_aside = i == 2 ? 60 : 0;
+        draw(&b, &t);
+        tags = box_of(&b);
+        t.show_tags = 1; t.show_pickup = 1;
+        { const int only = b.n; draw(&b, &t); b.v += only; b.n -= only; }
+        tape = box_of(&b);
+        if (tape.x1 > tags.x0) fail("pickup_draw: over the tags' plate");
+    }
+    memset(&an, 0, sizeof an);
+    s.show_pickup = 0; hk_deck_step(&an, &s, 0.05f);
+    s.show_pickup = 1; s.pickup_spin = 1; hk_deck_step(&an, &s, 0.05f);
+    if (an.pickup_age < 1) fail("pickup_draw: kicked in the spin");
+    s.pickup_spin = 0; hk_deck_step(&an, &s, 0.05f);
+    if (an.pickup_age != 0) fail("pickup_draw: no kick as it lands");
+    hk_deck_step(&an, &s, 0.05f);
+    if (an.pickup_age <= 0) fail("pickup_draw: kicks for ever");
+    /* the test views: nothing in any of them drops or runs away */
+    for (p = 1; p <= HK_TESTS; p++) {
+        memset(&an, 0, sizeof an);
+        for (i = 0; i < 60 * 45; i++) {
+            memset(&s, 0, sizeof s);
+            s.group = ',';
+            s.show_health = s.show_cans = s.show_speed = 1; s.health = 1; s.cans = s.cans_cap = 30;
+            hk_test_state(&s, p, i / 60.0f);
+            hk_deck_step(&an, &s, 1.0f / 60);
+            s.anim = &an;
+            if (i % 7 == 0) { draw(&b, &s); if (b.dropped) fail("pickup_draw: a test view drops pieces"); }
+        }
+    }
+    printf("pickup_draw: %d pickups on tape, clear of the tags\n", HK_PICKS);
+}
+
+/* What speech needs is there: each of these has strokes of its own. */
+static void letters(void)
+{
+    static const char need[] = "!?&\"+;%'().,:/-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    HkBuf b = { s_verts, 0, HK_MAX_VERTS, 0 };
+    const char *p;
+    for (p = need; *p; p++) {
+        const char one[2] = { *p, 0 };
+        b.n = 0;
+        label(&b, one, 0, 0, 10, C_INK);
+        if (!b.n) { fprintf(stderr, "no '%c'\n", *p); fail("letters: one is missing"); }
+    }
+    b.n = 0;
+    label(&b, " ", 0, 0, 10, C_INK);
+    if (b.n) fail("letters: a space drew something");
+    printf("letters: %d there\n", (int)sizeof need - 1);
 }
 
 /* The banner's band across the middle of the frame (the corner strip lives at
@@ -1111,6 +1369,11 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "name_draw")) name_draw();
     else if (!strcmp(argv[1], "banner_rules")) banner_rules();
     else if (!strcmp(argv[1], "banner_draw")) banner_draw();
+    else if (!strcmp(argv[1], "banner_talk")) banner_talk();
+    else if (!strcmp(argv[1], "count_rules")) count_rules();
+    else if (!strcmp(argv[1], "say_draw")) say_draw();
+    else if (!strcmp(argv[1], "pickup_draw")) pickup_draw();
+    else if (!strcmp(argv[1], "letters")) letters();
     else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();
     else if (!strcmp(argv[1], "soul_live_gone")) live_gone_case();

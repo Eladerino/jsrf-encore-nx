@@ -49,7 +49,7 @@ int main(void)
     set("Tag"); CHECK(!phone_goal_call(&mem)); put(RUN + 0x264, 1); CHECK(phone_goal_call(&mem)); put(RUN + 0x264, 0); CHECK(!phone_goal_call(&mem));
     /* kept up: until the next line, another mission, another stage */
     {
-        MissionLine k = { "", 0, 0 };
+        MissionLine k = { "", 0, 0, "", 0 };
         char big[300];
         CHECK(!mission_line_step(&k, "", 101, 3) && !k.line[0]);
         CHECK(mission_line_step(&k, "Tag 5 spots", 101, 3) && !strcmp(k.line, "Tag 5 spots"));
@@ -61,6 +61,22 @@ int main(void)
         CHECK(!mission_line_step(&k, "", 102, 4));
         memset(big, 'a', sizeof big - 1); big[sizeof big - 1] = 0;
         CHECK(mission_line_step(&k, big, 102, 4) && strlen(k.line) == sizeof k.line - 1);
+    }
+    /* the banner's count: once a line, once an entry. The line taken down and
+     * put back as dialogue starts and stops, with or without the mission's
+     * number moving, is the same line; another area is a new start. */
+    {
+        MissionLine k = { "", 0, 0, "", 0 };
+        unsigned n;
+        mission_line_step(&k, "", 201, 7); CHECK(k.serial == 0);
+        mission_line_step(&k, "Find the gate", 201, 7); n = k.serial; CHECK(n != 0);
+        mission_line_step(&k, "", 201, 7); mission_line_step(&k, "Find the gate", 201, 7); CHECK(k.serial == n);
+        mission_line_step(&k, "", 202, 7); CHECK(!k.line[0]);
+        mission_line_step(&k, "Find the gate", 202, 7); CHECK(k.serial == n && !strcmp(k.line, "Find the gate"));
+        mission_line_step(&k, "Open it", 202, 7); CHECK(k.serial == n + 1);
+        mission_line_step(&k, "Open it", 202, 8); CHECK(k.serial == n + 2);
+        mission_line_step(&k, "", 202, 9); mission_line_step(&k, "Open it", 202, 9); CHECK(k.serial == n + 3);
+        k.serial = ~0u; mission_line_step(&k, "Last", 202, 9); CHECK(k.serial == 1);
     }
     set("Taggu\x83\x5e"); CHECK(none());
     set("bell\x07"); CHECK(none());

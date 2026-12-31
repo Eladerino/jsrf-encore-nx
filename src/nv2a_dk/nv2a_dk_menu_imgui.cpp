@@ -29,6 +29,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -45,6 +46,7 @@
 #include "dk_phone.h"
 #include "dk_phone_imgui.h"
 #include "dk_hudkit.h"
+#include "dk_hud_test.h"
 #include "dk_button_icons.h"
 #include "ach_card.h"   /* the achievements inlay card (port/ach_card.c) */
 
@@ -3696,11 +3698,42 @@ __attribute__((weak)) int nv_window_pref_boost_hold(void);   /* BOOST: HOLD (nv2
 __attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
 __attribute__((weak)) int xbox_phone_goal(char *out, size_t n);     /* the mission's line (port/phone_goal.h) */
-__attribute__((weak)) int xbox_hud_call(void);                      /* a call's box is up, bottom left */
+__attribute__((weak)) unsigned xbox_phone_goal_serial(void);        /* counts the lines the banner has been given */
+__attribute__((weak)) int xbox_phone_goal_typed(void);              /* how much of it the game has typed, 0 all */
+__attribute__((weak)) int xbox_hud_call(void);                      /* a talk box is up, bottom left */
 __attribute__((weak)) int xbox_save_protect_notice(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
+__attribute__((weak)) void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *word, float *in);
+__attribute__((weak)) void xbox_hud_read_pickup(int *show, int *pickup, int *spin, float *fade);
 __attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
+}
+
+/* RECOMP_DK_HUD_TEST=<n>: a test view of the HUD (dk_hud_test.h), 0 none. */
+static int hud_test(void)
+{
+    static int n = -1;
+    if (n < 0) {
+        const char *e = getenv("RECOMP_DK_HUD_TEST");
+        n = e ? atoi(e) : 0;
+        if (n < 0 || n > HK_TESTS) n = 0;
+        if (n) fprintf(stderr, "[HUD] test view %d up\n", n);
+    }
+    return n;
+}
+
+/* The mission's line across the middle on masking tape as it comes, once
+ * for each time one is given: off since the owner asked for ReJet's way with
+ * it (Dec 31, 2026), where the line in the corner is all there is.
+ * RECOMP_DK_HUD_BANNER=1 brings it back. */
+static int hud_centre_banner(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DK_HUD_BANNER");
+        on = e && *e == '1';
+    }
+    return on;
 }
 
 static int hud_pending(void)
@@ -3710,8 +3743,15 @@ static int hud_pending(void)
     if (!xbox_hud_style || !xbox_hud_read || !xbox_hud_style())
         return 0;
     xbox_hud_read(show, &hp, &cans, &cap, &speed, &boosting);
-    if (show[0] || show[1] || show[2])
+    if (show[0] || show[1] || show[2] || hud_test())
         return 1;
+    if (xbox_hud_read_say) {
+        /* a race's countdown and its end can come with the rest hidden */
+        int c, word;
+        float br[4], gr[4], in;
+        xbox_hud_read_say(&c, br, gr, &word, &in);
+        if (c || word) return 1;
+    }
     if (xbox_hud_read_soul) {
         /* The soul piece stays up through the pickup's camera spin,
          * while the rest of the HUD can be hidden. */
@@ -3801,14 +3841,34 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         for (i = 0; s.mission[i]; i++)
             if (s.mission[i] >= 'a' && s.mission[i] <= 'z') s.mission[i] = (char)(s.mission[i] - 32);
         s.show_mission = 1;
+        if (xbox_phone_goal_serial) s.mission_serial = xbox_phone_goal_serial();
+        s.mission_centre = hud_centre_banner();
+        if (xbox_phone_goal_typed) s.mission_typed = xbox_phone_goal_typed();
     }
-    if (xbox_hud_call && xbox_hud_call())       /* a call's box takes that corner while it is up */
-        s.show_area = s.show_mission = 0;
+    {
+        /* A talk box takes that corner while it is up, and for a moment
+         * after, so the strips don't start back between one line and the
+         * next. They slide out of its way and back (hk_deck_step). */
+        static float call_ago = 9.0f;
+        if (xbox_hud_call && xbox_hud_call()) call_ago = 0;
+        else if (call_ago < 9.0f) call_ago += dt;
+        s.corner_busy = call_ago < 0.25f;
+    }
     if (xbox_save_protect_notice)
         s.show_notice = xbox_save_protect_notice(s.notice, sizeof s.notice);   /* item 17: the protected-save notice, any style */
     if (xbox_hud_read_race)
         xbox_hud_read_race(&s.show_timer, &s.timer_s, &s.show_race, &s.race_pos, &s.lap, &s.laps);
+    if (xbox_hud_read_say)
+        xbox_hud_read_say(&s.show_count, s.count_bright, s.count_grow, &s.word, &s.word_in);
+    if (xbox_hud_read_pickup)
+        xbox_hud_read_pickup(&s.show_pickup, &s.pickup, &s.pickup_spin, &s.pickup_fade);
     s.group = ',';
+    if (style == 3 && hud_test()) {
+        static double began;
+        const double now = ImGui::GetTime();
+        if (began <= 0) began = now;
+        hk_test_state(&s, hud_test(), float(now - began));
+    }
     if (style == 3 && xbox_hud_rider)
         xbox_hud_rider(s.rider, sizeof s.rider);     /* the skater being played, "" (SIDE B) until options name it */
     if (style == 3 && dk_menu_tape_track()) {

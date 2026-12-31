@@ -32,6 +32,14 @@ race_draw: Deck's timer sits at the top centre, and its place and lap
 block at the top left in the score's place.
 name_draw: the trick's name under the combo strip, sliding in on the
 name node's own slide and fading on its own alpha.
+banner_talk: entering Rokkaku-dai Heights. The mission's line is in the
+corner alone, types in with the game, slides out for a talk box and back
+after it; the centre banner, switched on, shows once an entry, whole.
+count_rules, say_draw: the countdown's and the signs' numbers are taken
+only where they hold together, and every word is drawn, in the middle,
+inside a 4:3 frame, on the game's own fade.
+pickup_draw: the pickup's tape, clear of the tags, and the test views.
+letters: the lettering has what speech needs.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -59,6 +67,11 @@ cases = {
     "name_draw": ["name_draw: under the strip"],
     "banner_rules": ["banner_rules: appear, change, end and race rules hold"],
     "banner_draw": ["banner_draw: slap, hold, exit and the long line hold"],
+    "banner_talk": ["banner_talk: nothing across the middle"],
+    "count_rules": ["count_rules: the countdown and the signs' words hold"],
+    "say_draw": ["say_draw: 17 words and the count hold"],
+    "pickup_draw": ["pickup_draw: 11 pickups on tape, clear of the tags"],
+    "letters": ["letters:"],
     "banner_skip": ["banner_skip: the game's own banner stands down in Deck"],
     "soul_live_read": ["soul_live_read: course and sheets"],
     "soul_live_gone": ["soul_live_gone: nothing is read"],

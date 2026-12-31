@@ -92,6 +92,13 @@ typedef struct {
     char line[200];
     uint32_t mission;
     int stage;
+    /* What the centre banner is told by: said is the last line it was given
+     * in this area, serial counts the times it was given one. The same line
+     * taken down and put back (the mission's number moving on as dialogue
+     * starts, or play stopping for a scene) is not a new one; entering an
+     * area is a new start, so its line shows once more, once an entry. */
+    char said[200];
+    unsigned serial;
 } MissionLine;
 
 /* now is the line read this time, "" for none. Returns 1 when what is kept
@@ -100,6 +107,7 @@ static inline int mission_line_step(MissionLine *k, const char *now, uint32_t mi
 {
     int fresh = 0;
     size_t n;
+    if (k->stage != stage) k->said[0] = 0;
     if (k->mission != mission || k->stage != stage) {
         fresh = k->line[0] != 0;
         k->line[0] = 0;
@@ -111,6 +119,10 @@ static inline int mission_line_step(MissionLine *k, const char *now, uint32_t mi
     if (n >= sizeof k->line) n = sizeof k->line - 1;
     memcpy(k->line, now, n);
     k->line[n] = 0;
+    if (strcmp(k->line, k->said)) {
+        memcpy(k->said, k->line, n + 1);
+        if (!++k->serial) k->serial = 1;            /* 0 is "not known" to the banner */
+    }
     return 1;
 }
 

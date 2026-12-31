@@ -23,8 +23,13 @@
  * the reels turning with speed, a hit's jolt, a lamp flashing as it fills
  * and BOOST! popping in, a heal spraying on, a boost, then a big hit and
  * the low health pulse. ffmpeg -framerate 30 -i frame%03d.ppm makes it a
- * clip. */
+ * clip.
+ *
+ *   ./hud_mockup out.ppm deck-test<n>-<tenths of a second> [width height]
+ *
+ * One moment of a test view (dk_hud_test.h) over the race or play scene. */
 #include "dk_hudkit.h"
+#include "dk_hud_test.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -301,6 +306,30 @@ int main(int argc, char **argv)
         r = deck_clip(argv[1]);
         free(img);
         return r;
+    }
+    if (!strncmp(scene, "deck-test", 9)) {
+        const int n = atoi(scene + 9);
+        const char *dash = strchr(scene + 9, '-');
+        const float until = dash ? (float)atoi(dash + 1) / 10 : 1;
+        HkDeckAnim an;
+        float t;
+        memset(&an, 0, sizeof an);
+        for (t = 0; ; t += 1.0f / 60) {
+            state_for(&s, n <= 2 || n == 7 ? "race" : "play");
+            s.show_soul = s.show_mission = 0;
+            hk_test_state(&s, n, t);
+            hk_deck_step(&an, &s, 1.0f / 60);
+            if (t >= until) break;
+        }
+        s.anim = &an;
+        backdrop(0);
+        hk_draw_deck(&b, &s, (float)W, (float)H);
+        for (i = 0; i + 2 < b.n; i += 3)
+            raster(&b.v[i]);
+        fprintf(stderr, "test %d at %.1f s, %d triangles, %d dropped\n", n, until, b.n / 3, b.dropped);
+        write_ppm(argv[1]);
+        free(img);
+        return 0;
     }
     if (!strcmp(scene, "deck-banner")) {
         /* The centre mission banner (Dec 26, 2026): the play scene's

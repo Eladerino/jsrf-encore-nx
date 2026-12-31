@@ -139,6 +139,22 @@ static inline int hud_item_slot_idle(uint32_t state, int32_t icon, int item_know
     return !(item_known && item > 0);
 }
 
+/* The pickup to draw on Deck's tape, or -1 to leave the slot to the game:
+ * while it spins, whatever is going by; else the icon it shows, once the
+ * item the slot holds or the item stat says the same, or while it fades out
+ * (the item is used by then). 1 has never been seen held, so it stays the
+ * game's, and so does anything past the ball. */
+#define HUD_ITEM_FADES(state) ((state) == 6u || (state) == 7u)
+#define HUD_ITEM_BALL 10
+static inline int hud_item_pickup(uint32_t state, int32_t held, int32_t icon, int32_t spin,
+                                  int item_known, int32_t item)
+{
+    if (state == HUD_ITEM_SPIN) return spin >= 0 && spin <= 8 ? spin : -1;
+    if (state > HUD_ITEM_SPIN || icon < 2 || icon > HUD_ITEM_BALL) return -1;
+    if (HUD_ITEM_FADES(state)) return icon;
+    return held == icon || (item_known && item == icon) ? icon : -1;
+}
+
 /* A boost is ready when the item stat says so (0), whatever the cans: a
  * pickup held (1-8) takes the boost's place on the button. Without the
  * stat, the cans as before: a boost costs `cost` of them. */
@@ -171,7 +187,11 @@ static inline int hud_tags_is_area(int32_t done, int32_t total, int area_known,
 /* ---- the race: timer, place and lap ------------------------------------- */
 
 #define HUD_TIMER_HIDDEN 0x80000000u   /* the timer node's flags: set, it draws nothing */
-#define HUD_RACE_MODE 3                /* the timer node's mode in a race */
+#define HUD_TIMER_MODES 16u            /* its mode: 3 in a race, others in missions and test runs */
+
+/* A mode the timer could be in: a small number. A word that is not one says
+ * the field is not where it is read on this disc, and the game's stays. */
+static inline int hud_timer_mode_ok(uint32_t mode) { return mode < HUD_TIMER_MODES; }
 
 /* A time the timer could be showing, in seconds, and the node not hidden.
  * The kit draws up to 99:59:99, so anything past that is not a time it
@@ -200,6 +220,57 @@ static inline int hud_lap_ok(int32_t lap, int32_t laps, int stat_known, int32_t 
 {
     return laps >= 1 && laps <= 9 && lap >= 1 && lap <= laps && stat_known
         && hud_race_agrees(lap, stat);
+}
+
+/* ---- the countdown, and the words at the end ------------------------------
+ * The countdown's node: what it is (0 the countdown, 1 a lesson's GO, 2 its
+ * OK), which of 3, 2, 1, GO it is on, how strongly each of the four shows and
+ * how far each still has to shrink, and its state (5: done). A lesson's word
+ * uses the first strength only. */
+#define HUD_COUNT_KIND   0x58u
+#define HUD_COUNT_BRIGHT 0x8Cu
+#define HUD_COUNT_GROW   0x9Cu
+#define HUD_COUNT_AT     0xACu
+#define HUD_COUNT_STATE  0xB0u
+#define HUD_COUNT_NEED   0xB4u
+#define HUD_COUNT_PASS2  8u            /* it is drawn in pass 0 and again in this one */
+
+static inline int hud_unit(float f) { return f == f && f >= -0.01f && f <= 1.01f; }
+
+/* 1 when what the node holds is a countdown, or a lesson's word, that ours
+ * can draw in its place; else the game's draws. */
+static inline int hud_count_ok(uint32_t kind, uint32_t at, uint32_t state, const float bright[4],
+                               const float grow[4])
+{
+    int i;
+    if (kind > 2u || state >= 5u || !hud_unit(bright[0])) return 0;
+    if (kind) return 1;
+    if (at > 3u) return 0;
+    for (i = 0; i < 4; i++)
+        if (!hud_unit(bright[i]) || !(grow[i] == grow[i] && grow[i] >= -0.01f && grow[i] <= 4.0f)) return 0;
+    return 1;
+}
+
+/* A sign: the object that says how a race or a mission ended, and names areas
+ * and missions too. What it says, how far its words are in, and the bar
+ * behind them. Two of its three draw methods are caught, and they take NO
+ * pass: leaving one out pops the return address alone. */
+#define HUD_SIGN_KIND 0x54u
+#define HUD_SIGN_IN   0x74u
+#define HUD_SIGN_BAR  0x90u
+#define HUD_SIGN_NEED 0x94u
+
+/* The word a sign's number says, as dk_hudkit.h's HK_WORD_ (the numbers are
+ * the same, which tests/hud_pieces checks), or 0 for one that stays the
+ * game's: area and mission names, and any number not known. The places are
+ * drawn by the names' method, the rest by the words' own. */
+enum { HUD_WORD_1ST = 12, HUD_WORD_GO = 16, HUD_WORD_OK = 17 };
+static inline int hud_sign_word(int names_method, uint32_t kind)
+{
+    static const unsigned char word[13] = { 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 9, 10 };
+    if (names_method) return kind >= 0x28u && kind <= 0x2Bu ? HUD_WORD_1ST + (int)(kind - 0x28u) : 0;
+    if (kind == 0x2Cu) return 11;
+    return kind < 13u ? word[kind] : 0;
 }
 
 /* ---- LEFT: the area's remaining tags ----------------------------------- */
@@ -333,6 +404,10 @@ static inline int hud_left_popup_is_player(hud_left_stamp *st, int32_t done, int
 
 #define HUD_BANNER_STYLE 0x40000000u   /* the style word's banner bit (node +0x48) */
 
+/* A window without the banner bit is a talk box: it has the bottom left of
+ * the picture from the moment a line starts (1) until it has closed (7). */
+static inline int hud_talk_box(uint32_t state) { return state >= 1u && state <= 7u; }
+
 /* Clean one raw line of the text box's text the way phone_goal_read
  * cleans the runner's (port/phone_goal.h): $x/$y/$c codes dropped with
  * their digits ($c takes one digit, as the game's own cleaner has it),
@@ -381,6 +456,32 @@ static inline int hud_banner_is_objective(const char *goal, const char *typed)
     if (!hud_banner_clean(clean, sizeof clean, typed)) return 0;
     n = strlen(clean);
     return n > 0 && strncmp(goal, clean, n) == 0;
+}
+
+/* What a banner's window is showing, for the stand-down: 1 the objective,
+ * 0 something else, -1 not known yet. A window opens with nothing in it and
+ * types a letter at a time, and the runner's own line can be a moment
+ * behind, so until there are enough letters to tell, there is nothing to
+ * let through either: the game's banner would flash up for those frames. */
+#define HUD_BANNER_TELL 5
+static inline int hud_banner_shows(const char *goal, const char *typed, uint32_t state)
+{
+    char clean[200];
+    size_t n;
+    if (hud_banner_is_objective(goal, typed)) return 1;
+    if (!hud_banner_clean(clean, sizeof clean, typed)) return 0;
+    n = strlen(clean);
+    return !n || (state == 2u && n < HUD_BANNER_TELL) ? -1 : 0;
+}
+
+/* The same window's next frame: held is the text it was last known by, and
+ * a line that has only typed on, or not moved, is the same line, whatever
+ * the runner has done with its own meanwhile. It takes it down, or goes on
+ * to the next mission, while the window is still closing. */
+static inline int hud_banner_same(const char *held, const char *typed)
+{
+    const size_t n = strlen(held);
+    return n >= HUD_BANNER_TELL && !strncmp(held, typed, n);
 }
 
 /* The stand-down itself: ours is Deck (hud_skip_style), or the HUD
