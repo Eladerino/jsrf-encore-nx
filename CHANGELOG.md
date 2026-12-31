@@ -66,6 +66,10 @@ Not in any build yet: tested on a computer only.
   changing skater is a rack of tapes. The game's own maps turn with the right
   stick and these don't. LOADING SCREEN and PAUSE SCREEN in the menu bring the
   game's own back. In English and with one player.
+- **A mission starts across a wall.** With the Deck, a briefing is the area
+  over a whole wall with the way round painted on it as you watch, what kind
+  of mission it is in paint, and what to do on tape. MISSION BRIEFING in the
+  menu brings the game's own back. In English and with one player.
 
 ## 0.7.5
 

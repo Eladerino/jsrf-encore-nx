@@ -33,6 +33,23 @@
 #define TAG_NEXT       0x10Cu
 #define TAG_DATA_POS   0x90u
 
+/* What only a briefing's map has (CMissionMap), by Jet2Decomp again. */
+#define TALK_FIRST     (0x0020C750u + 4u)   /* the characters to talk to: their places, how many, and the next */
+#define TALK_COUNT     0x04u
+#define TALK_NEXT      0x18Cu
+#define TALK_SPAN      0x190u
+#define TALK_ENTRY     0x48u
+#define TALK_AT        0x38u
+#define BALL           0x001EB938u
+#define BALL_STATE     0x08u                /* 2 while somebody has it */
+#define BALL_AT        0x0Cu
+#define FLAGS_OBJECT   0x19B5u              /* a flag mission's flags: the first is the next to take */
+#define FLAGS_TAKEN    0x44u
+#define FLAGS_COUNT    0x48u
+#define FLAGS_LIST     0x50u
+#define OBJECTS        0x0022FCE0u          /* the game's objects by number */
+#define OBJECTS_FIRST  0x98u
+
 #define SOUL_LIST      0x001F9138u
 #define SOUL_SPAN      0x3Cu
 #define SOUL_ID        0x0Cu
@@ -99,6 +116,35 @@ void phone_map_marks(const uint8_t *m, uint32_t skater, PhMarks *k)
         if (id >= 256 || !(rd(m, SAVE_SOULS_OUT + at) & bit) || (rd(m, SAVE_SOULS_HAD + at) & bit)) continue;
         if (k->souls < PH_MAP_SOULS && place(m, t, k->soul[k->souls])) k->souls++;
     }
+}
+
+int phone_map_brief(const uint8_t *m, uint32_t kind, unsigned char *what, float (*at)[3], int most)
+{
+    uint32_t t, i, n, guard;
+    int k = 0;
+    /* the tags with a mark still bare, but for the game where they're somebody's */
+    for (t = kind == 6 ? 0 : rd(m, TAG_LIST), guard = 0; guard < 1024 && xbox_guest_span(t, TAG_SPAN); guard++, t = rd(m, t + TAG_NEXT)) {
+        const uint32_t data = rd(m, t), state = rd(m, t + TAG_STATE);
+        if (!rd(m, t + TAG_ACTIVE)) continue;
+        n = rd(m, t + TAG_MARKS);
+        if (n > 10) n = 10;
+        for (i = 0; i < n && (state >> (3 * i) & 7) != 7; i++) ;
+        if (i < n && k < most && xbox_guest_span(data, TAG_DATA_POS + 12u) && place(m, data + TAG_DATA_POS, at[k])) what[k++] = BRIEF_TAG;
+    }
+    for (t = rd(m, TALK_FIRST), guard = 0; guard < 64 && xbox_guest_span(t, TALK_SPAN); guard++, t = rd(m, t + TALK_NEXT)) {
+        const uint32_t list = rd(m, t);
+        n = rd(m, t + TALK_COUNT);
+        if (n > 16 || !xbox_guest_span(list, n * TALK_ENTRY)) continue;
+        for (i = 0; i < n; i++) if (k < most && place(m, list + i * TALK_ENTRY + TALK_AT, at[k])) what[k++] = BRIEF_PERSON;
+    }
+    if (kind == 7 && rd(m, BALL + BALL_STATE) != 2 && k < most && place(m, BALL + BALL_AT, at[k])) what[k++] = BRIEF_BALL;
+    if (kind == 4 || kind == 12) {
+        const uint32_t all = rd(m, OBJECTS), slot = all + OBJECTS_FIRST + 4u * FLAGS_OBJECT;
+        const uint32_t set = all && xbox_guest_span(all, OBJECTS_FIRST + 4u * FLAGS_OBJECT + 4u) ? rd(m, slot) : 0;
+        if (xbox_guest_span(set, FLAGS_LIST + 4u) && !rd(m, set + FLAGS_TAKEN) && rd(m, set + FLAGS_COUNT)
+            && xbox_guest_span(rd(m, set + FLAGS_LIST), 12u) && k < most && place(m, rd(m, set + FLAGS_LIST), at[k])) what[k++] = BRIEF_FLAG;
+    }
+    return k;
 }
 
 /* The list as things of this many bytes: 1 when all of it reads as one. */
@@ -253,6 +299,21 @@ static void read_start(const uint8_t *m, uint32_t id, int city)
     pthread_attr_destroy(&at);
 }
 
+/* The area's own map, if there is any use in reading it now. */
+static void area_read(const uint8_t *m, uint32_t id)
+{
+    if (GET(s_have) != id && GET(s_failed) != id && !GET(s_busy) && !GET(s_done)) read_start(m, id, 0);
+}
+
+void phone_map_want(const uint8_t *m, uint32_t id, double now)
+{
+    PhoneMapArea a;
+    if (!phone_map_area(id, &a)) id = NOWHERE;
+    SET(s_now_ms, (uint32_t)(now * 1000) | 1u);
+    if (id != GET(s_area)) SET(s_area, id);
+    if (id != NOWHERE) area_read(m, id);
+}
+
 void phone_map_step(const uint8_t *m, uint32_t flow, int in_play, double now)
 {
     static double next;
@@ -266,10 +327,8 @@ void phone_map_step(const uint8_t *m, uint32_t flow, int in_play, double now)
     SET(s_now_ms, ms);
     if (id != GET(s_area)) SET(s_area, id);
     if (id == NOWHERE || !GET(s_wanted_ms) || (int32_t)(ms - GET(s_wanted_ms)) > 1500) return;
-    if (GET(s_have) != id && GET(s_failed) != id && !GET(s_busy)) {
-        const Done *d = GET(s_done);
-        if (!d) read_start(m, id, 0);   /* one waiting to be taken is looked at first */
-    } else if (!GET(s_busy) && !GET(s_city) && !GET(s_city_failed) && GET(s_city_ms) && (int32_t)(ms - GET(s_city_ms)) <= 1500)
+    if (GET(s_have) != id && GET(s_failed) != id && !GET(s_busy)) area_read(m, id);     /* one waiting to be taken is looked at first */
+    else if (!GET(s_busy) && !GET(s_city) && !GET(s_city_failed) && GET(s_city_ms) && (int32_t)(ms - GET(s_city_ms)) <= 1500)
         read_start(m, id, 1);           /* the city after it, never in its way */
     if (now < next && now > next - 1) return;
     next = now + 1.0 / 20;

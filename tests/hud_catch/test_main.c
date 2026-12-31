@@ -22,20 +22,25 @@ static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 
 typedef void (*recomp_func_t)(void);
 enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET,
-       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_PIECES };
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
 static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u,
                                        0xFB380u, 0x115F40u, 0x10A750u, 0x66550u, 0x1129E0u, 0x1133A0u, 0x114A80u,
-                                       0x1137B0u, 0x115030u, 0x115A40u };
+                                       0x1137B0u, 0x115030u, 0x115A40u, 0x111320u, 0x112470u };
 static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
-                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u };
-enum { PHONE_MAP_READY = 2 };
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u, BRIEF_NEED, BRIEF_MAP_NEED };
+enum { PHONE_MAP_NONE, PHONE_MAP_READING, PHONE_MAP_READY };
+#define g_xbox_mem_offset ((uintptr_t)ram)
+static uint32_t wanted;
+static void phone_map_want(const uint8_t *m, uint32_t id, double now) { (void)now; wanted = m == ram ? id : ~0u; }
+static int phone_map_brief(const uint8_t *m, uint32_t kind, unsigned char *what, float (*at)[3], int most)
+{ if (m != ram || kind != 3 || most < 1) return 0; what[0] = 7; at[0][0] = 70; at[0][1] = 0; at[0][2] = 7; return 1; }
 typedef struct { uint32_t file, model, row; } PhoneMapArea;
 static int phone_map_area(uint32_t id, PhoneMapArea *a) { a->row = id >> 16; return a->row < 6; }
-static int map_is = PHONE_MAP_READY, city_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1;
+static int map_is = PHONE_MAP_READY, city_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1, row_brief = 1;
 static int phone_map_state(void) { return map_is; }
 static int phone_city_state(void) { return city_is; }
 static int page_ours(int k, double now);
@@ -43,6 +48,9 @@ int xbox_hud_read_loading(void);
 int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int *done, int *total,
                         int more[4], unsigned *open);
 int xbox_hud_read_book(char text[BOOK_LINES][BOOK_TEXT], unsigned char done[BOOK_LINES], int *lines, int *area);
+int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways, float way[BRIEF_WAY_MAX][3],
+                        int *things, unsigned char what[BRIEF_THING_MAX], float at[BRIEF_THING_MAX][3]);
+int xbox_hud_brief_up(void);
 int xbox_hud_read_skaters(const char *name[SKATER_SLOTS], unsigned char on[SKATER_SLOTS], signed char face[SKATER_SLOTS], int *pick);
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
@@ -109,6 +117,7 @@ static uint32_t s_talk_button_va;
 int dk_menu_phone_hud_off(void) { return phone_off; }
 int dk_menu_page_loading(void) { return row_loading; }
 int dk_menu_page_pause(void) { return row_pause; }
+int dk_menu_page_brief(void) { return row_brief; }
 
 static int bad;
 #define CHECK(x) do { if (!(x)) { bad++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -800,7 +809,7 @@ static void one_held(void (*f)(void), int (*up_now)(void), int kind)
 #define ITS(set, back) do { set; CHECK(!ONE(f, up_now, kind)); back; CHECK(ONE(f, up_now, kind)); } while (0)
     t_now += 3; xbox_hud_box_beat(1);
     for (i = 0; i < 300; i++) CHECK(ONE(f, up_now, kind));
-    ITS(row_pause = 0, row_pause = 1);
+    ITS(*(kind == 6 ? &row_brief : &row_pause) = 0, *(kind == 6 ? &row_brief : &row_pause) = 1);
     ITS(style = 0, style = 3);
     ITS(hidden = 1, hidden = 0);
     ITS(MEM32(PHONE_GOAL_LANG) = 2, MEM32(PHONE_GOAL_LANG) = 1);
@@ -866,6 +875,65 @@ static void rack(void)
     NOT(MEM32(0x7300) = 0, MEM32(0x7300) = ALL);
 }
 
+static int b_kind, b_press, b_ways, b_things;
+static char b_line[TALK_TEXT];
+static float b_way[BRIEF_WAY_MAX][3], b_at[BRIEF_THING_MAX][3];
+static unsigned char b_what[BRIEF_THING_MAX];
+static int up_brief(void) { return xbox_hud_read_brief(&b_kind, &b_press, b_line, sizeof b_line, &b_ways, b_way, &b_things, b_what, b_at); }
+static void brief(void)
+{
+    enum { SAY = 0x13400, LINE = 0x13440, LIST = 0x13600, WAY = 0x14000 };
+    int i;
+#define WINDOW() (memset(ram + NODE, 0, 0x200), MEM32(NODE + BRIEF_STATE) = 1, MEM32(NODE + BRIEF_FILE) = 2, MEM32(NODE + BRIEF_MODEL) = 1, MEM32(NODE + BRIEF_MISSION) = SAY)
+#define COURSE() (memset(ram + NODE, 0, 0x200), MEM32(NODE + BRIEF_HAS_WAY) = 1, MEM32(NODE + BRIEF_WAY_N) = 45, MEM32(NODE + BRIEF_WAY) = WAY)
+    map_is = PHONE_MAP_READY;
+    memset(ram + SAY, 0, 0x1200);
+    MEM32(SAY + MISSION_KIND) = 3; MEM32(SAY + MISSION_LINE) = LINE; MEM32(SAY + MISSION_THINGS) = 3; MEM32(SAY + MISSION_LIST) = LIST;
+    strcpy((char *)ram + LINE, "Beat them to the gate!");
+    for (i = 0; i < 3; i++) { MEM32(LIST + 16 * i) = (uint32_t[]){ 2, 4, 13 }[i]; MEMF(LIST + 16 * i + 4) = 10.f * i; MEMF(LIST + 16 * i + 12) = -5; }
+    for (i = 0; i < 45; i++) { MEMF(WAY + 12 * i) = (float)i; MEMF(WAY + 12 * i + 8) = -(float)i; }
+    WINDOW();
+    one_held(hud_hook_brief, up_brief, 6);
+    call(hud_hook_brief, 1, 0); CHECK(up_brief() && xbox_hud_brief_up() && wanted == 0x00020001u);
+    CHECK(b_kind == 3 && b_press && !strcmp(b_line, "BEAT THEM TO THE GATE!") && !b_ways);
+    CHECK(b_things == 4 && b_what[0] == 2 && b_what[1] == 4 && b_what[2] == 13 && b_what[3] == 7 && b_at[2][0] == 20 && b_at[2][2] == -5 && b_at[3][0] == 70);
+    /* its map, name, head and line go with it, but for the pass that sets the map's place; and the way round is the map's */
+    COURSE(); CHECK(call(hud_hook_course, 1, 0) && call(hud_hook_course, 1, 8) && call(hud_hook_course, 1, 0x13) && !call(hud_hook_course, 1, 7));
+    MEM32(NODE + HUD_SIGN_KIND) = 5; CHECK(call(hud_hook_named, 0, 0));
+    MEM32(NODE + SPOKEN_RUN_WORDS) = LINE; CHECK(call(hud_hook_run, 1, 0));
+    MEM32(NODE) = TALK_BUTTON_VT; CHECK(call(hud_hook_talk_button, 1, 0));
+    WINDOW(); CHECK(ONE(hud_hook_brief, up_brief, 6)); call(hud_hook_brief, 1, 0); CHECK(up_brief() && b_ways == 45 && b_way[44][0] == 44 && b_way[44][2] == -44);
+    MEMF(WAY + 24) = NAN; call(hud_hook_brief, 1, 0); CHECK(up_brief() && !b_ways); MEMF(WAY + 24) = 2;
+    /* none, one too long or that leads nowhere */
+    for (i = 0; i < 4; i++) {
+        t_now += 1; xbox_hud_box_beat(1); xbox_hud_box_beat(1); COURSE();
+        if (i == 0) MEM32(NODE + BRIEF_HAS_WAY) = 0;
+        if (i == 1) MEM32(NODE + BRIEF_WAY_N) = 65;
+        if (i == 2) MEM32(NODE + BRIEF_WAY) = sizeof ram - 100;
+        if (i == 3) MEM32(NODE + BRIEF_WAY_N) = 0xFFFFFFFFu;
+        CHECK(!call(hud_hook_course, 1, 0));    /* and with no page up the map is the game's */
+        WINDOW(); CHECK(ONE(hud_hook_brief, up_brief, 6)); call(hud_hook_brief, 1, 0); CHECK(up_brief() && !b_ways);
+    }
+    /* asking over it, it doesn't wait for a press; and it stays while the area's map is read */
+    MEM32(NODE + BRIEF_STATE) = 2; call(hud_hook_brief, 1, 0); CHECK(up_brief() && !b_press); MEM32(NODE + BRIEF_STATE) = 1;
+    map_is = PHONE_MAP_READING; CHECK(ONE(hud_hook_brief, up_brief, 6)); map_is = PHONE_MAP_READY;
+#undef NOT
+#define NOT(set, back) do { set; CHECK(!ONE(hud_hook_brief, up_brief, 6)); back; CHECK(ONE(hud_hook_brief, up_brief, 6)); } while (0)
+    NOT(map_is = PHONE_MAP_NONE, map_is = PHONE_MAP_READY);
+    NOT(MEM32(NODE + BRIEF_STATE) = 5, MEM32(NODE + BRIEF_STATE) = 1);
+    NOT(MEM32(NODE + BRIEF_MISSION) = 0, MEM32(NODE + BRIEF_MISSION) = SAY);
+    NOT(MEM32(SAY + MISSION_KIND) = 13, MEM32(SAY + MISSION_KIND) = 3);
+    NOT(MEM32(SAY + MISSION_KIND) = 0xFFFFFFFFu, MEM32(SAY + MISSION_KIND) = 3);
+    NOT(MEM32(SAY + MISSION_LINE) = 0x90000000u, MEM32(SAY + MISSION_LINE) = LINE);
+    NOT(MEM32(SAY + MISSION_THINGS) = 257, MEM32(SAY + MISSION_THINGS) = 3);
+    NOT(MEM32(SAY + MISSION_LIST) = sizeof ram - 8, MEM32(SAY + MISSION_LIST) = LIST);
+    /* a mission with nothing to say, and a thing that is none or nowhere */
+    MEM32(SAY + MISSION_LINE) = 0; MEM32(LIST) = 0x23; MEMF(LIST + 16 + 4) = NAN; call(hud_hook_brief, 1, 0);
+    CHECK(up_brief() && !b_line[0] && b_things == 2 && b_what[0] == 13 && b_what[1] == 7);
+    MEM32(SAY + MISSION_THINGS) = 200; for (i = 0; i < 200; i++) MEM32(LIST + 16 * i) = 0;
+    call(hud_hook_brief, 1, 0); CHECK(up_brief() && b_things == BRIEF_THING_MAX);
+}
+
 int main(void)
 {
     int c, w;
@@ -914,6 +982,7 @@ int main(void)
     pages();
     notes();
     rack();
+    brief();
     if (bad) return 1;
     printf("hud_catch: the countdown's, the signs', the banner's, the talk's, the boxes' and the full screens' catches all hold\n");
     return 0;

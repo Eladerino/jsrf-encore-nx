@@ -2800,7 +2800,8 @@ unsigned xbox_now_playing_last(char *title, size_t tn)
  * lists and the cutscenes are asked for in xbox_phone_in_play, below. */
 static uint32_t s_phone_play_ms;
 __attribute__((weak)) int dk_menu_phone_on(void);
-int dk_menu_page_pause(void);           /* weak, with the pause page */
+int dk_menu_page_pause(void);           /* weak, with the full screens */
+int dk_menu_page_brief(void);
 __attribute__((weak)) int dk_menu_phone_on(void) { return 0; }
 static void phone_goal_step(uint32_t mission, double now);
 static void phone_gate_step(uint32_t flow, uint32_t mission, double since, double now)
@@ -4681,7 +4682,7 @@ void sub_00051FC0(void)
         soul_live_flow_step(m, flow, now);
         phone_gate_step(flow, flow_mission, map_state_at, now);
         phone_goal_step(flow_mission, now);
-        phone_map_step(m, flow, (dk_menu_phone_on() || dk_menu_page_pause()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
+        phone_map_step(m, flow, (dk_menu_phone_on() || dk_menu_page_pause() || dk_menu_page_brief()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
         /* A latched restart-to-title request (Cheats batch 1). */
         cheats_restart_step(flow, flow_mission);
         /* JSRF_GMVAR_SET="t:idx=val[,idx=val...]" (test only): write game
@@ -14724,7 +14725,7 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
 enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
        PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE,
        PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_RUN, PX_JET,
-       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_PIECES };
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call */
@@ -14751,6 +14752,8 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_CITY] = 0x1137B0u,      /* or the whole city's; */
     [PX_BOOK] = 0x115030u,      /* the GG notebook, */
     [PX_SKATERS] = 0x115A40u,   /* and the skaters to change to */
+    [PX_BRIEF] = 0x111320u,     /* a mission's briefing, */
+    [PX_COURSE] = 0x112470u,    /* and its map */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14980,6 +14983,8 @@ int xbox_hud_known(void)
         s_px_need[PX_LOAD] = LOAD_NEED;                     /* and in hud_page.h */
         s_px_need[PX_PAUSE] = s_px_need[PX_PAUSE2] = s_px_need[PX_MAP] = s_px_need[PX_CITY] = s_px_need[PX_SKATERS] = 4u;
         s_px_need[PX_BOOK] = BOOK_NEED;
+        s_px_need[PX_BRIEF] = BRIEF_NEED;
+        s_px_need[PX_COURSE] = BRIEF_MAP_NEED;
         if (pok) hud_talk_button_find();
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
@@ -15689,6 +15694,8 @@ static void hud_hook_city(void);
 static void hud_hook_book(void);
 static void hud_hook_skaters(void);
 static int page_ours(int k, double now);
+static void hud_hook_brief(void);
+static void hud_hook_course(void);
 static void hud_hook_tags(void);
 static void hud_hook_timer(void);
 static void hud_hook_place(void);
@@ -15701,7 +15708,7 @@ static recomp_func_t hud_watch_hook(uint32_t va);
 
 #define HUD_CODE_LO 0xF8000u
 #define HUD_CODE_HI 0x110000u
-#define PAGE_CODE_LO 0x112000u
+#define PAGE_CODE_LO 0x111000u
 #define PAGE_CODE_HI 0x116000u
 #define LOAD_CODE_LO 0x66000u
 #define LOAD_CODE_HI 0x6F000u
@@ -15737,6 +15744,8 @@ static recomp_func_t hud_producer_hook(uint32_t va)
             if (va == s_px_va[PX_CITY])   return hud_hook_city;
             if (va == s_px_va[PX_BOOK])   return hud_hook_book;
             if (va == s_px_va[PX_SKATERS]) return hud_hook_skaters;
+            if (va == s_px_va[PX_BRIEF])  return hud_hook_brief;
+            if (va == s_px_va[PX_COURSE]) return hud_hook_course;
         }
         return va == s_talk_button_va ? hud_hook_talk_button : (recomp_func_t)0;
     }
@@ -17438,7 +17447,7 @@ static void hud_sign_caught(int piece)
     double now = jsrf_now();
     recomp_func_t f;
     int word, take;
-    if (named && (page_ours(PAGE_PAUSE, now) || page_ours(PAGE_BOOK, now))) { g_esp += 4; return; }    /* the area's name, on a page of ours: ours has it */
+    if (named && (page_ours(PAGE_PAUSE, now) || page_ours(PAGE_BOOK, now) || page_ours(PAGE_BRIEF, now))) { g_esp += 4; return; }    /* the area's name, on a page of ours: ours has it */
     if (hud_ptr_ok(g_esp, 4u) && hud_ptr_ok(node, s_px_need[piece])) {
         kind = MEM32(node + HUD_SIGN_KIND);
         in = MEMF(node + HUD_SIGN_IN);
@@ -17790,7 +17799,7 @@ static void hud_talk_button_caught(void)
     const double now = jsrf_now();
     recomp_func_t f;
     if (hud_ptr_ok(g_esp, 8u) && hud_ptr_ok(node, TALK_FACE_NEED) && MEM32(node) == TALK_BUTTON_VT
-        && (talk_under(node, now) || page_ours(PAGE_PAUSE, now)        /* or the head of a mission's pause, the same class */
+        && (talk_under(node, now) || page_ours(PAGE_PAUSE, now) || page_ours(PAGE_BRIEF, now)  /* or the head of a mission's pause or briefing, the same class */
             || (now >= s_notice_at && now - s_notice_at < 0.1 && s_notice_parent
                 && MEM32(node + TALK_PARENT) == s_notice_parent))) {
         g_esp += 8;                             /* ret 4 */
@@ -17927,7 +17936,7 @@ static void hud_call_caught(void)
 static void hud_hook_call(void) { hud_call_caught(); }
 
 /* A line of words running by: left out only under a spoken call of ours, or
- * with the pause page, whose line of what to do is the same draw. */
+ * with the pause page or a briefing, whose line of what to do is the same draw. */
 static void pause_line(uint32_t words);
 static void hud_run_caught(void)
 {
@@ -17942,6 +17951,7 @@ static void hud_run_caught(void)
         g_esp += 8;                             /* ret 4 */
         return;
     }
+    if (hud_ptr_ok(g_esp, 8u) && page_ours(PAGE_BRIEF, now)) { g_esp += 8; return; }    /* a briefing's: ours has it whole */
     hud_px_through(PX_RUN);
 }
 static void hud_hook_run(void) { hud_run_caught(); }
@@ -18415,8 +18425,9 @@ static void hud_banner_caught(void)
     hud_px_through(PX_BANNER);
 }
 /* ---- Full screens --------------------------------------------------------
- * Now Loading and the pages of the pause screen, on two rows of the menu
- * (LOADING SCREEN, PAUSE SCREEN) that give the game's own back. A full screen
+ * Now Loading, a mission's briefing and the pages of the pause screen, on
+ * three rows of the menu (LOADING SCREEN, MISSION BRIEFING, PAUSE SCREEN) that
+ * give the game's own back. A full screen
  * of ours covers all there is, so it is taken only while the overlay can draw
  * it and goes on to (box_hold), never over a box of the game's own, and never
  * with something on it that couldn't be read. port/hud_page.h has their fields.
@@ -18429,6 +18440,8 @@ __attribute__((weak)) int dk_menu_page_loading(void);
 __attribute__((weak)) int dk_menu_page_loading(void) { return 0; }
 __attribute__((weak)) int dk_menu_page_pause(void);
 __attribute__((weak)) int dk_menu_page_pause(void) { return 0; }
+__attribute__((weak)) int dk_menu_page_brief(void);
+__attribute__((weak)) int dk_menu_page_brief(void) { return 0; }
 
 static struct { double at; unsigned shown; } s_page[PAGE_KINDS];        /* the last draw taken of each */
 static struct {
@@ -18439,6 +18452,12 @@ static struct {
 } s_pause;
 static struct { int n, area; uint8_t done[BOOK_LINES]; char text[BOOK_LINES][BOOK_TEXT]; } s_book;
 static struct { int pick; int8_t who[SKATER_SLOTS]; uint8_t on[SKATER_SLOTS]; } s_rack;
+static struct {
+    int kind, press, ways, things;
+    char line[TALK_TEXT];
+    float way[BRIEF_WAY_MAX][3], at[BRIEF_THING_MAX][3];
+    uint8_t what[BRIEF_THING_MAX];
+} s_brief;
 static uint32_t s_page_seq;
 static BoxHold s_page_hold[PAGE_KINDS];
 
@@ -18446,7 +18465,7 @@ static BoxHold s_page_hold[PAGE_KINDS];
 static int page_may(double now) { return hud_say_ours(now) && !(now >= s_box_games && now - s_box_games < 0.2); }
 static int page_hold(int k, uint32_t node, double now)
 {
-    static const char *const what[PAGE_KINDS] = { "loading", "pause", "notebook", "skater" };
+    static const char *const what[PAGE_KINDS] = { "loading", "pause", "notebook", "skater", "briefing" };
     static int refused[PAGE_KINDS];
     BoxHold *h = &s_page_hold[k];
     const int take = box_hold(h, node, __atomic_load_n(&s_box_can, __ATOMIC_ACQUIRE),
@@ -18587,18 +18606,25 @@ static void hud_pause_caught(int piece)
 static void hud_hook_pause(void) { hud_pause_caught(PX_PAUSE); }
 static void hud_hook_pause2(void) { hud_pause_caught(PX_PAUSE2); }
 
-/* The line of what to do, whole: the game runs it by a piece at a time. */
-static void pause_line(uint32_t words)
+/* The line of what to do, whole: the game runs it by a piece at a time. 1 when
+ * the Deck's letters have all of it. */
+static int page_line(uint32_t words, char out[TALK_TEXT])
 {
     uint8_t raw[SPOKEN_TEXT];
     char line[SPOKEN_TEXT];
     int n;
-    if (!box_words(words, raw, sizeof raw) || (n = talk_text(raw, line, NULL, sizeof line, NULL)) <= 0) return;
-    if (n >= (int)sizeof s_pause.line) {        /* cut at a word */
-        for (n = (int)sizeof s_pause.line - 4; n && line[n] != ' '; n--) {}
+    if (!box_words(words, raw, sizeof raw) || (n = talk_text(raw, line, NULL, sizeof line, NULL)) <= 0) return 0;
+    if (n >= TALK_TEXT) {                       /* cut at a word */
+        for (n = TALK_TEXT - 4; n && line[n] != ' '; n--) {}
         memcpy(line + n, "...", 4);
     }
-    if (!strcmp(line, s_pause.line)) return;
+    memcpy(out, line, strlen(line) + 1);
+    return 1;
+}
+static void pause_line(uint32_t words)
+{
+    char line[TALK_TEXT];
+    if (!page_line(words, line) || !strcmp(line, s_pause.line)) return;
     __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_ACQ_REL);
     memcpy(s_pause.line, line, strlen(line) + 1);
     __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_RELEASE);
@@ -18713,6 +18739,86 @@ static void hud_skaters_caught(void)
 }
 static void hud_hook_skaters(void) { hud_skaters_caught(); }
 
+/* A mission's briefing. The window says of what kind the mission is, what to
+ * do and what is on the map; the map, an object of its own, has the way
+ * round. The area's picture may still be being read, as the area has only
+ * just come: then the course is painted when it's there. */
+static uint32_t s_brief_way, s_brief_way_n;     /* the way's points, by the map's last draw */
+static double s_brief_way_at;
+static int brief_read(uint32_t node, typeof(s_brief) *b, double now)
+{
+    const uint8_t *m = (const uint8_t *)g_xbox_mem_offset;
+    const uint32_t say = MEM32(node + BRIEF_MISSION);
+    uint32_t n, list, words, i;
+    int k;
+    if (!hud_ptr_ok(say, MISSION_NEED)) return 0;
+    b->kind = (int)MEM32(say + MISSION_KIND);
+    if (b->kind < 0 || b->kind >= MISSION_KINDS) return 0;
+    b->press = MEM32(node + BRIEF_STATE) <= BRIEF_WAITS;
+    words = MEM32(say + MISSION_LINE);
+    if (words && !page_line(words, b->line)) return 0;
+    phone_map_want(m, MEM32(node + BRIEF_FILE) << 16 | (MEM32(node + BRIEF_MODEL) & 0xFFFFu), now);
+    if (phone_map_state() == PHONE_MAP_NONE) return 0;          /* no map of it to be had */
+    n = MEM32(say + MISSION_THINGS);
+    list = MEM32(say + MISSION_LIST);
+    if (n > 256u || (n && !hud_ptr_ok(list, n * MISSION_THING))) return 0;
+    for (i = 0; i < n && b->things < BRIEF_THING_MAX; i++) {
+        const uint32_t at = list + i * MISSION_THING, what = MEM32(at);
+        for (k = 0; k < 3; k++) b->at[b->things][k] = MEMF(at + 4u + 4u * k);
+        if (what > 0x22u || !(fabsf(b->at[b->things][0]) < 1e6f && fabsf(b->at[b->things][1]) < 1e6f && fabsf(b->at[b->things][2]) < 1e6f)) continue;
+        b->what[b->things++] = (uint8_t)what;
+    }
+    b->things += phone_map_brief(m, (uint32_t)b->kind, b->what + b->things, b->at + b->things, BRIEF_THING_MAX - b->things);
+    if (now - s_brief_way_at < 0.5)
+        for (i = 0; i < s_brief_way_n; i++, b->ways++)
+            for (k = 0; k < 3; k++) {
+                b->way[i][k] = MEMF(s_brief_way + 12u * i + 4u * k);
+                if (!(fabsf(b->way[i][k]) < 1e6f)) { b->ways = 0; return 1; }
+            }
+    return 1;
+}
+static void hud_brief_caught(void)
+{
+    static int l_take = -1;
+    static uint32_t l_node;
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    static typeof(s_brief) b;                   /* this thread's own */
+    int take;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, BRIEF_NEED) || !box_pass_ok()) { hud_px_through(PX_BRIEF); return; }
+    memset(&b, 0, sizeof b);
+    take = dk_menu_page_brief() && page_may(now) && MEM32(node + BRIEF_STATE) <= BRIEF_LEAVES && brief_read(node, &b, now)
+        && page_hold(PAGE_BRIEF, node, now);
+    if (hud_logging() && (take != l_take || node != l_node))
+        fprintf(stderr, "[HUDPAGE] t=%.2f briefing %08X, kind %d, state %u, area %X/%X map %d, %d things, a way of %d -> %s\n", now, node,
+                b.kind, MEM32(node + BRIEF_STATE), MEM32(node + BRIEF_FILE), MEM32(node + BRIEF_MODEL), phone_map_state(), b.things, b.ways,
+                take ? "taken" : "the game's");
+    l_take = take;
+    l_node = node;
+    if (!take) { page_drop(PAGE_BRIEF); hud_px_through(PX_BRIEF); return; }
+    page_take(PAGE_BRIEF, &s_brief, &b, sizeof b, now);
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_brief(void) { hud_brief_caught(); }
+/* Its map: noted for the way round, and left out under a page of ours. What it
+ * sets up for the camera is its own alone, and done again at its next draw. */
+static void hud_course_caught(void)
+{
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, BRIEF_MAP_NEED)) { hud_px_through(PX_COURSE); return; }
+    if (now - s_brief_way_at > 0.1 || !s_brief_way_n) {
+        const uint32_t n = MEM32(node + BRIEF_WAY_N), at = MEM32(node + BRIEF_WAY);
+        const int ok = MEM32(node + BRIEF_HAS_WAY) && n >= 2u && n <= BRIEF_WAY_MAX && hud_ptr_ok(at, 12u * n);
+        s_brief_way = ok ? at : 0;
+        s_brief_way_n = ok ? n : 0;
+    }
+    s_brief_way_at = now;
+    if (!(box_pass_ok() || MEM32(g_esp + 4u) == MSG_PASS) || !page_ours(PAGE_BRIEF, now)) { hud_px_through(PX_COURSE); return; }
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_course(void) { hud_course_caught(); }
+
 /* The overlay's view: 1 while the loading screen is Encore's. */
 int xbox_hud_read_loading(void) { return page_read(PAGE_LOAD, NULL, NULL, 0); }
 /* The pause page: how many rows, which each is and whether it can be picked,
@@ -18760,6 +18866,24 @@ int xbox_hud_read_skaters(const char *name[SKATER_SLOTS], unsigned char on[SKATE
     *pick = k.pick;
     return 1;
 }
+
+/* The briefing: 1 while it's up, with the kind of mission, whether it waits
+ * for a press, the line of what to do, the way round in the map model's units,
+ * and what is on the map (0 to 0x22 as the game counts them) in the world's. */
+int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways, float way[BRIEF_WAY_MAX][3],
+                        int *things, unsigned char what[BRIEF_THING_MAX], float at[BRIEF_THING_MAX][3])
+{
+    static typeof(s_brief) b;                   /* the overlay's own */
+    if (!page_read(PAGE_BRIEF, &b, &s_brief, sizeof b)) return 0;
+    *kind = b.kind; *press = b.press; *ways = b.ways; *things = b.things;
+    snprintf(line, cap, "%s", b.line);
+    memcpy(way, b.way, sizeof b.way);
+    memcpy(what, b.what, sizeof b.what);
+    memcpy(at, b.at, sizeof b.at);
+    return 1;
+}
+
+int xbox_hud_brief_up(void) { return page_read(PAGE_BRIEF, NULL, NULL, 0); }
 
 static void hud_hook_banner(void) { hud_banner_caught(); }
 

@@ -4720,3 +4720,232 @@ int hk_draw_specimen(HkBuf *b, float w, float h)
     chevron(b, 126 * u, 362 * u, 15 * u, u, C_DIM, C_DIM);
     return b->n - n0;
 }
+
+/* ---- A mission's briefing -------------------------------------------------
+ * The owner's pick, Dec 31, 2026: the course painted across a wall. */
+const char *hk_mission_text(int kind)
+{
+    static const char *const k[HK_BRIEF_KINDS] = { "STREET TAG", "STREET CHALLENGE", "SHOWDOWN", "CITY RUSH", "FLAG", "GRAFFITI WARS",
+        "TAGGER'S TAG", "BALL HOG", "URBAN BATTLE", "JET GRAFFITI", "JET TECH", "JET DASH", "JET FLAG" };
+    return kind >= 0 && kind < HK_BRIEF_KINDS ? k[kind] : "";
+}
+
+#define BRIEF_MAP_RATIO (360.0f / 800.0f)       /* PH_MAP_WALL_H over _W */
+int hk_draw_brief(HkBuf *b, float w, float h, HkRect *map)
+{
+    const float u = h / 480.0f, mw = fminf(w - 44 * u, 316 * u / BRIEF_MAP_RATIO), mh = mw * BRIEF_MAP_RATIO;
+    const int n0 = b->n;
+    page_wall(b, w, h);
+    map->x0 = (w - mw) / 2; map->x1 = map->x0 + mw;
+    map->y0 = 72 * u + (316 * u - mh) / 2; map->y1 = map->y0 + mh;
+    return b->n - n0;
+}
+
+/* A stroke of paint with round ends. */
+static void round_stroke(HkBuf *b, float ax, float ay, float bx, float by, float r, uint32_t c)
+{
+    const float dx = bx - ax, dy = by - ay, l = sqrtf(dx * dx + dy * dy) + 1e-4f, nx = -dy / l * r, ny = dx / l * r;
+    float q[8] = { ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny };
+    hk_quad(b, q, c, c);
+    disc(b, ax, ay, r, r, c, c);
+    disc(b, bx, by, r, r, c, c);
+}
+
+/* The way round, painted on from its start, and running where it's wet. */
+static void brief_way(HkBuf *b, const HkBrief *k, const HkRect *m, float u)
+{
+    const float mw = m->x1 - m->x0, mh = m->y1 - m->y0, z = mw / (702 * u);
+    const float grown = k->map_age <= 0.2f ? 0 : ease_out(fminf((k->map_age - 0.2f) / 1.6f, 1));
+    float x[HK_BRIEF_WAY + 1], y[HK_BRIEF_WAY + 1], far = 0, all = 0, hx, hy;
+    int n = 0, i, j;
+    if (k->ways < 2 || grown <= 0) return;
+    for (i = 0; i < k->ways; i++) {             /* its points, but for those on top of each other */
+        const float X = m->x0 + k->way[i].x * mw, Y = m->y0 + k->way[i].y * mh;
+        if (n && hypotf(X - x[n - 1], Y - y[n - 1]) < 1.5f * u) continue;
+        x[n] = X; y[n] = Y;
+        if (n) all += hypotf(X - x[n - 1], Y - y[n - 1]);
+        n++;
+    }
+    if (n < 2) return;
+    hx = x[0]; hy = y[0];
+    all *= grown;
+    for (i = 1; i < n; i++) {                   /* cut where the paint has got to */
+        const float l = hypotf(x[i] - x[i - 1], y[i] - y[i - 1]);
+        if (far + l >= all) {
+            const float f = (all - far) / l;
+            x[i] = x[i - 1] + (x[i] - x[i - 1]) * f;
+            y[i] = y[i - 1] + (y[i] - y[i - 1]) * f;
+            n = i + 1;
+            break;
+        }
+        far += l;
+    }
+    for (j = 0; j < 2; j++)
+        for (i = 1; i < n; i++) round_stroke(b, x[i - 1], y[i - 1], x[i], y[i], (j ? 4.4f : 6.6f) * u * z, j ? C_YEL_T : C_INK);
+    for (i = 4; i < n - 2; i += 9) {            /* the runs */
+        const float dry = fminf(fmaxf((k->map_age - 0.6f - 1.2f * i / k->ways) / 0.7f, 0), 1);
+        const float l = (9 + (i * 5) % 11) * u * z * ease_out(dry), X = x[i], Y = y[i] + 2 * u * z;
+        if (dry <= 0) continue;
+        rect(b, X - 2.7f * u * z, Y, X + 2.7f * u * z, Y + l, C_INK, C_INK);
+        disc(b, X, Y + l, 3.4f * u * z, 4 * u * z, C_INK, C_INK);
+        rect(b, X - 1.5f * u * z, Y, X + 1.5f * u * z, Y + l, C_YEL_T, C_YEL_B);
+        disc(b, X, Y + l, 2.2f * u * z, 2.7f * u * z, C_YEL_B, C_YEL_B);
+    }
+    {                                           /* and its head, the way it goes */
+        float dx, dy, l;
+        for (i = n - 2; i > 0 && hypotf(x[n - 1] - x[i], y[n - 1] - y[i]) < 6 * u; i--) {}
+        dx = x[n - 1] - x[i]; dy = y[n - 1] - y[i]; l = sqrtf(dx * dx + dy * dy) + 1e-4f;
+        dx /= l; dy /= l;
+        for (j = 0; j < 2; j++) {
+            const float r = (j ? 13 : 18) * u * z;
+            const uint32_t c = j ? C_YEL_T : C_INK;
+            tri(b, x[n - 1] + dx * r, y[n - 1] + dy * r, c, x[n - 1] - (dx * 0.7f + dy * 0.95f) * r, y[n - 1] - (dy * 0.7f - dx * 0.95f) * r, c,
+                x[n - 1] - (dx * 0.7f - dy * 0.95f) * r, y[n - 1] - (dy * 0.7f + dx * 0.95f) * r, c);
+        }
+    }
+    disc(b, hx, hy, 9.5f * u * z, 9.5f * u * z, C_INK, C_INK);
+    disc(b, hx, hy, 7 * u * z, 7 * u * z, C_WHITE, C_WHITE);
+}
+
+static void brief_mark(HkBuf *b, int what, float x, float y, float s, int i)
+{
+    int j, k;
+    switch (what) {
+    case HK_MARK_TAG:
+    case HK_MARK_POINT:
+        disc(b, x, y, 5 * s, 5 * s, C_INK, C_INK);
+        disc(b, x, y, 3.4f * s, 3.4f * s, what == HK_MARK_TAG ? C_YEL_B : C_WHITE, what == HK_MARK_TAG ? C_YEL_B : C_WHITE);
+        break;
+    case HK_MARK_FLAG:                          /* on its pole */
+        round_stroke(b, x, y, x, y - 20 * s, 2.4f * s, C_INK);
+        tri(b, x - 1 * s, y - 24 * s, C_INK, x + 19 * s, y - 15.5f * s, C_INK, x - 1 * s, y - 7 * s, C_INK);
+        round_stroke(b, x, y, x, y - 20 * s, 1.1f * s, C_WHITE);
+        tri(b, x + 1.2f * s, y - 20.5f * s, C_RED_T, x + 14 * s, y - 15.5f * s, C_RED_T, x + 1.2f * s, y - 10.5f * s, C_RED_B);
+        break;
+    case HK_MARK_BALL:
+        disc(b, x, y, 9 * s, 9 * s, C_INK, C_INK);
+        disc(b, x, y, 6.8f * s, 6.8f * s, C_YEL_T, C_YEL_B);
+        break;
+    case HK_MARK_PERSON:
+    case HK_MARK_PLAYER:                        /* a head and shoulders */
+        for (j = 0; j < 2; j++) {
+            const uint32_t c = j ? what == HK_MARK_PLAYER ? C_YEL_T : C_WHITE : C_INK;
+            const float g = j ? 0 : 1.8f * s;
+            disc(b, x, y - 10 * s, 4 * s + g, 4 * s + g, c, c);
+            round_rect(b, x - 6 * s - g, y - 5 * s - g, x + 6 * s + g, y + 3 * s + g, 3 * s, c);
+        }
+        break;
+    case HK_MARK_STAR:
+        for (j = 0; j < 2; j++)
+            for (k = 0; k < 5; k++) {
+                const float R = (j ? 9 : 13) * s, a = (k * 0.4f - 0.5f) * 3.14159265f, d = 0.2f * 3.14159265f;
+                const uint32_t c = j ? C_RED_T : C_INK;
+                const float x0 = x + cosf(a - d) * R * 0.45f, y0 = y + sinf(a - d) * R * 0.45f, x1 = x + cosf(a + d) * R * 0.45f, y1 = y + sinf(a + d) * R * 0.45f;
+                tri(b, x + cosf(a) * R, y + sinf(a) * R, c, x1, y1, c, x0, y0, c);
+                tri(b, x, y, c, x0, y0, c, x1, y1, c);
+            }
+        break;
+    case HK_MARK_ENEMY:
+        for (j = 0; j < 2; j++) {
+            const float R = (j ? 5.2f : 7.6f) * s;
+            float q[8] = { x - R, y, x, y - R, x + R, y, x, y + R };
+            hk_quad(b, q, j ? C_RED_T : C_INK, j ? C_RED_B : C_INK);
+        }
+        break;
+    case HK_MARK_EXIT:
+    case HK_MARK_START: {
+        const char *t = what == HK_MARK_EXIT ? "EXIT" : "START";
+        hk_tape_label(b, t, x - text_width(t, 10.5f * s) / 2 - 8 * s, y + 10 * s, 10.5f * s, s, 41 + i, i & 1 ? 0.02f : -0.02f, 0);
+        break;
+    }
+    default: break;                             /* the arrow says that there is a way round, no more */
+    }
+}
+
+int hk_draw_brief_course(HkBuf *b, const HkBrief *k, float w, float h, const HkRect *m)
+{
+    const float u = h / 480.0f, mw = m->x1 - m->x0, mh = m->y1 - m->y0, z = 0.72f * u + 0.28f * mw / 702;
+    const int n0 = b->n;
+    int n1, i;
+    float x, y;
+#define ON_WALL(p) ((p).x > -0.04f && (p).x < 1.04f && (p).y > -0.06f && (p).y < 1.06f)
+    if (k->map_age < 0) return 0;
+    {
+        brief_way(b, k, m, u);
+        n1 = b->n;
+        for (i = 0; i < k->marks; i++) {
+            if (!ON_WALL(k->at[i])) continue;
+            x = m->x0 + k->at[i].x * mw;
+            y = m->y0 + k->at[i].y * mh;
+            if (k->mark[i] == HK_MARK_LINE) {   /* from it to the next */
+                if (i + 1 < k->marks && k->mark[i + 1] == HK_MARK_LINE && ON_WALL(k->at[i + 1])) {
+                    const float x1 = m->x0 + k->at[i + 1].x * mw, y1 = m->y0 + k->at[i + 1].y * mh;
+                    round_stroke(b, x, y, x1, y1, 5 * z, C_INK);
+                    round_stroke(b, x, y, x1, y1, 3 * z, C_CYAN_B);
+                    i++;
+                }
+                continue;
+            }
+            if (b->cap - b->n < 9000) break;    /* the places' names come first */
+            brief_mark(b, k->mark[i], x, y, z, i);
+        }
+        for (i = 0; i < k->names && b->cap - b->n >= 6000; i++) {
+            const float ns = 9 * z, nw = text_width(k->name[i], ns) + 16 * z;
+            if (!ON_WALL(k->name_at[i])) continue;
+            x = fminf(fmaxf(m->x0 + k->name_at[i].x * mw - nw / 2, 10 * u), w - nw - 10 * u);
+            y = m->y0 + k->name_at[i].y * mh - 8 * z;
+            hk_tape_label(b, k->name[i], x, y, ns, 0.85f * z, 71 + i, i & 1 ? 0.02f : -0.02f, 0);
+        }
+        if (k->map_age < 0.3f) fade_since(b, n1, k->map_age / 0.3f);
+    }
+#undef ON_WALL
+    return b->n - n0;
+}
+
+int hk_draw_brief_words(HkBuf *b, const HkBrief *k, float w, float h)
+{
+    const float u = h / 480.0f, in = k->age < 0.2f ? ease_out(k->age / 0.2f) : 1, X = 34 * u, room = w - 2 * X;
+    const char *t = hk_mission_text(k->kind);
+    char press[24];
+    float s = 46 * u, tw = text_width(t, s), aw;
+    const int n0 = b->n;
+    int n1, i;
+    /* the kind of mission, and the area beside it, or under it for want of room */
+    n1 = b->n;
+    if (tw > room * 0.8f) { s *= room * 0.8f / tw; tw = room * 0.8f; }
+    paint_word(b, t, X + tw / 2, 48 * u, s, -0.04f, C_WHITE, C_WHITE, C_CYAN_B, 0x5, 0);
+    if (k->area[0]) {
+        float as = 17 * u;
+        aw = text_width(k->area, as) + 22 * u;
+        if (aw > room) { as *= room / aw; aw = room; }
+        if (X + tw + 18 * u + aw <= w - 20 * u) hk_tape_label(b, k->area, X + tw + 18 * u, 38 * u, as, 1.2f * u, 23, -0.02f, 0);
+        else hk_tape_label(b, k->area, X + 18 * u, 82 * u, as, 1.2f * u, 23, -0.02f, 0);
+    }
+    move_since(b, n1, -(1 - in) * 60 * u, 0);
+    /* what to do, on up to three strips, clear of the press */
+    s = 36 * u;
+    snprintf(press, sizeof press, "PRESS %s", k->key[0] ? k->key : "A");
+    aw = text_width(press, s);
+    if (aw > w * 0.36f) { s *= w * 0.36f / aw; aw = w * 0.36f; }
+    n1 = b->n;
+    if (k->line[0]) {
+        TalkRow row[3];
+        float ls = 14.5f * u;
+        const int rows = talk_fit(k->line, &ls, w - 2 * X - aw - 46 * u, row, 3);
+        const float step = ls + 12 * u;
+        for (i = 0; i < rows; i++) {
+            char part[sizeof k->line];
+            memcpy(part, k->line + row[i].a, (size_t)(row[i].z - row[i].a));
+            part[row[i].z - row[i].a] = 0;
+            hk_tape_label(b, part, X + i * 5 * u, h - 22 * u - (rows - i) * step, ls, 1.1f * u, 43 + 6 * i, i & 1 ? 0.005f : -0.006f, 0);
+        }
+    }
+    move_since(b, n1, 0, (1 - in) * 30 * u);
+    if (k->press) {                             /* it breathes, so it's seen to wait */
+        const float cx = w - X - aw / 2 - 4 * u, cy = h - 50 * u;
+        n1 = b->n;
+        paint_word(b, press, cx, cy, s, -0.05f, C_YEL_T, C_YEL_B, C_CYAN_B, 0x22, 1);
+        scale_since(b, n1, cx, cy, k->age < DK_POP_S ? 0.7f + 0.3f * ease_back(k->age / DK_POP_S) : 1 + 0.025f * sinf(k->clock * 4));
+    }
+    return b->n - n0;
+}

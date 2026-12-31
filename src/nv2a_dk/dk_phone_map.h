@@ -24,9 +24,12 @@ extern "C" {
 #define PH_MAP_PAGE_H  118
 #define PH_MAP_CLOSER  2.3f
 
-enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_PAUSE, PH_MAP_PICS };    /* FAR: all of it, on the home screen; PAUSE: the Deck's pause page, not the phone's */
+enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_PAUSE, PH_MAP_WALL, PH_MAP_PICS };
+        /* FAR: all of it, on the home screen; PAUSE and WALL: the Deck's pause page and a mission's briefing, not the phone's */
 #define PH_MAP_PAUSE_W 444
 #define PH_MAP_PAUSE_H 326
+#define PH_MAP_WALL_W  800
+#define PH_MAP_WALL_H  360          /* its px is NULL when there was no memory for it: the rest is whole */
 
 /* The area's camera, from the game's three tables; angles in degrees. */
 typedef struct { float target[3], pos[3], angle[3]; } PhMapCam;
@@ -73,6 +76,8 @@ void ph_map_free(PhMap *m);
 
 /* A place in the world, on one of the pictures. 0 when it is behind the camera. */
 int ph_map_at(const PhMap *m, int pic, const float world[3], float *x, float *y);
+/* The same for one in the model's own units, as a course's points are. */
+int ph_map_on(const PhMap *m, int pic, const float model[3], float *x, float *y);
 
 /* The whole city, as the pause screen shows it: a model for each place, out of
  * the menus' own file (Media\Disp\SprNorm1.dat), and the skaters' portraits

@@ -393,7 +393,7 @@ static int picture(PhMapPic *p, const Tris *a, const Tex *tex, int names)
     float *zb = (float *)calloc(n, sizeof *zb), *px = (float *)calloc(n * 4, sizeof *px);
     int i, x, y, k, u, v, pass;
     p->px = (uint8_t *)malloc((size_t)p->w * p->h * 4);
-    if (!zb || !px || !p->px) { free(zb); free(px); return 0; }
+    if (!zb || !px || !p->px) { free(zb); free(px); free(p->px); p->px = NULL; return 0; }
     for (pass = 0; pass < 2; pass++) for (i = 0; i < a->n; i++) {         /* what has holes goes over the rest */
         const Tri *t = &a->t[i];
         const Tex *q = t->tex >= 0 ? &tex[t->tex] : NULL;
@@ -407,6 +407,28 @@ static int picture(PhMapPic *p, const Tris *a, const Tex *tex, int names)
     }
     free(zb); free(px);
     return 1;
+}
+
+/* The large one, a half at a time: whole it would want twice the memory of any
+ * other. The map can do without it, so it says nothing if there is none. */
+static void wall(PhMapPic *p, const Tris *a, const Tex *tex, float x0, float y0, float x1, float y1)
+{
+    const float zx = (PH_MAP_WALL_W - 24) / (x1 - x0), zy = (PH_MAP_WALL_H - 24) / (y1 - y0);
+    const size_t half = (size_t)PH_MAP_WALL_W * (PH_MAP_WALL_H / 2) * 4;
+    int i;
+    p->w = PH_MAP_WALL_W; p->h = PH_MAP_WALL_H;
+    p->zoom = zx < zy ? zx : zy;
+    p->ox = PH_MAP_WALL_W / 2.f - p->zoom * (x0 + x1) / 2;
+    p->oy = PH_MAP_WALL_H / 2.f - p->zoom * (y0 + y1) / 2;
+    p->px = (uint8_t *)malloc(half * 2);
+    for (i = 0; i < 2 && p->px; i++) {
+        PhMapPic q = *p;
+        q.h = PH_MAP_WALL_H / 2;
+        q.oy -= (float)(i * q.h);
+        if (picture(&q, a, tex, 1)) memcpy(p->px + i * half, q.px, half);
+        else { free(p->px); p->px = NULL; }
+        free(q.px);
+    }
 }
 
 /* The textures the file has for this list; how many. */
@@ -483,12 +505,13 @@ PhMap *ph_map_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t 
     for (i = 0; i < PH_MAP_PICS; i++) {     /* two that slide under you, and the home screen's whole */
         PhMapPic *p = &m->pic[i];
         float zx = 104 / (x1 - x0), zy = 66 / (y1 - y0);
-        if (i == PH_MAP_WHOLE || i == PH_MAP_PAUSE) continue;
+        if (i == PH_MAP_WHOLE || i == PH_MAP_PAUSE || i == PH_MAP_WALL) continue;
         p->zoom = i == PH_MAP_CLOSE ? m->pic[PH_MAP_WHOLE].zoom * PH_MAP_CLOSER : (zx < zy ? zx : zy) * (i == PH_MAP_FAR ? 1 : PH_MAP_HOME_CLOSER);
         p->w = (int)(p->zoom * (x1 - x0)) + 4; p->h = (int)(p->zoom * (y1 - y0)) + 4;
         p->ox = 2 - p->zoom * x0; p->oy = 2 - p->zoom * y0;
         if (!picture(p, &a, tex, i == PH_MAP_CLOSE)) goto out;
     }
+    wall(&m->pic[PH_MAP_WALL], &a, tex, x0, y0, x1, y1);
     *why = "";
     ok = 1;
 out:
@@ -716,10 +739,16 @@ const char *ph_map_name(int n)
 
 int ph_map_at(const PhMap *m, int pic, const float world[3], float *x, float *y)
 {
-    const PhMapPic *p = &m->pic[pic];
-    float at[3], v[3];
+    float at[3];
     int k;
     for (k = 0; k < 3; k++) at[k] = world[k] * .01f + m->off[k];
+    return ph_map_on(m, pic, at, x, y);
+}
+
+int ph_map_on(const PhMap *m, int pic, const float at[3], float *x, float *y)
+{
+    const PhMapPic *p = &m->pic[pic];
+    float v[3];
     view_of(m, at, v);
     if (!(v[2] > .5f)) return 0;
     *x = p->ox + p->zoom * v[0] / v[2];

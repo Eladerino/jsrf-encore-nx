@@ -196,7 +196,7 @@ typedef struct {
 } HkState;
 
 /* The full screens (hk_draw_loading, hk_draw_pause, hk_draw_book,
- * hk_draw_skaters). A row of the pause page,
+ * hk_draw_skaters, hk_draw_brief). A row of the pause page,
  * by the game's own number for it. */
 enum { HK_PAUSE_SKATER, HK_PAUSE_SAVE, HK_PAUSE_NOTEBOOK, HK_PAUSE_BACK, HK_PAUSE_AGAIN, HK_PAUSE_KINDS };
 #define HK_PAUSE_ROWS  4
@@ -243,6 +243,26 @@ typedef struct {
     int   pick, face;                   /* face: there is a picture of the picked one */
     float clock, pick_age;
 } HkRack;
+
+/* A mission's briefing: the area across a wall, and the course on it. */
+#define HK_BRIEF_KINDS 13
+#define HK_BRIEF_WAY   64
+#define HK_BRIEF_MARKS 64
+#define HK_BRIEF_NAMES 16
+/* what is on it, by the game's own numbers for them */
+enum { HK_MARK_TAG, HK_MARK_EXIT, HK_MARK_START, HK_MARK_LINE, HK_MARK_ARROW, HK_MARK_FLAG, HK_MARK_BALL, HK_MARK_PERSON,
+       HK_MARK_POINT, HK_MARK_PLAYER, HK_MARK_STAR, HK_MARK_ENEMY, HK_MARKS };
+typedef struct {
+    int   kind, press;                  /* of mission; and it waits for A, or what you have in its place */
+    char  key[12];
+    char  line[256], area[40];
+    int   ways, marks, names;
+    HkSpot way[HK_BRIEF_WAY], at[HK_BRIEF_MARKS], name_at[HK_BRIEF_NAMES];
+    unsigned char mark[HK_BRIEF_MARKS]; /* a line is two in a row */
+    char  name[HK_BRIEF_NAMES][32];     /* the places round it, upper case */
+    float clock, age, map_age;          /* since it came, and since the area's picture did, < 0 not yet */
+} HkBrief;
+const char *hk_mission_text(int kind);
 
 /* The words the game puts up around a race or a mission's end, and a
  * lesson's GO and OK. hk_word_text gives each one's lettering. */
@@ -427,6 +447,12 @@ int hk_draw_loading(HkBuf *b, float clock, float w, float h);
 int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map);
 int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect *map);
 int hk_draw_book(HkBuf *b, const HkBook *k, float w, float h);
+/* The briefing the same way: the wall, with *map where the area's picture goes
+ * (its sides as PH_MAP_WALL_W to _H), then the course and all that is on it,
+ * and then the words. */
+int hk_draw_brief(HkBuf *b, float w, float h, HkRect *map);
+int hk_draw_brief_course(HkBuf *b, const HkBrief *k, float w, float h, const HkRect *map);
+int hk_draw_brief_words(HkBuf *b, const HkBrief *k, float w, float h);
 /* *face is where the picked skater's picture goes, in a tape's window; what
  * goes over it comes from the second. */
 int hk_draw_skaters(HkBuf *b, const HkRack *k, float w, float h, HkRect *face);

@@ -32,6 +32,16 @@ void phone_map_names(const uint8_t *mem, uint32_t flow, PhMarks *k);
 /* Once per update of the mission, in play or not, on the game's thread. */
 void phone_map_step(const uint8_t *mem, uint32_t flow, int in_play, double now);
 
+/* On the same thread, while a mission's briefing holds the game: that the area
+ * with this id is the one, and its map wanted now. */
+void phone_map_want(const uint8_t *mem, uint32_t stage_id, double now);
+
+/* What the briefing's map has on it besides the mission's own list, by the
+ * mission's kind: the tags still to spray, the people to talk to, a ball, a
+ * flag. at is in the world's units and what each is one of BRIEF_. How many. */
+enum { BRIEF_TAG = 0, BRIEF_FLAG = 5, BRIEF_BALL = 6, BRIEF_PERSON = 7 };
+int phone_map_brief(const uint8_t *mem, uint32_t kind, unsigned char *what, float (*at)[3], int most);
+
 /* The phone's side, on the overlay's thread. */
 enum { PHONE_MAP_NONE, PHONE_MAP_READING, PHONE_MAP_READY };
 int phone_map_state(void);              /* asks for nothing */

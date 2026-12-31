@@ -35,7 +35,8 @@ given back at the next draw when the overlay can't, never over a box of the
 game's own, and gone with the picture after the game stops drawing them. The
 pause's rows, their order and which can be picked are the game's own list; so
 are the notebook's lines, with every English one of the game's kinds readable,
-and the skaters' slots.
+and the skaters' slots. A briefing says the mission's own kind, line, things and
+way round, and is the game's when any of it can't be read or its area has no map.
 """
 import os
 import pathlib
@@ -62,7 +63,7 @@ weak = "__attribute__((weak)) int dk_menu_phone_hud_off(void) { return 0; }"    
 if weak not in body:
     raise SystemExit("hud_catch: the phone's HUD row is not asked where it was")
 body = body.replace(weak, "")
-for row in ("loading", "pause"):                                                # and its own of these
+for row in ("loading", "pause", "brief"):                                                # and its own of these
     line = "__attribute__((weak)) int dk_menu_page_%s(void) { return 0; }" % row
     if line not in body:
         raise SystemExit("hud_catch: the page's row is not asked where it was")

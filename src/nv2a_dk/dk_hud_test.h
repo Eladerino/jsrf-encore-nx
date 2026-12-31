@@ -14,7 +14,7 @@
  * 14 another count of things sprayed, and a score that stays up
  * 15 the loading screen                   16 the pause page (without its map)
  * 17 the notebook                         18 the skaters (without a picture)
- * 19 the pause page with the city, likewise
+ * 19 the pause page with the city, likewise   20 a mission's briefing, likewise
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -25,7 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 19
+#define HK_TESTS 20
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -42,7 +42,7 @@ static inline void hk_test_talk(HkTalk *k, const char *words, float t, int mark,
 }
 
 /* The full screens among them: 1 the loading screen, 2 the pause page, which
- * goes down its rows a second each, 3 the notebook, 4 the skaters. */
+ * goes down its rows a second each, 3 the notebook, 4 the skaters, 5 a briefing, a kind of mission after another. */
 static inline void hk_test_book(HkBook *k, float t)
 {
     static const char *const line[HK_BOOK_LINES] = { "SPRAY EVERY TAG IN THE AREA", "TEN RAILS IN A ROW", "GATE > WALL > ROOF", "50 TRICKS",
@@ -65,11 +65,32 @@ static inline void hk_test_rack(HkRack *k, float t)
     k->clock = t;
     k->pick_age = t - (float)(int)t;
 }
+static inline void hk_test_brief(HkBrief *k, float t)
+{
+    static const HkSpot corner[] = { { .30f, .80f }, { .06f, .62f }, { .20f, .34f }, { .42f, .24f }, { .62f, .34f }, { .90f, .20f }, { .94f, .56f }, { .72f, .66f }, { .70f, .90f } };
+    int i, j;
+    memset(k, 0, sizeof *k);
+    k->kind = 3 + (int)(t / 4);
+    k->press = 1;
+    snprintf(k->line, sizeof k->line, "%s", "TEST: BE THE FIRST THROUGH THE LAST GATE. THREE RIVALS KNOW THE SHORT CUT!");
+    snprintf(k->area, sizeof k->area, "%s", "CANAL YARD");
+    for (i = 0; i < 8; i++)
+        for (j = 0; j < 5 + (i == 7); j++) {
+            k->way[k->ways].x = corner[i].x + (corner[i + 1].x - corner[i].x) * j / 5;
+            k->way[k->ways++].y = corner[i].y + (corner[i + 1].y - corner[i].y) * j / 5;
+        }
+    k->mark[0] = HK_MARK_START; k->at[0] = corner[0];
+    k->mark[1] = HK_MARK_ARROW; k->at[1] = corner[0];
+    k->marks = 2;
+    k->names = 1; snprintf(k->name[0], sizeof k->name[0], "%s", "OLD HARBOUR"); k->name_at[0].x = 0.97f; k->name_at[0].y = 0.86f;
+    k->clock = t;
+    k->age = k->map_age = fmodf(t, 4);
+}
 static inline int hk_test_page(HkPause *p, int n, float t)
 {
     static const HkSpot spot[6] = { { 0.30f, 0.30f }, { 0.62f, 0.24f }, { 0.74f, 0.52f }, { 0.40f, 0.66f }, { 0.24f, 0.52f }, { 0.58f, 0.78f } };
     int i;
-    if (n != 16 && n != 19) return n == 15 ? 1 : n == 17 ? 3 : n == 18 ? 4 : 0;
+    if (n != 16 && n != 19) return n == 15 ? 1 : n == 17 ? 3 : n == 18 ? 4 : n == 20 ? 5 : 0;
     memset(p, 0, sizeof *p);
     p->city = n == 19; p->both = 1; p->souls_all = 41;
     p->n = HK_PAUSE_ROWS;

@@ -1370,7 +1370,7 @@ static void page_draw(void)
     if (HK_PAUSE_SKATER != (int)PAUSE_SKATER || HK_PAUSE_SAVE != (int)PAUSE_SAVE || HK_PAUSE_NOTEBOOK != (int)PAUSE_NOTEBOOK
         || HK_PAUSE_BACK != (int)PAUSE_BACK || HK_PAUSE_AGAIN != (int)PAUSE_AGAIN || HK_PAUSE_KINDS != (int)PAUSE_KINDS
         || HK_PAUSE_ROWS != PAUSE_SHOWN) fail("page_draw: the kit and the port number the rows apart");
-    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_PAUSE_NAMES < PAUSE_PLACES) fail("page_draw: the kit and the port size them apart");
+    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_PAUSE_NAMES < PAUSE_PLACES || HK_BRIEF_WAY != BRIEF_WAY_MAX || HK_BRIEF_MARKS != BRIEF_THING_MAX || HK_BRIEF_KINDS != MISSION_KINDS) fail("page_draw: the kit and the port size them apart");
     for (i = 0; i < 6; i++) {
         const float w = size[i][0], h = size[i][1], u = h / 480;
         for (j = 0; j < 400; j++) {
@@ -1471,13 +1471,56 @@ static void page_draw(void)
             BUF(HK_PAGE_VERTS);
             hk_draw_skater_name(&b, &k2, w, h);
             box = box_of(&b);
+            if (b.n > worst) worst = b.n;
             if (!b.n || b.dropped || box.x1 > w || box.y1 > h || box.y0 < in.y1) {
                 printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
                 fail("page_draw: the skater's name off the picture, or over theirs");
             }
         }
+        for (j = 0; j < 13 * 5; j++) {         /* a briefing: every kind, any line, as it comes, with a full map and none */
+            HkBrief k3;
+            HkRect at;
+            int n1;
+            memset(&k3, 0, sizeof k3);
+            hk_test_brief(&k3, 0);
+            k3.kind = j % 13; k3.press = j >> 1 & 1;
+            if (j & 4) snprintf(k3.line, sizeof k3.line, "%s", "SPRAY EVERY WALL THAT THE OTHERS HAVE TAKEN BEFORE THEY GET TO YOURS, KEEP OUT OF THE WAY OF THE POLICE, AND THEN BE THE FIRST OF ALL FOUR TO THE GATE!");
+            if (!(j & 15)) k3.line[0] = 0;
+            if (j & 2) snprintf(k3.key, sizeof k3.key, "%s", "L STICK UP");
+            snprintf(k3.area, sizeof k3.area, "%s", j & 8 ? "SKYSCRAPER DISTRICT & PHARAOH PARK" : "GARAGE");
+            k3.age = j & 1 ? 9 : (j % 32) / 60.0f; k3.map_age = j % 5 ? k3.age * 1.3f : -1; k3.clock = (float)j;
+            k3.ways = j % 7 ? HK_BRIEF_WAY : j % 3;
+            for (k = 0; k < k3.ways; k++) { k3.way[k].x = 0.5f + 0.48f * cosf(k * 0.29f); k3.way[k].y = 0.5f + 0.47f * sinf(k * (j & 1 ? 0.29f : 0.6f)); }
+            k3.marks = j % 3 ? HK_BRIEF_MARKS : 0;
+            for (k = 0; k < k3.marks; k++) { k3.mark[k] = (unsigned char)((k * 5 + j) % HK_MARKS); k3.at[k].x = 0.05f + 0.9f * (k % 8) / 7; k3.at[k].y = 0.08f + 0.84f * (k / 8) / 7; }
+            k3.names = HK_BRIEF_NAMES;
+            for (k = 0; k < k3.names; k++) { snprintf(k3.name[k], sizeof k3.name[k], "%s", "REGULATORY DISTRICT"); k3.name_at[k].x = -0.03f + 1.06f * (k % 4) / 3; k3.name_at[k].y = 0.1f + 0.2f * (k / 4); }
+            BUF(HK_PAGE_VERTS);
+            hk_draw_brief(&b, w, h, &at);
+            box = box_of(&b);
+            if (b.dropped || box.x0 > 0 || box.y0 > 0 || box.x1 < w || box.y1 < h) fail("page_draw: the briefing's wall doesn't cover it");
+            if (at.x0 < 0 || at.y0 < 60 * u || at.x1 > w || at.y1 > h - 80 * u || fabsf((at.x1 - at.x0) * 360 - (at.y1 - at.y0) * 800) > 800) fail("page_draw: the briefing's map misplaced");
+            BUF(HK_PAGE_VERTS);
+            n1 = hk_draw_brief_course(&b, &k3, w, h, &at);
+            if (!!n1 != (k3.map_age >= 0) || b.dropped) fail("page_draw: the course not whole, or there before its map");
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (n1 && (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f)) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
+                fail("page_draw: the course off the picture");
+            }
+            BUF(HK_PAGE_VERTS);
+            n1 = hk_draw_brief_words(&b, &k3, w, h);
+            if (b.dropped || !n1) fail("page_draw: the briefing not whole");
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (k3.age > 1 && (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f)) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
+                fail("page_draw: the briefing off the picture");
+            }
+        }
     }
-    printf("page_draw: the loading, pause, notebook and skater pages fit every picture, %d verts at most\n", worst);
+    printf("page_draw: the loading, pause, notebook, skater and briefing pages fit every picture, %d verts at most\n", worst);
 }
 
 static void pickup_draw(void)

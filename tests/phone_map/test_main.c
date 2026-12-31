@@ -61,10 +61,24 @@ static void t_picture(void)
             CHECK(c[0] <= c[3] && c[1] <= c[3] && c[2] <= c[3]);
             full += c[3] == 255; clear += c[3] == 0;
         }
-        CHECK(full > q->w * q->h / 5 && (i == PH_MAP_CLOSE || clear > q->w));
+        CHECK(full > q->w * q->h / (i == PH_MAP_WALL ? 8 : 5) && (i == PH_MAP_CLOSE || clear > q->w));
         CHECK(ph_map_at(p, i, o, &x, &y) && x > 0 && y > 0 && x < q->w && y < q->h);
         CHECK(ph_map_at(p, i, e, &x2, &y2) && x2 > x + 5 && fabsf(y2 - y) < 3);     /* east is right */
         CHECK(ph_map_at(p, i, up, &x2, &y2) && y2 < y);                             /* up is up */
+        CHECK(ph_map_on(p, i, p->off, &x2, &y2) && x2 == x && y2 == y);             /* the model's own units */
+    }
+    {   /* the wall's, made in two halves, is the one picture: its middle rows run on, and all of it is on it */
+        const PhMapPic *q = &p->pic[PH_MAP_WALL];
+        const int row = q->w * 4;
+        int far = 0;
+        CHECK(q->w == PH_MAP_WALL_W && q->h == PH_MAP_WALL_H);
+        for (j = 0; j < q->w; j++) {
+            const uint8_t *c = q->px + (size_t)row * (q->h / 2 - 1) + 4 * j, *d = c + row;
+            CHECK(!q->px[4 * j + 3] && !q->px[(size_t)row * (q->h - 1) + 4 * j + 3]);
+            far += abs(c[3] - d[3]) > 128;
+        }
+        for (j = 0; j < q->h; j++) CHECK(!q->px[(size_t)row * j + 3] && !q->px[(size_t)row * j + row - 1]);
+        CHECK(far < 12);
     }
     /* the Garage's file: forty pictures of its menus' before the map's own */
     {
@@ -268,6 +282,39 @@ static void t_names(void)
     phone_map_names(m, FLOW, &k); CHECK(k.names == PH_MAP_NAMES);
 }
 
+static void t_brief(void)
+{
+    enum { TALK = 0x371000, FACES = 0x372000, OBJ = 0x373000, SET = 0x37B000, LST = 0x37C000 };
+    static float at[PH_MAP_SPOTS][3];
+    static unsigned char what[PH_MAP_SPOTS];
+    uint32_t i;
+    world();
+    memset(m + 0x371000, 0, 0xC000);
+    wr(0x20C754, 0); wr(0x1EB938 + 8, 2); wr(0x22FCE0, 0);
+    CHECK(phone_map_brief(m, 0, what, at, 96) == 4 && !what[3] && at[3][0] == 50 && at[2][0] == 40);   /* one that isn't counted is on this map */
+    CHECK(phone_map_brief(m, 6, what, at, 96) == 0);
+    /* two to talk to, one after the other */
+    for (i = 0; i < 2; i++) { wr(TALK + 0x200 * i, FACES + 0x100 * i); wr(TALK + 0x200 * i + 4, 1 + i); wr(TALK + 0x200 * i + 0x18C, i ? 0 : TALK + 0x200); }
+    for (i = 0; i < 3; i++) put3(FACES + (i ? 0x100 + 0x48 * (i - 1) : 0) + 0x38, 5.f * i, 1, 2);
+    wr(0x20C754, TALK);
+    CHECK(phone_map_brief(m, 6, what, at, 96) == 3 && what[0] == BRIEF_PERSON && at[2][0] == 10);
+    CHECK(phone_map_brief(m, 0, what, at, 96) == 7 && phone_map_brief(m, 0, what, at, 5) == 5 && phone_map_brief(m, 0, what, at, 0) == 0);
+    /* the ball while nobody has it, and the flag to take, each in its own game */
+    put3(0x1EB938 + 0xC, 9, 9, 9);
+    CHECK(phone_map_brief(m, 7, what, at, 96) == 7); wr(0x1EB938 + 8, 0);
+    CHECK(phone_map_brief(m, 7, what, at, 96) == 8 && what[7] == BRIEF_BALL && at[7][1] == 9);
+    wr(0x22FCE0, OBJ); wr(OBJ + 0x98 + 4 * 0x19B5, SET); wr(SET + 0x48, 5); wr(SET + 0x50, LST); put3(LST, 3, 2, 1);
+    CHECK(phone_map_brief(m, 12, what, at, 96) == 8 && what[7] == BRIEF_FLAG && at[7][0] == 3 && phone_map_brief(m, 4, what, at, 96) == 8);
+    wr(SET + 0x44, 1); CHECK(phone_map_brief(m, 4, what, at, 96) == 7); wr(SET + 0x44, 0);
+    wr(SET + 0x50, 0xFFFFFFF0u); CHECK(phone_map_brief(m, 4, what, at, 96) == 7);
+    wr(0x22FCE0, RAM - 0x100); CHECK(phone_map_brief(m, 4, what, at, 96) == 7);
+    /* lists that go round, lead nowhere, or say too many */
+    wr(TALK + 0x18C, TALK); CHECK(phone_map_brief(m, 6, what, at, 96) == 64);
+    wr(TALK + 4, 17); CHECK(phone_map_brief(m, 6, what, at, 96) == 0);
+    wr(TALK + 4, 1); wr(TALK, RAM - 0x47); CHECK(phone_map_brief(m, 6, what, at, 96) == 0);
+    wr(0x20C754, RAM - 0x18F); wr(0x2314B0 + 0x808, 0xFFFFFF00u); CHECK(phone_map_brief(m, 0, what, at, 96) == 0);
+}
+
 static double now = 5;
 static void steps(int n) { while (n-- > 0) { phone_map_step(m, FLOW, 1, now += 1. / 60); usleep(500); } }
 static int comes(void) { int i; for (i = 0; i < 4000 && phone_map_state() == PHONE_MAP_READING; i++) { phone_map_get(); steps(1); } return phone_map_state(); }
@@ -313,6 +360,14 @@ static void t_thread(void)
     wr(FLOW + 0x104C, 0x00050000u); steps(1); CHECK(comes() == PHONE_MAP_NONE && !phone_map_get());
     phone_map_get(); steps(100); phone_map_get(); steps(100); CHECK(reads == 1);
     missing = 0;
+    /* a briefing asks by itself, with the game held and nothing in play; nor is one that isn't there asked for twice */
+    for (i = 0; i < 50; i++) { phone_map_want(m, 0x00050000u, now += 1. / 60); usleep(200); }
+    CHECK(reads == 1 && phone_map_state() == PHONE_MAP_NONE);
+    phone_map_want(m, 0x00020000u, now); CHECK(phone_map_state() == PHONE_MAP_READING);
+    for (i = 0; i < 4000 && phone_map_state() == PHONE_MAP_READING; i++) { phone_map_want(m, 0x00020000u, now += 1. / 60); phone_map_get(); usleep(500); }
+    CHECK(phone_map_state() == PHONE_MAP_READY && phone_map_get() && reads == 2 && !strcmp(last, "D:\\Media\\Disp\\map\\stage02.dat"));
+    for (i = 0; i < 50; i++) phone_map_want(m, 0x00020000u, now += 1. / 60);
+    CHECK(reads == 2); phone_map_want(m, 0x00090000u, now); CHECK(phone_map_state() == PHONE_MAP_NONE);
     phone_map_step(m, 0xFFFFFFF0u, 1, now += 1); CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_garage());
 }
 
@@ -358,7 +413,7 @@ int main(void)
     dat = d.p; dat_n = d.n; bin = b.p; bin_n = b.n;
     city_of(&city_dat, &city_bin, 5);
     world();
-    t_picture(); t_broken(); t_city(); t_area(); t_marks(); t_names(); t_thread(); t_race();
+    t_picture(); t_broken(); t_city(); t_area(); t_marks(); t_brief(); t_names(); t_thread(); t_race();
     printf("phone_map: %d checks pass\n", checks);
     free(dat); free(bin); free(m); free(city_dat.p); free(city_bin.p);
     return 0;

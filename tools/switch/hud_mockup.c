@@ -356,6 +356,13 @@ int main(int argc, char **argv)
                 hk_draw_skaters(&b, &rk, (float)W, (float)H, &map);
                 hk_draw_skater_name(&b, &rk, (float)W, (float)H);
             }
+            if (page == 5) {
+                HkBrief bf;
+                hk_test_brief(&bf, until);
+                hk_draw_brief(&b, (float)W, (float)H, &map);
+                hk_draw_brief_course(&b, &bf, (float)W, (float)H, &map);
+                hk_draw_brief_words(&b, &bf, (float)W, (float)H);
+            }
         }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);

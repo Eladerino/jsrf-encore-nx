@@ -1,5 +1,5 @@
-/* hud_page.h -- the full screens the Deck draws in the game's place, Now
- * Loading and the pause page (port/recomp_manual.c, "Full screens"). Pure,
+/* hud_page.h -- the full screens the Deck draws in the game's place: Now
+ * Loading, a mission's briefing and the pause pages (port/recomp_manual.c, "Full screens"). Pure,
  * for tests/hud_catch.
  *
  * The game runs both as it always has: what loads, what is picked, what a
@@ -17,7 +17,7 @@
 #include <string.h>
 
 /* The pages, in the order the overlay tells of them. */
-enum { PAGE_LOAD, PAGE_PAUSE, PAGE_BOOK, PAGE_SKATERS, PAGE_KINDS };
+enum { PAGE_LOAD, PAGE_PAUSE, PAGE_BOOK, PAGE_SKATERS, PAGE_BRIEF, PAGE_KINDS };
 
 /* Now Loading (0x66550). The same picture held behind a message (0x66660)
  * stays the game's: what comes next already runs in front of it. */
@@ -125,6 +125,31 @@ static inline int book_text(const uint8_t *src, char *out, size_t cap)
 #define SKATER_PICK  0x18u      /* in the lists' state */
 #define SKATER_SLOTS 24
 #define SKATER_NOW   0x0Cu      /* in a row: this one is you */
+
+/* The window at the start of a mission (CMissionStartWindow, 0x111320): it
+ * waits for a press, and may ask whether you are ready over that. */
+#define BRIEF_STATE    0x7Cu
+#define BRIEF_WAITS    1u           /* for A or START; 0 as it comes, 2 it asks, 3 a controller is missing */
+#define BRIEF_LEAVES   4u
+#define BRIEF_FILE     0x94u        /* the area's id, in two halves */
+#define BRIEF_MODEL    0x98u
+#define BRIEF_MISSION  0xA0u        /* what the mission says of itself: */
+#define BRIEF_NEED     0xA4u
+#define MISSION_KIND   0x00u
+#define MISSION_LINE   0x04u        /* what to do, 0 for nothing */
+#define MISSION_THINGS 0x08u        /* and what is on its map: how many, each what it is and where */
+#define MISSION_LIST   0x0Cu
+#define MISSION_NEED   0x14u
+#define MISSION_THING  0x10u
+#define MISSION_KINDS  13
+/* Its map (CMissionMap, 0x112470), with the way round if it has one. */
+#define BRIEF_STAGE    0x164u
+#define BRIEF_HAS_WAY  0x170u
+#define BRIEF_WAY_N    0x178u
+#define BRIEF_WAY      0x180u
+#define BRIEF_MAP_NEED 0x188u
+#define BRIEF_WAY_MAX   64
+#define BRIEF_THING_MAX 64
 
 /* Whether a page last drawn at `at`, when the overlay had shown `then`
  * pictures, is still up at now with `shown` of them. By pictures, so one
