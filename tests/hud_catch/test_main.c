@@ -7,6 +7,7 @@
 #include "hud_rules.h"
 #include "phone_goal.h"
 #include "hud_talk.h"
+#include "hud_box.h"
 
 static uint8_t ram[0x20000];
 static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
@@ -19,13 +20,14 @@ static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 #define PHONE_GOAL_LANG 0x100u
 
 typedef void (*recomp_func_t)(void);
-enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_PIECES };
+enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
-static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u };
-static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED };
+static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u };
+static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED };
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
 static double t_now = 100;
@@ -359,6 +361,155 @@ static void talk(void)
     { const uint32_t one = WORDS; CHECK(!walk(&one, 1)); CHECK(!up(TALK_NOTICE)); }
 }
 
+/* ---- Score boxes, questions, Retry and messages ---- */
+int xbox_hud_read_scores(int *middle, const char *name[SCORE_SIDES], int count[SCORE_SIDES], int colour[SCORE_SIDES]);
+int xbox_hud_read_box(int kind, int *pick, int *port, int *waits);
+static int b_pick, b_port, b_waits;
+static int up_box(int kind) { b_pick = b_port = b_waits = -1; return xbox_hud_read_box(kind, &b_pick, &b_port, &b_waits); }
+
+static void entry(int i, uint32_t whose, uint32_t face, uint32_t count, uint32_t team)
+{
+    const uint32_t e = NODE + SCORE_FIRST + (uint32_t)i * SCORE_SIZE;
+    MEM32(e + SCORE_BOX) = MEM32(e + SCORE_HEAD) = 0x9000u;
+    MEM32(e + SCORE_WHOSE) = whose; MEM32(e + SCORE_FACE) = face; MEM32(e + SCORE_COUNT) = count; MEM32(e + SCORE_TEAM) = team;
+}
+static void scores(void)
+{
+    int mid = -1, n[4], col[4];
+    const char *who[4];
+#define SCORES() xbox_hud_read_scores(&mid, who, n, col)
+#define FRESH() do { memset(ram + NODE, 0, SCORE_NEED); MEM32(NODE + SCORE_STATE) = 2; \
+                     entry(0, 1, 0, 14, 0); entry(2, 5, 12, 9, 0); } while (0)
+    t_now += 1;
+    CHECK(!SCORES());
+    FRESH(); CHECK(call(hud_hook_scores, 1, 0)); CHECK(SCORES() == 2 && !mid);
+    CHECK(n[0] == 14 && n[1] == 9 && col[0] == 0 && col[1] == 1 && !strcmp(who[0], "BEAT") && !strcmp(who[1], "POISON JAM"));
+    MEM32(NODE + SCORE_PLACE) = 2; CHECK(call(hud_hook_scores, 1, 8)); CHECK(SCORES() == 2 && mid);
+    t_now += 0.2; CHECK(!SCORES());
+    FRESH(); entry(1, 2, 3, 0, 2); entry(3, 4, 60, 999, 1); CHECK(call(hud_hook_scores, 1, 0));
+    CHECK(SCORES() == 4 && col[1] == 1 && col[3] == 0 && !who[3][0]);
+    t_now += 0.2;
+    /* anything out of place, and none of them is taken */
+    FRESH(); MEM32(NODE + SCORE_STATE) = 1; CHECK(!call(hud_hook_scores, 1, 0));
+    FRESH(); MEM32(NODE + SCORE_PLACE) = 9; CHECK(!call(hud_hook_scores, 1, 0));
+    FRESH(); entry(2, 5, 12, 0xFFFFFFFFu, 0); CHECK(!call(hud_hook_scores, 1, 0));
+    FRESH(); entry(2, 5, 0x3F800000u, 1, 0); CHECK(!call(hud_hook_scores, 1, 0));
+    FRESH(); entry(2, 40, 1, 1, 0); CHECK(!call(hud_hook_scores, 1, 0));
+    memset(ram + NODE, 0, SCORE_NEED); MEM32(NODE + SCORE_STATE) = 2; CHECK(!call(hud_hook_scores, 1, 0));
+    FRESH(); s_snap.multi_until = t_now + 1; CHECK(!call(hud_hook_scores, 1, 0)); s_snap.multi_until = 0;
+    FRESH(); style = 0; CHECK(!call(hud_hook_scores, 1, 0)); style = 3;
+    CHECK(!SCORES());
+}
+
+enum { ASKER = 0xA000, SAYS = 0xB000, LINES = 0xC000, TABLE = 0xD000 };
+static void question(const char *t, uint32_t no)
+{
+    memset(ram + NODE, 0, 0x200);
+    MEM32(NODE + ASK_ANSWER) = ASKER; MEM32(ASKER) = no;
+    MEM32(NODE + ASK_WORDS) = SAYS; strcpy((char *)ram + SAYS, t);
+}
+static void again(uint32_t mission, uint32_t choice)
+{
+    memset(ram + NODE, 0, 0x200);
+    MEM32(NODE + AGAIN_ASKER) = ASKER; MEM32(NODE + AGAIN_MISSION) = mission; MEM32(ASKER + AGAIN_CHOICE) = choice;
+}
+static void message(const char *t, uint32_t port)
+{
+    memset(ram + NODE, 0, 0x200);
+    MEM32(NODE + MSG_PORT) = port; MEM32(NODE + MSG_WORDS) = SAYS; strcpy((char *)ram + SAYS, t);
+}
+
+/* A frame of the game's: the box drawn in its passes, then a present where
+ * the overlay says whether it can draw and tells of what it did. 1 when the
+ * game's own was left out. */
+static int frame(void (*f)(void), int msg, int can, int does)
+{
+    int out = call(f, 1, msg ? MSG_PASS : 0);
+    if (!msg) CHECK(call(f, 1, BOX_PASS2) == out);
+    CHECK(!!up_box(msg) == out);                /* never both, never neither */
+    xbox_hud_box_beat(can);
+    if (can && does && up_box(msg)) xbox_hud_box_drawn(msg);
+    t_now += 1.0 / 30;
+    return out;
+}
+static void held(void (*f)(void), int msg)
+{
+    int i, given = -1;
+    t_now += 2; xbox_hud_box_beat(1);
+    for (i = 0; i < 300; i++) CHECK(frame(f, msg, 1, 1));       /* up for as long as it likes */
+    /* the overlay stops: the present says so, and the very next draw is the game's */
+    CHECK(frame(f, msg, 0, 0));
+    for (i = 0; i < 40; i++) CHECK(!frame(f, msg, 0, 0));
+    CHECK(!frame(f, msg, 1, 1));                /* and back when it is */
+    for (i = 0; i < 40; i++) CHECK(frame(f, msg, 1, 1));
+    /* the HUD hidden, Classic, the phone's row off: at that draw, with no present between */
+    hidden = 1; CHECK(!frame(f, msg, 1, 1)); hidden = 0; CHECK(frame(f, msg, 1, 1));
+    style = 0; CHECK(!frame(f, msg, 1, 1)); style = 3; CHECK(frame(f, msg, 1, 1));
+    phone_off = 1; CHECK(!frame(f, msg, 1, 1)); phone_off = 0; CHECK(frame(f, msg, 1, 1));
+    MEM32(PHONE_GOAL_LANG) = 3; CHECK(!frame(f, msg, 1, 1)); MEM32(PHONE_GOAL_LANG) = 1; CHECK(frame(f, msg, 1, 1));
+    /* it says it can, and never does: the game's within half a second, for good */
+    for (i = 0; i < 200; i++)
+        if (!frame(f, msg, 1, 0)) { if (given < 0) given = i; } else CHECK(given < 0);
+    CHECK(given > 0 && given <= 15);
+    CHECK(!frame(f, msg, 1, 1));
+    /* one stall of the game's, a save being written, is no reason to */
+    t_now += 2; CHECK(frame(f, msg, 1, 1)); t_now += 0.45; CHECK(frame(f, msg, 1, 1)); CHECK(frame(f, msg, 1, 1));
+    t_now += 4; CHECK(frame(f, msg, 1, 1));
+    /* before the overlay has said anything */
+    t_now += 2; xbox_hud_box_beat(0); CHECK(!frame(f, msg, 0, 0));
+}
+static void boxes(void)
+{
+    static const char *const say[15] = {
+        "test loading", "test cannot load", "test two", "test no room", "test four", "test saving", "test cannot save",
+        "test nor here", "test loaded", "test saved", "Test: plug one into port %d.", "test the disc", "test lost", "test thirteen", "test tags" };
+    static const int is[15] = { MSG_LOADING, MSG_CANT_LOAD, 0, 0, 0, MSG_SAVING, MSG_CANT_SAVE, MSG_CANT_SAVE, MSG_LOADED, MSG_SAVED,
+                                0, 0, MSG_LOST, 0, MSG_NO_TAGS };
+    int i;
+    /* a question: its answer is the game's at that draw */
+    question("Are you ready?", 0); held(hud_hook_ask, 0);
+    t_now += 2; xbox_hud_box_beat(1);
+    CHECK(call(hud_hook_ask, 1, 0)); CHECK(up_box(0) == ASK_READY && b_pick == 0 && !b_waits);
+    MEM32(ASKER) = 1; CHECK(call(hud_hook_ask, 1, 0)); CHECK(up_box(0) == ASK_READY && b_pick == 1);
+    MEM32(ASKER) = 0; CHECK(call(hud_hook_ask, 1, 8)); CHECK(up_box(0) && b_pick == 0);
+    question("$c2Retry$c1?", 1); CHECK(call(hud_hook_ask, 1, 0)); CHECK(up_box(0) == ASK_RETRY && b_pick == 1);
+    question("Continue?", 0); CHECK(call(hud_hook_ask, 1, 0)); CHECK(up_box(0) == ASK_CONTINUE);
+    CHECK(!call(hud_hook_ask, 1, 3));           /* a pass it only gets ready in */
+    t_now += 0.2;
+    question("Want to know a secret?", 0); CHECK(!call(hud_hook_ask, 1, 0));
+    question("Are you ready?", 2); CHECK(!call(hud_hook_ask, 1, 0));
+    question("Are you ready?", 0); MEM32(NODE + ASK_ANSWER) = 0; CHECK(!call(hud_hook_ask, 1, 0));
+    question("Are you ready?", 0); MEM32(NODE + ASK_WORDS) = 0x90000000u; CHECK(!call(hud_hook_ask, 1, 0));
+    CHECK(!up_box(0));
+    /* Retry: 1 is to try again */
+    again(3, 1); held(hud_hook_again, 0);
+    t_now += 2; xbox_hud_box_beat(1);
+    CHECK(call(hud_hook_again, 1, 0)); CHECK(up_box(0) == ASK_AGAIN_TITLE && b_pick == 0);
+    MEM32(ASKER + AGAIN_CHOICE) = 0; CHECK(call(hud_hook_again, 1, 0)); CHECK(up_box(0) && b_pick == 1);
+    again(12, 1); CHECK(call(hud_hook_again, 1, 0)); CHECK(up_box(0) == ASK_AGAIN_GARAGE);
+    again(3, 7); CHECK(!call(hud_hook_again, 1, 0));
+    again(3, 1); MEM32(NODE + AGAIN_ASKER) = 0; CHECK(!call(hud_hook_again, 1, 0));
+    t_now += 0.2;
+    /* the message box, by the game's own lines */
+    MEM32(0x7204) = TABLE;
+    for (i = 0; i < 15; i++) { MEM32(TABLE + 4 * i) = LINES + 64u * (uint32_t)i; strcpy((char *)ram + LINES + 64 * i, say[i]); }
+    message(say[5], 0); held(hud_hook_message, 1);
+    t_now += 2; xbox_hud_box_beat(1);
+    for (i = 0; i < 15; i++) {
+        message(say[i], 0);
+        if (i == 10) continue;
+        CHECK(call(hud_hook_message, 1, MSG_PASS) == !!is[i]);
+        if (is[i]) CHECK(up_box(1) == is[i] && b_waits == (i == 1 || i == 6 || i == 7 || i == 8 || i == 9 || i == 14));
+        else { t_now += 0.2; CHECK(!up_box(1)); }
+    }
+    message("Test: plug one into port 2.", 1); CHECK(call(hud_hook_message, 1, MSG_PASS)); CHECK(up_box(1) == MSG_LOST && b_port == 2);
+    message("Test: plug one into port 1. Press START.", 0); CHECK(call(hud_hook_message, 1, MSG_PASS)); CHECK(up_box(1) == MSG_LOST_START && b_port == 1);
+    CHECK(!call(hud_hook_message, 1, 0));
+    message(say[5], 0); MEM32(NODE + MSG_STYLE) = MSG_ENDS; CHECK(!call(hud_hook_message, 1, MSG_PASS));
+    message("", 0); CHECK(!call(hud_hook_message, 1, MSG_PASS));
+    MEM32(0x7204) = 0; message(say[5], 0); CHECK(!call(hud_hook_message, 1, MSG_PASS));
+}
+
 int main(void)
 {
     int c, w;
@@ -400,7 +551,9 @@ int main(void)
     phone_off = 0;
     banner();
     talk();
+    scores();
+    boxes();
     if (bad) return 1;
-    printf("hud_catch: the countdown's, the signs', the banner's and the talk's catches all hold\n");
+    printf("hud_catch: the countdown's, the signs', the banner's, the talk's and the boxes' catches all hold\n");
     return 0;
 }

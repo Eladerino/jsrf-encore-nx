@@ -14588,6 +14588,7 @@ void sub_0014C410(void)
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
 #include "hud_talk.h"
+#include "hud_box.h"
 #include "soul_live.h"              /* the live soul indicator's reading and state */
 #include "hud_skip.h"
 #include "hud_streak.h"
@@ -14719,7 +14720,8 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
 enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
-       PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE, PX_PIECES };
+       PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE,
+       PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call: logged, never left out */
@@ -14733,6 +14735,10 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_NAMED] = 0xFD190u,      /* a sign's names: areas and missions, and 1ST to 4TH */
     [PX_TALK] = 0xFDCD0u,       /* a bubble: a call's, or a character's speech */
     [PX_FACE] = 0xFFA80u,       /* the portrait under a call's */
+    [PX_SCORES] = 0x10CA60u,    /* each side's count in a match */
+    [PX_ASK] = 0xF9AE0u,        /* a yes or no question */
+    [PX_AGAIN] = 0x10F670u,     /* try again or leave, after a lost mission */
+    [PX_MSG] = 0x6EC80u,        /* the message box: saving, loading, a lost controller */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14952,6 +14958,10 @@ int xbox_hud_known(void)
         s_px_need[PX_WORD] = s_px_need[PX_NAMED] = HUD_SIGN_NEED;
         s_px_need[PX_TALK] = TALK_NEED;                     /* and in hud_talk.h */
         s_px_need[PX_FACE] = TALK_FACE_NEED;
+        s_px_need[PX_SCORES] = SCORE_NEED;                  /* and in hud_box.h */
+        s_px_need[PX_ASK] = ASK_NEED;
+        s_px_need[PX_AGAIN] = AGAIN_NEED;
+        s_px_need[PX_MSG] = MSG_NEED;
         if (pok) hud_talk_button_find();
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
@@ -15667,6 +15677,10 @@ static uint32_t s_talk_button_va;       /* the talk boxes' button's draw, 0 not 
 static void hud_hook_talk(void);
 static void hud_hook_face(void);
 static void hud_hook_talk_button(void);
+static void hud_hook_scores(void);
+static void hud_hook_ask(void);
+static void hud_hook_again(void);
+static void hud_hook_message(void);
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
@@ -15676,10 +15690,12 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         recomp_func_t w = hud_watch_hook(va);
         if (w) return w;
     }
-    /* Every draw caught lies in this run of the game's code, and most calls
-     * that come through here don't: one test for those. */
-    if (va - HUD_CODE_LO >= HUD_CODE_HI - HUD_CODE_LO)
+    /* Every draw caught but two at most lies in this run of the game's code, and
+     * most calls that come through here don't: one test for those. */
+    if (va - HUD_CODE_LO >= HUD_CODE_HI - HUD_CODE_LO) {
+        if (va == s_px_va[PX_MSG] && __atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) return hud_hook_message;
         return va == s_talk_button_va ? hud_hook_talk_button : (recomp_func_t)0;
+    }
     if (va == s_talk_button_va) return hud_hook_talk_button;
     if (va == s_hud_va[HUD_HEALTH]) return hud_hook_health;
     if (va == s_hud_va[HUD_GAUGE])  return hud_hook_gauge;
@@ -15709,6 +15725,9 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         if (va == s_px_va[PX_NAMED]) return hud_hook_named;
         if (va == s_px_va[PX_TALK])  return hud_hook_talk;
         if (va == s_px_va[PX_FACE])  return hud_hook_face;
+        if (va == s_px_va[PX_SCORES]) return hud_hook_scores;
+        if (va == s_px_va[PX_ASK])   return hud_hook_ask;
+        if (va == s_px_va[PX_AGAIN]) return hud_hook_again;
     }
     return (recomp_func_t)0;
 }
@@ -17447,11 +17466,7 @@ void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *wor
 static const struct { uint32_t va; const char *what; uint16_t from, n, on; } k_hud_watch[] = {
     { 0x0FA580u, "a match's call",                       0x74u, 20u, 0x7Cu },
     { 0x100D80u, "a marker (1 the talk icon)",           0x40u, 16u, 0x60u },
-    { 0x10CA60u, "the score boxes",                      0x130u, 8u, 0x46Cu },
     { 0x10A750u, "Jet Technique's score",                0x40u, 16u, 0x48u },
-    { 0x0F9AE0u, "a yes or no question",                 0x40u, 24u, 0x64u },
-    { 0x06EC80u, "the message box",                      0x40u, 28u, 0x98u },
-    { 0x10F670u, "RETRY after a mission",                0x40u, 16u, 0x5Cu },
 };
 enum { HUD_WATCHES = sizeof k_hud_watch / sizeof k_hud_watch[0] };
 static void hud_watched(int i)
@@ -17474,12 +17489,10 @@ static void hud_watched(int i)
     recomp_lookup(k_hud_watch[i].va)();         /* there: hud_watch_hook looked */
 }
 #define HUD_WATCHED(i) static void hud_watched_##i(void) { hud_watched(i); }
-HUD_WATCHED(0) HUD_WATCHED(1) HUD_WATCHED(2) HUD_WATCHED(3) HUD_WATCHED(4)
-HUD_WATCHED(5) HUD_WATCHED(6)
+HUD_WATCHED(0) HUD_WATCHED(1) HUD_WATCHED(2)
 static recomp_func_t hud_watch_hook(uint32_t va)
 {
-    static const recomp_func_t f[HUD_WATCHES] = { hud_watched_0, hud_watched_1, hud_watched_2, hud_watched_3,
-        hud_watched_4, hud_watched_5, hud_watched_6 };
+    static const recomp_func_t f[HUD_WATCHES] = { hud_watched_0, hud_watched_1, hud_watched_2 };
     int i;
     for (i = 0; i < HUD_WATCHES; i++)
         if (va == k_hud_watch[i].va) return recomp_lookup(va) ? f[i] : (recomp_func_t)0;
@@ -17821,6 +17834,243 @@ unsigned xbox_hud_talk_face(unsigned char *out, unsigned have)
         if (__atomic_load_n(&s_face_seq, __ATOMIC_ACQUIRE) == a) return a;
     }
     return 0;
+}
+
+/* ---- Score boxes, questions, Retry and messages --------------------------
+ * A match's score boxes, the yes or no question, the choice after a lost
+ * mission and the message box, each one object with a draw of its own, taken
+ * in Deck where the countdown is (hud_say_ours). port/hud_box.h has their
+ * fields, and why one stays the game's.
+ *
+ * The last three wait for an answer, so leaving one out has a test more
+ * (box_hold): the overlay must have been able to draw at the last present,
+ * and go on to draw it. What is picked is read from the game at each of its
+ * draws and is only ever shown: the game reads its own. */
+static struct {
+    double seen;
+    int n, middle;
+    struct { int32_t face, count; uint32_t whose, team; } side[SCORE_SIDES];
+} s_scores;
+enum { BOX_ASK, BOX_MSG, BOX_KINDS };
+static struct { double seen; int what, pick, port, hold; } s_box[BOX_KINDS];
+static uint32_t s_box_seq;              /* of s_scores and s_box */
+static BoxHold s_box_hold[3];           /* a question's, Retry's, a message's */
+static int s_box_can;                   /* the overlay's word at the last present */
+static unsigned s_box_drawn[BOX_KINDS]; /* and how many of each it has drawn */
+static unsigned long s_cnt_box_skip;
+
+void xbox_hud_box_beat(int can_draw) { __atomic_store_n(&s_box_can, can_draw, __ATOMIC_RELEASE); }
+void xbox_hud_box_drawn(int kind) { __atomic_add_fetch(&s_box_drawn[kind], 1u, __ATOMIC_ACQ_REL); }
+
+static void hud_scores_caught(void)
+{
+    static uint32_t l_node;
+    static int l_n = -1;
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    ScoreSide side[SCORE_SIDES];
+    uint32_t place, i;
+    int n = 0;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, SCORE_NEED)) { hud_px_through(PX_SCORES); return; }
+    for (i = 0; i < SCORE_SIDES; i++) {
+        const uint32_t e = node + SCORE_FIRST + i * SCORE_SIZE;
+        side[i].box = MEM32(e + SCORE_BOX);
+        side[i].head = MEM32(e + SCORE_HEAD);
+        side[i].face = (int32_t)MEM32(e + SCORE_FACE);
+        side[i].count = (int32_t)MEM32(e + SCORE_COUNT);
+        side[i].whose = MEM32(e + SCORE_WHOSE);
+        side[i].team = MEM32(e + SCORE_TEAM);
+    }
+    place = MEM32(node + SCORE_PLACE);
+    if (hud_say_ours(now)) n = score_sides(side, place, MEM32(node + SCORE_STATE));
+    if (hud_logging() && (node != l_node || n != l_n)) {
+        l_node = node; l_n = n;
+        fprintf(stderr, "[HUDBOX] t=%.2f scores %08X pass %u place %u state %u -> %s", now, node, MEM32(g_esp + 4u),
+                place, MEM32(node + SCORE_STATE), n ? "taken:" : "the game's:");
+        for (i = 0; i < SCORE_SIDES; i++)
+            fprintf(stderr, " [%d: %d, whose %u team %u]", side[i].face, side[i].count, side[i].whose, side[i].team);
+        fprintf(stderr, "\n");
+    }
+    if (!n && !s_scores.n) { hud_px_through(PX_SCORES); return; }
+    __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_ACQ_REL);
+    s_scores.n = 0;
+    for (i = 0; i < SCORE_SIDES; i++)
+        if (side[i].box && side[i].head && side[i].whose) {
+            const int k = s_scores.n++;
+            s_scores.side[k].face = side[i].face;
+            s_scores.side[k].count = side[i].count;
+            s_scores.side[k].whose = side[i].whose;
+            s_scores.side[k].team = side[i].team;
+        }
+    s_scores.middle = place == 1u || place == 2u;
+    s_scores.seen = now;
+    if (!n) s_scores.n = 0;                     /* the game's from here: never the two of them at once */
+    __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_RELEASE);
+    if (!n) { hud_px_through(PX_SCORES); return; }
+    s_cnt_box_skip++;
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_scores(void) { hud_scores_caught(); }
+
+/* The words at va, as they are: how many bytes, 0 for none that can be read
+ * or that fill out. */
+static uint32_t box_words(uint32_t va, uint8_t *out, uint32_t cap)
+{
+    uint32_t n;
+    out[0] = 0;
+    for (n = 0; n < cap - 1; n++) {
+        if (!hud_ptr_ok(va + n, 1u)) break;
+        if (!(out[n] = MEM8(va + n))) return n;
+    }
+    out[0] = 0;
+    return 0;
+}
+
+/* One draw of a box that waits: what it is and what is picked (0 the first,
+ * 1 the second), what 0 or pick -1 for one not known. */
+static void box_caught(int piece, int hold, int kind, int what, int pick, int port, double now)
+{
+    static int l_what[3] = { -1, -1, -1 }, l_take[3] = { -1, -1, -1 }, l_pick[3];
+    const uint32_t node = g_ecx;
+    BoxHold *h = &s_box_hold[hold];
+    int take = 0;
+    if (what && pick >= 0 && hud_say_ours(now))
+        take = box_hold(h, node, __atomic_load_n(&s_box_can, __ATOMIC_ACQUIRE),
+                        __atomic_load_n(&s_box_drawn[kind], __ATOMIC_ACQUIRE), now);
+    if ((hud_logging() || (h->node == node && h->refused && l_take[hold]))
+        && (what != l_what[hold] || take != l_take[hold] || pick != l_pick[hold])) {
+        l_what[hold] = what; l_take[hold] = take; l_pick[hold] = pick;
+        fprintf(stderr, "[HUDBOX] t=%.2f %s %08X is %d, on %d, port %d -> %s\n", now,
+                piece == PX_ASK ? "question" : piece == PX_AGAIN ? "retry" : "message", node, what, pick, port,
+                take ? "taken" : h->refused ? "GIVEN BACK: Encore's was never drawn" : "the game's");
+    }
+    if (!take) {
+        if (s_box[kind].what && s_box[kind].hold == hold) {     /* never the two of them at once */
+            __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_ACQ_REL);
+            s_box[kind].what = 0;
+            __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_RELEASE);
+        }
+        hud_px_through(piece);
+        return;
+    }
+    __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_ACQ_REL);
+    s_box[kind].hold = hold;
+    s_box[kind].what = what;
+    s_box[kind].pick = pick;
+    s_box[kind].port = port;
+    s_box[kind].seen = now;
+    __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_RELEASE);
+    s_cnt_box_skip++;
+    g_esp += 8;                                 /* ret 4 */
+}
+
+static int box_pass_ok(void)
+{
+    const uint32_t pass = MEM32(g_esp + 4u);
+    return pass == s_hud_lk[LK_DRAW_PASS] || pass == BOX_PASS2;
+}
+
+static void hud_ask_caught(void)
+{
+    const uint32_t node = g_ecx;
+    uint8_t raw[64];
+    char words[64];
+    uint32_t at;
+    int what = 0, pick = -1;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, ASK_NEED) || !box_pass_ok()) { hud_px_through(PX_ASK); return; }
+    if (box_words(MEM32(node + ASK_WORDS), raw, sizeof raw) && talk_text(raw, words, NULL, sizeof words, NULL) > 0)
+        what = ask_which(words);
+    at = MEM32(node + ASK_ANSWER);
+    if (hud_ptr_ok(at, 4u)) pick = ask_answer(MEM32(at));
+    box_caught(PX_ASK, 0, BOX_ASK, what, pick, 0, jsrf_now());
+}
+static void hud_hook_ask(void) { hud_ask_caught(); }
+
+static void hud_again_caught(void)
+{
+    const uint32_t node = g_ecx;
+    uint32_t asker;
+    int pick = -1;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, AGAIN_NEED) || !box_pass_ok()) { hud_px_through(PX_AGAIN); return; }
+    asker = MEM32(node + AGAIN_ASKER);
+    if (hud_ptr_ok(asker, AGAIN_ASKER_NEED)) pick = again_answer(MEM32(asker + AGAIN_CHOICE));
+    box_caught(PX_AGAIN, 1, BOX_ASK, again_which(MEM32(node + AGAIN_MISSION)), pick, 0, jsrf_now());
+}
+static void hud_hook_again(void) { hud_again_caught(); }
+
+/* Which message the box has up: it is the game's own line for it, letter for
+ * letter, out of the game's own table. */
+static int message_which(uint32_t node)
+{
+    static uint8_t says[512], line[512];
+    uint32_t table, i;
+    if ((MEM32(node + MSG_STYLE) & MSG_ENDS) || !box_words(MEM32(node + MSG_WORDS), says, sizeof says)) return MSG_NONE;
+    if (!hud_ptr_ok(MSG_TABLE + 4u, 4u)) return MSG_NONE;
+    table = MEM32(MSG_TABLE + 4u);              /* English's: hud_say_ours takes no other */
+    if (!hud_ptr_ok(table, 4u * 15u)) return MSG_NONE;
+    for (i = 0; i < MSG_KNOWN; i++)
+        if (box_words(MEM32(table + 4u * k_msg_known[i].at), line, sizeof line) && !strcmp((char *)says, (char *)line))
+            return k_msg_known[i].is;
+    if (box_words(MEM32(table + 4u * MSG_LOST_AT), line, sizeof line) && msg_made_from((char *)says, (char *)line))
+        return strstr((char *)says, "START") ? MSG_LOST_START : MSG_LOST;
+    return MSG_NONE;
+}
+
+static void hud_message_caught(void)
+{
+    const uint32_t node = g_ecx;
+    uint32_t port;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, MSG_NEED) || MEM32(g_esp + 4u) != MSG_PASS) {
+        hud_px_through(PX_MSG);
+        return;
+    }
+    port = MEM32(node + MSG_PORT);
+    box_caught(PX_MSG, 2, BOX_MSG, message_which(node), 0, port < 4u ? (int)port + 1 : 0, jsrf_now());
+}
+static void hud_hook_message(void) { hud_message_caught(); }
+
+/* The overlay's view of the score boxes: how many sides, 0 when they are not
+ * up. */
+int xbox_hud_read_scores(int *middle, const char *name[SCORE_SIDES], int count[SCORE_SIDES], int colour[SCORE_SIDES])
+{
+    const double now = jsrf_now();
+    typeof(s_scores) v;
+    int i, tries;
+    memset(&v, 0, sizeof v);
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_box_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        v = s_scores;
+        if (__atomic_load_n(&s_box_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    if (!v.n || !(now - v.seen < 0.1)) return 0;
+    *middle = v.middle;
+    for (i = 0; i < v.n; i++) {
+        name[i] = score_name(v.side[i].face);
+        count[i] = v.side[i].count;
+        colour[i] = score_colour(v.side[i].whose, v.side[i].team);
+    }
+    return v.n;
+}
+
+/* And of a box that waits, by BOX_: what it is, 0 when there is none. */
+int xbox_hud_read_box(int kind, int *pick, int *port, int *waits)
+{
+    const double now = jsrf_now();
+    typeof(s_box[0]) v;
+    int tries;
+    memset(&v, 0, sizeof v);
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_box_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        v = s_box[kind];
+        if (__atomic_load_n(&s_box_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    if (!v.what || !(now - v.seen < 0.1)) return 0;
+    *pick = v.pick;
+    *port = v.port;
+    *waits = kind == BOX_MSG && msg_waits(v.what);
+    return v.what;
 }
 
 /* ---- The game's own mission banner --------------------------------------

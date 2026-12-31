@@ -3709,6 +3709,12 @@ __attribute__((weak)) void xbox_hud_read_pickup(int *show, int *pickup, int *spi
 __attribute__((weak)) int xbox_hud_read_talk(int kind, char *text, unsigned char *marked, size_t cap, int *shown,
                                              int *button, const char **who);    /* 0 a call, 1 a speech bubble, 2 a notice */
 __attribute__((weak)) unsigned xbox_hud_talk_face(unsigned char *out, unsigned have);   /* who is calling, kFaceSide square */
+/* a match's scores, a question (0) and the message box (1), the port's part
+ * in taking the game's own away: port/hud_box.h */
+__attribute__((weak)) int xbox_hud_read_scores(int *middle, const char *name[HK_SIDES], int count[HK_SIDES], int colour[HK_SIDES]);
+__attribute__((weak)) int xbox_hud_read_box(int kind, int *pick, int *port, int *waits);
+__attribute__((weak)) void xbox_hud_box_beat(int can_draw);
+__attribute__((weak)) void xbox_hud_box_drawn(int kind);
 __attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
 }
 
@@ -3778,6 +3784,27 @@ static int talk_read(int kind, HkTalk *k)
     return k->show = 1;
 }
 
+static bool g_scores_up = false;                /* as g_talk_up */
+
+/* A question or a message is up: 1 while there is one to draw. */
+static int box_pending(void)
+{
+    int a, p, w;
+    return xbox_hud_read_box && (xbox_hud_read_box(0, &a, &p, &w) || xbox_hud_read_box(1, &a, &p, &w));
+}
+
+/* A run of the kit's triangles, on dl, in the game's picture. */
+static void kit_put(ImDrawList *dl, const HkBuf *k, const int pic[4])
+{
+    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    if (!k->n) return;
+    dl->PrimReserve(k->n, k->n);
+    for (int i = 0; i < k->n; i++) {
+        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+        dl->PrimWriteVtx(ImVec2(k->v[i].x + float(pic[0]), k->v[i].y + float(pic[1])), uv, k->v[i].col);
+    }
+}
+
 /* RECOMP_DK_HUD_TEST=<n>: a test view of the HUD (dk_hud_test.h), 0 none. */
 static int hud_test(void)
 {
@@ -3818,6 +3845,9 @@ static int hud_pending(void)
         /* somebody can be talking with the rest hidden; and one that is done
          * has its way out to go, and its picture to let go of */
         static HkTalk k;
+        const char *nm[HK_SIDES];
+        int mid, cnt[HK_SIDES], cl[HK_SIDES];
+        if (box_pending() || g_scores_up || (xbox_hud_read_scores && xbox_hud_read_scores(&mid, nm, cnt, cl))) return 1;
         if (g_talk_up || g_face_td || talk_read(0, &k) || talk_read(1, &k) || talk_read(2, &k)) return 1;
     }
     if (xbox_hud_read_say) {
@@ -3874,7 +3904,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
     if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()) || dk_menu_phone_hud_off())
-        { g_talk_up = false; return; }
+        { g_talk_up = g_scores_up = false; return; }
     memset(&s, 0, sizeof s);
     xbox_hud_read(show, &s.health, &s.cans, &s.cans_cap, &s.speed, &s.boosting);
     if (s.health >= trail) {
@@ -3941,6 +3971,21 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         talk_read(0, &s.call);
         talk_read(1, &s.bubble);
         talk_read(2, &s.news);
+        if (xbox_hud_read_scores) {
+            const char *nm[HK_SIDES];
+            int cnt[HK_SIDES], cl[HK_SIDES];
+            s.scores.n = xbox_hud_read_scores(&s.scores.middle, nm, cnt, cl);
+            for (i = 0; i < s.scores.n; i++) {
+                snprintf(s.scores.side[i].name, sizeof s.scores.side[i].name, "%s", nm[i]);
+                s.scores.side[i].count = cnt[i];
+                s.scores.side[i].colour = cl[i];
+            }
+        }
+        if (xbox_hud_read_box) {
+            int none;
+            s.ask = xbox_hud_read_box(0, &s.ask_pick, &none, &none);
+            s.msg = xbox_hud_read_box(1, &none, &s.msg_port, &s.msg_button);
+        }
         /* the button that jumps is the one the game waits for, by the name this pad has for it */
         snprintf(s.press, sizeof s.press, "%s", dk_menu_bind_name(dk_menu_bind_src(0 /* PAD_ACT_JUMP */, 0)));
         if (char *more = strstr(s.press, " /")) *more = 0;
@@ -3975,6 +4020,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         if (s.call.show && !hud_test()) face_take();
         else if (deck_anim.call_up <= 0) face_drop();
         s.call_picture = g_face_td && g_face_have;
+        g_scores_up = deck_anim.scores_up > 0;
         g_talk_up = deck_anim.call_up > 0 || deck_anim.bubble_up > 0 || deck_anim.notice_out < 1;
         /* the speed colour ramp and, on a boost, the hot tip, the paint
          * flecks and the deck's glow */
@@ -4007,25 +4053,29 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         HkFace face;
         hk_draw_talk(&tb, &s, float(pic[2]), float(pic[3]), &face);
         ImDrawList *tdl = ImGui::GetForegroundDrawList();
-        const ImVec2 tuv = ImGui::GetIO().Fonts->TexUvWhitePixel;
-        tdl->PrimReserve(tb.n, tb.n);
-        for (i = 0; i < tb.n; i++) {
-            tdl->PrimWriteIdx((ImDrawIdx)(tdl->_VtxCurrentIdx));
-            tdl->PrimWriteVtx(ImVec2(tb.v[i].x + float(pic[0]), tb.v[i].y + float(pic[1])), tuv, tb.v[i].col);
-        }
+        kit_put(tdl, &tb, pic);
         if (face.s > 0 && s.call_picture)
             tdl->AddImage(g_face_td->GetTexRef(), ImVec2(face.x + float(pic[0]), face.y + float(pic[1])),
                           ImVec2(face.x + face.s + float(pic[0]), face.y + face.s + float(pic[1])));
     }
-    if (!b.n)
-        return;
-    for (i = 0; i < b.n; i++) { b.v[i].x += float(pic[0]); b.v[i].y += float(pic[1]); }
-    ImDrawList *dl = ImGui::GetBackgroundDrawList();
-    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
-    dl->PrimReserve(b.n, b.n);
-    for (i = 0; i < b.n; i++) {
-        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
-        dl->PrimWriteVtx(ImVec2(b.v[i].x, b.v[i].y), uv, b.v[i].col);
+    kit_put(ImGui::GetBackgroundDrawList(), &b, pic);
+    if (style == 3 && (g_scores_up || s.ask || s.msg)) {
+        static HkVert bverts[HK_TALK_VERTS];
+        HkBuf bb = { bverts, 0, HK_TALK_VERTS, 0 };
+        if (g_scores_up) {
+            hk_draw_scores(&bb, &s, float(pic[2]), float(pic[3]));
+            kit_put(ImGui::GetBackgroundDrawList(), &bb, pic);
+        }
+        if (s.ask || s.msg) {                   /* the game waits on these: over everything */
+            int asked, said;
+            bb.n = bb.dropped = 0;
+            hk_draw_box(&bb, &s, float(pic[2]), float(pic[3]), &asked, &said);
+            kit_put(ImGui::GetForegroundDrawList(), &bb, pic);
+            if (!hud_test() && xbox_hud_box_drawn) {    /* told, or the port gives the game's own back */
+                if (asked) xbox_hud_box_drawn(0);
+                if (said) xbox_hud_box_drawn(1);
+            }
+        }
     }
 }
 
@@ -4068,6 +4118,7 @@ static void skip_prompt_draw(int fb_w, int fb_h)
 
 void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
 {
+    if (xbox_hud_box_beat) xbox_hud_box_beat(0);        /* the HUD isn't drawn under the menu */
     if (g_broken) return;
     if (!g_init) {
         g_init = true;
@@ -4136,6 +4187,12 @@ void dk_imgui_menu_back(void)
 
 void dk_imgui_overlay_frame(int fb_w, int fb_h)
 {
+    /* At every present, whether it can draw what the game waits on: when it
+     * can't, the game's own box is back at the game's next draw of it. */
+    if (xbox_hud_box_beat)
+        xbox_hud_box_beat(!g_broken && g_init && !dk_menu_hud_hidden() && !dk_menu_phone_hud_off()
+                          && !hud_test() && xbox_hud_style && xbox_hud_read && xbox_hud_style() == 3
+                          && fb_w > 0 && fb_h > 0);
     if (g_broken || !g_init) return;
     /* Self-gate before any frame begins: a live HUD, corner text or
      * the cutscene skip's prompt is the only reason to run one. */

@@ -1451,6 +1451,7 @@ static uint32_t hot_col(float f, void *ctx)
 #define DK_BANNER_HIT_S  0.13f   /* ... the label lands at this age, at full speed */
 #define DK_BANNER_HOLD_S 3.6f    /* ... then holds, settled */
 #define DK_BANNER_OUT_S  0.55f   /* ... and slides away over this */
+#define DK_SCORES_S   0.25f    /* a match's scores come up, and go, over this */
 #define DK_CALL_S     0.28f    /* a call's cassette comes up, and goes, over this */
 #define DK_BUBBLE_S   0.18f    /* a speech bubble pops out of its tail, and back */
 #define DK_NOTICE_IN_S 0.14f   /* a notice's name stamps down, and its tape comes after */
@@ -1478,6 +1479,15 @@ static void talk_step(HkTalk *was, const HkTalk *now, float *up, float by, float
     *up += now->show ? by : -by;
     if (*up < 0) *up = 0;
     if (*up > 1) *up = 1;
+}
+
+/* Near the bottom, the scores rise over what the corner there holds: the
+ * mission's line, a talk, or an area's name long enough to reach them where
+ * the picture is narrowest (both in units of 1/480 of its height). */
+static int scores_over(const HkState *s)
+{
+    return s->show_mission || s->corner_busy || s->call.show
+        || (s->show_area && EDGE + text_width(s->area, 9) + 24 > 146);
 }
 
 void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
@@ -1518,6 +1528,11 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->notice_out = s->news.show ? 0 : 1;
         a->pickup_age = DK_LONG_AGO;
         a->was_pickup = s->show_pickup ? s->pickup + (s->pickup_spin ? 100 : 0) : -1;
+        a->scores = s->scores;
+        a->scores_up = s->scores.n ? 1 : 0;
+        for (k = 0; k < HK_SIDES; k++) a->count_age[k] = DK_LONG_AGO;
+        a->ask = s->ask; a->ask_pick = s->ask_pick; a->msg = s->msg;
+        a->ask_age = a->pick_age = a->msg_age = DK_LONG_AGO;
         return;
     }
     a->clock += dt;
@@ -1596,6 +1611,28 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         float up = 1;
         talk_step(&a->news, &s->news, &up, 0, &a->press_age[2], dt);
     }
+    /* a match's scores come up, and a count kicks as it changes; a question
+     * and a message pop in, and the answer kicks as it moves */
+    a->press_age[3] = s->msg && s->msg_button ? a->press_age[3] + dt : 0;
+    for (k = 0; k < HK_SIDES; k++) {
+        a->count_age[k] += dt;
+        if (k < s->scores.n && k < a->scores.n && a->scores_up > 0 && s->scores.side[k].count != a->scores.side[k].count)
+            a->count_age[k] = 0;
+    }
+    if (s->scores.n) a->scores = s->scores;
+    a->scores_up += (s->scores.n ? dt : -dt) / DK_SCORES_S;
+    a->scores_up = a->scores_up < 0 ? 0 : a->scores_up > 1 ? 1 : a->scores_up;
+    {
+        const int over = scores_over(s);
+        a->scores_lift += (over ? dt : -dt) / DK_ASIDE_S;
+        a->scores_lift = a->scores_lift < 0 ? 0 : a->scores_lift > 1 ? 1 : a->scores_lift;
+    }
+    a->ask_age += dt; a->pick_age += dt; a->msg_age += dt;
+    if (s->ask != a->ask) a->ask_age = 0;
+    else if (s->ask_pick != a->ask_pick) a->pick_age = 0;
+    a->ask = s->ask; a->ask_pick = s->ask_pick;
+    if (s->msg != a->msg) a->msg_age = 0;
+    a->msg = s->msg;
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -3937,6 +3974,228 @@ static void talk_bubble(HkBuf *b, const HkState *s, const HkTalk *k, float up, f
         talk_row(b, k, row[i], x + 18 * u, y + 13 * u + i * line, t, C_INK, C_CYAN_B);
     if (k->button) talk_press(b, s, 1, x + bw - 6 * u, y + bh - 1 * u, 9 * u, C_YEL_T, C_INK);
     if (up < 1) scale_since(b, n0, x + bw * 0.72f - 24 * u, y + bh + 20 * u, s->bubble.show ? ease_back(up) : ease_out(up));
+}
+
+/* ---- Score boxes, questions, Retry and messages --------------------------
+ * The owner's pick, Dec 31, 2026, after "the whole of the hud/ui design
+ * campaign should be cohesive": the cassette is a skater's, or the deck's own
+ * business, so a match has a small deck for each side and saving is the deck
+ * recording; paint is for the big moments, so the answer you are on is
+ * painted, and the other is on tape. */
+
+/* The deck's own plate, with its four screws. */
+static void small_plate(HkBuf *b, float L, float T, float R, float B, float u)
+{
+    int i;
+    round_rect(b, L + 1.4f * u, T + 1.4f * u, R + 4.6f * u, B + 4.6f * u, 9.6f * u, C_SHADOW);
+    round_rect(b, L - 1.6f * u, T - 1.6f * u, R + 1.6f * u, B + 1.6f * u, 9.6f * u, C_INK);
+    round_rect(b, L, T, R, B, 8 * u, C_PLATE);
+    for (i = 0; i < 4; i++)
+        disc(b, i & 1 ? R - 5 * u : L + 5 * u, i & 2 ? B - 5 * u : T + 5 * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+}
+
+/* A tape window with paint along the tape as far as f. */
+static void small_tape(HkBuf *b, float x0, float y0, float x1, float y1, float in, float u, float f,
+                       uint32_t ct, uint32_t cb)
+{
+    const float r = (y1 - y0) / 2, p = 0.27f * (y1 - y0);
+    round_rect(b, x0 - 0.9f * u, y0 - 0.9f * u, x1 + 0.9f * u, y1 + 0.9f * u, r + 0.9f * u, C_RIM);
+    round_rect(b, x0, y0, x1, y1, r, C_WINDOW);
+    spray_fill(b, x0 + in, x1 - in, y0 + p, y0 + p, y1 - p, x1 - in, u, 5, C_PRIMER, C_PRIMER, 0);
+    if (f > 0.02f)
+        spray_fill(b, x0 + in, x1 - in, y0 + p, y0 + p, y1 - p, x0 + in + (x1 - x0 - 2 * in) * (f > 1 ? 1 : f), u, 9,
+                   ct, cb, 1);
+}
+
+#define SIDE_W 148.0f
+#define SIDE_H 60.0f
+
+static uint32_t side_col(int i, int low)
+{
+    static const uint32_t c[4][2] = { { C_YEL_T, C_YEL_B }, { C_PINK_T, C_PINK_B }, { C_CYAN_T, C_CYAN_B }, { C_RED_T, C_RED_B } };
+    return c[i & 3][low];
+}
+
+/* One side's deck: its name on the label in its colour, a reel in the window,
+ * its count, and how that stands to the leader's along the tape. */
+static void side_deck(HkBuf *b, const HkScores *k, int i, float most, float x, float y, float u, const HkDeckAnim *an)
+{
+    const uint32_t ct = side_col(k->side[i].colour, 0), cb = side_col(k->side[i].colour, 1);
+    const int count = k->side[i].count < 0 ? 0 : k->side[i].count > 999 ? 999 : k->side[i].count;
+    const char *who = k->side[i].name[0] ? k->side[i].name : "RIVAL";
+    const float s = 42 * u, c = x + s + 15 * u, R = x + SIDE_W * u, room = R - 9 * u - c - 9 * u;
+    const float age = an ? an->count_age[i] : 1, clock = an ? an->clock : 0.6f;
+    float size = 9 * u, cx = c + 1 * u;
+    char num[8];
+    int j, digits;
+    small_plate(b, x, y, R, y + SIDE_H * u, u);
+    rect(b, x + 8 * u, y + 8 * u, x + 10 * u + s, y + 10 * u + s, C_INK, C_INK);
+    rect(b, x + 9 * u, y + 9 * u, x + 9 * u + s, y + 9 * u + s, ct, cb);
+    reel(b, x + 9 * u + s / 2, y + 9 * u + s / 2, 15 * u, 1.3f * u, clock * (count >= most && most > 0 ? 2.6f : 0.8f), 0);
+    rect(b, c, y + 8 * u, R - 9 * u, y + 23 * u, ct, cb);
+    if (text_width(who, size) > room) size *= room / text_width(who, size);
+    label(b, who, c + 5 * u, y + 15.5f * u - size / 2, size, k->side[i].colour == 3 ? C_WHITE : C_INK);
+    digits = snprintf(num, sizeof num, "%02d", count);
+    for (j = 0; j < digits; j++) {
+        const char d[2] = { num[j], 0 };
+        const float cw = (digits > 2 ? 12.0f : 15.5f) * u, ch = 22 * u, cy = y + 30 * u, sz = (digits > 2 ? 12 : 14) * u;
+        int n0;
+        round_rect(b, cx - 0.8f * u, cy - 0.8f * u, cx + cw + 0.8f * u, cy + ch + 0.8f * u, 2.6f * u, C_EMPTY);
+        round_rect(b, cx, cy, cx + cw, cy + ch, 2 * u, C_WINDOW);
+        n0 = b->n;
+        label(b, d, cx + cw / 2 - text_width(d, sz) / 2 - 0.6f * u, cy + (ch - sz) / 2, sz,
+              j == 0 && count < 10 ? C_DIM : age < 0.25f ? mix(ct, C_WHITE, age / 0.25f) : C_WHITE);
+        if (age < 0.25f) scale_since(b, n0, cx + cw / 2, cy + ch / 2, 1 + 0.45f * (1 - ease_out(age / 0.25f)));
+        cx += cw + 2 * u;
+    }
+    small_tape(b, cx + 3 * u, y + 33 * u, R - 9 * u, y + 49 * u, 5 * u, u, most > 0 ? count / most : 0, ct, cb);
+}
+
+static float scores_left(const HkScores *k, float w, float u, float *k_out)
+{
+    const float gap = (k->n > 2 ? 12 : 28) * u, all = k->n * SIDE_W * u + (k->n - 1) * gap;
+    *k_out = all > w - 24 * u ? (w - 24 * u) / all : 1;     /* four of them on 4:3 */
+    return (w - all * *k_out) / 2;
+}
+
+int hk_draw_scores(HkBuf *b, const HkState *s, float w, float h)
+{
+    const HkDeckAnim *an = s->anim;
+    const HkScores *k = an ? &an->scores : &s->scores;
+    const float u = h / 480.0f, up = an ? an->scores_up : s->scores.n ? 1 : 0;
+    float x, y, z, step, most = 0;
+    const int n0 = b->n;
+    int i;
+    if (k->n < 1 || k->n > HK_SIDES || !(up > 0)) return 0;
+    for (i = 0; i < k->n; i++) if (k->side[i].count > most) most = (float)k->side[i].count;
+    x = scores_left(k, w, u, &z);
+    step = (SIDE_W + (k->n > 2 ? 12 : 28)) * u * z;
+    if (k->middle) y = h * 0.46f;
+    else {
+        const float all = step * (k->n - 1) + SIDE_W * u * z, right = w - (EDGE + SPEED_W + 6) * u - s->speed_aside;
+        y = h - (SIDE_H * z + 18) * u;
+        if (x + all > right && x - (x + all - right) >= EDGE * u) x = right - all;          /* off the speed band */
+        if (under_phone(s, x, x + all)) x = s->phone_x1 + 9 * u;
+        if (x + all > w - 6 * u) x = w - 6 * u - all;
+        y -= (an ? ease_out(an->scores_lift) : scores_over(s)) * 74 * u;
+        if (x + all > right) y = fminf(y, h - (SIDE_H * z + 46) * u);
+    }
+    for (i = 0; i < k->n; i++) side_deck(b, k, i, most, x + i * step, y, u * z, an);
+    if (up < 1) {
+        if (k->middle) fade_since(b, n0, up);
+        else move_since(b, n0, 0, (1 - ease_out(up)) * (h - y + 8 * u));
+    }
+    return b->n - n0;
+}
+
+/* The answer you are on in wet paint, the other on tape; both keep their
+ * places, so the eye goes to the one that changes. */
+static void answer(HkBuf *b, const char *t, float cx, float cy, float size, float most, int on, int seed, float age, float u)
+{
+    const int n0 = b->n;
+    if (text_width(t, size) > most) size *= most / text_width(t, size);
+    if (on) {
+        paint_word(b, t, cx, cy, size, -0.05f, C_YEL_T, mix_col(C_YEL_T, C_YEL_B, 0.6f), C_CYAN_B, 0x12, 0);
+        if (age < 0.16f) scale_since(b, n0, cx, cy, 0.72f + 0.28f * ease_back(age / 0.16f));
+    } else {
+        const float s = size * 0.5f;
+        hk_tape_label(b, t, cx - text_width(t, s) / 2 - 8 * u, cy - s / 2 - 4 * u, s, u, seed, 0.012f, 0);
+    }
+}
+
+static void ask_box(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    static const char *const title[HK_ASKS] = { "", "ARE YOU READY?", "RETRY?", "CONTINUE?", "", "" };
+    const HkDeckAnim *an = s->anim;
+    const float age = an ? an->ask_age : 1, pick = an ? an->pick_age : 1, cx = w / 2;
+    const int n0 = b->n, on = s->ask_pick != 0;
+    float cy;
+    if (title[s->ask][0]) {
+        float size = 36 * u, os = 36 * u, a, z, gap = 30 * u;
+        cy = h * 0.45f;
+        if (text_width(title[s->ask], size) > w * 0.86f) size *= w * 0.86f / text_width(title[s->ask], size);
+        paint_word(b, title[s->ask], cx, cy, size, -0.035f, C_WHITE, C_WHITE, C_CYAN_B, 0x9, 0);
+        a = text_width("YES", os); z = text_width("NO", os);
+        answer(b, "YES", cx - (a + z + gap) / 2 + a / 2, cy + 62 * u, os, w, !on, 63, pick, u);
+        answer(b, "NO", cx + (a + z + gap) / 2 - z / 2, cy + 62 * u, os, w, on, 67, pick, u);
+    } else {
+        /* under the word the mission ended on */
+        cy = h * 0.66f;
+        answer(b, "TRY AGAIN", cx, cy, 44 * u, w * 0.86f, !on, 63, pick, u);
+        answer(b, s->ask == HK_ASK_AGAIN_GARAGE ? "BACK TO THE GARAGE" : "QUIT TO THE TITLE", cx, cy + 54 * u, 34 * u,
+               w * 0.86f, on, 67, pick, u);
+        cy += 27 * u;
+    }
+    if (age < 0.18f) scale_since(b, n0, cx, cy, 0.6f + 0.4f * ease_back(age / 0.18f));
+}
+
+static void msg_box(HkBuf *b, const HkState *s, float w, float h, float u)
+{
+    static const struct { const char *title, *line, *mode; int run, red; } say[HK_MSGS] = {
+        [HK_MSG_LOADING]    = { "LOADING...",     "ONE MOMENT.",               "PLAY", 1, 0 },
+        [HK_MSG_SAVING]     = { "SAVING...",      "DON'T TURN THE POWER OFF.", "REC",  1, 1 },
+        [HK_MSG_LOADED]     = { "LOADED",         "READY TO ROLL.",            "",     0, 0 },
+        [HK_MSG_SAVED]      = { "SAVED",          "IT'S ALL ON TAPE.",         "",     0, 1 },
+        [HK_MSG_CANT_LOAD]  = { "CAN'T LOAD",     "THIS SAVE WON'T OPEN.",     "STOP", 0, -1 },
+        [HK_MSG_CANT_SAVE]  = { "CAN'T SAVE",     "NOTHING WAS SAVED.",        "STOP", 0, -1 },
+        [HK_MSG_NO_TAGS]    = { "NO GRAFFITI",    "YOUR OWN WON'T OPEN.",      "STOP", 0, -1 },
+        [HK_MSG_LOST]       = { "NO CONTROLLER",  "",                          "PAUSE", 0, -1 },
+        [HK_MSG_LOST_START] = { "NO CONTROLLER",  "",                          "PAUSE", 0, -1 },
+    };
+    const HkDeckAnim *an = s->anim;
+    const float clock = an ? an->clock : 0.6f, age = an ? an->msg_age : 1;
+    const int m = s->msg, n0 = b->n, bad = say[m].red < 0;
+    const float H = 88 * u, y = h * 0.5f - H / 2, tw = text_width(say[m].title, 14 * u);
+    float W = 236 * u, x, R;
+    const uint32_t ct = say[m].red ? C_RED_T : C_YEL_T, cb = say[m].red ? C_RED_B : C_YEL_B;
+    char line[64];
+    const float ls = 9 * u;
+    float mx, f;
+    snprintf(line, sizeof line, "%s", say[m].line);
+    if (m == HK_MSG_LOST || m == HK_MSG_LOST_START) {
+        const char *then = m == HK_MSG_LOST_START ? ", THEN PRESS START." : ".";
+        if (s->msg_port > 0 && s->msg_port < 5) snprintf(line, sizeof line, "RECONNECT CONTROLLER %d%s", s->msg_port, then);
+        else snprintf(line, sizeof line, "RECONNECT YOUR CONTROLLER%s", then);
+    }
+    W = fmaxf(W, fmaxf(tw + text_width(say[m].mode, 9 * u) + 62 * u, text_width(line, ls) + 30 * u));
+    x = (w - W) / 2; R = x + W;
+    small_plate(b, x, y, R, y + H, u);
+    rect(b, x + 9 * u, y + 8 * u, R - 9 * u, y + 31 * u, C_YEL_T, C_YEL_B);
+    label(b, say[m].title, x + 16 * u, y + 12.5f * u, 14 * u, C_INK);
+    if (say[m].mode[0]) {
+        /* what the deck is doing, its lamp blinking while it runs */
+        mx = R - 16 * u - text_width(say[m].mode, 9 * u);
+        label(b, say[m].mode, mx, y + 15 * u, 9 * u, C_INK);
+        if (!say[m].run || fmodf(clock, 0.9f) < 0.6f)
+            disc(b, mx - 8 * u, y + 19.5f * u, 3.8f * u, 3.8f * u, say[m].red ? C_RED_B : C_INK, say[m].red ? C_RED_B : C_INK);
+    }
+    /* how long it takes isn't known: the tape is painted over and over until
+     * it is done, and full when it is */
+    f = say[m].run ? fmodf(clock, 1.8f) / 1.5f : bad ? 0 : 1;
+    small_tape(b, x + 10 * u, y + 37 * u, R - 10 * u, y + 61 * u, 28 * u, u, f, ct, cb);
+    reel(b, x + 21.7f * u, y + 49 * u, 9.5f * u, u, say[m].run ? clock * 4 : 0.4f, 0);
+    reel(b, R - 21.7f * u, y + 49 * u, 9.5f * u, u, say[m].run ? clock * 4 : 1.1f, 0);
+    label(b, line, x + W / 2 - text_width(line, ls) / 2, y + 74 * u - ls / 2, ls, C_WHITE);
+    if (s->msg_button) talk_press(b, s, 3, R - 12 * u, y + H, 8.5f * u, C_YEL_T, C_INK);
+    if (age < 0.16f) scale_since(b, n0, x + W / 2, y + H / 2, 0.7f + 0.3f * ease_back(age / 0.16f));
+}
+
+int hk_draw_box(HkBuf *b, const HkState *s, float w, float h, int *asked, int *said)
+{
+    const float u = h / 480.0f;
+    const int n0 = b->n;
+    int was = b->dropped, n = b->n;
+    *asked = *said = 0;
+    if (s->ask > HK_ASK_NONE && s->ask < HK_ASKS) {
+        ask_box(b, s, w, h, u);
+        *asked = b->n > n && b->dropped == was;
+    }
+    was = b->dropped; n = b->n;
+    if (s->msg > HK_MSG_NONE && s->msg < HK_MSGS) {
+        msg_box(b, s, w, h, u);
+        *said = b->n > n && b->dropped == was;
+    }
+    return b->n - n0;
 }
 
 /* "NOVA" HAS JOINED YOU!: the name, and where the words after it start; 0 for

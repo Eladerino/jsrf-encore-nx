@@ -54,6 +54,24 @@ typedef struct {
     char  who[24];              /* a call: who it is, "" not known */
 } HkTalk;
 
+/* A match's score boxes (hk_draw_scores): a side each, up to four. */
+#define HK_SIDES 4
+typedef struct {
+    int   n;
+    int   middle;               /* across the middle; 0: near the bottom */
+    struct {
+        char name[20];          /* "" not known */
+        int  count;
+        int  colour;            /* 0 yellow, 1 pink, 2 cyan, 3 red */
+    } side[HK_SIDES];
+} HkScores;
+
+/* What is asked, and what the message box says (hk_draw_box). The numbers
+ * are port/hud_box.h's ASK_ and MSG_. */
+enum { HK_ASK_NONE, HK_ASK_READY, HK_ASK_RETRY, HK_ASK_CONTINUE, HK_ASK_AGAIN_GARAGE, HK_ASK_AGAIN_TITLE, HK_ASKS };
+enum { HK_MSG_NONE, HK_MSG_LOADING, HK_MSG_SAVING, HK_MSG_LOADED, HK_MSG_SAVED, HK_MSG_CANT_LOAD, HK_MSG_CANT_SAVE,
+       HK_MSG_NO_TAGS, HK_MSG_LOST, HK_MSG_LOST_START, HK_MSGS };
+
 typedef struct {
     int   primed;
     float clock;            /* seconds since the first step */
@@ -84,7 +102,14 @@ typedef struct {
     HkTalk call, bubble, news;      /* each as last shown, for its way out */
     float call_up, bubble_up;       /* 0 away, 1 there */
     float notice_age, notice_out;   /* since it came; 0 there, 1 gone */
-    float press_age[3];             /* since each began to wait for a press */
+    float press_age[4];             /* since each began to wait for a press; [3] the message box */
+    HkScores scores;                /* as last shown, for their way out */
+    float scores_up, scores_lift;   /* 0 away, 1 there; and 1 raised over the corner's strips */
+    float count_age[HK_SIDES];      /* since each side's count last changed */
+    int   ask, ask_pick;            /* what is asked, and the answer it is on, at the last step */
+    float ask_age, pick_age;        /* since it came, and since the answer changed */
+    int   msg;
+    float msg_age;
 } HkDeckAnim;
 
 typedef struct {
@@ -140,6 +165,12 @@ typedef struct {
     float pickup_fade;      /* 0..1 */
     HkTalk call, bubble, news;  /* news: a notice, as when someone joins */
     char  press[12];        /* the button to press for them, as this pad names it */
+    HkScores scores;        /* n 0: none */
+    int   ask;              /* HK_ASK_ */
+    int   ask_pick;         /* the answer it is on: 0 the first, 1 the second */
+    int   msg;              /* HK_MSG_ */
+    int   msg_port;         /* the controller it is about, 1 to 4, 0 not known */
+    int   msg_button;       /* it waits for a press */
     int   call_picture;     /* there is a picture of who is calling: hk_draw_talk leaves it its place */
     int   show_soul;
     int   soul_no;
@@ -328,6 +359,16 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt);
 #define HK_TALK_VERTS 32766
 typedef struct { float x, y, s; } HkFace;
 int hk_draw_talk(HkBuf *b, const HkState *s, float w, float h, HkFace *face);
+
+/* A match's scores, a small deck each. Into a buffer of their own, as the
+ * talk is. Returns the vertex count. */
+int hk_draw_scores(HkBuf *b, const HkState *s, float w, float h);
+
+/* What the game has stopped to ask, and its message box, over everything.
+ * *asked and *said are set to 1 for each that was drawn whole: whoever draws
+ * the overlay tells the port of it, which otherwise gives the game's back.
+ * Returns the vertex count. */
+int hk_draw_box(HkBuf *b, const HkState *s, float w, float h, int *asked, int *said);
 
 int hk_draw_skip(HkBuf *b, const char *key, const char *verb, float fill, int bar, float alpha,
                  float w, float h);

@@ -18,6 +18,12 @@ Calls, speech bubbles and notices are played whole too, node by node as the
 game walks them: for one of ours nothing of the game's shows at any frame, the
 words are the page's as far as typed, and the caller's picture is read once.
 One with a question, or a letter the Deck has not, is the game's throughout.
+
+A match's scores, a question, Retry and the message box: taken only with
+everything about them known. The last three wait for an answer, so for them:
+the game's is back at the very draw after the overlay can't draw, one that is
+never drawn is given back within half a second and stays the game's, and the
+answer shown is the game's own at that draw.
 """
 import os
 import pathlib
@@ -44,7 +50,8 @@ weak = "__attribute__((weak)) int dk_menu_phone_hud_off(void) { return 0; }"    
 if weak not in body:
     raise SystemExit("hud_catch: the phone's HUD row is not asked where it was")
 body = body.replace(weak, "")
-for real, here in (("0x001D0770u", "0x7000u"), ("MEM32(0x0019DCE0u)", "MEM32(0x7100u)")):  # into the test's memory
+for real, here in (("0x001D0770u", "0x7000u"), ("MEM32(0x0019DCE0u)", "MEM32(0x7100u)"),
+                   ("MEM32(MSG_TABLE + 4u)", "MEM32(0x7204u)"), ("hud_ptr_ok(MSG_TABLE + 4u, 4u)", "hud_ptr_ok(0x7204u, 4u)")):  # into the test's memory
     if body.count(real) != 1:
         raise SystemExit("hud_catch: " + real + " is not where it was")
     body = body.replace(real, here)

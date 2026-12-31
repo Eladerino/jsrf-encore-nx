@@ -44,6 +44,12 @@ Not in any build yet: tested on a computer only.
   coloured, and the button to press is named as your controller has it. In
   English and with one player. A talk that asks you something is still the
   game's own.
+- **Scores, questions, Retry and saving are Encore's.** In Deck each side in a
+  match has a small deck of its own, with a tape that shows who is ahead.
+  "Are you ready?" and Retry are in paint, with the answer you are on the
+  bright one, and saving is the deck recording. If Encore's can't show for any
+  reason, the game's own box comes straight back. In English and with one
+  player; split screen keeps the game's scores.
 - **A mission's spoken call is never left out.** Deck could hide the caller's
   words along with the pieces it replaces.
 

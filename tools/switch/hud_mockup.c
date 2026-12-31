@@ -330,6 +330,10 @@ int main(int argc, char **argv)
             b.cap = 8 * HK_MAX_VERTS;
             hk_draw_talk(&b, &s, (float)W, (float)H, &face);
             fprintf(stderr, "talk: %d verts\n", b.n - n0);
+            {
+                int asked, said, sc = hk_draw_scores(&b, &s, (float)W, (float)H), bx = hk_draw_box(&b, &s, (float)W, (float)H, &asked, &said);
+                fprintf(stderr, "scores: %d verts, box: %d\n", sc, bx);
+            }
         }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);

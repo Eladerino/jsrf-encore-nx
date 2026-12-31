@@ -40,6 +40,7 @@
 #include "dk_hudkit.h"
 #include "hud_rules.h"
 #include "dk_hud_test.h"
+#include "hud_box.h"
 #include "soul_live.h"
 
 static HkVert s_verts[HK_MAX_VERTS];
@@ -1242,6 +1243,117 @@ static void talk_draw(void)
     printf("talk_draw: calls, bubbles and notices fit every picture, %d verts at most\n", worst);
 }
 
+/* A match's scores, the questions, Retry and the message box. */
+static void box_draw(void)
+{
+    static const float size[][2] = { { 854, 480 }, { 640, 480 }, { 1024, 480 }, { 1920, 1080 } };
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    Box box;
+    int i, j, k, n, asked, said, worst = 0;
+    if (HK_ASK_READY != (int)ASK_READY || HK_ASK_RETRY != (int)ASK_RETRY || HK_ASK_CONTINUE != (int)ASK_CONTINUE
+        || HK_ASK_AGAIN_GARAGE != (int)ASK_AGAIN_GARAGE || HK_ASK_AGAIN_TITLE != (int)ASK_AGAIN_TITLE
+        || HK_MSG_LOADING != (int)MSG_LOADING || HK_MSG_SAVING != (int)MSG_SAVING || HK_MSG_LOADED != (int)MSG_LOADED
+        || HK_MSG_SAVED != (int)MSG_SAVED || HK_MSG_CANT_LOAD != (int)MSG_CANT_LOAD || HK_MSG_CANT_SAVE != (int)MSG_CANT_SAVE
+        || HK_MSG_NO_TAGS != (int)MSG_NO_TAGS || HK_MSG_LOST != (int)MSG_LOST || HK_MSG_LOST_START != (int)MSG_LOST_START
+        || HK_MSGS != (int)MSG_KINDS || HK_SIDES != SCORE_SIDES) fail("box_draw: the kit and the port number them apart");
+#define BUF(most) (b.v = s_verts, b.n = 0, b.cap = (most), b.dropped = 0)
+    for (i = 0; i < 4; i++) {
+        const float w = size[i][0], h = size[i][1], u = h / 480;
+        for (n = 1; n <= 4; n++)
+            for (j = 0; j < 8; j++) {
+                memset(&s, 0, sizeof s);
+                s.scores.n = n; s.scores.middle = j & 1;
+                for (k = 0; k < n; k++) {
+                    s.scores.side[k].count = j & 2 ? 999 : k;
+                    s.scores.side[k].colour = k;
+                    snprintf(s.scores.side[k].name, sizeof s.scores.side[k].name, "%s", k ? "LOVE SHOCKERS" : "");
+                }
+                if (j & 4) { s.phone_x0 = 20 * u; s.phone_x1 = 150 * u; }
+                BUF(HK_TALK_VERTS);
+                hk_draw_scores(&b, &s, w, h);
+                box = box_of(&b);
+                if (b.dropped || b.n < 1000 * n) fail("box_draw: a match's scores don't fit their buffer");
+                if (b.n > worst) worst = b.n;
+                if (box.x0 < 0 || box.y0 < 0 || box.x1 > w || box.y1 > h) {
+                    printf("  %d %d %d: %.0f..%.0f x %.0f..%.0f\n", i, n, j, box.x0, box.x1, box.y0, box.y1);
+                    fail("box_draw: a match's scores off the picture");
+                }
+                if (j & 4 && !(j & 1) && n <= 2 && box.x0 < s.phone_x1) fail("box_draw: scores over the phone");
+                if (!(j & 1) && box.x1 > w - 165 * u && box.y1 > h - 34 * u) fail("box_draw: scores over the speed band");
+                s.show_mission = 1;
+                BUF(HK_TALK_VERTS);
+                hk_draw_scores(&b, &s, w, h);
+                box = box_of(&b);
+                if (!(j & 1) && box.y1 > h - 80 * u) fail("box_draw: scores over the mission's line");
+            }
+        for (k = 1; k < HK_ASKS; k++) {
+            float yes = 0;
+            for (j = 0; j < 2; j++) {
+                memset(&s, 0, sizeof s);
+                s.ask = k; s.ask_pick = j;
+                BUF(HK_TALK_VERTS);
+                hk_draw_box(&b, &s, w, h, &asked, &said);
+                box = box_of(&b);
+                if (!asked || said || b.dropped) fail("box_draw: a question not drawn, or not told of");
+                if (box.x0 < 0 || box.y0 < 0 || box.x1 > w || box.y1 > h) fail("box_draw: a question off the picture");
+                if (b.n > worst) worst = b.n;
+                if (j && yes == (float)b.n) fail("box_draw: both answers look the same");
+                yes = (float)b.n;
+                if (k >= HK_ASK_AGAIN_GARAGE && box.y0 < h * 0.55f) fail("box_draw: Retry over the word the mission ended on");
+            }
+        }
+        for (k = 1; k < HK_MSGS; k++)
+            for (j = 0; j < 5; j++) {
+                memset(&s, 0, sizeof s);
+                s.msg = k; s.msg_port = j; s.msg_button = j & 1;
+                strcpy(s.press, "SPACE");
+                BUF(HK_TALK_VERTS);
+                hk_draw_box(&b, &s, w, h, &asked, &said);
+                box = box_of(&b);
+                if (asked || !said || b.dropped) fail("box_draw: a message not drawn, or not told of");
+                if (b.n > worst) worst = b.n;
+                if (box.x0 < 0 || box.y0 < 0 || box.x1 > w || box.y1 > h) fail("box_draw: a message off the picture");
+            }
+    }
+    /* one that isn't whole isn't told of, so the game's own comes back */
+    memset(&s, 0, sizeof s);
+    s.ask = HK_ASK_READY; s.msg = HK_MSG_SAVING;
+    BUF(900); hk_draw_box(&b, &s, 854, 480, &asked, &said);
+    if (asked || said) fail("box_draw: told of a box cut short");
+    s.ask = HK_ASKS; s.msg = HK_MSGS;
+    BUF(HK_TALK_VERTS); hk_draw_box(&b, &s, 854, 480, &asked, &said);
+    if (asked || said || b.n) fail("box_draw: something for a number that is none");
+    s.ask = s.msg = 0;
+    BUF(HK_TALK_VERTS); hk_draw_box(&b, &s, 854, 480, &asked, &said);
+    if (asked || said || b.n) fail("box_draw: something for nothing");
+    /* there from its first frame, and moving: a question is never away */
+    memset(&an, 0, sizeof an);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (i = 0; i < 90; i++) {
+        s.ask = HK_ASK_RETRY; s.ask_pick = i / 20 & 1;
+        hk_deck_step(&an, &s, 1.0f / 60);
+        s.anim = &an;
+        BUF(HK_TALK_VERTS); hk_draw_box(&b, &s, 854, 480, &asked, &said);
+        box = box_of(&b);
+        if (!asked || box.x1 - box.x0 < 60 || box.amax < 250) fail("box_draw: a question that isn't there to see");
+    }
+    /* scores come up, a count kicks, and they go with their last numbers */
+    memset(&an, 0, sizeof an);
+    memset(&s, 0, sizeof s);
+    hk_deck_step(&an, &s, 1.0f / 60);
+    for (i = 0; i < 120; i++) {
+        s.scores.n = i < 60 ? 2 : 0;
+        for (k = 0; k < 2; k++) s.scores.side[k].count = i < 60 ? i / 30 : 0;
+        hk_deck_step(&an, &s, 1.0f / 60);
+        if (i == 30 && an.count_age[0] != 0) fail("box_draw: no kick for a count");
+        if (i == 65 && (an.scores.n != 2 || an.scores.side[0].count != 1 || !(an.scores_up > 0))) fail("box_draw: scores gone at once");
+    }
+    if (an.scores_up > 0) fail("box_draw: scores that stay");
+    printf("box_draw: scores, questions and messages fit every picture, %d verts at most\n", worst);
+}
+
 static void pickup_draw(void)
 {
     HkState s;
@@ -1484,6 +1596,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "say_draw")) say_draw();
     else if (!strcmp(argv[1], "pickup_draw")) pickup_draw();
     else if (!strcmp(argv[1], "talk_draw")) talk_draw();
+    else if (!strcmp(argv[1], "box_draw")) box_draw();
     else if (!strcmp(argv[1], "letters")) letters();
     else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();

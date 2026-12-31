@@ -9,6 +9,8 @@
  *  4 GET No. N                             7 a race's place, lap and timer
  *  8 a call, typing, then waiting for a press, then a long one
  *  9 a character's speech bubble           10 notices, with a name and without
+ * 11 a match's scores, two and four sides  12 the questions, and Retry
+ * 13 the message box, saying each thing it can
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -19,7 +21,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 10
+#define HK_TESTS 13
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -111,6 +113,31 @@ static inline void hk_test_state(HkState *s, int n, float t)
         f = fmodf(t, 9.0f);
         if (f < 4.0f) hk_test_talk(&s->news, "\"NOVA\" HAS JOINED YOU!", f + 1, 0, 0);
         else if (f >= 5.0f && f < 8.0f) hk_test_talk(&s->news, "TEST: A NOTICE WITH NO NAME IN IT, ON TWO ROWS OF TAPE.", f - 4, 0, 0);
+        break;
+    case 11: {                  /* two sides near the bottom for 8 s, then four across the middle */
+        static const char *const who[4] = { "NOVA", "HEX", "RUSK", "LUMEN" };
+        static const int each[4] = { 2, 3, 4, 5 };
+        f = fmodf(t, 16.0f);
+        s->scores.middle = f >= 8.0f;
+        s->scores.n = s->scores.middle ? 4 : 2;
+        if (fmodf(f, 8.0f) >= 7.0f) s->scores.n = 0;
+        for (i = 0; i < s->scores.n; i++) {
+            snprintf(s->scores.side[i].name, sizeof s->scores.side[i].name, "%s", who[i]);
+            s->scores.side[i].count = 4 + (int)(f * 3) / each[i];
+            s->scores.side[i].colour = i;
+        }
+        break;
+    }
+    case 12:                    /* each question for 4 s, a second on each answer */
+        f = fmodf(t, 5.0f);
+        s->ask = f < 4.0f ? 1 + (int)(t / 5.0f) % (HK_ASKS - 1) : HK_ASK_NONE;
+        s->ask_pick = (int)f & 1;
+        break;
+    case 13:                    /* each message for 3 s */
+        f = fmodf(t, 3.5f);
+        s->msg = f < 3.0f ? 1 + (int)(t / 3.5f) % (HK_MSGS - 1) : HK_MSG_NONE;
+        s->msg_port = 1;
+        s->msg_button = s->msg >= HK_MSG_LOADED && s->msg <= HK_MSG_NO_TAGS;
         break;
     default:
         break;
