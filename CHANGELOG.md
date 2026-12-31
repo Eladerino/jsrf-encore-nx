@@ -19,6 +19,16 @@ Not in any build yet: tested on a computer only.
   the Music page, Down on the phone, and an area with its own song after
   another such area. Each now plays the song you picked, and a song whose
   file is gone leaves the game's own music instead of silence.
+- **The watch's keys and charms are back in handheld.** At the size a
+  handheld screen uses they were never drawn, or drawn from the shell before
+  (issue #84).
+- **Warnings you can read to the end.** Four of the menu's questions lost
+  their last sentence, such as the advice to back up your save before you
+  cheat. REMOVE CUSTOM TRACK and REMOVE IMPORTED TAG take out exactly what
+  the question named, whatever happens to the list meanwhile.
+- **Smaller menu fixes.** MUSIC STATUS shows USE AREA MIX as a pick,
+  DISTRICT STATUS fits every area, and a controller's triggers step the
+  sections of the GRAFFITI look with the touch controls up too.
 
 ## 0.7.4
 
