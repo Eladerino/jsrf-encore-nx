@@ -15,7 +15,7 @@
  * 15 the loading screen                   16 the pause page (without its map)
  * 17 the notebook                         18 the skaters (without a picture)
  * 19 the pause page with the city, likewise   20 a mission's briefing, likewise
- * 21 the Garage's pages, one by one
+ * 21 the Garage's pages, one by one       22 split screen, with two, three and four
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -26,7 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 21
+#define HK_TESTS 22
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -87,6 +87,30 @@ static inline void hk_test_brief(HkBrief *k, float t)
     k->names = 1; snprintf(k->name[0], sizeof k->name[0], "%s", "OLD HARBOUR"); k->name_at[0].x = 0.97f; k->name_at[0].y = 0.86f;
     k->clock = t;
     k->age = k->map_age = fmodf(t, 4);
+}
+/* Split screen: two, three, four players and four in a race, two seconds each. */
+static inline void hk_test_split(HkSplit *k, float t)
+{
+    static const char *const name[HK_SPLIT_SIDES] = { "NOVA", "HI-FI", "", "SIDE EFFECT" };
+    const int at = (int)(t / 2) % 4;
+    int i;
+    memset(k, 0, sizeof *k);
+    k->n = at == 3 ? 4 : at + 2;
+    k->line = at == 3 || (at == 0 && fmodf(t, 2) > 1);
+    k->ball = -1;
+    for (i = 0; i < k->n; i++) {
+        HkSplitSide *s = &k->side[i];
+        s->boost = s->cans = 1;
+        s->score = !k->line;
+        s->place = s->lap = k->line;
+        s->item = i == 1 || i == 2;
+        s->pickup = i == 1 ? HK_PICK_BOLT : HK_PICK_BOMB2; s->pickup_fade = 1;
+        snprintf(s->name, sizeof s->name, "%s", name[i]);
+        s->health = 0.92f - 0.27f * i; s->health_trail = s->health + (i == 1 ? 0.12f : 0);
+        s->can = 23 + 9 * i; s->points = 118520u - 9100u * (unsigned)i;
+        s->nth = i + 1; s->lap_now = 2; s->laps = 3;
+        k->kind[i] = i + 1; k->at[i] = 0.62f - 0.11f * i + 0.02f * fmodf(t, 2);
+    }
 }
 static inline void hk_test_garage(HkGarage *g, int page, float t)
 {

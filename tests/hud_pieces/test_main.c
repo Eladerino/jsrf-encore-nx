@@ -1774,6 +1774,53 @@ static void banner_skip(void)
     if (hud_banner_skip(1, banner, 4, 0)) fail("banner_skip: an unproven line stood down");
     printf("banner_skip: the game's own banner stands down in Deck, on the objective's line only\n");
 }
+/* Split screen's cassette: everything a side can have at once, at its widest,
+ * stays in that side; the cassette keeps to the line between the players, off
+ * the screen's edges and out of the middle with two; and nothing is dropped. */
+static void split_draw(void)
+{
+    static const int size[][2] = { { 1280, 720 }, { 1920, 1080 }, { 960, 720 }, { 640, 480 }, { 2340, 1080 }, { 720, 720 } };
+    static HkVert v[HK_SPLIT_VERTS];
+    int z, n, line, i, only, k, busiest = 0;
+    for (z = 0; z < (int)(sizeof size / sizeof size[0]); z++)
+        for (n = 2; n <= 4; n++)
+            for (line = 0; line < 2; line++)
+                for (only = -1; only < n; only++) {
+                    const float w = (float)size[z][0], h = (float)size[z][1], u = h / 480;
+                    HkBuf b = { v, 0, HK_SPLIT_VERTS, 0 };
+                    HkSplit s;
+                    memset(&s, 0, sizeof s);
+                    s.n = n; s.line = line && only < 0; s.ball = line ? 0.5f : -1;
+                    for (i = 0; i < n; i++) {
+                        HkSplitSide *p = &s.side[i];
+                        if (only >= 0 && only != i) continue;
+                        p->boost = p->cans = p->score = 1; p->place = p->lap = line; p->item = only < 0;
+                        snprintf(p->name, sizeof p->name, "%s", i & 1 ? "WWWWWWWWWWWWWWW" : "");
+                        p->health = 1; p->health_trail = 1; p->can = 999; p->points = 88888888u;
+                        p->pickup = HK_PICK_CANS; p->pickup_fade = 1; p->nth = 4 - i; p->lap_now = p->laps = 8;
+                        s.kind[i] = i + 1; s.at[i] = (float)i / 3;
+                    }
+                    if (hk_draw_split(&b, &s, w, h) != b.n || !b.n || b.dropped) fail("split_draw: dropped or nothing drawn");
+                    if (b.n > busiest) busiest = b.n;
+                    for (k = 0; k < b.n; k++) {
+                        const uint32_t c = v[k].col & 0xFFFFFFu;
+                        const int ours = c == (C_WHITE & 0xFFFFFFu) || c == (C_DIM & 0xFFFFFFu);      /* the letters', and no tape's */
+                        if (v[k].x < w / 2 - 190 * u || v[k].x > w / 2 + 190 * u || v[k].y < 0 || v[k].y > h) fail("split_draw: off its place");
+                        if (n == 2 ? v[k].y < h - 125 * u : fabsf(v[k].y - h / 2) > 95 * u) fail("split_draw: too tall");
+                        if (only < 0 || (c == (C_DIM & 0xFFFFFFu) && fabsf(v[k].x - w / 2) > 135 * u)) continue;  /* the plate's screws */
+                        if (n == 4 && only != 3 && v[k].x > w / 2 && v[k].y > h / 2 && v[k].y < h / 2 + 34 * u) continue;     /* the fourth's own name, in white */
+                        if (ours && !(n == 3 && only == 2) && (only & 1 ? v[k].x < w / 2 : v[k].x > w / 2)) fail("split_draw: a side's words in the other's");
+                        if (ours && n > 2 && (only < 2 ? v[k].y > h / 2 : v[k].y < h / 2)) fail("split_draw: a row's words in the other's");
+                    }
+                }
+    {
+        HkBuf b = { v, 0, HK_SPLIT_VERTS, 0 };
+        HkSplit s;
+        memset(&s, 0, sizeof s);
+        for (n = 0; n < 7; n++) { s.n = n; if (n < 2 || n > 4) { if (hk_draw_split(&b, &s, 1280, 720)) fail("split_draw: drew for no such number"); } }
+    }
+    printf("split_draw: two, three and four fit every picture, %d vertices at the most\n", busiest);
+}
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -1798,6 +1845,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "talk_draw")) talk_draw();
     else if (!strcmp(argv[1], "box_draw")) box_draw();
     else if (!strcmp(argv[1], "page_draw")) page_draw();
+    else if (!strcmp(argv[1], "split_draw")) split_draw();
     else if (!strcmp(argv[1], "letters")) letters();
     else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();

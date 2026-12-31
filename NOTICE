@@ -166,7 +166,8 @@ Reference material (no code taken)
   (port/volume_mixer.h), of what changing skater anywhere needs
   (port/skater_swap.c), of what the pause screen, the notebook, change
   skater, Now Loading, a mission's briefing and the Garage's menu hold
-  (port/hud_page.h) and of where the city map's models and cameras are (src/nv2a_dk/dk_phone_map.h,
+  (port/hud_page.h), of whose each piece of a split screen's HUD is
+  (port/hud_split.h) and of where the city map's models and cameras are (src/nv2a_dk/dk_phone_map.h,
   port/phone_map.c). The code here is this project's own.
 
   Shadow-nx (https://github.com/FurryLilManChild/Shadow-nx, GPL-3.0) is

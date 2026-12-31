@@ -479,6 +479,32 @@ int hk_draw_skater_name(HkBuf *b, const HkRack *k, float w, float h);
  * talk is. Returns the vertex count. */
 int hk_draw_scores(HkBuf *b, const HkState *s, float w, float h);
 
+/* Split screen's shared cassette (hk_draw_split): what is up of each player's,
+ * and the line of how far each has got. */
+#define HK_SPLIT_SIDES 4
+typedef struct {
+    int boost, cans, score, item, place, lap;   /* which of these are up */
+    char name[16];                              /* "" goes by the number */
+    float health, health_trail;                 /* 0 to 1; the trail is what a hit has just taken */
+    int can;
+    uint32_t points;
+    int pickup;                                 /* HK_PICK_* */
+    float pickup_fade;
+    int nth, lap_now, laps;
+} HkSplitSide;
+typedef struct {
+    int n;                                      /* 2 to 4 */
+    HkSplitSide side[HK_SPLIT_SIDES];
+    int line;
+    int kind[HK_SPLIT_SIDES];                   /* whose spot: 0 none, 1 to 4 a player, 5 and 6 the game's own */
+    float at[HK_SPLIT_SIDES], ball;             /* 0 to 1; the ball's below 0 for none */
+} HkSplit;
+/* One slim cassette on the line between the players: at the bottom with two,
+ * who are side by side, in the middle with three or four. Into a buffer of its
+ * own, HK_SPLIT_VERTS at the most. Returns the vertex count. */
+#define HK_SPLIT_VERTS 40000
+int hk_draw_split(HkBuf *b, const HkSplit *s, float w, float h);
+
 /* What the game has stopped to ask, and its message box, over everything.
  * *asked and *said are set to 1 for each that was drawn whole: whoever draws
  * the overlay tells the port of it, which otherwise gives the game's back.

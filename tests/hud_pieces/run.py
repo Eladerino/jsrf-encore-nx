@@ -39,6 +39,7 @@ count_rules, say_draw: the countdown's and the signs' numbers are taken
 only where they hold together, and every word is drawn, in the middle,
 inside a 4:3 frame, on the game's own fade.
 pickup_draw: the pickup's tape, clear of the tags, and the test views.
+split_draw: split screen's cassette, each player's words in their own part.
 letters: the lettering has what speech needs.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
@@ -74,6 +75,7 @@ cases = {
     "talk_draw": ["talk_draw: calls, bubbles and notices fit every picture"],
     "box_draw": ["box_draw: scores, questions and messages fit every picture"],
     "page_draw": ["page_draw: the loading, pause, notebook, skater, briefing and Garage pages fit every picture"],
+    "split_draw": ["split_draw: two, three and four fit every picture"],
     "letters": ["letters:"],
     "banner_skip": ["banner_skip: the game's own banner stands down in Deck"],
     "soul_live_read": ["soul_live_read: course and sheets"],

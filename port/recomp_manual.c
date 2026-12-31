@@ -14594,6 +14594,7 @@ void sub_0014C410(void)
 #include "hud_talk.h"
 #include "hud_box.h"
 #include "hud_page.h"
+#include "hud_split.h"
 #include "soul_live.h"              /* the live soul indicator's reading and state */
 #include "hud_skip.h"
 #include "hud_streak.h"
@@ -14728,7 +14729,7 @@ enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
        PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE,
        PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_RUN, PX_JET,
        PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE,
-       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_PIECES };
+       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_LINE, PX_LINE2, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call */
@@ -14765,6 +14766,8 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_GARAGE + GARAGE_RUNS] = 0x11C750u,      /* the test runs, */
     [PX_GARAGE + GARAGE_STAGES] = 0x11A490u,    /* one's stages, */
     [PX_BEST] = 0x11EDE0u,                      /* and a row of a stage's best five */
+    [PX_LINE] = 0x10BF90u,      /* how far each has got: in a race, */
+    [PX_LINE2] = 0x10B430u,     /* and with a flag or the ball */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14998,6 +15001,8 @@ int xbox_hud_known(void)
         s_px_need[PX_COURSE] = BRIEF_MAP_NEED;
         for (j = 0; j < GARAGE_PAGES; j++) s_px_need[PX_GARAGE + j] = GARAGE_PAGE_NEED;
         s_px_need[PX_BEST] = BEST_NEED;
+        s_px_need[PX_LINE] = LINE_RACE_NEED;                /* and in hud_split.h */
+        s_px_need[PX_LINE2] = LINE_BALL_NEED;
         if (pok) hud_talk_button_find();
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
@@ -15578,6 +15583,244 @@ static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
     s_stat.ok = 1;
 }
 
+/* ---- Split screen --------------------------------------------------------
+ * Two to four players: each one's boost, cans, score, pickup, place and lap go
+ * on the one cassette they share, and how far each has got on the line through
+ * it (port/hud_split.h). A piece is taken only once its window, its camera and
+ * its part of the screen are found, and what it holds reads as what it is;
+ * everything else, and every other piece of the HUD, is the game's as before.
+ * On a row of the menu, SPLIT SCREEN HUD, and with the Deck. */
+__attribute__((weak)) int dk_menu_split_hud(void);
+__attribute__((weak)) int dk_menu_split_hud(void) { return 0; }
+__attribute__((weak)) int dk_menu_phone_hud_off(void);
+
+static void hud_px_through(int piece);
+enum { SPLIT_BOOST, SPLIT_CANS, SPLIT_ITEM, SPLIT_SCORE, SPLIT_PLACE, SPLIT_LAP, SPLIT_PIECES };
+static struct {
+    double seen[SPLIT_SIDES][SPLIT_PIECES], line_seen, any_seen, aside;
+    int n, who[SPLIT_SIDES];
+    int32_t hp[SPLIT_SIDES], hpmax[SPLIT_SIDES], cans[SPLIT_SIDES], cap[SPLIT_SIDES], score[SPLIT_SIDES];
+    int pickup[SPLIT_SIDES], spin[SPLIT_SIDES], nth[SPLIT_SIDES], lap[SPLIT_SIDES], laps[SPLIT_SIDES];
+    float fade[SPLIT_SIDES], at[SPLIT_SIDES], ball;
+    uint32_t kind[SPLIT_SIDES];
+} s_split;
+static uint32_t s_split_seq;
+static unsigned long s_cnt_split_skip;
+
+/* How many share the screen, 0 with one. */
+static int hud_split_players(void)
+{
+    uint32_t mgr = hud_ptr_ok(s_hud_lk[LK_MGR], 4u) ? MEM32(s_hud_lk[LK_MGR]) : 0;
+    const uint32_t at = s_hud_lk[LK_MGR_NEED] + SPLIT_CAMERAS;
+    return hud_ptr_ok(mgr, at + 4u) ? split_count(MEM32(mgr + at)) : 0;
+}
+
+static int hud_split_ours(void)
+{
+    return hud_skip_style() != 0 && !recomp_hud_hidden() && !dk_menu_phone_hud_off() && dk_menu_split_hud();
+}
+
+/* The window numbered id, with its skater and its part of the screen, or 0. */
+static uint32_t hud_split_window(uint32_t id, int n, uint32_t *bits, uint32_t *chr, int *side)
+{
+    const uint32_t mgr = MEM32(s_hud_lk[LK_MGR]);       /* checked with the players */
+    uint32_t ses, cid, cam, view;
+    if (id >= s_hud_lk[LK_ID_MAX]) return 0;
+    ses = MEM32(mgr + id * 4u + s_hud_lk[LK_TABLE]);
+    if (!hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) return 0;
+    cid = MEM32(ses + s_hud_lk[LK_SES_CID]);
+    if (cid >= s_hud_lk[LK_ID_MAX]) return 0;
+    cam = MEM32(mgr + cid * 4u + s_hud_lk[LK_TABLE]);
+    if (!hud_ptr_ok(cam, SPLIT_CAMERA_VIEW + 4u)) return 0;
+    *chr = MEM32(cam + s_hud_lk[LK_HOLD_CHR]);
+    view = MEM32(cam + SPLIT_CAMERA_VIEW);
+    if (!hud_ptr_ok(*chr, s_hud_lk[LK_CHR_NEED]) || view >= (uint32_t)n) return 0;
+    *bits = MEM32(ses + s_hud_lk[LK_SES_BITS]);
+    *side = (int)view;
+    return ses;
+}
+
+static void hud_split_begin(void) { __atomic_add_fetch(&s_split_seq, 1u, __ATOMIC_ACQ_REL); }
+static void hud_split_end(int n, int i, int what, uint32_t chr, double now)
+{
+    const uint32_t who = MEM32(chr + SPLIT_CHR_WHO);
+    s_split.n = n;
+    s_split.who[i] = hud_skater_valid(who) ? (int)who : -1;
+    s_split.seen[i][what] = s_split.any_seen = now;
+    __atomic_add_fetch(&s_split_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* One of the core's four pieces with the screen shared: 1 when it has been
+ * dealt with, whoever drew it, and 0 with one player. The game's speed is left
+ * where it is, if it has one there. */
+static int hud_split_piece(int piece, uint32_t node, uint32_t id, double now)
+{
+    static int l_n = -1;
+    const int n = hud_split_players();
+    uint32_t bits = 0, chr = 0, ses;
+    int i = 0, take = 0;
+    if (n != l_n && hud_logging())
+        fprintf(stderr, "[HUDSPLIT] t=%.2f %d share the screen, %lu left out so far\n", now, n, s_cnt_split_skip);
+    l_n = n;
+    if (!n) return 0;
+    hud_seq_begin(); s_snap.multi_until = now + 0.5; hud_seq_end();
+    s_hud_reason = "multi";
+    if (piece != HUD_GAUGE && hud_split_ours() && (ses = hud_split_window(id, n, &bits, &chr, &i)) != 0
+        && (bits & s_hud_mask[piece]) != 0) {
+        if (piece == HUD_HEALTH) {
+            const int32_t hp = (int32_t)MEM32(chr + s_hud_fl[FL_HP]), most = (int32_t)MEM32(chr + s_hud_fl[FL_HPMAX]);
+            if ((take = most > 0) != 0) {
+                hud_split_begin();
+                s_split.hp[i] = hp; s_split.hpmax[i] = most;
+                hud_split_end(n, i, SPLIT_BOOST, chr, now);
+            }
+        } else if (piece == HUD_SPRAY) {
+            const int32_t cans = (int32_t)MEM32(chr + s_hud_fl[FL_CANS]), cap = (int32_t)MEM32(chr + s_hud_fl[FL_CAP]);
+            if ((take = cans >= 0 && cans <= 999 && cap > 0) != 0) {
+                hud_split_begin();
+                s_split.cans[i] = cans; s_split.cap[i] = cap;
+                hud_split_end(n, i, SPLIT_CANS, chr, now);
+            }
+        } else if (s_stat_fn && __atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
+            /* the slot: empty, or with a pickup that is known (hud_rules.h) */
+            const int32_t item = hud_stat_call(ses, ST_ITEM, NULL), icon = (int32_t)MEM32(node + s_hud_poff[PO_ITEM_ICON]);
+            const int known = hud_item_plausible(item);
+            const uint32_t state = MEM32(node + s_hud_poff[PO_ITEM_STATE]);
+            const float fade = MEMF(node + s_hud_poff[PO_ITEM_FADE]);
+            const int p = hud_item_pickup(state, (int32_t)MEM32(node + s_hud_poff[PO_ITEM_HELD]), icon,
+                                          (int32_t)MEM32(node + s_hud_poff[PO_ITEM_SPIN]), known, item);
+            take = hud_item_slot_idle(state, icon, known, item);
+            if (!take && p >= 0 && hud_unit(fade)) {
+                take = 1;
+                hud_split_begin();
+                s_split.pickup[i] = p;
+                s_split.spin[i] = state == HUD_ITEM_SPIN;
+                s_split.fade[i] = state == HUD_ITEM_SPIN ? 1.0f : fade;
+                hud_split_end(n, i, SPLIT_ITEM, chr, now);
+            }
+        }
+    }
+    if (take) { s_cnt_split_skip++; g_esp += 8; }       /* ret 4 */
+    else hud_through(piece);
+    return 1;
+}
+
+/* A score, a place or a lap with the screen shared, the same way: each knows
+ * its own window, and is what the window's own count says. */
+static int hud_split_side(int piece)
+{
+    const uint32_t node = g_ecx, own = piece == PX_JET ? SPLIT_SCORE_OWNER : piece == PX_PLACE ? SPLIT_PLACE_OWNER : SPLIT_LAP_OWNER;
+    const uint32_t bit = piece == PX_JET ? SPLIT_SCORE_BIT : piece == PX_PLACE ? SPLIT_PLACE_BIT : SPLIT_LAP_BIT;
+    const double now = jsrf_now();
+    const int n = hud_split_players();
+    uint32_t bits = 0, chr = 0, ses;
+    int i = 0, take = 0;
+    if (!n) return 0;
+    if (hud_split_ours() && s_stat_fn && hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == s_hud_lk[LK_DRAW_PASS]
+        && hud_ptr_ok(node, own + 4u) && (ses = hud_split_window(MEM32(node + own), n, &bits, &chr, &i)) != 0 && (bits & bit)) {
+        const int32_t v = hud_stat_call(ses, piece == PX_JET ? ST_SCORE : piece == PX_PLACE ? ST_PLACE : ST_LAP, NULL);
+        const int32_t at = piece == PX_JET ? v : (int32_t)MEM32(node + s_hud_poff[piece == PX_PLACE ? PO_PLACE : PO_LAP]);
+        const int32_t laps = piece == PX_LAP ? (int32_t)MEM32(node + s_hud_poff[PO_LAPS]) : 0;
+        take = piece == PX_JET ? v >= 0 : piece == PX_PLACE ? at <= SPLIT_SIDES && hud_place_ok(at, 1, v) : hud_lap_ok(at, laps, 1, v);
+        if (take) {
+            hud_split_begin();
+            if (piece == PX_JET) s_split.score[i] = v;
+            else if (piece == PX_PLACE) s_split.nth[i] = at;
+            else { s_split.lap[i] = at; s_split.laps[i] = laps; }
+            hud_split_end(n, i, piece == PX_JET ? SPLIT_SCORE : piece == PX_PLACE ? SPLIT_PLACE : SPLIT_LAP, chr, now);
+        }
+    }
+    if (take) { s_cnt_split_skip++; g_esp += 8; }       /* ret 4 */
+    else hud_px_through(piece);
+    return 1;
+}
+
+/* Words across the whole screen: with three or four the cassette is right
+ * where they come, so it stands aside for them. */
+static void hud_split_words(void)
+{
+    if (!hud_split_players()) return;
+    hud_split_begin();
+    s_split.aside = jsrf_now();
+    __atomic_add_fetch(&s_split_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* How far each has got. The game's line runs where the cassette is, so the
+ * cassette has it; with one player, and with no cassette up, it is the game's. */
+static void hud_line_caught(int piece)
+{
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    uint32_t kind[SPLIT_SIDES], phase;
+    float at[SPLIT_SIDES], ball = -1;
+    int i;
+    if (!hud_split_players() || !hud_split_ours() || now - s_split.any_seen > 0.25
+        || !hud_ptr_ok(g_esp, 8u) || MEM32(g_esp + 4u) != s_hud_lk[LK_DRAW_PASS] || !hud_ptr_ok(node, s_px_need[piece])) {
+        hud_px_through(piece);
+        return;
+    }
+    for (i = 0; i < SPLIT_SIDES; i++) {
+        const uint32_t m = node + LINE_BALL_FIRST + LINE_BALL_SIZE * (uint32_t)i;
+        kind[i] = MEM32(piece == PX_LINE2 ? m + LINE_BALL_KIND : node + LINE_RACE_KIND + 4u * (uint32_t)i);
+        at[i] = MEMF(piece == PX_LINE2 ? m + LINE_BALL_AT : node + LINE_RACE_AT + 4u * (uint32_t)i);
+    }
+    phase = MEM32(node + (piece == PX_LINE2 ? LINE_BALL_PHASE : LINE_RACE_PHASE));
+    if (piece == PX_LINE2) ball = MEMF(node + LINE_BALL_WITH);
+    if (!split_line_ok(phase, kind, at)) { hud_px_through(piece); return; }
+    hud_split_begin();
+    memcpy(s_split.kind, kind, sizeof kind);
+    memcpy(s_split.at, at, sizeof at);
+    s_split.ball = ball >= 0 && ball <= 1 ? ball : -1;
+    s_split.line_seen = now;
+    __atomic_add_fetch(&s_split_seq, 1u, __ATOMIC_RELEASE);
+    s_cnt_split_skip++;
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_line(void)  { hud_line_caught(PX_LINE); }
+static void hud_hook_line2(void) { hud_line_caught(PX_LINE2); }
+
+/* The overlay's view of it: 0 when there is nothing to draw. */
+int xbox_hud_read_split(HudSplit *out)
+{
+    const double now = jsrf_now();
+    typeof(s_split) sp;
+    int i, k, tries;
+    memset(&sp, 0, sizeof sp);
+    memset(out, 0, sizeof *out);
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_split_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        sp = s_split;
+        if (__atomic_load_n(&s_split_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    if (tries == 1000 || !sp.n || now - sp.any_seen >= 0.1) return 0;
+    if (sp.n > 2 && sp.aside > 0 && now - sp.aside < 0.1) return 0;
+    out->n = sp.n;
+    for (i = 0; i < sp.n; i++) {
+        HudSplitSide *s = &out->side[i];
+        int up[SPLIT_PIECES];
+        for (k = 0; k < SPLIT_PIECES; k++) up[k] = sp.seen[i][k] > 0 && now - sp.seen[i][k] < 0.1;
+        s->boost = up[SPLIT_BOOST]; s->cans = up[SPLIT_CANS]; s->item = up[SPLIT_ITEM];
+        s->score = up[SPLIT_SCORE]; s->place = up[SPLIT_PLACE]; s->lap = up[SPLIT_LAP];
+        s->who = sp.who[i];
+        s->health = sp.hpmax[i] > 0 ? (float)sp.hp[i] / (float)sp.hpmax[i] : 0;
+        s->health = s->health > 0 ? s->health < 1 ? s->health : 1 : 0;
+        s->can = sp.cans[i]; s->can_most = sp.cap[i];
+        s->points = (uint32_t)sp.score[i];
+        s->pickup = sp.pickup[i]; s->pickup_spin = sp.spin[i]; s->pickup_fade = sp.fade[i];
+        s->nth = sp.nth[i]; s->lap_now = sp.lap[i]; s->laps = sp.laps[i];
+    }
+    out->line = sp.line_seen > 0 && now - sp.line_seen < 0.1;
+    for (i = 0; i < SPLIT_SIDES; i++) { out->kind[i] = (int)sp.kind[i]; out->at[i] = sp.at[i]; }
+    out->ball = sp.ball;
+    return 1;
+}
+/* A side's skater for its label: as the Deck's own, or "" when it isn't known. */
+void xbox_hud_split_name(int who, char *out, size_t n)
+{
+    hud_skater_label(encore_env_get("RECOMP_DK_HUD_RIDER_NAMES"), skater_name(who), who >= 0, (uint32_t)who, 0, 0, out, n);
+}
+
 static void hud_caught(int piece)
 {
     static int id_valid;
@@ -15595,6 +15838,7 @@ static void hud_caught(int piece)
         s_hud_reason = "lookup"; hud_through(piece); return;
     }
     id = MEM32(node + s_hud_idoff[piece]);
+    if (hud_split_piece(piece, node, id, now)) return;
     if (id_valid && id != latched && (now - id_seen < 0.25 || now < multi_until))
         multi_until = now + 0.5;
     if (now < multi_until) {
@@ -15699,6 +15943,8 @@ static void hud_hook_name(void);   /* T3: the trick name's draw (0x1045D0) */
 static void hud_hook_call(void);
 static void hud_hook_run(void);
 static void hud_hook_jet(void);
+static void hud_hook_line(void);
+static void hud_hook_line2(void);
 static void hud_hook_load(void);
 static void hud_hook_pause(void);
 static void hud_hook_pause2(void);
@@ -15798,6 +16044,8 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         if (va == s_px_va[PX_ASK])   return hud_hook_ask;
         if (va == s_px_va[PX_AGAIN]) return hud_hook_again;
         if (va == s_px_va[PX_JET])   return hud_hook_jet;
+        if (va == s_px_va[PX_LINE])  return hud_hook_line;
+        if (va == s_px_va[PX_LINE2]) return hud_hook_line2;
     }
     return (recomp_func_t)0;
 }
@@ -17302,7 +17550,7 @@ static void hud_place_caught(void)
     double now = jsrf_now();
     int32_t place, stat;
     int known, ok, take;
-    if (!hud_race_entry(PX_PLACE, node)) return;
+    if (hud_split_side(PX_PLACE) || !hud_race_entry(PX_PLACE, node)) return;
     place = (int32_t)MEM32(node + s_hud_poff[PO_PLACE]);
     stat = hud_race_stat(ST_PLACE, now, &known);
     ok = hud_place_ok(place, known, stat);
@@ -17335,7 +17583,7 @@ static void hud_lap_caught(void)
     double now = jsrf_now();
     int32_t lap, laps, stat;
     int known, ok, take;
-    if (!hud_race_entry(PX_LAP, node)) return;
+    if (hud_split_side(PX_LAP) || !hud_race_entry(PX_LAP, node)) return;
     lap = (int32_t)MEM32(node + s_hud_poff[PO_LAP]);
     laps = (int32_t)MEM32(node + s_hud_poff[PO_LAPS]);
     stat = hud_race_stat(ST_LAP, now, &known);
@@ -17417,6 +17665,7 @@ static void hud_count_word_caught(void)
         hud_px_through(PX_COUNT);
         return;
     }
+    if (MEM32(node + HUD_COUNT_STATE) < 5u) hud_split_words();
     kind = MEM32(node + HUD_COUNT_KIND);
     at = MEM32(node + HUD_COUNT_AT);
     state = MEM32(node + HUD_COUNT_STATE);
@@ -17468,6 +17717,7 @@ static void hud_sign_caught(int piece)
         kind = MEM32(node + HUD_SIGN_KIND);
         in = MEMF(node + HUD_SIGN_IN);
         bar = MEMF(node + HUD_SIGN_BAR);
+        if (!(MEM32(node + SPLIT_SIGN_FLAGS) & SPLIT_SIGN_OWN)) hud_split_words();
         word = hud_sign_word(named, kind);
         take = word && hud_unit(in) && hud_unit(bar) && hud_say_ours(now);
         if (hud_logging() && (node != l_node || kind != l_kind || take != l_take)) {
@@ -18004,7 +18254,7 @@ static void hud_jet_caught(void)
     const double now = jsrf_now();
     int known = 0, take;
     int32_t score = -1;
-    if (!hud_race_entry(PX_JET, node)) return;
+    if (hud_split_side(PX_JET) || !hud_race_entry(PX_JET, node)) return;
     if (hud_say_ours(now)) score = hud_race_stat(ST_SCORE, now, &known);
     take = known && score >= 0;
     if (hud_logging() && (node != l_node || take != l_take || ((uint32_t)score != l_score && now - s_count.jet_seen > 1))) {

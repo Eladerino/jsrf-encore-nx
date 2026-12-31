@@ -49,6 +49,7 @@
 #include "dk_hudkit.h"
 #include "dk_hud_test.h"
 #include "dk_button_icons.h"
+#include "hud_split.h"  /* split screen, as the port reads it (port/hud_split.h) */
 #include "ach_card.h"   /* the achievements inlay card (port/ach_card.c) */
 
 /* The achievements runtime's menu-side reads (port/ach_runtime.c),
@@ -3678,6 +3679,8 @@ int dk_imgui_overlay_ready(void)
 extern "C" {
 void dk_ui_pic_rect(int *r);
 __attribute__((weak)) int xbox_hud_style(void);
+__attribute__((weak)) int xbox_hud_read_split(HudSplit *out);
+__attribute__((weak)) void xbox_hud_split_name(int who, char *out, size_t n);
 /* The frame counter's line where the build draws it here (GL ES:
  * encore_menu_gl.cpp); the Switch draws its own. */
 __attribute__((weak)) int dk_ui_corner_text(char *out, size_t cap);
@@ -4205,6 +4208,7 @@ static int hud_centre_banner(void)
     return on;
 }
 
+static bool split_read(HudSplit *sp) { return xbox_hud_read_split && xbox_hud_read_split(sp) != 0; }
 static int hud_pending(void)
 {
     if (g_page_up || g_map[0].td || g_map[1].td) return 1;
@@ -4286,7 +4290,47 @@ static int hud_pending(void)
         xbox_hud_read_name(&sh, nm, sizeof nm, &f, &sl);
         if (sh) return 1;
     }
+    {
+        HudSplit sp;
+        if (split_read(&sp)) return 1;
+    }
     return 0;
+}
+
+/* Split screen's shared cassette: what the port read, with the names and what
+ * a hit has just taken off each, which drains as on the Deck. */
+static bool split_draw(float w, float h, const int pic[4], float dt)
+{
+    static HkVert verts[HK_SPLIT_VERTS];
+    static float trail[HK_SPLIT_SIDES] = { 1, 1, 1, 1 }, hold[HK_SPLIT_SIDES];
+    HkBuf b = { verts, 0, HK_SPLIT_VERTS, 0 };
+    HudSplit sp;
+    HkSplit k;
+    int i;
+    if (hud_test() == HK_TESTS) hk_test_split(&k, fmodf(float(ImGui::GetTime()), 8.0f));
+    else {
+        if (hud_test() || !split_read(&sp)) return false;
+        memset(&k, 0, sizeof k);
+        k.n = sp.n;
+        for (i = 0; i < k.n; i++) {
+            const HudSplitSide &f = sp.side[i];
+            HkSplitSide &t = k.side[i];
+            t.boost = f.boost; t.cans = f.cans; t.score = f.score; t.item = f.item; t.place = f.place; t.lap = f.lap;
+            if (xbox_hud_split_name) xbox_hud_split_name(f.who, t.name, sizeof t.name);
+            t.health = f.health;
+            if (f.health >= trail[i]) { trail[i] = f.health; hold[i] = 0.35f; }
+            else if ((hold[i] -= dt) < 0) trail[i] = ImMax(f.health, trail[i] - dt / 0.6f);
+            t.health_trail = trail[i];
+            t.can = f.can; t.points = f.points;
+            t.pickup = f.pickup; t.pickup_fade = f.pickup_fade;
+            t.nth = f.nth; t.lap_now = f.lap_now; t.laps = f.laps;
+        }
+        k.line = sp.line; k.ball = sp.ball;
+        for (i = 0; i < HK_SPLIT_SIDES; i++) { k.kind[i] = sp.kind[i]; k.at[i] = sp.at[i]; }
+    }
+    hk_draw_split(&b, &k, w, h);
+    kit_put(ImGui::GetBackgroundDrawList(), &b, pic);
+    return true;
 }
 
 static void hud_style_draw(int fb_w, int fb_h, float dt)
@@ -4445,6 +4489,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         s.speed_aside = aside[1] * w;
     }
     const int page = style == 3 && page_draw(fb_w, fb_h, dt);      /* a full screen: nothing of the HUD's under it */
+    if (style == 3 && !page && split_draw(float(pic[2]), float(pic[3]), pic, dt))
+        s.show_area = s.show_mission = 0;       /* those strips would be in one player's part alone */
     if (!page) hk_draw_deck(&b, &s, float(pic[2]), float(pic[3]));  /* DECK or CLASSIC only */
     static int soul_drawn;                /* the other half of the catch's [SOUL] line */
     if (s.show_soul && s.soul_no != soul_drawn)

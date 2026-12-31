@@ -9,6 +9,7 @@
 #include "hud_talk.h"
 #include "hud_box.h"
 #include "hud_page.h"
+#include "hud_split.h"
 
 static uint8_t ram[0x20000];
 static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
@@ -128,6 +129,11 @@ int xbox_phone_goal_typed(void);
 int xbox_hud_read_talk(int kind, char *text, unsigned char *marked, size_t cap, int *shown, int *button, const char **who);
 unsigned xbox_hud_talk_face(unsigned char *out, unsigned have);
 static uint32_t s_talk_button_va;
+
+/* split screen has a test of its own (tests/hud_split); here it is told of the words across the screen */
+static int split_words;
+static void hud_split_words(void) { split_words++; }
+static int hud_split_side(int piece) { (void)piece; return 0; }
 
 #include "catches.h"
 int dk_menu_phone_hud_off(void) { return phone_off; }
@@ -1072,6 +1078,12 @@ int main(void)
     sign(7, 40, 1); CHECK(!call(hud_hook_word, 0, 0));
     sign(7, 1, NAN); CHECK(!call(hud_hook_word, 0, 0));
     /* the countdown, in both the passes it is drawn in and no other */
+    /* words across the screen are told of to split screen's cassette; a player's own, and a count that is done, are not */
+    split_words = 0; sign(7, 1, 1); call(hud_hook_word, 0, 0); CHECK(split_words == 1);
+    MEM32(NODE + SPLIT_SIGN_FLAGS) = SPLIT_SIGN_OWN; call(hud_hook_word, 0, 0); CHECK(split_words == 1);
+    count(0, 3, 5); call(hud_hook_count_word, 1, 0); CHECK(split_words == 1);
+    count(0, 1, 2); call(hud_hook_count_word, 1, 0); CHECK(split_words == 2);
+    t_now += 1;
     count(0, 1, 2); CHECK(call(hud_hook_count_word, 1, 0)); CHECK(call(hud_hook_count_word, 1, HUD_COUNT_PASS2));
     CHECK(!call(hud_hook_count_word, 1, 4));
     READ(); CHECK(c && br[1] == 0.75f && gr[1] == 0.25f && br[0] == 0 && !w);

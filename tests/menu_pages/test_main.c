@@ -453,13 +453,14 @@ int main(int argc, char **argv)
       CHECK(gpubudget_get(0) == 2);
     }
     /* the full screens: Encore's unless the player says otherwise, and never with Classic (which this build is) */
-    { static const struct { const char *row, *key; int (*get)(intptr_t), (*on)(void); } page[4] = {
+    { static const struct { const char *row, *key; int (*get)(intptr_t), (*on)(void); } page[5] = {
           { "LOADING SCREEN", "loading_screen", pgload_get, dk_menu_page_loading },
           { "MISSION BRIEFING", "briefing_screen", pgbrief_get, dk_menu_page_brief },
           { "GARAGE MENU", "garage_screen", pggarage_get, dk_menu_page_garage },
-          { "PAUSE SCREEN", "pause_screen", pgpause_get, dk_menu_page_pause } };
+          { "PAUSE SCREEN", "pause_screen", pgpause_get, dk_menu_page_pause },
+          { "SPLIT SCREEN HUD", "split_hud", splithud_get, dk_menu_split_hud } };
       int k, at, d;
-      for (k = 0; k < 4; k++) {
+      for (k = 0; k < 5; k++) {
           for (d = 0, at = -1; at < 0 && d < (int)(sizeof k_pages / sizeof k_pages[0]); d++) at = row_find(d, page[k].row);
           CHECK(at >= 0);
           CHECK(cfg_get(page[k].key, -7) == -7 && page[k].get(0) == 1);     /* nothing kept until it is changed */

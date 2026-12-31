@@ -370,6 +370,12 @@ int main(int argc, char **argv)
                 hk_draw_garage_list(&b, &ga, (float)W, (float)H);
             }
         }
+        if (n == HK_TESTS) {
+            HkSplit sp;
+            b.n = 0;
+            hk_test_split(&sp, until);
+            hk_draw_split(&b, &sp, (float)W, (float)H);
+        }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);
         fprintf(stderr, "test %d at %.1f s, %d triangles, %d dropped\n", n, until, b.n / 3, b.dropped);

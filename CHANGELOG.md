@@ -76,6 +76,12 @@ Not in any build yet: tested on a computer only.
   thirty songs in a list. Up and down move through a list, as left and right
   always did. Saving, choosing a skater and graffiti stay the game's. GARAGE
   MENU in the menu brings the game's own back. In English.
+- **Split screen has a HUD of Encore's.** With the Deck, two to four players
+  share one slim cassette on the line between them, with a side each: name,
+  cans, boost, score and pickup, or place and lap, and in a race how far
+  everybody has got. It steps aside for the countdown and the words at the end
+  when it is in the middle. The clock and the rest stay the game's. SPLIT
+  SCREEN HUD in the menu brings the game's own back.
 
 ## 0.7.5
 

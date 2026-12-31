@@ -5120,3 +5120,127 @@ int hk_draw_brief_words(HkBuf *b, const HkBrief *k, float w, float h)
     }
     return b->n - n0;
 }
+
+/* ---- Split screen ---------------------------------------------------------
+ * One cassette for everybody, across the line between their parts of the
+ * screen (the owner's pick, Dec 31, 2026), so nobody has a whole deck in
+ * theirs. A player's side of it is a tape with the name and the cans, the
+ * boost, and the score, or the place and lap in a race; a pickup is stuck to
+ * the end of it on masking tape. */
+static uint32_t split_ink(int i, int low)
+{
+    static const uint32_t c[HK_SPLIT_SIDES][2] = { { C_YEL_T, C_YEL_B }, { C_PINK_T, C_PINK_B }, { C_CYAN_T, C_CYAN_B }, { C_RED_T, C_RED_B } };
+    return c[i & 3][low];
+}
+
+static void split_fit(HkBuf *b, const char *t, float x, float y, float size, float most, uint32_t c)
+{
+    const float wide = text_width(t, size), k = wide > most ? most / wide : 1;
+    label(b, t, x, y + size * (1 - k) / 2, size * k, c);
+}
+
+static void split_side(HkBuf *b, const HkSplitSide *s, int i, float x, float y, float cw, float u)
+{
+    static const char *const nth[] = { "1ST", "2ND", "3RD", "4TH" };
+    const uint32_t t0 = split_ink(i, 0), t1 = split_ink(i, 1), on = i == 3 ? C_WHITE : C_INK;
+    const float f = s->health < 0 ? 0 : s->health > 1 ? 1 : s->health, my = y + 24 * u, mh = 8 * u;
+    float right = x + cw - 10 * u;                   /* the letters lean, so the last one needs room */
+    char t[24];
+    rect(b, x, y, x + cw, y + 20 * u, t0, t1);
+    if (s->cans) {
+        snprintf(t, sizeof t, "%d", s->can < 0 ? 0 : s->can > 999 ? 999 : s->can);
+        right -= text_width(t, 12 * u);
+        label(b, t, right, y + 4 * u, 12 * u, on);
+        right -= 9 * u;
+        pick_glyph(b, HK_PICK_CAN, right, y + 10 * u, 14 * u, on, t0);
+        right -= 9 * u;
+    }
+    if (s->name[0]) snprintf(t, sizeof t, "%s", s->name);
+    else snprintf(t, sizeof t, "P%d", i + 1);
+    split_fit(b, t, x + 7 * u, y + 4.5f * u, 11 * u, right - x - 8 * u, on);
+    if (s->boost) {
+        spray_fill(b, x, x + cw, my, my, my + mh, x + cw, u, 5 + i, C_PRIMER, C_PRIMER, 0);
+        if (s->health_trail > f) spray_fill(b, x, x + cw, my, my, my + mh, x + cw * (s->health_trail > 1 ? 1 : s->health_trail), u, 8, C_WHITE, C_WHITE, 0);
+        if (f > 0) spray_fill(b, x, x + cw, my, my, my + mh, x + cw * f, u, 9 + i, t0, t1, 1);
+    }
+    if (s->place || s->lap) {                       /* with a score too, everything a little smaller */
+        const float z = s->score ? 11 * u : 15 * u, ty = y + 37 * u + (17 * u - z) / 2;
+        float at = x + cw - 5 * u;
+        if (s->lap) {
+            snprintf(t, sizeof t, "%d/%d", s->lap_now, s->laps);
+            at -= text_width(t, z);
+            label(b, t, at, ty, z, C_WHITE);
+            at -= text_width("LAP", z * 0.6f) + 5 * u;
+            label(b, "LAP", at, ty + z * 0.36f, z * 0.6f, C_DIM);
+            at -= 8 * u;
+        }
+        if (s->place && s->nth >= 1 && s->nth <= 4) {
+            const char *p = nth[s->nth - 1];
+            label(b, p, s->score ? at - text_width(p, z) : x, ty, z, s->nth == 1 ? C_YEL_T : C_WHITE);
+        }
+        if (s->score) {
+            const char *p = (grouped(t, sizeof t, s->points, ','), t);
+            split_fit(b, p, x, ty, z, cw * 0.42f, C_WHITE);
+        }
+    } else if (s->score) {
+        const char *p = (grouped(t, sizeof t, s->points, ','), t);
+        const float wide = text_width(p, 17 * u);
+        split_fit(b, p, wide < cw ? x + (cw - wide) / 2 : x, y + 37 * u, 17 * u, cw, C_WHITE);
+    }
+}
+
+/* The way round, with a spot of paint for each on it, and a ring on whoever
+ * has the ball. The first player's is on top of the others. */
+static void split_line(HkBuf *b, const HkSplit *s, float x0, float x1, float y, float u)
+{
+    int i;
+    rect(b, x0, y - 1.5f * u, x1, y + 1.5f * u, C_EMPTY, C_EMPTY);
+    rect(b, x0 - 1 * u, y - 5 * u, x0 + 1 * u, y + 5 * u, C_DIM, C_DIM);
+    for (i = 0; i < 6; i++)                          /* the end of it is chequered */
+        rect(b, x1 + (i & 1 ? 2.5f : 0) * u, y + (-6 + 4 * (i / 2)) * u + (i & 1 ? 2 : 0) * u,
+             x1 + (i & 1 ? 5 : 2.5f) * u, y + (-4 + 4 * (i / 2)) * u + (i & 1 ? 2 : 0) * u, C_WHITE, C_WHITE);
+    if (s->ball >= 0) disc(b, x0 + (x1 - x0) * (s->ball > 1 ? 1 : s->ball), y, 8 * u, 8 * u, C_WHITE, C_WHITE);
+    for (i = HK_SPLIT_SIDES - 1; i >= 0; i--) {
+        const int k = s->kind[i];
+        const float f = s->at[i] < 0 ? 0 : s->at[i] > 1 ? 1 : s->at[i], x = x0 + (x1 - x0) * f;
+        if (k < 1 || k > 6) continue;
+        disc(b, x, y, 6.4f * u, 6.4f * u, C_INK, C_INK);
+        disc(b, x, y, 5 * u, 5 * u, k > 4 ? C_DIM : split_ink(k - 1, 0), k > 4 ? C_DIM : split_ink(k - 1, 1));
+    }
+}
+
+int hk_draw_split(HkBuf *b, const HkSplit *s, float w, float h)
+{
+    const int n0 = b->n, two = s->n == 2;
+    const float u = h / 480, cw = 128 * u, ch = 56 * u, gap = 9 * u, pad = 8 * u, bar = s->line ? 17 * u : 0;
+    const float R = w / 2 + gap * 2 + cw, L = w - R, high = two ? pad * 2 + ch + bar : pad * 4 + ch * 2 + bar;
+    const float T = two ? h - 14 * u - high : (h - high) / 2, B = T + high, line = two ? B - pad - bar / 2 + 2 * u : h / 2;
+    int i;
+    if (s->n < 2 || s->n > HK_SPLIT_SIDES) return 0;
+    small_plate(b, L, T, R, B, u);
+    for (i = 0; i < s->n; i++) {
+        const int alone = s->n == 3 && i == 2;       /* the third has the middle of the bottom to itself */
+        const float x = alone ? w / 2 - cw / 2 : i & 1 ? w / 2 + gap : w / 2 - gap - cw;
+        const float y = i < 2 ? T + pad : B - pad - ch;
+        split_side(b, &s->side[i], i, x, y, cw, u);
+        if (s->side[i].item) {                       /* off the end of the tape, over the plate's edge */
+            const int p0 = b->n, left = !alone && !(i & 1);
+            const float sd = 27 * u, cx = alone ? x + cw + 22 * u : left ? L - 11 * u : R + 11 * u, cy = y + ch / 2;
+            masking_tape(b, cx - sd * 0.56f, cy - sd * 0.48f, sd * 1.12f, sd * 0.96f, u, 31 + i);
+            pick_glyph(b, s->side[i].pickup, cx, cy, sd * 0.72f, C_INK, C_TAPE_T);
+            rotate_since(b, p0, cx, cy, left ? -0.05f : 0.05f);
+            fade_since(b, p0, s->side[i].pickup_fade);
+        }
+    }
+    {                                                /* the seams: between the sides, and between the rows */
+        const float end = two ? T + pad + ch : s->n == 3 ? T + pad + ch : B - pad;
+        if (s->n != 4) rect(b, w / 2 - 0.8f * u, T + pad, w / 2 + 0.8f * u, end, C_EMPTY, C_EMPTY);
+        else {
+            rect(b, w / 2 - 0.8f * u, T + pad, w / 2 + 0.8f * u, T + pad + ch, C_EMPTY, C_EMPTY);
+            rect(b, w / 2 - 0.8f * u, B - pad - ch, w / 2 + 0.8f * u, B - pad, C_EMPTY, C_EMPTY);
+        }
+        if (!two && !s->line) rect(b, L + 12 * u, h / 2 - 0.8f * u, R - 12 * u, h / 2 + 0.8f * u, C_EMPTY, C_EMPTY);
+    }
+    if (s->line) split_line(b, s, L + 16 * u, R - 18 * u, line, u);
+    return b->n - n0;
+}
