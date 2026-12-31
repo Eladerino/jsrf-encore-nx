@@ -5,6 +5,8 @@
 #include "dk_phone_imgui.h"
 #include "dk_phone.h"
 #include "dk_phone_geom.h"
+#include "dk_phone_art.h"
+#include "dk_phone_packs.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <math.h>
@@ -106,6 +108,32 @@ static void sample(const Img *g, float u, float v, float *o)
         for (int k = 0; k < 4; k++) o[k] += w * g->px[size_t(Y * g->w + X) * 4 + size_t(k)];
     }
 }
+/* The keys and the charms the GPU has are this shell's and cover's own, all eight of them (issue #84:
+ * the watch's were a few rows too many for their texture, and what stood in it before was drawn). */
+static bool small_whole(int u)
+{
+    static const char *const name[] = { "key_left", "key_right", "key_up", "key_down", "charm0", "charm1", "charm2", "charm3" };
+    const int z = u > 2 ? 3 : 2;
+    int at = 0, same = 0;
+    for (const char *want : name) {
+        const int shell = strncmp(want, "charm", 5) ? g_shell : PH_SHELL_PHONE;
+        size_t size;
+        const uint8_t *pack = dk_phone_pack(shell, shell == g_shell ? g_cover : 0, z, &size);
+        PhonePic p;
+        for (int i = 0; phone_pack_get(pack, size, i, &p) && strcmp(p.name, want); i++) { }
+        std::vector<uint8_t> own(size_t(p.w) * p.h * 4);
+        if (!phone_pic_decode(&p, own.data(), size_t(p.w) * 4)) return false;
+        for (const Img *g : g_gpu) {
+            if (!g || g->w != 56 * z || g->h < at + p.h) continue;
+            bool ok = true;
+            for (int y = 0; ok && y < p.h; y++) ok = !memcmp(&g->px[size_t((at + y) * g->w) * 4], &own[size_t(y * p.w) * 4], size_t(p.w) * 4);
+            same += ok;
+        }
+        at += p.h + 1;
+    }
+    return same == 8;
+}
+
 static int W, H;
 static std::vector<float> g_fb;
 static int g_box[4];                               /* only this part of the picture is worked out, when set */
@@ -263,6 +291,7 @@ int main(int argc, char **argv)
             if (see && H == 1080 && W == 1920) { snprintf(n, sizeof n, "%sopen%02d", who, i); shot(dir, n); }
         }
         CHECK(on_screen());
+        CHECK(small_whole(u));
         frame(true);
         screen_sharp(ax, u);
         snprintf(n, sizeof n, "%srest-%dx%d", who, W, H); shot(dir, n);
@@ -340,7 +369,7 @@ int main(int argc, char **argv)
         }
         /* changed while it is open, all the way round: it stays up, is whole at once, and its keys show in each */
         for (int k = 0; k < PH_SHELLS; k++) {
-            g_shell = (g_shell + 1) % PH_SHELLS; frames(3); CHECK(on_screen()); frame(true); screen_sharp(ax, u);
+            g_shell = (g_shell + 1) % PH_SHELLS; frames(3); CHECK(on_screen() && small_whole(u)); frame(true); screen_sharp(ax, u);
             for (int q : { PH_LEFT, PH_UP, PH_DOWN }) {
                 const std::vector<float> was = g_fb;
                 int lit = 0;
