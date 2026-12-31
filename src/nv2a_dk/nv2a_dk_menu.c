@@ -735,7 +735,15 @@ static void rumble_set_pref(int on)
     __atomic_store_n(&s_rumble, on, __ATOMIC_RELEASE);
     cfg_set("rumble", on);
     options_set_int("rumble", on);   /* the env stands over the file */
+#if defined(_WIN32)
+    /* No setenv in the MSVCRT world; _putenv_s is the same write the
+     * env overlay's real-env path makes (encore_env.c env_real_set).
+     * The key is not one of the overlay's slots, and its reader reads
+     * getenv by design, so the write stays a real-env write. */
+    _putenv_s("RECOMP_RUMBLE", on ? "1" : "0");
+#else
     setenv("RECOMP_RUMBLE", on ? "1" : "0", 1);
+#endif
 }
 
 static void layout_set(int on)
@@ -1709,7 +1717,12 @@ static const char *const k_bind_job[PAD_ACT_COUNT] = {
 
 const char *dk_menu_bind_name(int src)
 {
-#if defined(ANDROID)
+#if defined(_WIN32)
+    /* The desktop's buttons are keys: the window's key map
+     * (nv2a_gl.c's sdl_key), named by the seat each key stands for. */
+    static const char *const k[PAD_SRC_COUNT] = { "", "SPACE / J", "K", "H", "L", "R", "F", "Q", "E",
+                                                  "C", "V", "RETURN" };
+#elif defined(ANDROID)
     static const char *const k[PAD_SRC_COUNT] = { "", "A", "B", "X", "Y", "LB", "RB", "LT", "RT",
                                                   "L3", "R3", "START" };
 #else
@@ -1730,7 +1743,10 @@ int dk_menu_bind_src(intptr_t act, int slot)
 
 /* A row's help: what the last change did, if it was this row's, then the
  * job, then how the row works. */
-#if defined(XBOXRECOMP_ENCORE_MENU)
+#if defined(_WIN32)
+#define BIND_HOW "Left and right pick the first or the second button; K changes it. " \
+                 "The prompt takes a key as well as a button. "
+#elif defined(XBOXRECOMP_ENCORE_MENU)
 #define BIND_HOW "Needs a controller connected; the on-screen buttons keep their own jobs. " \
                  "Tap a button's box to change it, or use left, right and A. "
 #else
@@ -1797,11 +1813,19 @@ void dk_menu_bind_start(const DkRow *r, int slot)
     if (act < 0 || act >= PAD_ACT_COUNT) return;
     s_bind_act = act;
     s_bind_slot = slot;
+#if defined(_WIN32)
+    if (cur && dk_menu_bind_src(act, 1))
+        snprintf(body, sizeof body, "Press the key to use. Pressing %s again takes it off this job.",
+                 dk_menu_bind_name(cur));
+    else
+        snprintf(body, sizeof body, "Press the key to use.");
+#else
     if (cur && dk_menu_bind_src(act, 1))
         snprintf(body, sizeof body, "Press the button to use. Pressing %s again takes it off this job.",
                  dk_menu_bind_name(cur));
     else
         snprintf(body, sizeof body, "Press the button to use.");
+#endif
     __atomic_store_n(&s_cap_answer, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&s_cap_left, PAD_CAP_MS, __ATOMIC_RELAXED);
     __atomic_store_n(&s_cap_live, 1, __ATOMIC_RELEASE);
@@ -1856,7 +1880,13 @@ static void buttons_reset_run(intptr_t a)
 /* A prompt nobody can answer is a ten-second wait, so where the front end
  * can tell (the touch builds) the rows are grey until a controller is in. */
 extern int dk_ui_pad_connected(void) __attribute__((weak));
-static int bind_on(intptr_t a) { (void)a; return !dk_ui_pad_connected || dk_ui_pad_connected(); }
+/* A front end with a keyboard (the desktop's) answers this too: the
+ * rows stay live when either has been seen this run. Unanswered
+ * everywhere else, where the pad is the only way in. */
+extern int dk_ui_keyboard_present(void) __attribute__((weak));
+static int bind_on(intptr_t a)
+{ (void)a; return !dk_ui_pad_connected || dk_ui_pad_connected()
+               || (dk_ui_keyboard_present && dk_ui_keyboard_present()); }
 #define BIND(lbl, act) { lbl, R_BIND, s_bind_tip[act], act, bind_on, NULL, NULL, NULL, 0, NULL, NULL, NULL, NULL, 0 }
 static int  skater_ready(intptr_t a) { (void)a; return recomp_skater_change_ready(); }
 static void skater_run(intptr_t a) { (void)a; recomp_skater_change_request(); xbox_MenuSetOpen(0); }

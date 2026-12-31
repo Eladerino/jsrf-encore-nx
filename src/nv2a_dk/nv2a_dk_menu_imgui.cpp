@@ -81,8 +81,18 @@ __attribute__((weak)) int  dk_ui_pointer_events(float *x, float *y, int *down, d
  * finger); dk_ui_pad_connected says whether a controller is in. */
 __attribute__((weak)) int  dk_ui_touch_overlay(void);
 __attribute__((weak)) int  dk_ui_pad_connected(void);
+/* A keyboard in, where the build has one (the desktop's front end
+ * answers; unanswered on the touch builds). */
+__attribute__((weak)) int  dk_ui_keyboard_present(void);
 /* The touch panel's scale step, sized for a finger on that screen. */
 __attribute__((weak)) float dk_ui_touch_scale(int fb_w, int fb_h);
+/* The desktop mouse (the Windows GL host): every move, press and
+ * wheel step since the last frame, oldest first, in framebuffer
+ * pixels; for a wheel event x and y carry the wheel's own steps.
+ * Weak like the finger's hook: the Switch and the phone never answer
+ * it, and every mouse manner in this file is gated on its presence,
+ * so those builds behave exactly as they did. */
+__attribute__((weak)) int  dk_ui_mouse_events(float *x, float *y, int *kind, int max);
 }
 
 namespace {
@@ -710,6 +720,76 @@ bool touch_overlay() { return dk_ui_touch_overlay && dk_ui_touch_overlay(); }
  * cancelled, then the menu closes. */
 bool g_back_pending = false;
 
+/* ── The desktop mouse ───────────────────────────────────────────────
+ * A host answers dk_ui_mouse_events only where a real mouse is the
+ * menu's (the Windows GL build): there, the pointer manners a pad
+ * screen never had come live -- hover focus, clickable chrome, a
+ * draggable slider bar. Everywhere else the hook is absent and this
+ * whole section is inert. */
+bool mouse_live() { return dk_ui_mouse_events != nullptr; }
+
+/* The mouse queue's kinds: the host mirrors these numbers; they are
+ * a private contract between this file and it. */
+enum {
+    DK_MOUSE_MOVE = 0,   /* x, y: where the pointer is */
+    DK_MOUSE_LEFT_DOWN,
+    DK_MOUSE_LEFT_UP,
+    DK_MOUSE_RIGHT_DOWN,
+    DK_MOUSE_WHEEL,      /* x, y: the wheel's steps, across and up */
+    DK_MOUSE_RESET,      /* the host lost the buttons' thread: lift all */
+};
+
+bool g_mouse_moved = false;   /* the pointer moved in this frame's feed */
+
+/* The desktop mouse as ImGui's mouse (mouse source), from the host's
+ * queue: moves, the left button and the wheel, in order, so a click
+ * that lands and lifts between two frames is still a click. Unlike
+ * the finger, a move with no button down is fed too -- hover is half
+ * of what a mouse is for, and note_focus turns it into the band
+ * following the cursor. The right button is the mouse's Back: it is
+ * spent through the phone Back's own path above (a choice list
+ * shuts, a dialog cancels, a capture cancels, else the menu closes)
+ * and never reaches ImGui as a button, so it can neither activate a
+ * row nor be taken for an answer anywhere -- in a BUTTONS capture
+ * least of all, where every pad and keyboard press is one. */
+void feed_mouse(ImGuiIO &io)
+{
+    g_mouse_moved = false;
+    if (!dk_ui_mouse_events)
+        return;
+    float xs[64], ys[64];
+    int ks[64];
+    const int n = dk_ui_mouse_events(xs, ys, ks, 64);
+    if (n > 0)
+        io.AddMouseSourceEvent(ImGuiMouseSource_Mouse);
+    for (int i = 0; i < n; i++) {
+        switch (ks[i]) {
+        case DK_MOUSE_MOVE:
+            io.AddMousePosEvent(xs[i], ys[i]);
+            g_mouse_moved = true;
+            break;
+        case DK_MOUSE_LEFT_DOWN:
+            io.AddMousePosEvent(xs[i], ys[i]);
+            io.AddMouseButtonEvent(0, true);
+            break;
+        case DK_MOUSE_LEFT_UP:
+            io.AddMousePosEvent(xs[i], ys[i]);
+            io.AddMouseButtonEvent(0, false);
+            break;
+        case DK_MOUSE_RIGHT_DOWN:
+            g_back_pending = true;
+            break;
+        case DK_MOUSE_WHEEL:
+            io.AddMouseWheelEvent(xs[i], ys[i]);
+            break;
+        case DK_MOUSE_RESET:
+            io.AddMousePosEvent(-FLT_MAX, -FLT_MAX);
+            io.AddMouseButtonEvent(0, false);
+            break;
+        }
+    }
+}
+
 /* ── The GRAFFITI look (MENU LOOK on the Display page) ──
  * The approved proposal's layout, drawn in the Remade HUD's own
  * design so the menu and the HUD read as one piece: the title and
@@ -1269,6 +1349,12 @@ void build_menu(int fb_w, int fb_h)
     g_panel_min = ImVec2(px, py);
     g_panel_max = ImVec2(px + pw, py + ph);
     const bool touch = touch_overlay();
+    /* A desktop mouse works the panel's chrome the way a finger
+     * works the touch panel's: clickable tabs, a close button, its
+     * own cancel in a capture prompt. The layouts stay each screen's
+     * own; only the answering is shared. */
+    const bool mouse_ui = mouse_live();
+    const bool pointer_ui = touch || mouse_ui;
     /* A phone held flat (0.2.10): a touch panel under 560 design
      * pixels tall. That is every phone at its real density -- the
      * screen's dpi (dk_ui_touch_scale) puts one held flat at 370 to
@@ -1297,9 +1383,9 @@ void build_menu(int fb_w, int fb_h)
      * clear of the frame's cut corner, with SETTINGS and the frame's
      * bar marks moved in beside it (Phantom Tracks' header has its
      * close button in the same place). */
-    const float close_sz = touch ? (compact ? 40.0f : 48.0f) * u : 0.0f;
-    const float close_inset = touch ? 14.0f * u : 0.0f;  /* the cut corner's reach */
-    const float close_room = touch ? close_sz + close_inset + 14.0f * u : 0.0f;
+    const float close_sz = pointer_ui ? (compact ? 40.0f : 48.0f) * u : 0.0f;
+    const float close_inset = pointer_ui ? 14.0f * u : 0.0f;  /* the cut corner's reach */
+    const float close_room = pointer_ui ? close_sz + close_inset + 14.0f * u : 0.0f;
     /* The badge sticker's width: the mock's 96u at a touch under
      * (88u since Dec 21, 2026: the owner asked for it a touch
      * smaller), or 60u on a touch screen's shorter header (66u in
@@ -1418,7 +1504,7 @@ void build_menu(int fb_w, int fb_h)
             ImGui::SetCursorPosY(y0 + th + 6.0f * u);
         }
     }
-    if (touch) {
+    if (pointer_ui) {
         /* The ✕: a HUD plate (black, keylined, corners cut) with the
          * cross in white, or the CLASSIC chip. A tap shuts the menu,
          * as the scrim and Back do. Drawn by hand: the fonts carry
@@ -1536,9 +1622,10 @@ void build_menu(int fb_w, int fb_h)
         }
         ImGui::Dummy(ImVec2(w, 3.0f * sh + 4.0f * u));
     }
-    /* ── The tabs: colour-block plates, display only -- the
-     * bumpers move pages, so the pad's focus never leaves the
-     * rows, exactly as the hand-drawn menu had it. ── */
+    /* ── The tabs: colour-block plates. The bumpers move pages, so
+     * the pad's focus never leaves the rows, exactly as the
+     * hand-drawn menu had it; a pointer (a finger, or the desktop's
+     * mouse) answers them directly, as it does on a touch panel. ── */
     {
         /* Left-packed with one even gap. The row used to spread
          * the tabs across the full width by dividing the leftover
@@ -1600,8 +1687,9 @@ void build_menu(int fb_w, int fb_h)
                 const ImVec4 none{0.0f, 0.0f, 0.0f, 0.0f};
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
                 /* On a touch screen a tab is a tab: a tap opens its
-                 * page (the bumpers still step them on a pad). */
-                if (plate(tab_id, ImVec2(widths[i], tab_h), none, none) && touch && !on) tab_hit = i;
+                 * page (the bumpers still step them on a pad). A
+                 * desktop mouse's click is the same answer. */
+                if (plate(tab_id, ImVec2(widths[i], tab_h), none, none) && pointer_ui && !on) tab_hit = i;
                 ImGui::PopStyleVar();
                 if (tab_strip && on && tabs_seen_page != page) { ImGui::SetScrollHereX(0.5f); tabs_seen_page = page; }
                 ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
@@ -1620,7 +1708,7 @@ void build_menu(int fb_w, int fb_h)
                 continue;
             }
             if (plate(gtext[i] ? tab_id : pages[i].name, ImVec2(widths[i], tab_h),
-                      on ? kOrange : kTabFace, on ? kInk : kTabText) && touch && !on)
+                      on ? kOrange : kTabFace, on ? kInk : kTabText) && pointer_ui && !on)
                 tab_hit = i;
             if (tab_strip && on && tabs_seen_page != page) { ImGui::SetScrollHereX(0.5f); tabs_seen_page = page; }
             ImVec2 rmin = ImGui::GetItemRectMin(), rmax = ImGui::GetItemRectMax();
@@ -1726,6 +1814,31 @@ void build_menu(int fb_w, int fb_h)
             hk_shape(wdl, jp, 4, 1.2f * u, k == cs ? kHkCyanT : kHkStrip, k == cs ? kHkCyanB : kHkStrip);
             letter(wdl, ImVec2(a.x + 9.0f * u, cy - fs * 0.5f), sec_name[k], fs,
                    u32(k == cs ? kHkInk : kHkWhite), u);
+            if (mouse_ui) {
+                /* The plates are drawn, not widgets: an invisible
+                 * button in each one's rect makes it a step to its
+                 * section, with the triggers' own landing (the
+                 * section's first live row restored, its head
+                 * scrolled to the top). The layout cursor is saved
+                 * and put back -- the strip is drawn by hand and the
+                 * Dummy below keeps its height. InvisibleButton is
+                 * NoNav in this ImGui unless asked, so the pad's
+                 * focus is untouched. */
+                const ImVec2 keep = ImGui::GetCursorPos();
+                char jid[32];
+                snprintf(jid, sizeof jid, "##jump%d", k);
+                ImGui::SetCursorScreenPos(a);
+                if (ImGui::InvisibleButton(jid, ImVec2(b.x - a.x, b.y - a.y))
+                    && dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
+                    const int tr = first_live_in(k);
+                    if (tr >= 0) {
+                        g_restore_row = tr;
+                        g_restore_age = 0;
+                        g_jump_row = sec_row[k];
+                    }
+                }
+                ImGui::SetCursorPos(keep);
+            }
             x += pw[k] + gap;
         }
         hk_letter(wdl, ImVec2(x + 6.0f * u, cy - fs * 0.5f), touch ? "LT  RT" : "ZL  ZR", fs, u32(kHkWhite), u);
@@ -1883,6 +1996,16 @@ void build_menu(int fb_w, int fb_h)
                     g_restore_row = -1;
                     g_restore_age = 0;
                 }
+            } else if (en && g_mouse_moved && !modal_up && g_choice_row < 0 && ImGui::IsItemHovered()) {
+                /* The moved mouse's hover is the pad's focus: the
+                 * band, the help pane and the focused rows' own keys
+                 * all follow the cursor, through the same SetFocusID
+                 * the restore below uses. Only on a frame the pointer
+                 * actually moved -- a parked cursor must never fight
+                 * the pad for the focus -- and never while a dialog
+                 * or the choice list owns the input. */
+                ImGuiID id = ImGui::GetItemID();
+                if (id != 0) ImGui::SetFocusID(id, ImGui::GetCurrentWindow());
             } else if (g_restore_row == i && en && !modal_up) {
                 /* Put the pad's focus on this row outright. The
                  * public SetItemDefaultFocus() cannot do it here:
@@ -1926,6 +2049,30 @@ void build_menu(int fb_w, int fb_h)
                 g_reveal_row = -1;
             }
         };
+        /* A section head's click target (the desktop mouse only):
+         * the heads are drawn text, so an invisible button laid over
+         * the head's rect makes the head answer a click by landing
+         * the focus on the section's first live row -- the JUMP
+         * strip's landing, without the scroll: the head clicked is
+         * already on screen. The layout cursor is saved and put
+         * back, as at the strip. */
+        auto section_click = [&](int i, ImVec2 mn, float w, float hgt) {
+            if (!mouse_ui) return;
+            const ImVec2 keep = ImGui::GetCursorPos();
+            ImGui::SetCursorScreenPos(mn);
+            if (ImGui::InvisibleButton("##sechead", ImVec2(w, hgt))
+                && dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
+                for (int j = i + 1; j < pg.nrows; j++) {
+                    if (rows[j].kind == DK_R_SECTION) break;
+                    if (row_live(j)) {
+                        g_restore_row = j;
+                        g_restore_age = 0;
+                        break;
+                    }
+                }
+            }
+            ImGui::SetCursorPos(keep);
+        };
         g_first_enabled = -1;
         /* Row IDs carry the page: without this, the same row index
          * on two pages hashes to the same widget ID, and after a
@@ -1942,6 +2089,8 @@ void build_menu(int fb_w, int fb_h)
                 g_jump_row = -1;
             }
             if (r->kind == DK_R_SECTION && graffiti) {
+                const ImVec2 sec_min = ImGui::GetCursorScreenPos();
+                const float sec_w = ImGui::GetContentRegionAvail().x;
                 /* The head on the HUD's black label strip, bare
                  * since option 6, and the name lettered white, as
                  * the HUD frames the area's name. A compact panel
@@ -1955,10 +2104,13 @@ void build_menu(int fb_w, int fb_h)
                 const float tx = hk_tape(dl, p.x + 2.0f * u, p.y, lw + 18.0f * u, sh, u, 31 + i);
                 letter(dl, ImVec2(tx, p.y + (sh - hs) * 0.5f), r->label, hs, u32(kHkInk), u);
                 ImGui::Dummy(ImVec2(0.0f, sh + (compact ? 4.0f : 9.0f) * u));
+                section_click(i, sec_min, sec_w, ImGui::GetCursorScreenPos().y - sec_min.y);
                 ImGui::PopID();
                 continue;
             }
             if (r->kind == DK_R_SECTION) {
+                const ImVec2 sec_min = ImGui::GetCursorScreenPos();
+                const float sec_w = ImGui::GetContentRegionAvail().x;
                 ImGui::Dummy(ImVec2(0.0f, 8.0f * u));
                 char head[160];
                 snprintf(head, sizeof head, "%s", r->label);
@@ -1988,6 +2140,7 @@ void build_menu(int fb_w, int fb_h)
                 dl->AddLine(p, ImVec2(p.x + w, p.y), u32(kRule), 2.0f * u);
                 dl->AddLine(p, ImVec2(p.x + 64.0f * u, p.y), u32(kMagenta), 2.0f * u);
                 ImGui::Dummy(ImVec2(0.0f, 6.0f * u));
+                section_click(i, sec_min, sec_w, ImGui::GetCursorScreenPos().y - sec_min.y);
                 ImGui::PopID();
                 continue;
             }
@@ -2473,6 +2626,25 @@ void build_menu(int fb_w, int fb_h)
                         r->setf(r->arg, v - step);
                     if (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadRight, true))
                         r->setf(r->arg, v + step);
+                }
+                if (mouse_ui && ImGui::IsItemActive() && ImGui::GetIO().MouseDown[0]) {
+                    /* The mouse works the bar itself: a press on the
+                     * track, or a drag from one, puts the value
+                     * where the pointer sits along it -- the span
+                     * the bar is drawn over, the row's left to the
+                     * value field's reserve. The physical button is
+                     * the test, not the item's active state alone:
+                     * the pad's A holds a slider row active too (the
+                     * fine comb above), and a held A with the
+                     * pointer parked elsewhere must not move the
+                     * value. */
+                    const float span = tx1 - rp.x;
+                    if (span > 0.0f) {
+                        float mf = (ImGui::GetIO().MousePos.x - rp.x) / span;
+                        if (mf < 0.0f) mf = 0.0f;
+                        if (mf > 1.0f) mf = 1.0f;
+                        r->setf(r->arg, -10000.0f + mf * 20000.0f);
+                    }
                 }
                 break;
             }
@@ -3078,10 +3250,12 @@ void build_menu(int fb_w, int fb_h)
                      * on a press, on Minus, or when the time is up. */
 #if defined(ANDROID)
                     ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "VIEW CANCELS. CLOSING IN %d", dk_menu_bind_left());
+#elif defined(_WIN32)
+                    ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "ESC CANCELS. CLOSING IN %d", dk_menu_bind_left());
 #else
                     ImGui::TextColored(graffiti ? kHkCyanT : kAmber, "- CANCELS. CLOSING IN %d", dk_menu_bind_left());
 #endif
-                    if (touch) {
+                    if (pointer_ui) {
                         ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);  /* the pad's presses are all answers */
                         ImGui::PushStyleColor(ImGuiCol_Button, graffiti ? kHkInk : kChipFace);
                         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, graffiti ? kHkEmpty : kActFace);
@@ -3100,16 +3274,28 @@ void build_menu(int fb_w, int fb_h)
                     }
                     g_modal_fresh = false;
                 } else {
-                    /* The key letters only where a pad is in to press them;
+                    /* The key letters only where a pad is in to press them,
+                     * or a keyboard on the builds that have one;
                      * a finger just taps the words. */
-                    const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
-                    /* A notice asks nothing: one button, and B shuts it too. */
+                    const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected())
+                                             || (dk_ui_keyboard_present && dk_ui_keyboard_present());
+                    /* A notice asks nothing: one button, and Cancel shuts it too. */
                     const bool notice = action == DK_ACT_NOTICE;
+#if defined(_WIN32)
+                    /* The desktop's keys, in the latch's own positions:
+                     * K is Select, Space is Cancel. */
+                    const char *ok = notice ? (keys ? "K  OK" : "OK")
+                                   : action == DK_ACT_CHEAT_WARNING ? (keys ? "K  I UNDERSTAND" : "I UNDERSTAND")
+                                                                    : (keys ? "K  CONFIRM" : "CONFIRM");
+                    const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "SPACE  GO BACK" : "GO BACK")
+                                                                    : (keys ? "SPACE  CANCEL" : "CANCEL");
+#else
                     const char *ok = notice ? (keys ? "A  OK" : "OK")
                                    : action == DK_ACT_CHEAT_WARNING ? (keys ? "A  I UNDERSTAND" : "I UNDERSTAND")
                                                                     : (keys ? "A  CONFIRM" : "CONFIRM");
                     const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "B  GO BACK" : "GO BACK")
                                                                     : (keys ? "B  CANCEL" : "CANCEL");
+#endif
                     bool close = false;
                     const ImVec4 okf = graffiti ? kHkYelT : kOrange;
                     ImGui::PushStyleColor(ImGuiCol_Button, okf);
@@ -3324,8 +3510,12 @@ static void ach_card_frame(int fb_w, int fb_h)
     ach_page_out out;
     ach_card_draw_page(st, &in, &out);
     /* Before it is shown, so a tap's answer is on screen this frame. */
-    if (touch && ImGui::IsMouseClicked(0)) pressed = true;
-    if (touch && ImGui::IsMouseReleased(0)) {
+    /* A tap answers the card on a touch screen; the desktop mouse's
+     * click is the same gesture (the zones come from the drawing
+     * itself, and the card's layout stays the pad screen's). */
+    const bool tap = touch || mouse_live();
+    if (tap && ImGui::IsMouseClicked(0)) pressed = true;
+    if (tap && ImGui::IsMouseReleased(0)) {
         const bool mine = pressed && idle;
         pressed = false;
         const ImVec2 a = ImGui::GetIO().MouseClickedPos[0], b = ImGui::GetIO().MousePos;
@@ -3747,6 +3937,7 @@ void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
     g_hold_r = buttons & DK_MENU_RIGHT ? g_hold_r + io.DeltaTime : 0.0f;
     feed_input(io, buttons);
     feed_pointer(io);
+    feed_mouse(io);
     if (g_back_pending) {
         g_back_pending = false;
         if (dk_menu_modal_action() == DK_ACT_BIND) {

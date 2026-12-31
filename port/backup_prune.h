@@ -30,6 +30,10 @@
 #include <ctype.h>
 #include <string.h>
 
+#define BKPR_PATH_MAX 1200
+#define BKPR_NAME_MAX 96
+#define BKPR_MAX_NAMES 256
+
 #if !defined(_WIN32)
 
 #include <dirent.h>
@@ -38,9 +42,6 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#define BKPR_PATH_MAX 1200
-#define BKPR_NAME_MAX 96
-#define BKPR_MAX_NAMES 256
 
 /* The name is one family's: the stamp, the suffix, and nothing
  * else, or the stamp, the suffix and -<digits>. */

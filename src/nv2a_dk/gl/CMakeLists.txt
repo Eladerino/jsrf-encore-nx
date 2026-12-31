@@ -36,16 +36,35 @@ set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-w")
 target_compile_definitions(xbox_encore_menu PUBLIC
     XBOXRECOMP_MENU=1 XBOXRECOMP_DK_MENU=1 XBOXRECOMP_ENCORE_MENU=1)
+# The TOUCH page and the touch panel's manners belong to the Android
+# host, whose activity supplies the on-screen controls.  Windows links
+# this same library for the Encore menu, so the marker is Android-only:
+# a desktop build must not acquire a touch menu by sharing the library.
+if(ANDROID)
+    target_compile_definitions(xbox_encore_menu PUBLIC XBOXRECOMP_ENCORE_TOUCH=1)
+endif()
 target_compile_definitions(xbox_encore_menu PRIVATE
     IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_DEBUG_TOOLS
-    IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS IMGUI_IMPL_OPENGL_ES3
+    IMGUI_DISABLE_DEFAULT_SHELL_FUNCTIONS
     # The achievements page is up to 80,000 vertices in one list, and
     # the GL ES backend has no vertex offsets to reach past 65,536 with
     # 16-bit indices. Every ImGui source is in this target.
     ImDrawIdx=ImU32)
+# The ES 3 backend define is Android's: on Windows the context is
+# desktop GL 3.3 core, and the same backend serves it through its own
+# desktop loader (the arrangement src/menu uses for the GL window menu).
+if(NOT WIN32)
+    target_compile_definitions(xbox_encore_menu PRIVATE IMGUI_IMPL_OPENGL_ES3)
+endif()
 find_package(SDL2 REQUIRED)
 target_include_directories(xbox_encore_menu PRIVATE ${SDL2_INCLUDE_DIRS})
-target_link_libraries(xbox_encore_menu PRIVATE SDL2::SDL2 GLESv3)
+# GLESv3 is Android's library; on Windows the backend resolves desktop
+# GL at run time and the menu needs opengl32 beside SDL2.
+if(WIN32)
+    target_link_libraries(xbox_encore_menu PRIVATE SDL2::SDL2 opengl32)
+else()
+    target_link_libraries(xbox_encore_menu PRIVATE SDL2::SDL2 GLESv3)
+endif()
 target_compile_options(xbox_encore_menu PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti> -O2)
 

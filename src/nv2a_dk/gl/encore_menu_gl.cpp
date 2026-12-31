@@ -1,17 +1,21 @@
 /*
- * encore_menu_gl.cpp -- hosts JSRF Encore's settings menu on Android.
+ * encore_menu_gl.cpp -- hosts JSRF Encore's settings menu on Android
+ * and on Windows.
  *
  * The menu itself is the Switch's: its core (nv2a_dk_menu.c: the
  * pages, rows, settings files and the music, map and cheat state
  * machines) and its Dear ImGui front-end (nv2a_dk_menu_imgui.cpp: the
  * Graffiti look and the Deck and Classic HUDs).
  * Both talk to their renderer through nv2a_dk_ui.h; on the Switch that
- * is nv2a_dk.c, here it is this file, over nv2a_gl's GL ES context.
+ * is nv2a_dk.c, here it is this file, over nv2a_gl's GL context
+ * (GL ES on Android, desktop GL on Windows).
  *
  *   - Rendering: Dear ImGui's own OpenGL 3 backend (third_party/imgui),
  *     drawn into the window's framebuffer just before the swap.
- *   - Placement: docked to the right side, the game visible beside it
- *     (dk_ui_menu_panel), the way Phantom Tracks' Android menu sits.
+ *   - Placement: on Android, docked to the right side, the game
+ *     visible beside it (dk_ui_menu_panel), the way Phantom Tracks'
+ *     Android menu sits; on Windows the panel sits as it does on the
+ *     Switch (centred, 86% of the frame), the big screen's layout.
  *   - Input: the pad reaches the core through xinput_device.c, as on the
  *     Switch; the finger comes from the activity (encore_menu_touch) and
  *     is queued, every down, move and up, for the front-end (dk_ui_pointer_events).
@@ -30,7 +34,11 @@
 #include <vector>
 
 #include <SDL.h>
+#if !defined(_WIN32)
+/* Android's GL ES headers; on Windows the ImGui backend below carries
+ * its own desktop GL loader, and nothing in this file calls GL itself. */
 #include <GLES3/gl3.h>
+#endif
 
 #include "imgui.h"
 #include "imgui_impl_opengl3.h"
@@ -88,12 +96,21 @@ std::vector<TouchEv> g_tq;
 
 /* ── The front-end's backend (nv2a_dk_imgui_dk.h on the Switch) ─────── */
 
+/* The shader dialect the ImGui backend is started with: GL ES on
+ * Android, desktop core on Windows, whose renderer context is GL 3.3
+ * core (src/menu's OV_GLSL makes the same choice for the GL menu). */
+#if defined(_WIN32)
+#define DK_GL_GLSL "#version 330 core"
+#else
+#define DK_GL_GLSL "#version 300 es"
+#endif
+
 static bool g_gl_ready = false;  // the backend's shader and buffers exist
 
 bool dk_imgui_backend_init(void)
 {
-    if (!ImGui_ImplOpenGL3_Init("#version 300 es")) {
-        fprintf(stderr, "[MENU] Encore menu: the OpenGL ES backend did not start\n");
+    if (!ImGui_ImplOpenGL3_Init(DK_GL_GLSL)) {
+        fprintf(stderr, "[MENU] Encore menu: the GL backend did not start\n");
         return false;
     }
     /* The backend makes its shader and its vertex and index buffers
@@ -105,12 +122,16 @@ bool dk_imgui_backend_init(void)
      * and context that draws the menu, and keep the menu shut if they
      * cannot be made. */
     if (!ImGui_ImplOpenGL3_CreateDeviceObjects()) {
-        fprintf(stderr, "[MENU] Encore menu: the OpenGL ES shader or buffers could not be made; menu off\n");
+        fprintf(stderr, "[MENU] Encore menu: the GL shader or buffers could not be made; menu off\n");
         ImGui_ImplOpenGL3_Shutdown();
         return false;
     }
     g_gl_ready = true;
+#if defined(_WIN32)
+    ImGui::GetIO().BackendPlatformName = "jsrf_windows";
+#else
     ImGui::GetIO().BackendPlatformName = "jsrf_android";
+#endif
     ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_IsTouchScreen;
     return true;
 }
@@ -128,6 +149,7 @@ static std::atomic<int> g_want_back{0};  // the phone's Back, for the draw threa
 
 extern "C" void dk_ui_menu_panel(int fb_w, int fb_h, float *x, float *y, float *w, float *h)
 {
+#if defined(__ANDROID__)
     /* Phantom Tracks' side panel: flush to the right edge, the full
      * height, a little over half the width (62% since Dec 21, 2026:
      * the owner asked for the menu out a bit further, so its bottom
@@ -145,12 +167,36 @@ extern "C" void dk_ui_menu_panel(int fb_w, int fb_h, float *x, float *y, float *
     *h = float(fb_h);
     *x = float(fb_w) - pw;
     *y = 0.0f;
+#else
+    /* Every non-Android host gets the Switch's arrangement: the
+     * front-end's own default when no host places the panel (the
+     * Switch provides no hook) -- centred, 86% of the frame each
+     * way. The side dock above is the phone's answer to a small
+     * screen; a desktop has the big screen, as the Switch does. */
+    *w = fb_w * 0.86f;
+    *h = fb_h * 0.86f;
+    *x = (fb_w - *w) * 0.5f;
+    *y = (fb_h - *h) * 0.5f;
+#endif
 }
 
 /* The touch panel's manners (Phantom Tracks' GameMenu): a scrim over
  * the game, tabs and a close button that answer a tap, a footer that
  * talks to a finger, not a pad, while no controller is connected. */
-extern "C" int dk_ui_touch_overlay(void) { return 1; }
+/* 1 only where the menu really is a touch screen's side panel:
+ * Android. On Windows the front-end takes its pad-screen path, as
+ * on the Switch (which has no such hook): the standard scale step,
+ * the thin scrollbar, no tap-outside-to-close and a footer that
+ * talks to a pad. The hook steers layout only; the phone has its
+ * own front-end and is untouched by it. */
+extern "C" int dk_ui_touch_overlay(void)
+{
+#if defined(__ANDROID__)
+    return 1;
+#else
+    return 0;
+#endif
+}
 
 /* The touch panel's scale step, sized for a finger: the menu's 17 px
  * body type lands near 15 dp on the phone's own screen (Android's
@@ -161,6 +207,10 @@ extern "C" int dk_ui_touch_overlay(void) { return 1; }
  * fitting the height (about 470 menu pixels at u = 1). */
 extern "C" float dk_ui_touch_scale(int fb_w, int fb_h)
 {
+#if !defined(__ANDROID__)
+    (void)fb_w;
+    return fb_h >= 1000 ? 1.5f : 1.0f;  /* the front-end's standard step */
+#else
     static float density = -1.0f;
     static int screen_short = 0;
     if (density < 0.0f) {
@@ -188,10 +238,23 @@ extern "C" float dk_ui_touch_scale(int fb_w, int fb_h)
     if (u > fit) u = fit;
     if (u < 1.0f) u = 1.0f;
     return u;
+#endif
 }
 
 static std::atomic<int> g_pad_seen{0};
 extern "C" int dk_ui_pad_connected(void) { return g_pad_seen.load(std::memory_order_relaxed); }
+
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+/* A key pressed this run, watched in xbox_MenuEvent below: on the
+ * desktop the keyboard is the other half of the input, and the menu
+ * core asks after it the way it asks after the pad (the BUTTONS rows
+ * stay live for a keyboard-only player). This front end also serves
+ * Android, where there is no keyboard to speak of, so the answer
+ * exists only on the Windows build and the core's weak question goes
+ * unanswered there. */
+static std::atomic<int> g_key_seen{0};
+extern "C" int dk_ui_keyboard_present(void) { return g_key_seen.load(std::memory_order_relaxed); }
+#endif
 
 /* The menu's side of the queue: up to max events, oldest first, in
  * framebuffer pixels with their time in seconds; how many were taken. */
@@ -222,6 +285,70 @@ extern "C" void encore_menu_touch(float fx, float fy, int down)
     if (g_tq.size() >= 256) g_tq.erase(g_tq.begin());
     g_tq.push_back(TouchEv{fx, fy, down ? 1 : 0, t});
 }
+
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+/* The desktop mouse, for the menu: xbox_MenuEvent queues every move,
+ * press and wheel step while the menu is open, and the front-end
+ * drains the queue at the top of each menu frame (dk_ui_mouse_events
+ * below) -- the finger's arrangement over again, so the thread that
+ * pumps SDL's events and the thread that draws the menu never share
+ * ImGui's state. Positions are framebuffer pixels; a wheel event's x
+ * and y are the wheel's own steps, across and up. The kinds are the
+ * front-end's (nv2a_dk_menu_imgui.cpp, feed_mouse), mirrored here. */
+enum {
+    DK_MOUSE_MOVE = 0,
+    DK_MOUSE_LEFT_DOWN,
+    DK_MOUSE_LEFT_UP,
+    DK_MOUSE_RIGHT_DOWN,
+    DK_MOUSE_WHEEL,
+    DK_MOUSE_RESET,
+};
+struct MouseEv { float x, y; int kind; };
+std::mutex g_mmu;
+std::vector<MouseEv> g_mq;
+
+static void menu_mouse_push(float x, float y, int kind)
+{
+    std::lock_guard<std::mutex> lk(g_mmu);
+    /* A move after a move keeps only the newer one, as the finger's
+     * queue does; wheel steps add up instead of replacing. */
+    if ((kind == DK_MOUSE_MOVE || kind == DK_MOUSE_WHEEL) && !g_mq.empty()
+        && g_mq.back().kind == kind) {
+        if (kind == DK_MOUSE_MOVE) g_mq.back() = MouseEv{x, y, kind};
+        else { g_mq.back().x += x; g_mq.back().y += y; }
+        return;
+    }
+    if (g_mq.size() >= 256) g_mq.erase(g_mq.begin());
+    g_mq.push_back(MouseEv{x, y, kind});
+}
+
+/* Window coordinates to the framebuffer's: the drawable can be a
+ * different size from the window (a scaled display). */
+static void menu_mouse_xy(int wx, int wy, float *fx, float *fy)
+{
+    int ww = 0, wh = 0;
+    if (g_win) SDL_GetWindowSize(g_win, &ww, &wh);
+    *fx = ww > 0 ? float(wx) * float(g_fb_w.load()) / float(ww) : float(wx);
+    *fy = wh > 0 ? float(wy) * float(g_fb_h.load()) / float(wh) : float(wy);
+}
+
+/* The front-end's side of the queue: up to max events, oldest first;
+ * how many were taken. Defined only where the mouse is the menu's
+ * (the Windows GL build): the front-end's weak hook stays unanswered
+ * on Android, and every mouse manner there stays off. */
+extern "C" int dk_ui_mouse_events(float *x, float *y, int *kind, int max)
+{
+    std::lock_guard<std::mutex> lk(g_mmu);
+    const int n = int(g_mq.size()) < max ? int(g_mq.size()) : max;
+    for (int i = 0; i < n; i++) {
+        x[i] = g_mq[i].x;
+        y[i] = g_mq[i].y;
+        kind[i] = g_mq[i].kind;
+    }
+    g_mq.erase(g_mq.begin(), g_mq.begin() + n);
+    return n;
+}
+#endif
 
 extern "C" void encore_menu_set_pic_rect(int x, int y, int w, int h)
 {
@@ -377,12 +504,83 @@ static void corner_tick(void)
 int xbox_MenuInit(SDL_Window *window, void *, const char *gpu, const char *gl)
 {
     g_win = window;
-    fprintf(stderr, "[MENU] Encore menu on GL ES (%s, %s)\n", gpu ? gpu : "?", gl ? gl : "?");
+    fprintf(stderr, "[MENU] Encore menu on GL (%s, %s)\n", gpu ? gpu : "?", gl ? gl : "?");
     return 1;
 }
 
+/* The pad's toggle, defined below; the Windows menu key calls it. */
+void encore_menu_request_toggle(void);
+
 int xbox_MenuEvent(const SDL_Event *ev)
 {
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+    /* Every key event passes here on its way to the window's key
+     * state, so this is where "a keyboard is in" is learned. */
+    if (ev->type == SDL_KEYDOWN) g_key_seen.store(1, std::memory_order_relaxed);
+#endif
+#if defined(_WIN32)
+    /* The desktop's menu key: F1, the key the GL window menu opens
+     * with (src/menu/menu_sdl.cpp). The toggle is applied on the
+     * draw thread, like the pad's. */
+    if (ev->type == SDL_KEYDOWN && !ev->key.repeat
+        && ev->key.keysym.scancode == SDL_SCANCODE_F1) {
+        encore_menu_request_toggle();
+        return 1;
+    }
+#endif
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+    /* The desktop mouse is the menu's while it is open: every move,
+     * press and wheel step is queued for the front-end and eaten
+     * here, so none of it reaches the game. (While the menu is up
+     * the pointer is free besides: mouse look stands down, and the
+     * pump's motion case only counts a captured pointer.) With the
+     * menu shut, mouse events are not the menu's at all and fall
+     * through untouched. */
+    if (xbox_MenuIsOpen() > 0) {
+        float fx, fy;
+        switch (ev->type) {
+        case SDL_MOUSEMOTION:
+            menu_mouse_xy(ev->motion.x, ev->motion.y, &fx, &fy);
+            menu_mouse_push(fx, fy, DK_MOUSE_MOVE);
+            return 1;
+        case SDL_MOUSEBUTTONDOWN:
+        case SDL_MOUSEBUTTONUP:
+            if (ev->button.button == SDL_BUTTON_LEFT) {
+                menu_mouse_xy(ev->button.x, ev->button.y, &fx, &fy);
+                menu_mouse_push(fx, fy, ev->type == SDL_MOUSEBUTTONDOWN
+                                            ? DK_MOUSE_LEFT_DOWN : DK_MOUSE_LEFT_UP);
+                return 1;
+            }
+            if (ev->button.button == SDL_BUTTON_RIGHT) {
+                /* The press is the menu's Back (the front-end spends
+                 * it so); the release is eaten with it, so a right
+                 * click arrives as one whole gesture and nothing
+                 * below ever sees half of it. */
+                if (ev->type == SDL_MOUSEBUTTONDOWN) {
+                    menu_mouse_xy(ev->button.x, ev->button.y, &fx, &fy);
+                    menu_mouse_push(fx, fy, DK_MOUSE_RIGHT_DOWN);
+                }
+                return 1;
+            }
+            break;
+        case SDL_MOUSEWHEEL: {
+            float wx = ev->wheel.preciseX != 0.0f ? ev->wheel.preciseX : float(ev->wheel.x);
+            float wy = ev->wheel.preciseY != 0.0f ? ev->wheel.preciseY : float(ev->wheel.y);
+            if (ev->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) { wx = -wx; wy = -wy; }
+            menu_mouse_push(wx, wy, DK_MOUSE_WHEEL);
+            return 1;
+        }
+        default:
+            break;
+        }
+    }
+    /* Focus lost with a button held delivers no release: the queue
+     * is told to lift everything, and the front-end sorts its mouse
+     * state out at the next menu frame. */
+    if (ev->type == SDL_WINDOWEVENT && ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST
+        && xbox_MenuIsOpen() > 0)
+        menu_mouse_push(0.0f, 0.0f, DK_MOUSE_RESET);
+#endif
     /* The phone's Back: opens the menu in game, shuts it when open. */
     if ((ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP)
         && (ev->key.keysym.scancode == SDL_SCANCODE_AC_BACK || ev->key.keysym.sym == SDLK_AC_BACK)) {
@@ -394,9 +592,18 @@ int xbox_MenuEvent(const SDL_Event *ev)
             g_want_back.store(1, std::memory_order_release);
         return 1;
     }
+#if !(defined(_WIN32) && defined(XBOXRECOMP_WIN_GL))
     /* While it is open, the keyboard is the menu's. */
     if (xbox_MenuIsOpen() > 0 && (ev->type == SDL_KEYDOWN || ev->type == SDL_KEYUP))
         return 1;
+#endif
+    /* On the Windows GL build the keys are NOT swallowed while the menu
+     * is open: the window's key state is polled (nv_window_keys), and
+     * eating the events would freeze it at whatever was held when the
+     * menu opened, so the menu's own keyboard latch (menu_pad_latch in
+     * xinput_device.c) would read stale keys. The game cannot see them
+     * either way -- while the menu is open the input layer hands it a
+     * silent pad. */
     return 0;
 }
 
@@ -421,6 +628,31 @@ void xbox_MenuDraw(void)
         if (!xbox_MenuIsOpen()) xbox_MenuSetOpen(1);
         else dk_imgui_menu_back();
     }
+#if defined(_WIN32) && defined(XBOXRECOMP_WIN_GL)
+    /* The cursor is the player's while the menu is up, and the
+     * game's again when it shuts: mouse look already stands down on
+     * an open menu (sdl_mouse_sync in nv2a_gl.c), and the pointer it
+     * frees is shown here; on a shut it goes back to the window's
+     * own rule (shown, unless the window is full screen, where the
+     * game keeps it hidden), so closing hands control back exactly
+     * as it was. A shut that lands mid-click also queues the mouse
+     * a reset: the front-end must not open again believing a button
+     * is still held. */
+    {
+        static int s_was_open = 0, s_cursor = -1;
+        const int open = xbox_MenuIsOpen() > 0;
+        if (s_was_open && !open) menu_mouse_push(0.0f, 0.0f, DK_MOUSE_RESET);
+        s_was_open = open;
+        if (g_win) {
+            const int fs = (SDL_GetWindowFlags(g_win) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+            const int want = open || !fs;
+            if (want != s_cursor) {
+                s_cursor = want;
+                SDL_ShowCursor(want ? SDL_ENABLE : SDL_DISABLE);
+            }
+        }
+    }
+#endif
     /* Whether a controller is in, for the footer; looked at twice a
      * second, not every frame. */
     if ((g_frames.load() & 31u) == 0) {
