@@ -105,6 +105,7 @@ static void ach_probe_spray(uint32_t player);
 void ach_on_map_jump(void);
 void ach_player_invalidate(void);
 void ach_load_begin(void);
+void soul_live_load_begin(void);   /* the soul tracker's load begin (its section, below) */
 void ach_load_flow_step(uint32_t state, double now);   /* the load window's real end (ach_runtime.c) */
 int ach_load_in_progress(void);
 void ach_player_set(uint32_t who);
@@ -3203,6 +3204,7 @@ static void mission_hook(const char *what)
 {
     static int init; static uint32_t from[4], to[4]; static double after; static int npairs;
     ach_load_begin();   /* Achievements: the load window opens -- no player re-point until a new player is seen (row 1039) */
+    soul_live_load_begin();   /* the soul tracker drops its cached challenge: its mission is being torn down */
     static uint32_t said[32]; static int nsaid;
     uint32_t *arg = (uint32_t *)((uint8_t *)g_xbox_mem_offset + g_esp + 4);
     uint32_t id = *arg; int i, seen = 0;
@@ -16431,6 +16433,23 @@ static void soul_live_publish(double now)
     __atomic_store_n(&s_soul_live_vis, vis, __ATOMIC_RELEASE);
 }
 
+/* A mission file load begins (mission_hook, beside ach_load_begin):
+ * the cached challenge belongs to the mission being torn down, and
+ * its pages may be decommitted under the sampler before the new
+ * mission's setup reads a fresh one. Drop it here, at the load's
+ * begin, not only at the flow's own handover states (93/94) -- the
+ * Rokkaku exit crash sampled a stale course challenge through the
+ * whole exit load because nothing cleared it at the load itself. */
+void soul_live_load_begin(void)
+{
+    if (s_soul_live_ch.kind != SOUL_LIVE_NONE || s_soul_live_vis) {
+        s_soul_live_ch.kind = SOUL_LIVE_NONE;
+        soul_live_reset(&s_soul_live_show);
+        soul_live_publish(jsrf_now());
+    }
+    s_soul_live_setup_flow = 0;
+}
+
 static void soul_live_flow_step(const uint8_t *m, uint32_t flow, double now)
 {
     static const char *const said[] = {
@@ -16442,6 +16461,7 @@ static void soul_live_flow_step(const uint8_t *m, uint32_t flow, double now)
     SoulLiveSample s;
     uint32_t state;
     int event;
+    soul_live_set_readable_hook(xbox_guest_readable);
     if (!soul_live_enabled()) {
         if (s_soul_live_ch.kind != SOUL_LIVE_NONE || s_soul_live_vis) {
             s_soul_live_ch.kind = SOUL_LIVE_NONE;
