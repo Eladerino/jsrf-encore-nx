@@ -22,22 +22,28 @@ static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 
 typedef void (*recomp_func_t)(void);
 enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET,
-       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_PIECES };
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
 static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u,
-                                       0xFB380u, 0x115F40u, 0x10A750u, 0x66550u, 0x1129E0u, 0x1133A0u, 0x114A80u };
+                                       0xFB380u, 0x115F40u, 0x10A750u, 0x66550u, 0x1129E0u, 0x1133A0u, 0x114A80u,
+                                       0x1137B0u, 0x115030u, 0x115A40u };
 static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
-                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u, LOAD_NEED, 4u, 4u, 4u };
-static struct { int tags_known, tags_done, tags_total; } s_px;
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u };
 enum { PHONE_MAP_READY = 2 };
-static int map_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1;
+typedef struct { uint32_t file, model, row; } PhoneMapArea;
+static int phone_map_area(uint32_t id, PhoneMapArea *a) { a->row = id >> 16; return a->row < 6; }
+static int map_is = PHONE_MAP_READY, city_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1;
 static int phone_map_state(void) { return map_is; }
-static int pause_ours(double now);
+static int phone_city_state(void) { return city_is; }
+static int page_ours(int k, double now);
 int xbox_hud_read_loading(void);
-int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int *done, int *total);
+int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int *done, int *total,
+                        int more[4], unsigned *open);
+int xbox_hud_read_book(char text[BOOK_LINES][BOOK_TEXT], unsigned char done[BOOK_LINES], int *lines, int *area);
+int xbox_hud_read_skaters(const char *name[SKATER_SLOTS], unsigned char on[SKATER_SLOTS], signed char face[SKATER_SLOTS], int *pick);
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
 static double t_now = 100;
@@ -639,9 +645,10 @@ static void boxes(void)
 /* ---- Full screens ---- */
 enum { ALL = 0xC000, MAPO = 0x11000, LISTS = 0x11200, ROWS = 0x11300, RUNS = 0x11600, RUNW = 0x11700 };
 static unsigned char p_id[4], p_on[4];
-static int p_pick, p_done, p_total;
+static int p_pick, p_done, p_total, p_more[4];
+static unsigned p_open;
 static char p_line[TALK_TEXT];
-static int up_pause(void) { return xbox_hud_read_pause(p_id, p_on, &p_pick, p_line, sizeof p_line, &p_done, &p_total); }
+static int up_pause(void) { return xbox_hud_read_pause(p_id, p_on, &p_pick, p_line, sizeof p_line, &p_done, &p_total, p_more, &p_open); }
 
 /* A picture's draws of a page: what is told of it, then the present. */
 static int load_frame(int can, int does)
@@ -655,13 +662,16 @@ static int load_frame(int can, int does)
 }
 /* The pause's four draws, in the game's order or the other way about: how
  * many of them were left out. */
+static int city_on;
 static int pause_frame(int mission, int backwards, int can, int does)
 {
+    void (*const map)(void) = city_on ? hud_hook_city : hud_hook_map;
     void (*const rows)(void) = mission ? hud_hook_pause2 : hud_hook_pause;
     int out = 0, i;
     if (!backwards) { out += call(rows, 1, 0); CHECK(!!up_pause() == out); }
-    for (i = 0; i < 12; i++) if (call(hud_hook_map, 1, 0)) out += !i; else CHECK(!out || (backwards && !i));    /* a dozen times a picture */
+    for (i = 0; i < 12; i++) if (call(map, 1, i % 3 == 1 ? 8 : i % 3 == 2 ? 0x13 : 0)) out += !i; else CHECK(!out || (backwards && !i));    /* a dozen times a picture */
     if (backwards) out += call(rows, 1, 0);
+    CHECK(!call(map, 1, 7));                    /* the pass that only sets its place in the order */
     MEM32(NODE + HUD_SIGN_KIND) = 5; MEMF(NODE + HUD_SIGN_IN) = 1; MEMF(NODE + HUD_SIGN_BAR) = 1;
     out += call(hud_hook_named, 0, 0);
     MEM32(NODE + SPOKEN_RUN_WORDS) = RUNW;
@@ -711,11 +721,13 @@ static void pages(void)
     MEM32(LISTS + PAUSE_COUNT) = 7; MEM32(LISTS + PAUSE_PICK) = 2;
     for (i = 0; i < 7; i++) { MEM32(ROWS + i * PAUSE_ROW) = order[i]; MEM32(ROWS + i * PAUSE_ROW + PAUSE_ROW_ON) = order[i] != 1; }
     strcpy((char *)ram + RUNW, "$x60Go and see$nthe Professor!");
-    s_px.tags_known = 1; s_px.tags_done = 7; s_px.tags_total = 30;
+    MEM32(MAPO + PAUSE_TAGS) = 30; MEM32(MAPO + PAUSE_DONE) = 7; MEM32(MAPO + PAUSE_SOULS) = 41; MEM32(MAPO + PAUSE_BOTH) = 1;
+    MEM32(MAPO + PAUSE_STAGE) = 0x20003; MEM32(MAPO + PAUSE_OPEN) = 1; MEM32(MAPO + PAUSE_OPEN + 4 * 22) = 1;
     t_now += 3; xbox_hud_box_beat(1);
     for (i = 0; i < 300; i++) CHECK(pause_frame(0, 0, 1, 1) == 4);
     call(hud_hook_pause, 1, 0);
     CHECK(up_pause() == 4 && p_pick == 2 && p_done == 7 && p_total == 30 && !strcmp(p_line, "GO AND SEE THE PROFESSOR!"));
+    CHECK(p_more[0] == 41 && !p_more[1] && p_more[2] && p_more[3] == 2 && p_open == (1u | 1u << 22));
     for (i = 0; i < 4; i++) CHECK(p_id[i] == i && p_on[i] == (i != 1));
     MEM32(LISTS + PAUSE_PICK) = 0; CHECK(pause_frame(0, 0, 1, 1) == 4); call(hud_hook_pause, 1, 0); CHECK(up_pause() && p_pick == 0);
     /* closed: the area's sign and the next line are the game's again */
@@ -737,7 +749,13 @@ static void pages(void)
     KEEPS(hidden = 1, hidden = 0);
     KEEPS(MEM32(PHONE_GOAL_LANG) = 4, MEM32(PHONE_GOAL_LANG) = 1);
     KEEPS(map_is = 1, map_is = PHONE_MAP_READY);
-    KEEPS(MEM32(MAPO + PAUSE_CITY) = 1, MEM32(MAPO + PAUSE_CITY) = 0);
+    /* the whole city: its own draw and its own picture, and no word of the area's */
+    MEM32(MAPO + PAUSE_CITY) = 1; city_on = 1; map_is = 0;
+    for (i = 0; i < 40; i++) CHECK(pause_frame(0, i & 1, 1, 1) == 4);
+    call(hud_hook_pause, 1, 0); CHECK(up_pause() == 4 && p_more[1] == 1);
+    t_now += 0.5; KEEPS(city_is = 1, city_is = PHONE_MAP_READY);
+    KEEPS(MEM32(MAPO + PAUSE_CITY) = 0, MEM32(MAPO + PAUSE_CITY) = 1);
+    MEM32(MAPO + PAUSE_CITY) = 0; city_on = 0; map_is = PHONE_MAP_READY; t_now += 0.5; CHECK(pause_frame(1, 0, 1, 1) == 4);
     KEEPS(MEM32(LISTS + PAUSE_PICK) = 9, MEM32(LISTS + PAUSE_PICK) = 1);
     KEEPS(MEM32(LISTS + PAUSE_COUNT) = 3, MEM32(LISTS + PAUSE_COUNT) = 7);
     KEEPS(MEM32(LISTS + PAUSE_COUNT) = 0x40000000u, MEM32(LISTS + PAUSE_COUNT) = 7);
@@ -753,6 +771,99 @@ static void pages(void)
     ram[RUNW + 250] = ' '; memset(ram + RUNW + 900, 0, 4);
     t_now += 3; CHECK(pause_frame(0, 0, 1, 1) == 4 || 1);
     CHECK(strlen(p_line) < sizeof p_line);
+}
+
+/* ---- The notebook and the skaters ---- */
+static char k_text[BOOK_LINES][BOOK_TEXT];
+static unsigned char k_done[BOOK_LINES];
+static int k_n, k_area, k_pick;
+static int up_book(void) { return xbox_hud_read_book(k_text, k_done, &k_n, &k_area); }
+static const char *r_name[SKATER_SLOTS];
+static unsigned char r_on[SKATER_SLOTS];
+static signed char r_face[SKATER_SLOTS];
+static int up_rack(void) { return xbox_hud_read_skaters(r_name, r_on, r_face, &k_pick); }
+static int one_frame(void (*f)(void), int (*up_now)(void), int kind, int can, int does)
+{
+    const int out = call(f, 1, 0);
+    CHECK(call(f, 1, 8) == out && !call(f, 1, 7));
+    CHECK(up_now() == out);
+    CHECK(kind == 4 ? page_ours(PAGE_BOOK, t_now) == out : 1);
+    xbox_hud_box_beat(can);
+    if (can && does && up_now()) xbox_hud_box_drawn(kind);
+    t_now += 1.0 / 30;
+    return out;
+}
+#define ONE(f, u, k) one_frame(f, u, k, 1, 1)
+static void one_held(void (*f)(void), int (*up_now)(void), int kind)
+{
+    int i, given = -1;
+#define ITS(set, back) do { set; CHECK(!ONE(f, up_now, kind)); back; CHECK(ONE(f, up_now, kind)); } while (0)
+    t_now += 3; xbox_hud_box_beat(1);
+    for (i = 0; i < 300; i++) CHECK(ONE(f, up_now, kind));
+    ITS(row_pause = 0, row_pause = 1);
+    ITS(style = 0, style = 3);
+    ITS(hidden = 1, hidden = 0);
+    ITS(MEM32(PHONE_GOAL_LANG) = 2, MEM32(PHONE_GOAL_LANG) = 1);
+    ITS(s_snap.multi_until = t_now + 9, s_snap.multi_until = 0);
+    CHECK(one_frame(f, up_now, kind, 0, 0)); CHECK(!one_frame(f, up_now, kind, 0, 0)); CHECK(!ONE(f, up_now, kind)); CHECK(ONE(f, up_now, kind));
+    t_now += 3;
+    for (i = 0; i < 100; i++) if (!one_frame(f, up_now, kind, 1, 0)) { if (given < 0) given = i; } else CHECK(given < 0);
+    CHECK(given > 0 && given <= 15);
+    t_now += 3; CHECK(ONE(f, up_now, kind));
+    xbox_hud_box_beat(1); xbox_hud_box_beat(1); xbox_hud_box_beat(1); CHECK(!up_now());
+}
+static void notes(void)
+{
+    enum { TBL = 0x11C00, TXT = 0x11E00 };
+    /* made-up lines of the game's kinds: a sign in its writing, arrows, a count, a bare number */
+    static const char *const say[BOOK_LINES] = { "Paint it all, then rest!", "Long Rail x 12", "R->W->\x81\x63to the top", "2500000", "Gate of \"\x82\xBE\x82\xE9\x82\xDC\x8F\xA4\x93X\x8AX\"", "Tower #2 w/a view, Rail" };
+    static const char *const is[BOOK_LINES] = { "PAINT IT ALL, THEN REST!", "LONG RAIL x 12", "R > W > ...TO THE TOP", "2,500,000 POINTS",
+        "GATE OF \"DARUMA SHOPPING STREET\"", "TOWER #2 W/A VIEW, RAIL" };
+    char out[BOOK_TEXT];
+    int i, k;
+    memset(ram + NODE, 0, 0x200);
+    memset(ram + TBL, 0, 0x1000);
+    MEM32(0x7304) = TBL;
+    for (i = 0; i < BOOK_LINES; i++) { MEM32(TBL + 4 * (BOOK_LINES * 3 + i)) = TXT + 64u * (uint32_t)i; strcpy((char *)ram + TXT + 64 * i, say[i]); }
+    MEM32(NODE + BOOK_AREA) = 3; MEM32(NODE + BOOK_FLAGS) = 0x80000000u | 1u << 25 | 1u << 29 | 1u << 26;
+    one_held(hud_hook_book, up_book, 4);
+    CHECK(ONE(hud_hook_book, up_book, 4)); call(hud_hook_book, 1, 0);
+    CHECK(up_book() && k_n == 6 && k_area == 3);
+    for (i = 0; i < 6; i++) { CHECK(!strcmp(k_text[i], is[i])); if (strcmp(k_text[i], is[i])) printf("%s\n", k_text[i]); CHECK(k_done[i] == (i == 0 || i == 2 || i == 5)); }
+    /* the area's name goes with it */
+    MEM32(NODE + HUD_SIGN_KIND) = 5; CHECK(call(hud_hook_named, 0, 0));
+    memset(ram + NODE, 0, 0x200); MEM32(NODE + BOOK_AREA) = 3;
+    call(hud_hook_book, 1, 0); CHECK(up_book() && k_n == 1 && !k_done[0]);          /* the rest not known yet */
+    ram[TXT] = 0; MEM32(NODE + BOOK_FLAGS) = 0x80000000u; call(hud_hook_book, 1, 0); CHECK(up_book() && k_n == 5);
+    strcpy((char *)ram + TXT, "A sign \x88\x9F of theirs"); CHECK(!ONE(hud_hook_book, up_book, 4));   /* one it can't say */
+    strcpy((char *)ram + TXT, "ok"); CHECK(ONE(hud_hook_book, up_book, 4));
+    MEM32(NODE + BOOK_AREA) = 14; CHECK(!ONE(hud_hook_book, up_book, 4)); MEM32(NODE + BOOK_AREA) = 0xFFFFFFFFu; CHECK(!ONE(hud_hook_book, up_book, 4));
+    MEM32(NODE + BOOK_AREA) = 3; MEM32(TBL + 4 * 18) = 0x90000000u; CHECK(!ONE(hud_hook_book, up_book, 4)); MEM32(TBL + 4 * 18) = TXT;
+    MEM32(0x7304) = 0; CHECK(!ONE(hud_hook_book, up_book, 4)); MEM32(0x7304) = TBL; CHECK(ONE(hud_hook_book, up_book, 4));
+    /* the text alone: never past its room, and every byte somewhere */
+    for (i = 0; i < 256; i++) { const uint8_t one[4] = { 'A', (uint8_t)i, 0, 0 }; k = book_text(one, out, sizeof out); CHECK(k >= -1 && k < 8 && (k < 0 || strlen(out) == (size_t)k)); }
+    for (k = 1; k < 40; k++) { char small[40]; const int n = book_text((const uint8_t *)say[4], small, (size_t)k); CHECK(n < k); }
+    { uint8_t lng[200]; memset(lng, '7', 199); lng[199] = 0; CHECK(book_text(lng, out, sizeof out) == -1); }
+}
+static void rack(void)
+{
+    enum { SROW = 0x13000 };
+    int i;
+    memset(ram + NODE, 0, 0x200);
+    MEM32(MAPO + SKATER_ROWS) = SROW; MEM32(LISTS + SKATER_PICK) = 5;
+    for (i = 0; i < SKATER_SLOTS; i++) {
+        MEM32(SROW + i * PAUSE_ROW) = (uint32_t)(23 - i); MEM32(SROW + i * PAUSE_ROW + PAUSE_ROW_ON) = i < 9 && i != 2;
+        MEM32(SROW + i * PAUSE_ROW + SKATER_NOW) = i == 2;
+    }
+    one_held(hud_hook_skaters, up_rack, 5);
+    call(hud_hook_skaters, 1, 0); CHECK(up_rack() && k_pick == 5);
+    for (i = 0; i < SKATER_SLOTS; i++) CHECK(r_on[i] == (i == 2 ? 2 : i < 9) && r_face[i] == 23 - i && !strcmp(r_name[i], i < 9 ? score_name(23 - i) : ""));
+#define NOT(set, back) do { set; CHECK(!ONE(hud_hook_skaters, up_rack, 5)); back; CHECK(ONE(hud_hook_skaters, up_rack, 5)); } while (0)
+    NOT(MEM32(LISTS + SKATER_PICK) = 24, MEM32(LISTS + SKATER_PICK) = 5);
+    NOT(MEM32(LISTS + SKATER_PICK) = 12, MEM32(LISTS + SKATER_PICK) = 5);
+    NOT(MEM32(SROW) = 24, MEM32(SROW) = 23);
+    NOT(MEM32(MAPO + SKATER_ROWS) = 0, MEM32(MAPO + SKATER_ROWS) = SROW);
+    NOT(MEM32(0x7300) = 0, MEM32(0x7300) = ALL);
 }
 
 int main(void)
@@ -801,6 +912,8 @@ int main(void)
     scores();
     boxes();
     pages();
+    notes();
+    rack();
     if (bad) return 1;
     printf("hud_catch: the countdown's, the signs', the banner's, the talk's, the boxes' and the full screens' catches all hold\n");
     return 0;

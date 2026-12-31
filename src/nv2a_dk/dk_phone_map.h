@@ -74,6 +74,31 @@ void ph_map_free(PhMap *m);
 /* A place in the world, on one of the pictures. 0 when it is behind the camera. */
 int ph_map_at(const PhMap *m, int pic, const float world[3], float *x, float *y);
 
+/* The whole city, as the pause screen shows it: a model for each place, out of
+ * the menus' own file (Media\Disp\SprNorm1.dat), and the skaters' portraits
+ * from the same. One picture of all of it, with which place each of its pixels
+ * is, so that it can be coloured by where you have been without drawing it
+ * again. The size is the pause page's. */
+#define PH_CITY_PLACES 23
+#define PH_CITY_FACES  24
+#define PH_CITY_FACE   72
+#define PH_CITY_MODEL  167          /* the first place's, in the file, */
+#define PH_CITY_SKATER 214          /* and the first portrait's */
+typedef struct {
+    uint32_t have;                  /* bit n: place n is on it */
+    float at[PH_CITY_PLACES][2];    /* where its name goes, 0..1 of the picture */
+    uint8_t *px, *who;              /* as PhMapPic's, and for each pixel 1 + the place it is most of, 0 none */
+    uint8_t *face[PH_CITY_FACES];   /* PH_CITY_FACE square, the same; NULL for one that couldn't be read */
+    int tris;                       /* for the log */
+} PhCity;
+PhCity *ph_city_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t bin_n, const PhMapCam *cam, const char **why);
+void ph_city_free(PhCity *c);
+/* Its picture, red green blue and an alpha of 255, for a map with these places
+ * open (by bit) and you in `here` (-1 nowhere on it). */
+void ph_city_paint(const PhCity *c, uint32_t open, int here, uint8_t *rgba);
+/* The grid that a map of the Deck's lies on. */
+void ph_map_ground(int x, int y, uint8_t rgb[3]);
+
 #ifdef __cplusplus
 }
 #endif

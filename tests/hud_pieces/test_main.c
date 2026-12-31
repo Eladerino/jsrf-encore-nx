@@ -1370,6 +1370,7 @@ static void page_draw(void)
     if (HK_PAUSE_SKATER != (int)PAUSE_SKATER || HK_PAUSE_SAVE != (int)PAUSE_SAVE || HK_PAUSE_NOTEBOOK != (int)PAUSE_NOTEBOOK
         || HK_PAUSE_BACK != (int)PAUSE_BACK || HK_PAUSE_AGAIN != (int)PAUSE_AGAIN || HK_PAUSE_KINDS != (int)PAUSE_KINDS
         || HK_PAUSE_ROWS != PAUSE_SHOWN) fail("page_draw: the kit and the port number the rows apart");
+    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_PAUSE_NAMES < PAUSE_PLACES) fail("page_draw: the kit and the port size them apart");
     for (i = 0; i < 6; i++) {
         const float w = size[i][0], h = size[i][1], u = h / 480;
         for (j = 0; j < 400; j++) {
@@ -1389,12 +1390,14 @@ static void page_draw(void)
             snprintf(p.line, sizeof p.line, "%s", line[j >> 4]);
             snprintf(p.area, sizeof p.area, "%s", j & 8 ? "ROKKAKU EXPO STADIUM, THE LONG WAY RND" : "CANAL YARD");
             p.age = j & 4 ? 0 : 5; p.pick_age = j & 8 ? 0.05f : 5;
+            p.city = j >> 1 & 1; p.both = j >> 2 & 1; p.souls_all = j & 8 ? 256 : -1;
             p.tags_total = j & 2 ? 0 : 99; p.tags_done = 99; p.souls = j & 4 ? 32 : 0;
             BUF(HK_PAGE_VERTS);
             hk_draw_pause(&b, &p, w, h, &at);
             if (b.dropped) fail("page_draw: the pause page not whole");
             if (b.n > worst) worst = b.n;
             box = box_of(&b);
+            if ((box.x0 > 0 || box.y0 > 0 || box.x1 < w || box.y1 < h)) fail("page_draw: the pause page doesn't cover it");
             if (p.age > 1 && (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f)) {
                 printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
                 fail("page_draw: the pause page off the picture");
@@ -1405,7 +1408,14 @@ static void page_draw(void)
             was = at;
             if (p.age > 1) {                    /* the rows and the plate keep off each other, and the line off both */
                 float rows = 0, low = 0;
-                for (k = 6; k < b.n; k++) {
+                HkBuf bare;
+                HkPause none = p;
+                static HkVert less[HK_PAGE_VERTS];
+                none.n = 0; none.line[0] = 0;
+                bare.v = less; bare.n = 0; bare.cap = HK_PAGE_VERTS; bare.dropped = 0;
+                hk_draw_pause(&bare, &none, w, h, &at);
+                for (k = 0; k < bare.n && !memcmp(&less[k], &b.v[k], sizeof less[k]); k++) {}   /* past the wall and the title */
+                for (; k < b.n; k++) {
                     if (b.v[k].x < at.x0 - 13.5f * u && b.v[k].y < at.y1 && b.v[k].y > 105 * u && b.v[k].x > rows) rows = b.v[k].x;
                     if (b.v[k].x < at.x0 - 40 * u && b.v[k].y > low && !p.line[0]) low = b.v[k].y;
                 }
@@ -1428,8 +1438,46 @@ static void page_draw(void)
                 fail("page_draw: a mark off the map");
             }
         }
+        for (j = 0; j < 96; j++) {              /* the notebook: any lines, any of them done, as they come and after */
+            HkBook k1;
+            memset(&k1, 0, sizeof k1);
+            k1.n = j % 7;
+            for (k = 0; k < k1.n; k++) { snprintf(k1.text[k], sizeof k1.text[k], "%s", j & 1 ? "AS LONG AS THE GAME'S LONGEST, OVER > UNDER > ON" : "JUMP 10 TIMES"); k1.done[k] = (j * 5 >> k) & 1; }
+            snprintf(k1.area, sizeof k1.area, "%s", j & 2 ? "SKY DINOSAURIAN SQUARE" : "GARAGE");
+            k1.age = j & 4 ? 9 : (j % 32) / 60.0f;
+            BUF(HK_PAGE_VERTS);
+            hk_draw_book(&b, &k1, w, h);
+            if (b.dropped) fail("page_draw: the notebook not whole");
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
+                fail("page_draw: the notebook off the picture");
+            }
+        }
+        for (j = 0; j < 96; j++) {              /* the skaters: any of them met, on any slot */
+            HkRack k2;
+            HkRect in;
+            memset(&k2, 0, sizeof k2);
+            for (k = 0; k < HK_RACK_SLOTS; k++) { k2.on[k] = (unsigned char)(k == j % 24 ? 1 + (j & 1) : k % 5 % 3); k2.name[k] = j & 4 ? "LOVE SHOCKERS" : "GUM"; }
+            k2.pick = j % 24; k2.face = j >> 3 & 1; k2.clock = (float)j; k2.pick_age = j & 2 ? 9 : 0.02f * (j % 9);
+            BUF(HK_PAGE_VERTS);
+            hk_draw_skaters(&b, &k2, w, h, &in);
+            if (b.dropped) fail("page_draw: the rack not whole");
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f) fail("page_draw: the rack off the picture");
+            if (in.x0 < w * 0.5f || in.x1 > w - 34 * u || in.x1 - in.x0 < 50 * u || fabsf((in.x1 - in.x0) - (in.y1 - in.y0)) > 0.5f) fail("page_draw: the skater's picture misplaced");
+            BUF(HK_PAGE_VERTS);
+            hk_draw_skater_name(&b, &k2, w, h);
+            box = box_of(&b);
+            if (!b.n || b.dropped || box.x1 > w || box.y1 > h || box.y0 < in.y1) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
+                fail("page_draw: the skater's name off the picture, or over theirs");
+            }
+        }
     }
-    printf("page_draw: the loading and pause pages fit every picture, %d verts at most\n", worst);
+    printf("page_draw: the loading, pause, notebook and skater pages fit every picture, %d verts at most\n", worst);
 }
 
 static void pickup_draw(void)
@@ -1492,7 +1540,7 @@ static void pickup_draw(void)
 /* What speech needs is there: each of these has strokes of its own. */
 static void letters(void)
 {
-    static const char need[] = "!?&\"+;%'().,:/-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    static const char need[] = "#>x!?&\"+;%'().,:/-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     HkBuf b = { s_verts, 0, HK_MAX_VERTS, 0 };
     const char *p;
     for (p = need; *p; p++) {

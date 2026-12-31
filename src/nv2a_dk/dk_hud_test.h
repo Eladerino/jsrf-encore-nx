@@ -13,6 +13,8 @@
  * 13 the message box, saying each thing it can
  * 14 another count of things sprayed, and a score that stays up
  * 15 the loading screen                   16 the pause page (without its map)
+ * 17 the notebook                         18 the skaters (without a picture)
+ * 19 the pause page with the city, likewise
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -23,7 +25,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 16
+#define HK_TESTS 19
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -40,13 +42,36 @@ static inline void hk_test_talk(HkTalk *k, const char *words, float t, int mark,
 }
 
 /* The full screens among them: 1 the loading screen, 2 the pause page, which
- * goes down its rows a second each. */
+ * goes down its rows a second each, 3 the notebook, 4 the skaters. */
+static inline void hk_test_book(HkBook *k, float t)
+{
+    static const char *const line[HK_BOOK_LINES] = { "SPRAY EVERY TAG IN THE AREA", "TEN RAILS IN A ROW", "GATE > WALL > ROOF", "50 TRICKS",
+        "100,000 POINTS", "RAIL #3, TOP TO BOTTOM, WITHOUT TOUCHING GROUND" };
+    int i;
+    memset(k, 0, sizeof *k);
+    k->n = HK_BOOK_LINES;
+    for (i = 0; i < k->n; i++) { snprintf(k->text[i], sizeof k->text[i], "%s", line[i]); k->done[i] = 0x16 >> i & 1; }
+    snprintf(k->area, sizeof k->area, "%s", (int)t & 4 ? "OLD HARBOUR" : "CANAL YARD");
+    k->age = fmodf(t, 4);
+}
+static inline void hk_test_rack(HkRack *k, float t)
+{
+    static const char *const name[HK_RACK_SLOTS] = { "NOVA", "PATCH", "REEL", "HI-FI", "STATIC", "CLICK", "LOOP", "MIXDOWN", "ECHO", "DUB",
+        "", "SIDE EFFECT", "", "FLIP" };
+    int i;
+    memset(k, 0, sizeof *k);
+    for (i = 0; i < HK_RACK_SLOTS; i++) { k->name[i] = name[i] ? name[i] : ""; k->on[i] = k->name[i][0] ? i == 1 ? 2 : 1 : 0; }
+    k->pick = (int)t % 8;
+    k->clock = t;
+    k->pick_age = t - (float)(int)t;
+}
 static inline int hk_test_page(HkPause *p, int n, float t)
 {
     static const HkSpot spot[6] = { { 0.30f, 0.30f }, { 0.62f, 0.24f }, { 0.74f, 0.52f }, { 0.40f, 0.66f }, { 0.24f, 0.52f }, { 0.58f, 0.78f } };
     int i;
-    if (n != 16) return n == 15;
+    if (n != 16 && n != 19) return n == 15 ? 1 : n == 17 ? 3 : n == 18 ? 4 : 0;
     memset(p, 0, sizeof *p);
+    p->city = n == 19; p->both = 1; p->souls_all = 41;
     p->n = HK_PAUSE_ROWS;
     p->pick = (int)t % HK_PAUSE_ROWS;
     for (i = 0; i < HK_PAUSE_ROWS; i++) { p->row[i] = (unsigned char)i; p->on[i] = i != HK_PAUSE_SKATER || t < 4; }
@@ -59,9 +84,11 @@ static inline int hk_test_page(HkPause *p, int n, float t)
     p->spots = 6;
     memcpy(p->spot, spot, sizeof spot);
     p->souls = 1; p->soul[0].x = 0.68f; p->soul[0].y = 0.60f;
+    if (p->city) p->here = p->spots = p->souls = 0;
     p->names = 2;
     p->at[0].x = 0.16f; p->at[0].y = 0.14f; snprintf(p->name[0], sizeof p->name[0], "%s", "OLD HARBOUR");
     p->at[1].x = 0.95f; p->at[1].y = 0.70f; snprintf(p->name[1], sizeof p->name[1], "%s", "SIXTH STREET");
+    p->seen[1] = 2;
     p->age = t;
     p->pick_age = t - (float)(int)t;
     return 2;

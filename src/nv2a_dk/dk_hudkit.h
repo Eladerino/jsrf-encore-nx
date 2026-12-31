@@ -195,13 +195,14 @@ typedef struct {
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;
 
-/* The full screens (hk_draw_loading, hk_draw_pause). A row of the pause page,
+/* The full screens (hk_draw_loading, hk_draw_pause, hk_draw_book,
+ * hk_draw_skaters). A row of the pause page,
  * by the game's own number for it. */
 enum { HK_PAUSE_SKATER, HK_PAUSE_SAVE, HK_PAUSE_NOTEBOOK, HK_PAUSE_BACK, HK_PAUSE_AGAIN, HK_PAUSE_KINDS };
 #define HK_PAUSE_ROWS  4
 #define HK_PAUSE_TAGS  96
 #define HK_PAUSE_SOULS 32
-#define HK_PAUSE_NAMES 16
+#define HK_PAUSE_NAMES 24
 typedef struct { float x, y; } HkSpot;  /* on the map's picture, 0..1 across it and down */
 typedef struct {
     int   n, pick;                      /* rows, and the one picked */
@@ -214,11 +215,34 @@ typedef struct {
     int   spots, souls, names;
     HkSpot spot[HK_PAUSE_TAGS], soul[HK_PAUSE_SOULS], at[HK_PAUSE_NAMES];
     char  name[HK_PAUSE_NAMES][32];     /* the places round the area, upper case */
+    int   city, both;                   /* the city's map, not the area's; and there is another to change to */
+    int   souls_all;                    /* the souls you hold, for the city's (-1 not known) */
+    unsigned char seen[HK_PAUSE_NAMES]; /* of the city's places: 0 not been, 1 been, 2 you are there */
     float age, pick_age;                /* seconds since it came, and since the pick moved */
 } HkPause;
 
 /* Where a picture goes, in the frame. */
 typedef struct { float x0, y0, x1, y1; } HkRect;
+
+/* The GG notebook: an area's challenges. */
+#define HK_BOOK_LINES 6
+#define HK_BOOK_TEXT  72
+typedef struct {
+    int   n;
+    char  text[HK_BOOK_LINES][HK_BOOK_TEXT];
+    unsigned char done[HK_BOOK_LINES];
+    char  area[40];
+    float age;                          /* since this area's came */
+} HkBook;
+
+/* The skaters to change to, in the game's slots: four across. */
+#define HK_RACK_SLOTS 24
+typedef struct {
+    const char *name[HK_RACK_SLOTS];    /* "" for one not met */
+    unsigned char on[HK_RACK_SLOTS];    /* 0 not met, 1 can be picked, 2 is you now */
+    int   pick, face;                   /* face: there is a picture of the picked one */
+    float clock, pick_age;
+} HkRack;
 
 /* The words the game puts up around a race or a mission's end, and a
  * lesson's GO and OK. hk_word_text gives each one's lettering. */
@@ -394,14 +418,19 @@ int hk_draw_talk(HkBuf *b, const HkState *s, float w, float h, HkFace *face);
  * It says that the game is at work, not how far it is: nothing tells. */
 int hk_draw_loading(HkBuf *b, float clock, float w, float h);
 
-/* The pause page: the picture held under it darkened, the choices, the line
- * and the map's plate, with *map where the map's picture goes (its sides as
+/* The pause page: a wall of its own, the choices, the line and the map's
+ * plate, with *map where the map's picture goes (its sides as
  * PH_MAP_PAUSE_W to PH_MAP_PAUSE_H, all of it to be seen). Then, over that
  * picture, what is on the map and the area's name. A buffer each, or one
  * after the other in one: HK_PAGE_VERTS of it is enough for either. */
-#define HK_PAGE_VERTS 49149
+#define HK_PAGE_VERTS 60000
 int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map);
 int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect *map);
+int hk_draw_book(HkBuf *b, const HkBook *k, float w, float h);
+/* *face is where the picked skater's picture goes, in a tape's window; what
+ * goes over it comes from the second. */
+int hk_draw_skaters(HkBuf *b, const HkRack *k, float w, float h, HkRect *face);
+int hk_draw_skater_name(HkBuf *b, const HkRack *k, float w, float h);
 
 /* A match's scores, a small deck each. Into a buffer of their own, as the
  * talk is. Returns the vertex count. */

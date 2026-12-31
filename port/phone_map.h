@@ -39,6 +39,11 @@ int phone_map_garage(void);             /* the area being played is the Garage *
 const PhMap *phone_map_get(void);       /* and wants it, from now on; good until the next call */
 int phone_map_marks_get(PhMarks *k);
 
+/* The whole city, for the Deck's pause page: read once, after an area's map
+ * has been, and kept. Wanted by its own get, as an area's is. */
+int phone_city_state(void);
+const PhCity *phone_city_get(void);
+
 /* A file of the disc, whole, on the heap; recomp_manual.c. */
 uint8_t *phone_map_file(const char *guest_path, size_t *n);
 

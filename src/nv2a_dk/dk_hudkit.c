@@ -273,6 +273,9 @@ static const signed char *glyph(char c, float *adv)
     static const signed char amp[]   = { 4,6, 0,2, 1,0, 2,1, 0,4, 0,6, 2,6, 4,3, -1, -2 };
     /* for speech, which quotes and lists */
     static const signed char quote[] = { 0,0, 0,2, -1, 2,0, 2,2, -1, -2 };
+    /* for the notebook's lines */
+    static const signed char hash[]  = { 1,1, 1,5, -1, 3,1, 3,5, -1, 0,2, 4,2, -1, 0,4, 4,4, -1, -2 };
+    static const signed char then[]  = { 0,1, 3,3, 0,5, -1, -2 };
     static const signed char semi[]  = { 1,2, 1,2, -1, 1,5, 0,7, -1, -2 };
     static const signed char pct[]   = { 0,0, 1,0, 1,1, 0,1, 0,0, -1, 4,0, 0,6, -1, 3,5, 4,5, 4,6, 3,6, 3,5, -1, -2 };
     static const signed char qmark[] = { 0,1, 1,0, 3,0, 4,1, 4,2, 2,3, 2,4, -1, 2,6, 2,6, -1, -2 };
@@ -298,6 +301,8 @@ static const signed char *glyph(char c, float *adv)
     case '"': *adv = 4.0f; return quote;
     case ';': *adv = 3.2f; return semi;
     case '%': return pct;
+    case '#': return hash;
+    case '>': *adv = 5.0f; return then;
     default:  *adv = 4.0f; return NULL;     /* space and anything unknown */
     }
 }
@@ -4265,9 +4270,30 @@ int hk_draw_loading(HkBuf *b, float clock, float w, float h)
     return b->n - n0;
 }
 
+/* The wall that the pause's pages stand on: the game draws nothing of the
+ * street while it is paused. */
+static void page_wall(HkBuf *b, float w, float h)
+{
+    const float u = h / 480.0f, bw = 100 * u, bh = 54 * u, step = 15 * u, y0 = h * 0.72f;
+    const int ny = (int)((h - y0) / step) + 1;
+    int i, j;
+    rect(b, 0, 0, w, h, RGBA(30, 32, 45, 255), RGBA(15, 16, 25, 255));
+    for (j = 0; j * bh < h; j++)
+        for (i = -1; i * bw < w; i++) {
+            const float x = i * bw + (j & 1 ? bw / 2 : 0), y = j * bh, x1 = fminf(x + bw - 1.2f * u, w), y1 = fminf(y + bh - 1.2f * u, h);
+            if (x1 > 0 && x + 1.2f * u < w) rect(b, fmaxf(x + 1.2f * u, 0), y + 1.2f * u, x1, y1, RGBA(34, 36, 49, 255), RGBA(29, 31, 43, 255));
+        }
+    for (j = 0; j < ny; j++)                    /* the print at its foot, heavier the lower */
+        for (i = 0; i * step < w + step; i++) {
+            const float r = step * 0.36f * (float)j / ny, x = (i + (j & 1 ? 0.5f : 0)) * step, y = y0 + j * step;
+            float q[8] = { x - r, y, x, y - r, x + r, y, x, y + r };
+            if (r > 0.35f && x - r >= 0 && x + r <= w && y + r <= h) hk_quad(b, q, RGBA(15, 16, 25, 255), RGBA(15, 16, 25, 255));
+        }
+}
+
 /* ---- The pause page -------------------------------------------------------
  * The owner's pick, Dec 31, 2026: the row you are on in wet paint, the rest
- * on tape, over what you were doing, and the area's map on the deck's plate. */
+ * on tape, on a wall, and the area's map or the city's on the deck's plate. */
 static const char *const k_pause_row[HK_PAUSE_KINDS] = { "CHANGE SKATER", "SAVE GAME", "GG NOTEBOOK", "BACK TO GAME", "START OVER" };
 #define PAUSE_MAP_RATIO (326.0f / 444.0f)       /* PH_MAP_PAUSE_H over _W */
 
@@ -4281,7 +4307,7 @@ int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map)
     float y = 118 * u, tw;
     int i, n1;
     char num[32];
-    rect(b, 0, 0, w, h, RGBA(8, 8, 14, (int)(176 * in)), RGBA(8, 8, 14, (int)(176 * in)));
+    page_wall(b, w, h);
     n1 = b->n;
     paint_word(b, "PAUSED", 34 * u + text_width("PAUSED", 34 * u) / 2, 52 * u, 34 * u, -0.05f, C_WHITE, C_WHITE, C_CYAN_B, 0x1, 0);
     for (i = 0; i < p->n; i++) {
@@ -4309,16 +4335,27 @@ int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map)
     map->x0 = L + 13 * u; map->y0 = T + 13 * u; map->x1 = map->x0 + mw; map->y1 = map->y0 + mh;
     rect(b, map->x0, map->y0, map->x1, map->y1, RGBA(70, 146, 146, 255), RGBA(56, 126, 128, 255));
     tw = L + 16 * u;
-    if (p->tags_total > 0) {
+    if (p->city) {
+        if (p->souls_all >= 0) {
+            snprintf(num, sizeof num, "%d SOUL%s", p->souls_all, p->souls_all == 1 ? "" : "S");
+            disc(b, tw + 5 * u, B - 19 * u, 5 * u, 5 * u, C_RED_T, C_RED_B);
+            label(b, num, tw + 16 * u, B - 26 * u, 13 * u, C_WHITE);
+        }
+    } else if (p->tags_total > 0) {
         tags_marker(b, tw, B - 29 * u, 19 * u);
         snprintf(num, sizeof num, "%d/%d", p->tags_done, p->tags_total);
         label(b, num, tw + 26 * u, B - 26 * u, 13 * u, C_WHITE);
         tw += 26 * u + text_width(num, 13 * u) + 20 * u;
     }
-    if (p->souls > 0) {
+    if (!p->city && p->souls > 0) {
         snprintf(num, sizeof num, "%d SOUL%s LEFT", p->souls, p->souls == 1 ? "" : "S");
         disc(b, tw + 5 * u, B - 19 * u, 5 * u, 5 * u, C_RED_T, C_RED_B);
         label(b, num, tw + 16 * u, B - 26 * u, 13 * u, C_WHITE);
+    }
+    if (p->both) {                              /* the shoulder buttons change it */
+        const char *t = p->city ? "L R  AREA MAP" : "L R  CITY MAP";
+        const float s = fminf(9.5f * u, 9.5f * u * mw / (430 * u) * 1.16f);
+        label(b, t, R - 16 * u - text_width(t, s), B - 19 * u - s / 2, s, C_DIM);
     }
     if (p->line[0]) {                           /* on up to three strips, the last underlined as the corner's is */
         TalkRow row[3];
@@ -4340,6 +4377,7 @@ int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect
 {
     const float u = h / 480.0f, mw = m->x1 - m->x0, mh = m->y1 - m->y0, k = mw / (370 * u);
     const int n0 = b->n;
+    float put[HK_PAUSE_NAMES][3];
     int i, j;
     (void)w;
 #define ON_MAP(s) ((s).x >= 0.01f && (s).x <= 0.99f && (s).y >= 0.012f && (s).y <= 0.988f)
@@ -4374,12 +4412,29 @@ int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect
         }
     }
     for (i = 0; i < p->names; i++) {            /* the places round it, kept on the picture */
-        const float s = 6.5f * u, tw = text_width(p->name[i], s) + 13 * u;
+        const float s = (p->city ? 5.8f : 6.5f) * u, tw = text_width(p->name[i], s) + 13 * u;
         if (b->cap - b->n < 7200) break;        /* you and the area's name come first */
-        float x = m->x0 + p->at[i].x * mw - tw / 2, y = m->y0 + p->at[i].y * mh - 6 * u;
+        float x = m->x0 + p->at[i].x * mw - tw / 2, y = m->y0 + p->at[i].y * mh + (p->city ? 6 : -6) * u;
         x = fminf(fmaxf(x, m->x0 + 3 * u), m->x1 - tw - 3 * u);
         y = fminf(fmaxf(y, m->y0 + 12 * u), m->y1 - 16 * u);
-        hk_tape_label(b, p->name[i], x, y, s, 0.7f * u, 71 + i, i & 1 ? 0.02f : -0.02f, 0);
+        if (p->city) {                          /* and the city's off each other, above or below */
+            static const float step[] = { 0, 1, -1, 2, -2, 3, -3 };
+            const float high = 12.5f * u, y0 = y;
+            for (j = 0; j < 7; j++) {
+                int q;
+                y = y0 + step[j] * high;
+                if (y < m->y0 + 12 * u || y > m->y1 - 16 * u) continue;
+                for (q = 0; q < i && !(x < put[q][1] && x + tw > put[q][0] && fabsf(y - put[q][2]) < high * 0.96f); q++) {}
+                if (q == i) break;
+            }
+            if (j == 7) y = y0;
+            put[i][0] = x; put[i][1] = x + tw; put[i][2] = y;
+        }
+        {
+            const int n1 = b->n;
+            hk_tape_label(b, p->name[i], x, y, s, 0.7f * u, 71 + i, i & 1 ? 0.02f : -0.02f, p->city && p->seen[i] == 2);
+            if (p->city && !p->seen[i]) fade_since(b, n1, 0.55f);
+        }
     }
     if (p->here && ON_MAP(p->you)) {
         const float x = m->x0 + p->you.x * mw, y = m->y0 + p->you.y * mh, dx = p->face.x, dy = p->face.y;
@@ -4398,6 +4453,139 @@ int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect
         hk_tape_label(b, p->area, m->x0 - 21 * u, m->y0 - 25 * u, s, 1.1f * u, 31, -0.03f, 0);
     }
     if (p->age < 0.18f) fade_since(b, n0, ease_out(p->age / 0.18f));
+    return b->n - n0;
+}
+
+/* ---- The GG notebook ------------------------------------------------------
+ * The owner's pick, Dec 31, 2026: a challenge a strip, ticked in paint. */
+static void book_tick(HkBuf *b, float x, float y, float s)
+{
+    static const float at[3][2] = { { -0.45f, 0 }, { -0.10f, 0.38f }, { 0.62f, -0.55f } };
+    int j, k;
+    for (j = 0; j < 2; j++)
+        for (k = 0; k < 2; k++) {
+            const float r = (j ? 0.13f : 0.20f) * s, ax = x + at[k][0] * s, ay = y + at[k][1] * s, bx = x + at[k + 1][0] * s, by = y + at[k + 1][1] * s;
+            const float dx = bx - ax, dy = by - ay, l = sqrtf(dx * dx + dy * dy), nx = -dy / l * r, ny = dx / l * r;
+            const uint32_t c = j ? C_YEL_T : C_INK;
+            float q[8] = { ax + nx, ay + ny, bx + nx, by + ny, bx - nx, by - ny, ax - nx, ay - ny };
+            hk_quad(b, q, c, c);
+            disc(b, ax, ay, r, r, c, c);
+            disc(b, bx, by, r, r, c, c);
+        }
+}
+
+int hk_draw_book(HkBuf *b, const HkBook *k, float w, float h)
+{
+    const float u = h / 480.0f, side = 40 * u;
+    const int n0 = b->n;
+    int i, n = 0;
+    float s = 30 * u, tw = text_width("GG NOTEBOOK", s), at, room;
+    char num[32];
+    page_wall(b, w, h);
+    paint_word(b, "GG NOTEBOOK", 34 * u + tw / 2, 48 * u, s, -0.045f, C_WHITE, C_WHITE, C_CYAN_B, 0x1, 0);
+    room = w - side - (34 * u + tw + 36 * u);
+    s = 27 * u;
+    if (text_width(k->area, s) > room) s *= room / text_width(k->area, s);
+    at = w - side - text_width(k->area, s) / 2;
+    {
+        const int n1 = b->n;
+        paint_word(b, k->area, at, 50 * u, s, -0.03f, C_YEL_T, C_YEL_B, C_CYAN_B, 0x90, 0);
+        if (k->age < DK_POP_S) scale_since(b, n1, at, 50 * u, 0.75f + 0.25f * ease_back(k->age / DK_POP_S));
+    }
+    for (i = 0; i < k->n; i++) {
+        const float y = (106 + i * 53) * u, x = (92 + (i * 7) % 15) * u, late = k->age - 0.04f * i;
+        const int n1 = b->n;
+        snprintf(num, sizeof num, "%d", i + 1);
+        label(b, num, 48 * u, y + 2 * u, 20 * u, k->done[i] ? C_YEL_T : C_DIM);
+        s = 17 * u;
+        tw = text_width(k->text[i], s);
+        if (tw > w - x - 92 * u) { s *= (w - x - 92 * u) / tw; tw = w - x - 92 * u; }
+        hk_tape_label(b, k->text[i], x, y + (17 * u - s) / 2, s, 1.2f * u, 31 + 11 * i, i & 1 ? 0.007f : -0.008f, 0);
+        if (k->done[i]) book_tick(b, x + tw + 44 * u, y + 11 * u, 24 * u);
+        if (late < 0.16f) {
+            const float in = late > 0 ? ease_out(late / 0.16f) : 0;
+            move_since(b, n1, -(1 - in) * 40 * u, 0);
+            fade_since(b, n1, in);
+        }
+        n += k->done[i] != 0;
+    }
+    if (k->n) snprintf(num, sizeof num, "%d OF %d", n, k->n);
+    else snprintf(num, sizeof num, "%s", "NOTHING YET");
+    label(b, num, w - side - text_width(num, 20 * u), h - 66 * u, 20 * u, C_WHITE);
+    tw = text_width("LEFT, RIGHT: OTHER AREAS", 10 * u);
+    hk_tape_label(b, "LEFT, RIGHT: OTHER AREAS", w - side - tw - 12 * u, h - 38 * u, 10 * u, u, 77, 0.006f, 0);
+    return b->n - n0;
+}
+
+/* ---- Change skater --------------------------------------------------------
+ * The owner's pick, Dec 31, 2026: a rack of tapes, a skater on each, and the
+ * picked one's pulled out. */
+static void rack_at(float w, float h, float *L, float *T, float *R, float *B)
+{
+    const float u = h / 480.0f;
+    *R = w - 34 * u;
+    *L = *R - fminf(268 * u, w * 0.36f);
+    *T = 96 * u;
+    *B = *T + (*R - *L) * 210.0f / 268.0f;
+}
+
+int hk_draw_skaters(HkBuf *b, const HkRack *k, float w, float h, HkRect *face)
+{
+    const float u = h / 480.0f, X = 34 * u, Y = 96 * u, ch = 45 * u;
+    const int n0 = b->n;
+    float L, T, R, B, cw, v, tw = text_width("CHANGE SKATER", 30 * u);
+    int i, n1;
+    rack_at(w, h, &L, &T, &R, &B);
+    cw = (L - 26 * u - X - 3 * 8 * u) / 4;
+    page_wall(b, w, h);
+    paint_word(b, "CHANGE SKATER", 34 * u + tw / 2, 48 * u, 30 * u, -0.045f, C_WHITE, C_WHITE, C_CYAN_B, 0x1, 0);
+    for (i = 0; i < HK_RACK_SLOTS; i++) {
+        const float x = X + (i % 4) * (cw + 8 * u), y = Y + (i / 4) * (ch + 10 * u);
+        const int on = i == k->pick, there = k->on[i] && k->name[i] && k->name[i][0];
+        const char *t = there ? k->name[i] : "";
+        float s = 13 * u;
+        n1 = b->n;
+        round_rect(b, x - 2 * u, y - 2 * u, x + cw + 2 * u, y + ch + 2 * u, 5 * u, C_INK);
+        if (!there) { round_rect(b, x, y, x + cw, y + ch, 4 * u, RGBA(22, 23, 33, 255)); continue; }
+        round_rect(b, x, y, x + cw, y + ch, 4 * u, on ? C_YEL_B : C_PLATE);
+        rect(b, x + 5 * u, y + 9 * u, x + cw - 5 * u, y + ch - 9 * u, on ? C_YEL_T : C_TAPE_T, on ? C_YEL_T : C_TAPE_B);
+        if (text_width(t, s) > cw - 22 * u) s *= (cw - 22 * u) / text_width(t, s);
+        label(b, t, x + cw / 2 - text_width(t, s) / 2, y + ch / 2 - s / 2, s, C_INK);
+        if (k->on[i] == 2 && !on) fade_since(b, n1, 0.5f);      /* you: not one to change to */
+        if (on && k->pick_age < DK_POP_S) scale_since(b, n1, x + cw / 2, y + ch / 2, 0.88f + 0.12f * ease_back(k->pick_age / DK_POP_S));
+    }
+    v = (R - L) / (268 * u);                    /* the tape, pulled out */
+    n1 = b->n;
+    page_plate(b, L, T, R, B, u * v);
+    rect(b, L + 14 * u * v, T + 13 * u * v, R - 14 * u * v, T + 50 * u * v, C_YEL_T, C_YEL_B);
+    label(b, "SIDE B", L + 24 * u * v, T + 23 * u * v, 17 * u * v, C_INK);
+    round_rect(b, L + 13 * u * v, T + 65 * u * v, R - 13 * u * v, T + 159 * u * v, 47 * u * v, C_RIM);
+    round_rect(b, L + 14 * u * v, T + 66 * u * v, R - 14 * u * v, T + 158 * u * v, 46 * u * v, C_WINDOW);
+    reel(b, L + 58 * u * v, T + 112 * u * v, 34 * u * v, 2.6f * u * v, k->clock * 1.4f, 0);
+    reel(b, R - 58 * u * v, T + 112 * u * v, 34 * u * v, 2.6f * u * v, k->clock * 1.4f + 0.7f, 0);
+    face->x0 = (L + R) / 2 - 37 * u * v; face->x1 = (L + R) / 2 + 37 * u * v;
+    face->y0 = T + 75 * u * v; face->y1 = T + 149 * u * v;
+    if (!k->face) {                             /* no picture: the tape itself */
+        const float y = (face->y0 + face->y1) / 2, r = 13 * u * v, x0 = L + 96 * u * v, x1 = R - 96 * u * v;
+        rect(b, x0, y - r, x1, y + r, C_PRIMER, C_PRIMER);
+        rect(b, x0, y - r, x0 + (x1 - x0) * 0.6f, y + r, C_YEL_T, C_YEL_B);
+    }
+    return b->n - n0;
+}
+
+int hk_draw_skater_name(HkBuf *b, const HkRack *k, float w, float h)
+{
+    const float u = h / 480.0f;
+    const int n0 = b->n;
+    float L, T, R, B, s = 41 * u, cx, tw;
+    const char *t = k->pick >= 0 && k->pick < HK_RACK_SLOTS && k->name[k->pick] ? k->name[k->pick] : "";
+    rack_at(w, h, &L, &T, &R, &B);
+    if (!t[0]) return 0;
+    if ((tw = text_width(t, s)) > R - L) s *= (R - L) / tw;
+    cx = (L + R) / 2;
+    paint_word(b, t, cx, B + 18 * u, s, -0.06f, C_YEL_T, C_YEL_B, C_CYAN_B, 0x22, 1);
+    if (k->pick_age < DK_POP_S) scale_since(b, n0, cx, B + 18 * u, 0.7f + 0.3f * ease_back(k->pick_age / DK_POP_S));
+    if (k->on[k->pick] == 2) hk_tape_label(b, "THAT'S YOU", cx - text_width("THAT'S YOU", 11 * u) / 2 - 7 * u, B + 62 * u, 11 * u, u, 43, 0.012f, 0);
     return b->n - n0;
 }
 

@@ -5,7 +5,9 @@ small pictures and where a place in the world falls on them; files cut short
 or scribbled on, under the address and undefined-behaviour checks; which file
 and camera an area gets; what counts as a soul out and a spot left; and the
 reading on its own thread, through areas changing under it, under the thread
-checks too. Requires GCC on PATH. CC, when set, is the compiler instead.
+checks too. The city, made up the same way: every place where it
+should be, coloured by where you have been, its file cut short or scribbled on,
+and read once, after the area's map and never in its way. Requires GCC on PATH. CC, when set, is the compiler instead.
 """
 import os
 import pathlib

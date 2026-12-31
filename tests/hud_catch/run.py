@@ -33,7 +33,9 @@ answer shown is the game's own at that draw.
 Now Loading and the pause page, each on a menu row: taken whole or not at all,
 given back at the next draw when the overlay can't, never over a box of the
 game's own, and gone with the picture after the game stops drawing them. The
-pause's rows, their order and which can be picked are the game's own list.
+pause's rows, their order and which can be picked are the game's own list; so
+are the notebook's lines, with every English one of the game's kinds readable,
+and the skaters' slots.
 """
 import os
 import pathlib
@@ -67,6 +69,7 @@ for row in ("loading", "pause"):                                                
     body = body.replace(line, "")
 for real, here in (("0x001D0770u", "0x7000u"), ("MEM32(0x0019DCE0u)", "MEM32(0x7100u)"),
                    ("MEM32(MSG_TABLE + 4u)", "MEM32(0x7204u)"), ("hud_ptr_ok(MSG_TABLE + 4u, 4u)", "hud_ptr_ok(0x7204u, 4u)"),
+                   ("hud_ptr_ok(BOOK_TEXTS + BOOK_ENGLISH, 4u)", "hud_ptr_ok(0x7304u, 4u)"), ("MEM32(BOOK_TEXTS + BOOK_ENGLISH)", "MEM32(0x7304u)"),
                    ("hud_ptr_ok(PAUSE_HOLDER, 4u) ? MEM32(PAUSE_HOLDER)", "hud_ptr_ok(0x7300u, 4u) ? MEM32(0x7300u)")):  # into the test's memory
     if body.count(real) != 1:
         raise SystemExit("hud_catch: " + real + " is not where it was")

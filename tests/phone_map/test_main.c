@@ -22,6 +22,7 @@ static void put3(uint32_t a, float x, float y, float z) { wf(a, x); wf(a + 4, y)
 static const PhMapCam cam = { { 0, 0, -18.4f }, { -1.22f, -.8f, 12.461f }, { -68.714f, 0, 0 } };
 static uint8_t *dat, *bin;
 static uint32_t dat_n, bin_n;
+static Buf city_dat, city_bin;
 
 uint32_t skater_swap_object(const uint8_t *mem, uint32_t flow) { (void)mem; return flow == FLOW ? CHR : 0; }
 
@@ -34,6 +35,7 @@ uint8_t *phone_map_file(const char *path, size_t *n)
     if (!b) { __atomic_add_fetch(&reads, 1, __ATOMIC_SEQ_CST); snprintf(last, sizeof last, "%s", path); }
     if (slow) usleep(30000);
     if (missing) return NULL;
+    if (strstr(path, "SprNorm1")) { *n = b ? city_bin.n : city_dat.n; p = malloc(*n); memcpy(p, b ? city_bin.p : city_dat.p, *n); return p; }
     *n = b ? bin_n : dat_n;
     p = malloc(*n);
     memcpy(p, b ? bin : dat, *n);
@@ -113,6 +115,67 @@ static void t_broken(void)
     CHECK(made > 10 && made < 300);
 }
 
+static const PhMapCam city_cam = { { 0, 0, -18.5f }, { -2.6f, -2.1f, 43 }, { 14, -11, 0 } };
+static void t_city(void)
+{
+    static uint8_t rgba[PH_MAP_PAUSE_W * PH_MAP_PAUSE_H * 4];
+    const uint32_t seen = 0x7FFFFF, there = 0x403FFF;       /* only the first fourteen and the Garage are ever on it */
+    const char *why = NULL;
+    Buf d, b;
+    PhCity *c;
+    int i, j, n[24] = { 0 };
+    city_of(&d, &b, seen);
+    c = ph_city_make(d.p, d.n, b.p, b.n, &city_cam, &why);
+    CHECK(c && c->have == there && c->tris > 100 && !why[0]);
+    for (i = 0; i < PH_MAP_PAUSE_W * PH_MAP_PAUSE_H; i++) {
+        const uint8_t *q = c->px + 4 * i;
+        CHECK(c->who[i] <= 23 && q[0] <= q[3] && q[1] <= q[3] && q[2] <= q[3]);
+        n[c->who[i]]++;
+        if (i % PH_MAP_PAUSE_W == 0 || i < PH_MAP_PAUSE_W) CHECK(!q[3]);        /* all of it on the picture */
+    }
+    for (i = 0; i < 23; i++) {
+        const int on = there >> i & 1;
+        CHECK(on ? n[i + 1] > 200 : !n[i + 1]);
+        if (!on) continue;
+        CHECK(c->at[i][0] > .02f && c->at[i][0] < .98f && c->at[i][1] > .02f && c->at[i][1] < .98f);
+        if (i % 6 && i < 14) CHECK(c->at[i][0] > c->at[i - 1][0] + .05f);       /* east is right, */
+        if (i > 5 && i < 14) CHECK(c->at[i][1] > c->at[i - 6][1] + .05f);       /* and up is up */
+    }
+    for (i = 0; i < PH_CITY_FACES; i++) {
+        int full = 0;
+        CHECK(c->face[i] != NULL);
+        for (j = 0; j < PH_CITY_FACE * PH_CITY_FACE; j++) full += c->face[i][4 * j + 3] > 200;
+        CHECK(full > 500);
+    }
+    /* painted: you in yellow, where you haven't been dim, and nothing see-through */
+    ph_city_paint(c, 7, 1, rgba);
+    for (i = 0; i < PH_MAP_PAUSE_W * PH_MAP_PAUSE_H; i++) {
+        const uint8_t *q = rgba + 4 * i, *was = c->px + 4 * i;
+        CHECK(q[3] == 255);
+        if (was[3] < 255) continue;
+        if (c->who[i] == 2) CHECK(q[0] >= q[1] && q[1] > q[2]);
+        else if (c->who[i] == 1 || c->who[i] == 3) CHECK(!memcmp(q, was, 3));
+        else if (c->who[i]) CHECK(q[0] < q[1] && q[1] < 120);
+    }
+    ph_city_paint(c, 0, -1, rgba);
+    ph_city_free(c);
+    /* without its list of textures, and cut or scribbled on */
+    c = ph_city_make(d.p, d.n, NULL, 0, &city_cam, NULL); CHECK(c != NULL); ph_city_free(c);
+    for (i = 0; i < 24; i++) {
+        Buf q = { (uint8_t *)malloc(d.n), d.n, d.n };
+        static const uint32_t odd[4] = { 0xFFFFFFFFu, 0x80000000u, 0x7FC00000u, 3 };
+        size_t len = i % 4 ? d.n : (size_t)i * d.n / 24;
+        memcpy(q.p, d.p, d.n);
+        if (i % 4) for (j = 0; j < 200; j++) { uint32_t at = (uint32_t)(rand() % (int)(d.n / 4)) * 4; memcpy(q.p + at, &odd[(i + j) % 4], 4); }
+        ph_city_free(ph_city_make(q.p, len, b.p, i % 3 ? b.n : b.n / 2, &city_cam, NULL));
+        free(q.p);
+        checks++;
+    }
+    CHECK(!ph_city_make(NULL, 0, NULL, 0, &city_cam, &why) && why[0]);
+    free(d.p); free(b.p);
+    ph_city_free(NULL);
+}
+
 static void t_area(void)
 {
     PhoneMapArea a;
@@ -134,6 +197,7 @@ static void world(void)
     for (i = 0; i < 23; i++) for (k = 0; k < 3; k++) {
         wf(0x21BC78 + 12 * i + 4 * k, cam.target[k]); wf(0x21BD98 + 12 * i + 4 * k, cam.pos[k]); wf(0x21BEB8 + 12 * i + 4 * k, cam.angle[k]);
     }
+    put3(0x21BD8C, 0, 0, -18.5f); put3(0x21BEAC, -2.6f, -2.1f, 43); put3(0x21BFCC, 14, -11, 0);
     wr(FLOW + 0x104C, 0x00020000u);
     put3(CHR + 0xCA4, 100, 2, -300); wr(CHR + 0xCC0, 0x4000);
     /* six tags: bare; half done; done; not out; not counted; a corner still bare */
@@ -212,11 +276,17 @@ static void t_thread(void)
 {
     static PhMarks k;
     const PhMap *p;
+    int i;
     world();
     CHECK(phone_map_state() == PHONE_MAP_NONE && !phone_map_garage() && !phone_map_get() && !phone_map_marks_get(&k));
     phone_map_step(m, FLOW, 0, now); CHECK(phone_map_state() == PHONE_MAP_NONE);
     now += 5; steps(30); CHECK(phone_map_state() == PHONE_MAP_READING && !reads);           /* not until the phone wants it */
     CHECK(comes() == PHONE_MAP_READY && reads == 1 && !strcmp(last, "D:\\Media\\Disp\\map\\stage02.dat"));
+    /* the city: only when wanted, once, and with its own cameras */
+    CHECK(phone_city_state() == PHONE_MAP_READING); steps(50); CHECK(reads == 1 && !phone_city_get());
+    for (i = 0; i < 4000 && phone_city_state() == PHONE_MAP_READING; i++) { phone_city_get(); steps(1); }
+    CHECK(phone_city_state() == PHONE_MAP_READY && phone_city_get() && phone_city_get()->have == 0x5u && reads == 2 && !strcmp(last, "D:\\Media\\Disp\\SprNorm1.dat"));
+    steps(200); phone_city_get(); steps(200); CHECK(reads == 2); reads = 1;
     p = phone_map_get(); CHECK(p && p == phone_map_get() && phone_map_marks_get(&k) && k.spots == 3 && k.here);
     steps(300); CHECK(reads == 1);
     now += 5; steps(10); wr(TAG + 0xA4, 0); steps(10); phone_map_marks_get(&k); CHECK(k.spots == 3);    /* put away: nothing is worked out */
@@ -286,9 +356,10 @@ int main(void)
     g_xbox_mem_offset = (ptrdiff_t)m;
     stage(&d, &b);
     dat = d.p; dat_n = d.n; bin = b.p; bin_n = b.n;
+    city_of(&city_dat, &city_bin, 5);
     world();
-    t_picture(); t_broken(); t_area(); t_marks(); t_names(); t_thread(); t_race();
+    t_picture(); t_broken(); t_city(); t_area(); t_marks(); t_names(); t_thread(); t_race();
     printf("phone_map: %d checks pass\n", checks);
-    free(dat); free(bin); free(m);
+    free(dat); free(bin); free(m); free(city_dat.p); free(city_bin.p);
     return 0;
 }

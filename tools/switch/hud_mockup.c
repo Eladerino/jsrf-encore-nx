@@ -345,6 +345,17 @@ int main(int argc, char **argv)
                 hk_draw_pause(&b, &pg, (float)W, (float)H, &map);
                 hk_draw_pause_map(&b, &pg, (float)W, (float)H, &map);
             }
+            if (page == 3) {
+                HkBook bk;
+                hk_test_book(&bk, until);
+                hk_draw_book(&b, &bk, (float)W, (float)H);
+            }
+            if (page == 4) {
+                HkRack rk;
+                hk_test_rack(&rk, until);
+                hk_draw_skaters(&b, &rk, (float)W, (float)H, &map);
+                hk_draw_skater_name(&b, &rk, (float)W, (float)H);
+            }
         }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);

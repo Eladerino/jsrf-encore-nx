@@ -73,7 +73,7 @@ cases = {
     "pickup_draw": ["pickup_draw: 11 pickups on tape, clear of the tags"],
     "talk_draw": ["talk_draw: calls, bubbles and notices fit every picture"],
     "box_draw": ["box_draw: scores, questions and messages fit every picture"],
-    "page_draw": ["page_draw: the loading and pause pages fit every picture"],
+    "page_draw": ["page_draw: the loading, pause, notebook and skater pages fit every picture"],
     "letters": ["letters:"],
     "banner_skip": ["banner_skip: the game's own banner stands down in Deck"],
     "soul_live_read": ["soul_live_read: course and sheets"],

@@ -61,9 +61,11 @@ Not in any build yet: tested on a computer only.
 - **Loading and pause are Encore's, if you like.** With the Deck, loading is a
   small tape turning in the corner, and pausing puts the choices in wet paint
   and on tape beside the area's map, with your tags, the souls left and what
-  to do. LOADING SCREEN and PAUSE SCREEN in the menu bring the game's own
-  back, one at a time. The whole city, the notebook and changing skater are
-  still the game's. In English and with one player.
+  to do. L and R put the whole city there, where you've been lit and where you
+  are in yellow. The GG notebook is tape on a wall, ticked in paint, and
+  changing skater is a rack of tapes. The game's own maps turn with the right
+  stick and these don't. LOADING SCREEN and PAUSE SCREEN in the menu bring the
+  game's own back. In English and with one player.
 
 ## 0.7.5
 

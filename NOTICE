@@ -163,8 +163,11 @@ Reference material (no code taken)
   game, both released under CC0, were read for the layout of the game's
   draw list (port/draw_sort.h), of its trick scoring
   (port/recomp_manual.c), of its sound files and what asks for each sound
-  (port/volume_mixer.h) and of what changing skater anywhere needs
-  (port/skater_swap.c). The code here is this project's own.
+  (port/volume_mixer.h), of what changing skater anywhere needs
+  (port/skater_swap.c), of what the pause screen, the notebook, change skater
+  and Now Loading hold (port/hud_page.h) and of where the city map's models
+  and cameras are (src/nv2a_dk/dk_phone_map.h, port/phone_map.c). The code
+  here is this project's own.
 
   Shadow-nx (https://github.com/FurryLilManChild/Shadow-nx, GPL-3.0) is
   where the ideas came from for the startup clock check and clock floor
