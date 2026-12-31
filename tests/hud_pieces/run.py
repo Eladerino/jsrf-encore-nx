@@ -61,6 +61,7 @@ cases = {
     "banner_draw": ["banner_draw: slap, hold, exit and the long line hold"],
     "banner_skip": ["banner_skip: the game's own banner stands down in Deck"],
     "soul_live_read": ["soul_live_read: course and sheets"],
+    "soul_live_gone": ["soul_live_gone: nothing is read"],
     "soul_live_state": ["soul_live_state: shown on track"],
     "soul_live_draw": ["soul_live_draw: the badge in all three"],
 }

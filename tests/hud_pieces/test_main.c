@@ -772,6 +772,41 @@ static void live_read_case(void)
     printf("soul_live_read: course and sheets read from the mission's own script\n");
 }
 
+/* A page the game has given back, as the kernel's bitmap tells it: what
+ * faulted on the way out of Rokkaku-dai Heights. Reading it here is
+ * seen by its word: a record there says step 1. */
+static uint32_t s_live_gone;
+static int live_readable(uint32_t va, uint32_t len)
+{ return va + len <= s_live_gone || va >= s_live_gone + 0x1000u; }
+
+static void live_gone_case(void)
+{
+    static const uint32_t pages[] = { 0x30000, 0x60000, 0x61000, 0x63000, 0x64000, 0x10000, 0x20000 };
+    SoulLiveChallenge c, none;
+    SoulLiveSample s;
+    unsigned i;
+    live_course_build(1);
+    live_flag_set(0, 5);
+    live_put(0x63000 + 0x08, 1);                    /* step 1 */
+    live_put(0x63000 + 0x0C, 0x3F800000u);
+    if (!soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &c)) fail("soul_live_gone: the course not found");
+    soul_live_set_readable_hook(live_readable);
+    s_live_gone = 0x700000;                         /* a page nobody asks for */
+    if (!soul_live_sample(s_live_mem, LIVE_TOP, &c, &s) || s.step != 1) fail("soul_live_gone: a course in memory not read");
+    for (i = 0; i < sizeof pages / sizeof pages[0]; i++) {
+        s_live_gone = pages[i];
+        if (soul_live_sample(s_live_mem, LIVE_TOP, &c, &s)) {
+            if (pages[i] == 0x10000 || pages[i] == 0x20000) fail("soul_live_gone: the flow or the script read off a page given back");
+            if (pages[i] <= 0x60000 && s.step) fail("soul_live_gone: the record found through a page given back");
+            if (pages[i] == 0x63000 && (s.step || s.moving)) fail("soul_live_gone: the record read off a page given back");
+        }
+    }
+    s_live_gone = 0x40000;                          /* the triggers */
+    if (soul_live_read(s_live_mem, LIVE_TOP, 0x10000, &none)) fail("soul_live_gone: a challenge read off a page given back");
+    soul_live_set_readable_hook(NULL);
+    printf("soul_live_gone: nothing is read off a page the game gave back\n");
+}
+
 static void live_state_case(void)
 {
     SoulLiveShow show;
@@ -1078,6 +1113,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "banner_draw")) banner_draw();
     else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();
+    else if (!strcmp(argv[1], "soul_live_gone")) live_gone_case();
     else if (!strcmp(argv[1], "soul_live_state")) live_state_case();
     else if (!strcmp(argv[1], "soul_live_draw")) live_draw_case();
     else return 2;
