@@ -119,6 +119,44 @@ static void round_a_wait(void)
     adxl_give_all(&l, ME);
 }
 
+/* Another thread gives as often as held while the holder waits, works, and
+ * takes as many back as it was told: the library's way round a wait of its
+ * own. If the library only counts, that is all of them and all of them back;
+ * if it asks who holds the lock, none and none. Both leave the holder's. */
+static int s_told, s_alone;
+static void *gives_all_and_back(void *arg)
+{
+    AdxLock *l = arg;
+    int i;
+    s_told = adxl_give_all(l, ME);
+    adxl_take(l, ME, 0); s_alone = l->depth == 1; adxl_give(l, ME);
+    for (i = 0; i < s_told; i++) adxl_take(l, ME, 0);
+    return NULL;
+}
+static void given_all_by_another(void)
+{
+    AdxLock l = fresh();
+    pthread_t t;
+    int n, i;
+    for (i = 0; i < 3; i++) adxl_take(&l, ME, 0);
+    n = adxl_wait_begin(&l, ME);
+    pthread_create(&t, NULL, gives_all_and_back, &l); pthread_join(t, NULL);
+    adxl_wait_end(&l, ME, 0, n);
+    CHECK(s_told == 0 && s_alone, "give all by another thread while the holder waits: nothing to give, the lock is free");
+    CHECK(l.depth == 3 && adxl_mine(&l, ME),
+          "and the holder has its own count after, as in the library");
+    while (n--) adxl_give(&l, ME);
+    CHECK(l.depth == 0 && l.cross == 0, "so its own gives free it");
+
+    /* On two cores the holder may be at work meanwhile. It stays inside. */
+    adxl_take(&l, ME, 0); adxl_take(&l, ME, 0);
+    { pthread_t u; pthread_create(&u, NULL, gives_all_and_back, &l);
+      ms(40);
+      CHECK(l.depth == 2 && adxl_mine(&l, ME), "while it works, another thread can't give it away");
+      adxl_give_all(&l, ME);
+      pthread_join(u, NULL); }
+}
+
 /* The music thread (server) against a game thread that hardly lets go. */
 static int s_hog_stop; static unsigned long s_hog_takes;
 static void *hog(void *arg)
@@ -292,6 +330,7 @@ int main(void)
     given_by_another();
     looking();
     round_a_wait();
+    given_all_by_another();
     music_first();
     one_at_a_time();
     guest_lock_let_go();

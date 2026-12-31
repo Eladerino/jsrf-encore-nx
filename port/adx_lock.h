@@ -23,9 +23,13 @@
  *   - One thread inside at a time. The one inside may take it again.
  *   - A give lowers the count whoever makes it, as the library's shared
  *     count does. A give with nothing held is ignored. "Give as often as
- *     held" is the holder's alone: the library's own (0x001437B0) goes on
- *     only while its caller is time-critical, which the lock made it, so a
- *     thread that is not inside gives nothing there either.
+ *     held" (0x001437B0) is the holder's alone, and anybody else is told 0.
+ *     That is right whether the library's own asks if its caller holds the
+ *     lock or only counts down. On the console another thread can only get
+ *     there while the holder waits, since the holder outranks it. Here the
+ *     holder has let go for that wait and takes its own count back after it,
+ *     so there is nothing for the other thread to give, and nothing for it
+ *     to take back when it is done.
  *   - Like the original, it only shuts others out while its holder runs. A
  *     holder that is about to wait lets it go and takes the same count back
  *     afterwards (adxl_wait_begin, adxl_wait_end).
