@@ -1202,6 +1202,11 @@ static int unpack_progress(void *ctx, uint64_t done, uint64_t total)
 int SDL_main(int argc, char **argv);
 #endif
 #if defined(_WIN32)
+#include <io.h>
+#include "win_paths.h"
+static void win_set(const char *key, const char *val) { _putenv_s(key, val); }
+static int win_there(const char *path) { return _access(path, 0) == 0; }
+
 /* Windows: options.txt, the file beside the settings file. The Android
  * and Switch launchers turn its lines back into environment before the
  * engine starts; the Windows launcher does not, and nothing else here
@@ -1361,6 +1366,7 @@ int main(int argc, char **argv)
     }
 #endif
 #if defined(_WIN32)
+    win_paths_settle(win_set, win_there);   /* before anything reads the settings path */
     win_read_options();
 #endif
     if (argc > 1) g_game_dir_arg = argv[1];
