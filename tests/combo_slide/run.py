@@ -2,7 +2,7 @@
 port/recomp_manual.c): the hooks as they are, over a made-up guest memory,
 with stand-ins for the game's landing, combo end, jump, boost button and
 skating step, called in the order the game calls them in an update. Sweeps
-the tap from twelve updates before the ground to twelve after, which the
+the tap from before the ground to after it, which the
 first try at this (Dec 26, 2026) would have failed: it kept a combo for a
 tap in one update only. Then half a million updates of random play, holding
 the rules a freeze or a lost combo would break: one call into the game and no

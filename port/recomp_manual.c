@@ -13402,8 +13402,9 @@ static void shuffle_lean_after(uint8_t *m, uint32_t who, uint32_t flag0, float l
  *  - sub_000A0610, onto the ground: whether this is a landing a combo can
  *    live through, and whether the button was tapped for it;
  *  - sub_0009C350, the combo's end: not run, once, inside such a landing;
- *  - sub_0009B190, a jump (and off an edge): a landing still waiting for its
- *    slide has waited too long, so the combo ends before the jump;
+ *  - sub_0009B190, a jump: a landing still waiting for its slide has waited
+ *    too long, so the combo ends before the jump. The game's fall off an edge
+ *    is the same function with a kind of its own, and ends nothing;
  *  - sub_0009C690, the boost button, which puts the slide away itself;
  *  - sub_000A0F10, the skating step, where everything is settled.
  * The one call made of the game's is that same sub_0009C350, where the
@@ -13423,6 +13424,7 @@ static void shuffle_lean_after(uint8_t *m, uint32_t who, uint32_t flag0, float l
 #define MOVE_DOWN_FROM     0x2Cu    /* the slope a downhill starts at */
 #define MOVE_TURN_BASE     0x5Cu
 #define MOVE_TURN_SPREAD   0x60u
+#define JUMP_OFF_AN_EDGE   5u       /* sub_0009B190's kind when the ground has gone from under the skater */
 #define BUTTON_SHUFFLE     0x20u
 #define BUTTON_SHUFFLE_NEW 0x200000u
 static ComboSlide s_combo;
@@ -13433,7 +13435,9 @@ static int s_combo_tap;
 
 /* The last things that happened, for a freeze's report: kept whole, so what
  * came just before is always there. Read from another thread as it lies. */
-enum { COMBO_EV_LAND, COMBO_EV_SLIDE, COMBO_EV_BOOST, COMBO_EV_END, COMBO_EV_NONE };
+enum { COMBO_EV_LAND, COMBO_EV_SLIDE, COMBO_EV_ROLL, COMBO_EV_END, COMBO_EV_NONE };
+static const char *const k_combo_what[] = { "a landing held its combo", "a slide started", "a slide went on after an edge",
+                                            "the slide's hold on the combo ended", "the combo ended, no slide came" };
 static struct { uint32_t at; int what, count; float speed; int left; } s_combo_log[64];
 static volatile unsigned s_combo_logged;
 static void combo_note(const uint8_t *m, uint32_t who, int what)
@@ -13445,19 +13449,24 @@ static void combo_note(const uint8_t *m, uint32_t who, int what)
     s_combo_log[n % 64].speed = *(const float *)(m + who + CHR_SPEED);
     s_combo_log[n % 64].left = s_combo.left;
     __atomic_store_n(&s_combo_logged, n + 1, __ATOMIC_RELEASE);
+    /* in every build, so a log of a run with COMBO on shows what each landing
+     * came to, whether or not anything froze */
+    if (n < 300)
+        fprintf(stderr, "[COMBO] t=%.2f update %u: %s, %d tricks, speed %.2f, %d steps left, last tap %d updates ago\n",
+                jsrf_now(), s_combo_log[n % 64].at, k_combo_what[what], s_combo_log[n % 64].count,
+                s_combo_log[n % 64].speed, s_combo.left,
+                s_combo_tap_who == who ? (int)(s_combo_log[n % 64].at - s_combo_tap_at) : -1);
 }
 void combo_slide_frozen_lines(void);
 void combo_slide_frozen_lines(void)
 {
-    static const char *const k_what[] = { "a landing held its combo", "a slide started", "a boost in the slide",
-                                          "the slide's hold on the combo ended", "the combo ended, no slide came" };
     const unsigned n = __atomic_load_n(&s_combo_logged, __ATOMIC_ACQUIRE);
     unsigned i;
     if (!n) return;
     fprintf(stderr, "  [FROZEN] SHUFFLE: COMBO, %u events, the last ones (update, tricks, speed, steps left):\n", n);
     for (i = n > 12 ? n - 12 : 0; i < n; i++)
         fprintf(stderr, "  [FROZEN]   %u: %s, %d, %.2f, %d\n", s_combo_log[i % 64].at,
-                k_what[s_combo_log[i % 64].what], s_combo_log[i % 64].count,
+                k_combo_what[s_combo_log[i % 64].what], s_combo_log[i % 64].count,
                 s_combo_log[i % 64].speed, s_combo_log[i % 64].left);
 }
 
@@ -13488,9 +13497,12 @@ void sub_0009C350(void)
     sub_0009C350_gen();
 }
 
+/* Readable, not just in range: an area being left gives its skater's pages
+ * back while the camera still follows them. */
 static int combo_skater(const uint8_t *m, uint32_t who)
 {
-    return shuffle_combo() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
+    return shuffle_combo() && xbox_guest_readable(who, 0x1178u)
+        && xbox_guest_readable(*(const uint32_t *)(m + who + CHR_DRIVER), DRV_BUTTONS + 4u) && boost_hold_skater(m, who);
 }
 static uint32_t *combo_buttons(uint8_t *m, uint32_t who)
 {
@@ -13498,8 +13510,14 @@ static uint32_t *combo_buttons(uint8_t *m, uint32_t who)
 }
 
 /* What is left of a slide's hold on the combo, 1 to 0, for the Deck HUD's
- * combo tape; 0 off the ground, with nothing to hold, or with no slide. */
+ * combo tape; 0 off the ground (but for an edge the slide goes on after),
+ * with nothing to hold, or with no slide. */
 static volatile float s_combo_meter;
+/* When COMBO's skater last had a combo, on the ground or off it. The game's
+ * own combo window goes two and a half seconds after the last trick, which
+ * no combo of the game's lasts on the ground to see; the Deck's tape stays
+ * for as long as this is now (xbox_hud_read_score). */
+static volatile double s_combo_alive;
 float xbox_hud_combo_hold(void);
 float xbox_hud_combo_hold(void) { return shuffle_combo() ? s_combo_meter : 0; }
 
@@ -13508,8 +13526,13 @@ float xbox_hud_combo_hold(void) { return shuffle_combo() ? s_combo_meter : 0; }
 static void combo_slide_frame(const uint8_t *m, uint32_t who)
 {
     const int ours = combo_skater(m, who);
-    s_combo_meter = ours && s_combo.who == who && *(const uint32_t *)(m + who + CHR_STATE) <= 1u
-                    && *(const int32_t *)(m + who + CHR_COMBO_COUNT) > 0 ? combo_slide_meter(&s_combo) : 0;
+    const int32_t count = ours ? *(const int32_t *)(m + who + CHR_COMBO_COUNT) : 0;
+    const uint32_t state = ours ? *(const uint32_t *)(m + who + CHR_STATE) : 0;
+    s_combo_meter = count > 0 && s_combo.who == who
+                    && (state <= 1u
+                        || ((state == 2u || state == 5u) && combo_rolled(&s_combo, who, *(const uint32_t *)(m + who + CHR_UPDATE), count)))
+                    ? combo_slide_meter(&s_combo) : 0;
+    s_combo_alive = count > 0 ? jsrf_now() : 0;
     if (!ours
         || !(*(const uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS) & BUTTON_SHUFFLE_NEW)) return;
     s_combo_tap = 1;
@@ -13522,6 +13545,7 @@ void sub_000A0610(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
+    ComboSlide was = s_combo;
     if (s_combo.who == who) memset(&s_combo, 0, sizeof s_combo);
     if (!combo_skater(m, who) || !xbox_guest_span(g_esp, 8u)
         || !combo_landing(*(const uint32_t *)(m + who + CHR_STATE), *(const uint32_t *)(m + g_esp + 4u))) {
@@ -13532,17 +13556,24 @@ void sub_000A0610(void)
         const uint32_t now = *(const uint32_t *)(m + who + CHR_UPDATE), b = *combo_buttons(m, who);
         const int want = (b & (BUTTON_SHUFFLE | BUTTON_SHUFFLE_NEW)) != 0
                          || (s_combo_tap_who == who && combo_press_fresh(s_combo_tap, s_combo_tap_at, now));
+        const int rolled = combo_rolled(&was, who, now, *(const int32_t *)(m + who + CHR_COMBO_COUNT));
         s_combo_tap = 0;
         s_combo_held = 0;
         s_combo_landing = who;
         sub_000A0610_gen();
         s_combo_landing = 0;
         if ((!want && !s_combo_held) || *(const uint32_t *)(m + who + CHR_STATE) != 1u) return;
+        if (rolled) {
+            s_combo = was;
+            combo_slide_rolled(&s_combo, now, want);
+            return;
+        }
         memset(&s_combo, 0, sizeof s_combo);
         s_combo.who = who;
         s_combo.next = now + 1u;
         s_combo.grace = COMBO_GRACE;
         s_combo.want = want;
+        s_combo.count = *(const int32_t *)(m + who + CHR_COMBO_COUNT);
         combo_note(m, who, COMBO_EV_LAND);
     }
 }
@@ -13552,10 +13583,12 @@ void sub_0009B190(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
-    if (who && s_combo.who == who && s_combo.grace > 0 && xbox_guest_span(who, 0x1178u)
-        && *(const uint32_t *)(m + who + CHR_STATE) <= 1u) {
+    if (who && s_combo.who == who && xbox_guest_span(who, 0x1178u) && xbox_guest_span(g_esp, 8u)
+        && *(const uint32_t *)(m + g_esp + 4u) != JUMP_OFF_AN_EDGE) {
+        /* on the ground, waiting for a slide that was not one going on */
+        const int waited = s_combo.grace > 0 && !s_combo.roll && *(const uint32_t *)(m + who + CHR_STATE) <= 1u;
         memset(&s_combo, 0, sizeof s_combo);
-        combo_bank(m, who, COMBO_EV_NONE);
+        if (waited) combo_bank(m, who, COMBO_EV_NONE);
     }
     sub_0009B190_gen();
 }
@@ -13632,14 +13665,24 @@ static void combo_slide_after(uint8_t *m, uint32_t who, const ComboStep *st)
     float *speed = (float *)(m + who + CHR_SPEED);
     *st->buttons = st->was;
     if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0 && !st->slid) {
+        const int on = s_combo.who == who && s_combo.roll;
+        float *bleed = (float *)(m + who + CHR_SLIDE_DECEL);
         s_combo.who = who;
         s_combo.next = now + 1u;
-        combo_slide_begin(&s_combo, *speed, nv_window_pref_shuffle_speed());
-        combo_note(m, who, COMBO_EV_SLIDE);
+        s_combo.count = *(const int32_t *)(m + who + CHR_COMBO_COUNT);
+        if (on) {           /* no speed lost to the edge */
+            *speed = st->speed;
+            *bleed = s_combo.bleed;
+            combo_slide_resume(&s_combo);
+        } else
+            combo_slide_begin(&s_combo, *speed, nv_window_pref_shuffle_speed());
+        s_combo.bleed = *bleed;
+        combo_note(m, who, on ? COMBO_EV_ROLL : COMBO_EV_SLIDE);
         return;
     }
     if (s_combo.who != who) return;
     s_combo.next = now + 1u;
+    s_combo.count = *(const int32_t *)(m + who + CHR_COMBO_COUNT);
     if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) == 0) {
         if (s_combo.live || --s_combo.grace <= 0) {
             const int what = s_combo.live ? COMBO_EV_END : COMBO_EV_NONE;
@@ -14717,6 +14760,7 @@ static struct {
     unsigned long case_seq;         /* count cases seen: the game's own end of each combo */
     int finished;                   /* the combo has ended (hud_streak.h), not just dipped */
     int live;                       /* a combo is running: dips and gaps don't end it */
+    unsigned long seq_seen;         /* case_seq when the window was last read */
 } s_trio;
 static uint32_t s_trio_seq;
 static unsigned long s_cnt_trio_skip, s_cnt_count_skip;
@@ -16125,6 +16169,7 @@ static void hud_trio_caught(void)
         int32_t shown;
         int finished;
         const int32_t was = streak.carry;
+        if (now - s_trio.seen > 0.25) hud_streak_gone(&streak, s_trio.case_seq);
         /* Logged in every build (review of 58a2c11): one line per carry.
          * The game zeroes its combo score (not its trick count) each time
          * the skater lands on a rail and while a grind is slow
@@ -16138,6 +16183,7 @@ static void hud_trio_caught(void)
         total = shown;
         __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
         s_trio.finished = finished;
+        s_trio.seq_seen = s_trio.case_seq;
         s_trio.live = streak.active && !streak.ended && s_trio.case_valid;
     }
     s_trio.base = base;
@@ -16347,7 +16393,19 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
     core_live = sn.valid && now >= sn.multi_until
         && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
     if (tr.valid && now >= tr.multi_until && now >= sn.multi_until) {
-        if ((tr.visible || tr.live) && now - tr.seen < 0.1) {
+        /* SHUFFLE: COMBO: the combo outlives the window that shows it. */
+        const int combo = !core_live || !shuffle_combo() ? HUD_COMBO_NONE
+            : hud_streak_without_window(s_combo_alive > 0 && now - s_combo_alive < 0.1, tr.seq_seen == tr.case_seq,
+                                        tr.visible && !tr.finished && now - tr.seen < 0.1,
+                                        tr.tricks_seen - tr.seen, now - tr.tricks_seen, fade);
+        if (combo != HUD_COMBO_NONE) {
+            *show_combo = *show_score = 1;
+            *score = *total = tr.total < 0 ? 0u : (uint32_t)tr.total;
+            *base = tr.base < 0 ? 0u : (uint32_t)tr.base;
+            *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
+            *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
+            *finished = combo == HUD_COMBO_ENDED;
+        } else if ((tr.visible || tr.live) && now - tr.seen < 0.1) {
             *show_combo = 1;
             /* The headline is the streak's own total, published only
              * on the combo's gate: no standing plate, so between

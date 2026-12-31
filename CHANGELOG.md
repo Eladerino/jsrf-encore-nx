@@ -29,6 +29,13 @@ Not in any build yet: tested on a computer only.
 - **Smaller menu fixes.** MUSIC STATUS shows USE AREA MIX as a pick,
   DISTRICT STATUS fits every area, and a controller's triggers step the
   sections of the GRAFFITI look with the touch controls up too.
+- **SHUFFLE: COMBO, after its first phone run.** The combo tape stays up for
+  as long as the combo does. It used to go with the game's own combo window,
+  about two and a half seconds after the last trick, so a landing that held
+  the combo looked as if it had lost it. Rolling off a kerb or down steps no
+  longer drops the slide or asks for a new tap, and the tap can come a third
+  of a second before the ground or a quarter after. The log now has a [COMBO]
+  line for each landing, slide and end. Not run on a phone yet.
 
 ## 0.7.4
 

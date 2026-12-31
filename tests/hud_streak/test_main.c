@@ -75,6 +75,29 @@ int main(int argc, char **argv)
         seq++; step(1, 0.5f, 500); want("finished", 500, 1);
         step(1, 1.0f, 60);  want("new combo, no carry from the last", 60, 0);
         puts("quick: a new combo during the fade starts fresh");
+    } else if (!strcmp(c, "gone")) {
+        /* the combo ends after its window has gone: the next is not its */
+        step(1, 1.0f, 500); step(1, 1.0f, 20); want("carried", 520, 0);
+        seq++;
+        hud_streak_gone(&s, seq);
+        step(1, 1.0f, 30);  want("next combo starts fresh", 30, 0);
+        step(1, 0.6f, 30);  want("and a dip doesn't end it", 30, 0);
+        /* the same combo, its window back after a while: still one */
+        hud_streak_gone(&s, seq);
+        step(1, 1.0f, 10);  want("no end, no new combo", 40, 0);
+        puts("gone: a combo that ends without its window is over");
+    } else if (!strcmp(c, "without")) {
+        float fade = -1;
+#define W(alive, same, up, gone, since) hud_streak_without_window(alive, same, up, gone, since, &fade)
+        if (W(1, 1, 1, 0, 9) != HUD_COMBO_NONE) fail("the window says it", 1, 0);
+        if (W(1, 1, 0, -9, 60) != HUD_COMBO_RUNS || fade != 1.0f) fail("kept", 0, 1);
+        if (W(1, 0, 0, 2, 0.2) != HUD_COMBO_NONE) fail("another combo", 1, 0);
+        if (W(0, 1, 0, 2, 0.2) != HUD_COMBO_NONE) fail("not alive, no end seen", 1, 0);
+        if (W(0, 0, 0, 0.01, 0.2) != HUD_COMBO_NONE) fail("the window was up at the end", 1, 0);
+        if (W(0, 0, 0, 2, 0.2) != HUD_COMBO_ENDED || fade != 1.0f) fail("the total holds", 0, 2);
+        if (W(0, 0, 0, 2, 0.75) != HUD_COMBO_ENDED || fade != 0.5f) fail("and fades", 0, 2);
+        if (W(0, 0, 0, 2, 1.0) != HUD_COMBO_NONE) fail("and goes", 2, 0);
+        puts("without: a combo outlives its window");
     } else if (!strcmp(c, "nocase")) {
         /* no count case ever seen: the old reading, no carry */
         hud_streak_sample(&s, 1, 1.0f, 600, 0, 0, &shown, &fin); want("old running", 600, 0);

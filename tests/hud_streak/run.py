@@ -8,6 +8,9 @@ a game that keeps the total running is shown as it is, never carried.
 dip: a fade dip or a gap between rails is not the end of a combo. next:
 after the game ends a combo, the next starts from its own total. quick:
 a new combo that starts while the last is fading out starts fresh.
+gone: a combo that ends after the game has taken its window away (SHUFFLE:
+COMBO keeps one that long) leaves nothing for the next. without: what the
+headline shows of such a combo, while it lasts and as it ends.
 nocase: with no count case ever seen, the old reading stands (finished
 on the fade, no carry).
 Requires GCC on PATH, including MinGW on Windows.
@@ -28,6 +31,8 @@ cases = {
     "dip": ["dip: a fade dip or a gap inside a combo is not its end"],
     "next": ["next: the next combo starts from its own total"],
     "quick": ["quick: a new combo during the fade starts fresh"],
+    "gone": ["gone: a combo that ends without its window is over"],
+    "without": ["without: a combo outlives its window"],
     "nocase": ["nocase: without an end signal the old reading stands"],
 }
 
