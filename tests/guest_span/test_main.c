@@ -17,8 +17,14 @@
  *      faulted exactly there) and the readable guard refuses, for
  *      the object and for the key's own four bytes; a commit that
  *      gives the page back makes both pass again.
+ *   5. guest_text: a string is copied to its end; one outside the RAM is
+ *      "?"; one that runs onto a page taken away, off the end of the RAM or
+ *      past the room given stops there, and is ended.
  */
+#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "xbox_memory_layout.h"
 
@@ -35,8 +41,39 @@ static void check(int ok, const char *what)
     }
 }
 
+static ptrdiff_t g_xbox_mem_offset;             /* the guest's address 0, as port/recomp_manual.c has it */
+#include "guest_text.inc"
+
+static void texts(void)
+{
+    const uint32_t size = 4u << 20;
+    size_t was = g_xbox_total_ram;
+    uint8_t *ram = (uint8_t *)calloc(1, size);
+    char b[16];
+    if (!ram) { check(0, "no memory"); return; }
+    g_xbox_total_ram = size;
+    g_xbox_mem_offset = (ptrdiff_t)ram;
+    strcpy((char *)ram + 0x20000, "E0001 stop");
+    guest_text(0x20000, b, sizeof b);
+    check(!strcmp(b, "E0001 stop"), "a string is copied whole");
+    guest_text(0, b, sizeof b);                 check(!strcmp(b, "?"), "a null pointer has no text");
+    guest_text(0x80020000u, b, sizeof b);       check(!strcmp(b, "?"), "nor has one outside the RAM");
+    memset(ram + 0x20000, 'a', 64);
+    guest_text(0x20000, b, sizeof b);
+    check(!strcmp(b, "aaaaaaaaaaaaaaa"), "a long one stops at the room");
+    memset(ram + size - 4, 'b', 4);
+    guest_text(size - 4, b, sizeof b);          check(!strcmp(b, "bbbb"), "one with no end stops at the RAM's");
+    memset(ram + 0x30FFE, 'c', 8);
+    xbox_guest_pages_mark(0x31000, 0x1000, 0);
+    guest_text(0x30FFE, b, sizeof b);           check(!strcmp(b, "cc"), "and at a page taken away");
+    xbox_guest_pages_mark(0x31000, 0x1000, 1);
+    free(ram);
+    g_xbox_total_ram = was;
+}
+
 int main(void)
 {
+    texts();
     const uint32_t ram = 64u << 20;
 
     check(xbox_guest_ram() == ram, "the RAM's end isn't 64 MB by default");

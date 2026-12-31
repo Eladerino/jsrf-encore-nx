@@ -2504,12 +2504,16 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
     snprintf(full, sizeof(full), "%s/%s", dpath ? dpath : ".", de->d_name);
     if (stat(full, &st) != 0)
         memset(&st, 0, sizeof(st));
+    /* The entry is the stream's own storage: another query on this handle,
+     * or its close, may take it back once the lock is let go (row 1608). */
+    char leaf[sizeof(de->d_name)];
+    snprintf(leaf, sizeof(leaf), "%s", de->d_name);
     LeaveCriticalSection(&s_dir_cs);
 
     PXBOX_FILE_DIRECTORY_INFORMATION entry = (PXBOX_FILE_DIRECTORY_INFORMATION)FileInformation;
     memset(entry, 0, Length);
 
-    int name_len = (int)strlen(de->d_name);
+    int name_len = (int)strlen(leaf);
     entry->NextEntryOffset = 0;
     entry->FileIndex = 0;
     unix_to_filetime(st.st_ctime, 0, &entry->CreationTime);
@@ -2523,12 +2527,12 @@ NTSTATUS __stdcall xbox_NtQueryDirectoryFile(
 
     ULONG header_size = (ULONG)((ULONG_PTR)&((PXBOX_FILE_DIRECTORY_INFORMATION)0)->FileName);
     if (name_len > 0 && (header_size + (ULONG)name_len) <= Length)
-        memcpy(entry->FileName, de->d_name, name_len);
+        memcpy(entry->FileName, leaf, name_len);
     IoStatusBlock->Status = STATUS_SUCCESS;
     IoStatusBlock->Information = header_size + name_len;
     if (jsrf_dbg_on())
         fprintf(stderr, "  [DIR] %s: %s size=%lld attrs=0x%X (hdr %u, len %u)\n",
-                dpath ? dpath : "?", de->d_name, (long long)st.st_size,
+                dpath ? dpath : "?", leaf, (long long)st.st_size,
                 (unsigned)entry->FileAttributes, (unsigned)header_size, Length);
     return (s_io_tot.others++, s_io_tot.other_us += io_now_us() - io_t0_, STATUS_SUCCESS);
 }

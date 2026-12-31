@@ -542,7 +542,7 @@ int main(void)
         put(p, "precious", 8);
         snprintf(p, sizeof p, "%s/20261213-000000-removetrack", sb);
         CHECK(symlink(outside, p) == 0, "prune: the link fixture is made");
-        np = bkpr_prune(sb, "-removetrack", 10, pruned, 16, NULL);
+        np = bkpr_prune(sb, "-removetrack", 10, pruned, 16, NULL, NULL);
         CHECK(np == 2, "prune: the two oldest of twelve pruned");
         CHECK(strcmp(pruned[0], "20261201-000000-removetrack") == 0 &&
               strcmp(pruned[1], "20261202-000000-removetrack") == 0,
@@ -578,7 +578,7 @@ int main(void)
             put(p, "x", 1);
         }
         np = bkpr_prune(sb, "-removetrack", 10, pruned, 16,
-                        "20261201-000000-removetrack");
+                        "20261201-000000-removetrack", NULL);
         CHECK(np == 2, "protect: still two pruned");
         CHECK(strcmp(pruned[0], "20261202-000000-removetrack") == 0 &&
               strcmp(pruned[1], "20261203-000000-removetrack") == 0,
@@ -587,6 +587,46 @@ int main(void)
         CHECK(exists(p), "protect: the just-written folder stays");
         snprintf(p, sizeof p, "%s/20261204-000000-removetrack/t.adx", sb);
         CHECK(exists(p), "protect: the rest of the family stays");
+    }
+
+    /* 14b -- row 1967: a pass that prunes more than the caller has
+     * room for says so by the count it gives back (the caller loops
+     * on it), and folders of one second go in the order they were
+     * made, -10 last. */
+    fresh_root(root, sizeof root);
+    {
+        char sb[1200];
+        struct { char pruned[16][BKPR_NAME_MAX]; char after[BKPR_NAME_MAX]; } r;
+        static const char *const order[] = { "20260101-000000-removetrack", "20261201-000000-removetrack",
+            "20261201-000000-removetrack-2", "20261201-000000-removetrack-9", "20261201-000000-removetrack-10" };
+        int i, np, total = -1;
+        memset(&r, 0x7E, sizeof r);
+        snprintf(sb, sizeof sb, "%s/save-backups", root);
+        for (i = 1; i <= 30; i++) {
+            snprintf(p, sizeof p, "%s/202611%02d-000000-removetrack/t.adx", sb, i);
+            put(p, "x", 1);
+        }
+        np = bkpr_prune(sb, "-removetrack", 10, r.pruned, 16, NULL, &total);
+        CHECK(total == 20, "many: twenty of thirty went");
+        CHECK(np == 16, "many: the count is what was written, not more than the room");
+        CHECK(strcmp(r.pruned[15], "20261116-000000-removetrack") == 0 && r.after[0] == 0x7E,
+              "many: the last name written is the sixteenth");
+        snprintf(p, sizeof p, "%s/20261120-000000-removetrack", sb);
+        CHECK(!exists(p), "many: the twentieth is gone");
+        snprintf(p, sizeof p, "%s/20261121-000000-removetrack/t.adx", sb);
+        CHECK(exists(p), "many: the newest ten stay");
+        fresh_root(root, sizeof root);
+        snprintf(sb, sizeof sb, "%s/save-backups", root);
+        for (i = 0; i < 5; i++) {
+            snprintf(p, sizeof p, "%s/%s/t.adx", sb, order[i]);
+            put(p, "x", 1);
+        }
+        np = bkpr_prune(sb, "-removetrack", 1, r.pruned, 16, NULL, NULL);
+        CHECK(np == 4, "one second: four go");
+        for (i = 0; i < 4; i++)
+            CHECK(strcmp(r.pruned[i], order[i]) == 0, "one second: oldest first");
+        snprintf(p, sizeof p, "%s/%s/t.adx", sb, order[4]);
+        CHECK(exists(p), "one second: the tenth, the newest, stays");
     }
 
     /* 15 -- Review 3: a track named titles.adx goes, and Encore

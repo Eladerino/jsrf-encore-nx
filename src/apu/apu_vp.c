@@ -453,8 +453,50 @@ int encore_hrtf_enabled(void)
  * Front-End method dispatch
  * ============================================================ */
 
+/* Whether a method's voice and HRTF numbers are ones the processor has.
+ * They come from the title and index this file's own arrays, and the
+ * asserts beside those are compiled out of every release build (row 1820).
+ * The title is not known to send one that isn't: such a method is passed
+ * over, and said so. */
+static bool fe_in_range(MCPXAPUState *d, uint32_t method, uint32_t argument)
+{
+    uint32_t n = argument & NV1BA0_PIO_VOICE_ON_HANDLE, end = MCPX_HW_MAX_VOICES;
+    switch (method) {
+    case NV1BA0_PIO_VOICE_ON:
+    case NV1BA0_PIO_VOICE_RELEASE:
+    case NV1BA0_PIO_VOICE_OFF:
+    case NV1BA0_PIO_VOICE_PAUSE:
+        break;
+    case NV1BA0_PIO_VOICE_LOCK:
+    case NV1BA0_PIO_SET_VOICE_SSL_A:
+    case NV1BA0_PIO_SET_VOICE_SSL_B:
+        n = d->regs[NV_PAPU_FECV];
+        break;
+    case NV1BA0_PIO_SET_VOICE_TAR_HRTF:
+        n = d->regs[NV_PAPU_FECV];
+        if (n < end) {
+            n = GET_MASK(argument, NV1BA0_PIO_SET_VOICE_TAR_HRTF_HANDLE);
+            end = HRTF_ENTRY_COUNT;
+            if (n == HRTF_NULL_HANDLE) return true;
+        }
+        break;
+    default:
+        if (method < NV1BA0_PIO_SET_HRIR || method > NV1BA0_PIO_SET_HRIR_X) return true;
+        n = (uint32_t)d->vp.hrtf.current_entry;
+        end = HRTF_ENTRY_COUNT;
+        break;
+    }
+    if (n < end) return true;
+    { static unsigned long k;
+      if (++k <= 3 || !(k & (k - 1)))
+          fprintf(stderr, "  [VOICE] method 0x%X passed over: number %u, there are %u "
+                  "(%lu so far)\n", method, n, end, k); }
+    return false;
+}
+
 static void fe_method(MCPXAPUState *d, uint32_t method, uint32_t argument)
 {
+    if (!fe_in_range(d, method, argument)) return;
     /* RECOMP_APU_TRACE=1: what the title is asking the audio hardware to do.
      *
      * "There is no sound" splits at this line. If VOICE_ON never appears, the

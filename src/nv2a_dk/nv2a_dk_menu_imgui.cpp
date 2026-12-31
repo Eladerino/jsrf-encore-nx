@@ -1242,7 +1242,7 @@ void build_menu(int fb_w, int fb_h)
      * free. ZL from inside a section lands on its first row first,
      * as a page-up does; a second ZL goes on to the one before. The
      * focus moves through the same restore the page switch uses. */
-    if (jump_strip && dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
+    if (nsec >= 2 && dk_menu_modal_action() == DK_ACT_NONE && g_choice_row < 0) {
         const int d = ImGui::IsKeyPressed(ImGuiKey_GamepadL2, false) ? -1
                     : ImGui::IsKeyPressed(ImGuiKey_GamepadR2, false) ? 1 : 0;
         if (d) {
@@ -2303,7 +2303,7 @@ void build_menu(int fb_w, int fb_h)
                  * height IS the item's height by construction, the
                  * button paints nothing, and label + value read as
                  * one row of the grid. */
-                char buf[1024];  /* long ABOUT values pass 512 */
+                char buf[DK_INFO_MAX];
                 const char *v = r->value ? r->value(r->arg, buf, sizeof buf) : "";
                 float rw = ImGui::GetContentRegionAvail().x;
                 if (graffiti) {
@@ -3103,7 +3103,10 @@ void build_menu(int fb_w, int fb_h)
                     /* The key letters only where a pad is in to press them;
                      * a finger just taps the words. */
                     const bool keys = !touch || (dk_ui_pad_connected && dk_ui_pad_connected());
-                    const char *ok = action == DK_ACT_CHEAT_WARNING ? (keys ? "A  I UNDERSTAND" : "I UNDERSTAND")
+                    /* A notice asks nothing: one button, and B shuts it too. */
+                    const bool notice = action == DK_ACT_NOTICE;
+                    const char *ok = notice ? (keys ? "A  OK" : "OK")
+                                   : action == DK_ACT_CHEAT_WARNING ? (keys ? "A  I UNDERSTAND" : "I UNDERSTAND")
                                                                     : (keys ? "A  CONFIRM" : "CONFIRM");
                     const char *no = action == DK_ACT_CHEAT_WARNING ? (keys ? "B  GO BACK" : "GO BACK")
                                                                     : (keys ? "B  CANCEL" : "CANCEL");
@@ -3124,6 +3127,8 @@ void build_menu(int fb_w, int fb_h)
                         g_modal_fresh = false;
                     }
                     ImGui::PopStyleColor(4);
+                    bool no_focused = false;
+                    if (!notice) {
                     float no_w = ImGui::CalcTextSize(no).x + 20.0f * u;
                     ImGui::SameLine(0.0f, 0.0f);
                     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::GetStyle().WindowPadding.x - no_w);
@@ -3135,8 +3140,9 @@ void build_menu(int fb_w, int fb_h)
                         dk_menu_modal_cancel();
                         close = true;
                     }
-                    const bool no_focused = ImGui::IsItemFocused();
+                    no_focused = ImGui::IsItemFocused();
                     ImGui::PopStyleColor(4);
+                    }
                     if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
                         dk_menu_modal_cancel();
                         close = true;

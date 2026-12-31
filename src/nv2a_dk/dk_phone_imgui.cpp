@@ -295,8 +295,10 @@ void body_put(int d)
     g_body_cover = g_art.cover;
 }
 
-/* How large SMALL is made: room for any shell's keys, so a change of shell keeps it. */
-constexpr int kSmallW = 56, kSmallH = 260;
+/* How large SMALL is made: room for any shell's keys, so a change of shell
+ * keeps it. The tallest is the watch's at 2: its drawings are rounded up to
+ * whole rows there, and take 262 to its 256 and a bit at 3. */
+constexpr int kSmallW = 56, kSmallH = 270;
 
 void small_size(int *w, int *h)
 {
@@ -314,7 +316,12 @@ void small_put()
     if (g_small_cover == g_art.cover) return;
     int w, h;
     small_size(&w, &h);
-    if (w > g_small.td->Width || h > g_small.td->Height) return;
+    if (w > g_small.td->Width || h > g_small.td->Height) {
+        fprintf(stderr, "[PHONE] cover %d at %dx: its keys and charms take %dx%d, the texture has %dx%d: not drawn right\n",
+                g_art.cover, g_art.z, w, h, g_small.td->Width, g_small.td->Height);
+        g_small_cover = g_art.cover;                /* once is enough */
+        return;
+    }
     memset(g_small.td->Pixels, 0, size_t(g_small.td->Width) * g_small.td->Height * 4);
     for (int k = 0; k < kSmall; k++)
         phone_pic_decode(&g_art.pic[P_KEY_L + k], (uint8_t *)g_small.td->Pixels + size_t(g_small_y[k]) * g_small.td->Width * 4,

@@ -62,9 +62,19 @@ static int bkpr_is_family_name(const char *name, const char *suffix)
     return 1;
 }
 
+/* Oldest first: the stamp, then the collision number as a number (the
+ * plain name is the first of its second, and -10 comes after -9). Within
+ * one stamp the suffix is the same, so the longer name has the larger
+ * number. */
 static int bkpr_cmp_names(const void *a, const void *b)
 {
-    return strcmp((const char *)a, (const char *)b);
+    const char *x = (const char *)a, *y = (const char *)b;
+    int c = strncmp(x, y, 15);
+    size_t lx, ly;
+    if (c) return c;
+    lx = strlen(x); ly = strlen(y);
+    if (lx != ly) return lx < ly ? -1 : 1;
+    return strcmp(x, y);
 }
 
 /* The family's folder names in root, oldest first (the UTC stamp
@@ -122,8 +132,11 @@ static void bkpr_remove_tree(const char *path)
 
 /* Deletes the family's oldest folders in root until keep remain.
  * The pruned folders' names are written into pruned (up to
- * max_pruned) so the caller can log them in its own style; the
- * return is how many were pruned. keep < 0 prunes nothing.
+ * max_pruned) so the caller can log them in its own style. The
+ * return is how many names were written there, never more than
+ * max_pruned, so the caller may loop on it as it stands (row 1967);
+ * total, when given, gets how many folders went. keep < 0 prunes
+ * nothing.
  * protect, when given, names the one folder this pass must not
  * take -- the backup the caller just wrote: with the clock
  * behind the older stamps it sorts oldest of all, and a prune
@@ -131,10 +144,11 @@ static void bkpr_remove_tree(const char *path)
  * (Review 3). It still counts toward keep. */
 static int bkpr_prune(const char *root, const char *suffix, int keep,
                       char (*pruned)[BKPR_NAME_MAX], int max_pruned,
-                      const char *protect)
+                      const char *protect, int *total)
 {
     static char names[BKPR_MAX_NAMES][BKPR_NAME_MAX];
     int n, gone = 0;
+    if (total) *total = 0;
     if (keep < 0) return 0;
     n = bkpr_list(root, suffix, names, BKPR_MAX_NAMES);
     while (n > keep) {
@@ -156,17 +170,20 @@ static int bkpr_prune(const char *root, const char *suffix, int keep,
             memmove(names + idx, names + idx + 1,
                     (size_t)(n - idx) * BKPR_NAME_MAX);
     }
-    return gone;
+    if (total) *total = gone;
+    if (!pruned || max_pruned < 0) return 0;
+    return gone < max_pruned ? gone : max_pruned;
 }
 
 #else  /* _WIN32: no pruning (see the header note) */
 
 static int bkpr_prune(const char *root, const char *suffix, int keep,
                       char (*pruned)[96], int max_pruned,
-                      const char *protect)
+                      const char *protect, int *total)
 {
     (void)root; (void)suffix; (void)keep; (void)pruned; (void)max_pruned;
     (void)protect;
+    if (total) *total = 0;
     return 0;
 }
 

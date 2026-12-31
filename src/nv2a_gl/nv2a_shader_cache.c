@@ -257,8 +257,10 @@ static long load_programs(FILE *f)
         if (magic == MAGIC_SRC) {
             uint64_t h; uint32_t len;
             if (fread(&h, 8, 1, f) != 1 || fread(&len, 4, 1, f) != 1 || len > MAX_TEXT) break;
-            buf = (char *)realloc(buf, (size_t)len + 1);
-            if (!buf || (len && fread(buf, 1, len, f) != len)) break;
+            char *more = (char *)realloc(buf, (size_t)len + 1);
+            if (!more) break;                 /* buf is still ours, freed below */
+            buf = more;
+            if (len && fread(buf, 1, len, f) != len) break;
             buf[len] = 0;
             if (text_hash(buf) != h || src_put(h, buf, len) < 0) break;
         } else if (magic == MAGIC_PROG) {
