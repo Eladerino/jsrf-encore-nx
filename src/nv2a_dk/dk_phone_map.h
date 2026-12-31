@@ -24,7 +24,9 @@ extern "C" {
 #define PH_MAP_PAGE_H  118
 #define PH_MAP_CLOSER  2.3f
 
-enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_PICS };      /* FAR: all of it, on the home screen */
+enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_PAUSE, PH_MAP_PICS };    /* FAR: all of it, on the home screen; PAUSE: the Deck's pause page, not the phone's */
+#define PH_MAP_PAUSE_W 444
+#define PH_MAP_PAUSE_H 326
 
 /* The area's camera, from the game's three tables; angles in degrees. */
 typedef struct { float target[3], pos[3], angle[3]; } PhMapCam;

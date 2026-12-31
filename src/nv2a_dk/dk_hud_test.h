@@ -12,6 +12,7 @@
  * 11 a match's scores, two and four sides  12 the questions, and Retry
  * 13 the message box, saying each thing it can
  * 14 another count of things sprayed, and a score that stays up
+ * 15 the loading screen                   16 the pause page (without its map)
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -22,7 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 14
+#define HK_TESTS 16
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -36,6 +37,34 @@ static inline void hk_test_talk(HkTalk *k, const char *words, float t, int mark,
     for (i = mark; i < mark_end && i < n; i++) k->marked[i] = 1;
     k->shown = at < n ? at : n;
     k->button = at > n + 15;
+}
+
+/* The full screens among them: 1 the loading screen, 2 the pause page, which
+ * goes down its rows a second each. */
+static inline int hk_test_page(HkPause *p, int n, float t)
+{
+    static const HkSpot spot[6] = { { 0.30f, 0.30f }, { 0.62f, 0.24f }, { 0.74f, 0.52f }, { 0.40f, 0.66f }, { 0.24f, 0.52f }, { 0.58f, 0.78f } };
+    int i;
+    if (n != 16) return n == 15;
+    memset(p, 0, sizeof *p);
+    p->n = HK_PAUSE_ROWS;
+    p->pick = (int)t % HK_PAUSE_ROWS;
+    for (i = 0; i < HK_PAUSE_ROWS; i++) { p->row[i] = (unsigned char)i; p->on[i] = i != HK_PAUSE_SKATER || t < 4; }
+    snprintf(p->line, sizeof p->line, "%s", "TEST: SPRAY THREE WALLS BY THE GATE!");
+    snprintf(p->area, sizeof p->area, "%s", "CANAL YARD");
+    p->tags_done = 5; p->tags_total = 16;
+    p->here = 1;
+    p->you.x = 0.5f; p->you.y = 0.55f;
+    p->face.x = sinf(0.4f); p->face.y = -cosf(0.4f);
+    p->spots = 6;
+    memcpy(p->spot, spot, sizeof spot);
+    p->souls = 1; p->soul[0].x = 0.68f; p->soul[0].y = 0.60f;
+    p->names = 2;
+    p->at[0].x = 0.16f; p->at[0].y = 0.14f; snprintf(p->name[0], sizeof p->name[0], "%s", "OLD HARBOUR");
+    p->at[1].x = 0.95f; p->at[1].y = 0.70f; snprintf(p->name[1], sizeof p->name[1], "%s", "SIXTH STREET");
+    p->age = t;
+    p->pick_age = t - (float)(int)t;
+    return 2;
 }
 
 /* t: seconds since the test began. */

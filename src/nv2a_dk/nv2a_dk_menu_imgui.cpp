@@ -45,6 +45,7 @@
 #include "nv2a_dk_menu_state.h"
 #include "dk_phone.h"
 #include "dk_phone_imgui.h"
+#include "dk_phone_map.h"
 #include "dk_hudkit.h"
 #include "dk_hud_test.h"
 #include "dk_button_icons.h"
@@ -3715,6 +3716,12 @@ __attribute__((weak)) unsigned xbox_hud_talk_face(unsigned char *out, unsigned h
  * in taking the game's own away: port/hud_box.h */
 __attribute__((weak)) int xbox_hud_read_scores(int *middle, const char *name[HK_SIDES], int count[HK_SIDES], int colour[HK_SIDES]);
 __attribute__((weak)) int xbox_hud_read_box(int kind, int *pick, int *port, int *waits);
+/* the full screens (port/hud_page.h): their part 2 is loading, 3 the pause */
+__attribute__((weak)) int xbox_hud_read_loading(void);
+__attribute__((weak)) int xbox_hud_read_pause(unsigned char id[HK_PAUSE_ROWS], unsigned char on[HK_PAUSE_ROWS], int *pick, char *line,
+                                              size_t cap, int *done, int *total);
+__attribute__((weak)) const PhMap *phone_map_get(void);
+__attribute__((weak)) int phone_map_marks_get(PhMarks *k);
 __attribute__((weak)) void xbox_hud_box_beat(int can_draw);
 __attribute__((weak)) void xbox_hud_box_drawn(int kind);
 __attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
@@ -3820,6 +3827,160 @@ static int hud_test(void)
     return n;
 }
 
+/* ---- The full screens ------------------------------------------------------
+ * Now Loading and the pause page (port/hud_page.h): each covers the picture,
+ * so the HUD isn't drawn under them, and what waits for an answer still goes
+ * over them. The pause page's map is the phone's own copy of the area's
+ * model (dk_phone_map.h), in a texture that is there only with the page. */
+static ImTextureData *g_map_td = nullptr;
+static const PhMap *g_map_of = nullptr;         /* the map it holds */
+static int g_map_idle = 0;
+static bool g_page_up = false;                  /* one of them was drawn last */
+
+static void map_take(const PhMap *m)
+{
+    const PhMapPic *pc = &m->pic[PH_MAP_PAUSE];
+    int x, y, k;
+    g_map_idle = 0;
+    if (g_map_td && (g_map_td->WantDestroyNextFrame || g_map_td->Status == ImTextureStatus_WantDestroy
+                     || g_map_td->Status == ImTextureStatus_Destroyed))
+        return;
+    if (g_map_td && g_map_of == m) return;
+    if (!pc->px || pc->w != PH_MAP_PAUSE_W || pc->h != PH_MAP_PAUSE_H) { g_map_of = nullptr; return; }
+    if (!g_map_td) {
+        g_map_td = IM_NEW(ImTextureData)();
+        g_map_td->Create(ImTextureFormat_RGBA32, PH_MAP_PAUSE_W, PH_MAP_PAUSE_H);
+        g_map_td->SetStatus(ImTextureStatus_WantCreate);
+        ImGui::RegisterUserTexture(g_map_td);
+    }
+    for (y = 0; y < PH_MAP_PAUSE_H; y++)        /* on the phone's grid, in its colours */
+        for (x = 0; x < PH_MAP_PAUSE_W; x++) {
+            static const unsigned char ground[2][3] = { { 70, 146, 146 }, { 56, 126, 128 } };
+            const unsigned char *q = pc->px + 4 * ((size_t)y * PH_MAP_PAUSE_W + x), *g = ground[x % 18 == 0 || y % 18 == 0];
+            unsigned char *o = (unsigned char *)g_map_td->Pixels + 4 * ((size_t)y * PH_MAP_PAUSE_W + x);
+            for (k = 0; k < 3; k++) o[k] = (unsigned char)ImMin(255, q[k] + g[k] * (255 - q[3]) / 255);
+            o[3] = 255;
+        }
+    if (g_map_td->Status != ImTextureStatus_WantCreate) {
+        ImTextureRect r = { 0, 0, (unsigned short)PH_MAP_PAUSE_W, (unsigned short)PH_MAP_PAUSE_H };
+        g_map_td->Updates.resize(0);
+        g_map_td->Updates.push_back(r);
+        g_map_td->UpdateRect = r;
+        g_map_td->SetStatus(ImTextureStatus_WantUpdates);
+    }
+    g_map_of = m;
+}
+
+static void map_drop(void)
+{
+    if (!g_map_td) return;
+    g_map_of = nullptr;
+    if (g_map_td->TexID != ImTextureID_Invalid) {
+        if (g_map_td->Status != ImTextureStatus_WantDestroy && ++g_map_idle >= 4) {
+            g_map_td->WantDestroyNextFrame = true;
+            g_map_td->UnusedFrames = 1;
+            g_map_td->SetStatus(ImTextureStatus_WantDestroy);
+        }
+        return;
+    }
+    g_map_idle = 0;
+    ImGui::UnregisterUserTexture(g_map_td);
+    IM_DELETE(g_map_td);
+    g_map_td = nullptr;
+}
+
+static bool map_spot(const PhMap *m, const float at[3], HkSpot *o)
+{
+    float x, y;
+    if (!ph_map_at(m, PH_MAP_PAUSE, at, &x, &y)) return false;
+    o->x = x / PH_MAP_PAUSE_W;
+    o->y = y / PH_MAP_PAUSE_H;
+    return o->x > -8 && o->x < 9 && o->y > -8 && o->y < 9;
+}
+
+/* What is on the map, as places on its picture. */
+static void pause_marks(HkPause *p, const PhMap *m)
+{
+    static PhMarks k;
+    int i, j;
+    if (!phone_map_marks_get || !phone_map_marks_get(&k)) return;
+    if (k.here && map_spot(m, k.you, &p->you)) {
+        const float ahead[3] = { k.you[0] + 400 * sinf(k.yaw), k.you[1], k.you[2] + 400 * cosf(k.yaw) };
+        HkSpot a;
+        p->face.x = 0; p->face.y = -1;
+        if (map_spot(m, ahead, &a)) {
+            const float dx = (a.x - p->you.x) * PH_MAP_PAUSE_W, dy = (a.y - p->you.y) * PH_MAP_PAUSE_H, n = sqrtf(dx * dx + dy * dy);
+            if (n > 1e-3f) { p->face.x = dx / n; p->face.y = dy / n; }
+        }
+        p->here = 1;
+    }
+    for (i = 0; i < k.spots; i++) if (map_spot(m, k.spot[i], &p->spot[p->spots])) p->spots++;
+    for (i = 0; i < k.souls; i++) if (map_spot(m, k.soul[i], &p->soul[p->souls])) p->souls++;
+    for (i = 0; i < k.names; i++) {
+        const char *nm = ph_map_name(k.name[i]);
+        if (!nm || !map_spot(m, k.name_at[i], &p->at[p->names])) continue;
+        for (j = 0; nm[j] && j < (int)sizeof p->name[0] - 1; j++)
+            p->name[p->names][j] = nm[j] == '|' ? ' ' : nm[j] >= 'a' && nm[j] <= 'z' ? (char)(nm[j] - 32) : nm[j];
+        p->name[p->names++][j] = 0;
+    }
+}
+
+/* The page that is up, if one is: 1 when it was drawn. */
+static int page_draw(int fb_w, int fb_h, float dt)
+{
+    static HkVert verts[HK_PAGE_VERTS];
+    static HkPause p;
+    static float clock, age, pick_age;
+    static int was_pick, was;
+    HkBuf b = { verts, 0, HK_PAGE_VERTS, 0 };
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    const PhMap *m = nullptr;
+    int pic[4], page = 0;
+    clock += dt;
+    if (clock > 3600) clock = 0;
+    if (hud_test()) page = hk_test_page(&p, hud_test(), fmodf((float)ImGui::GetTime(), 8.0f));
+    else if (xbox_hud_read_loading && xbox_hud_read_loading()) page = 1;
+    else if (xbox_hud_read_pause) {
+        memset(&p, 0, sizeof p);
+        if ((p.n = xbox_hud_read_pause(p.row, p.on, &p.pick, p.line, sizeof p.line, &p.tags_done, &p.tags_total)) != 0
+            && phone_map_get && (m = phone_map_get()) != nullptr) page = 2;
+    }
+    if (page != 2) { map_drop(); }
+    g_page_up = page != 0;
+    if (!page) { was = 0; return 0; }
+    dk_ui_pic_rect(pic);
+    if (pic[2] <= 0 || pic[3] <= 0) { pic[0] = pic[1] = 0; pic[2] = fb_w; pic[3] = fb_h; }
+    if (page == 1) {
+        hk_draw_loading(&b, clock, float(pic[2]), float(pic[3]));
+        kit_put(dl, &b, pic);
+    } else {
+        HkRect at;
+        if (!hud_test()) {
+            age = was == 2 ? age + dt : 0;
+            pick_age = was != 2 ? 9.0f : p.pick != was_pick ? 0 : pick_age + dt;
+            was_pick = p.pick;
+            p.age = age;
+            p.pick_age = pick_age;
+            pause_marks(&p, m);
+            if (xbox_hud_area) xbox_hud_area(p.area, sizeof p.area);
+            if (!p.line[0] && xbox_phone_goal && xbox_phone_goal(p.line, sizeof p.line))
+                for (int i = 0; p.line[i]; i++) if (p.line[i] >= 'a' && p.line[i] <= 'z') p.line[i] = (char)(p.line[i] - 32);
+            map_take(m);
+        }
+        hk_draw_pause(&b, &p, float(pic[2]), float(pic[3]), &at);
+        kit_put(dl, &b, pic);
+        if (g_map_td && g_map_of == m && m)
+            dl->AddImage(g_map_td->GetTexRef(), ImVec2(at.x0 + float(pic[0]), at.y0 + float(pic[1])),
+                         ImVec2(at.x1 + float(pic[0]), at.y1 + float(pic[1])));
+        b.n = b.dropped = 0;
+        hk_draw_pause_map(&b, &p, float(pic[2]), float(pic[3]), &at);
+        kit_put(dl, &b, pic);
+    }
+    was = page;
+    if (!hud_test() && xbox_hud_box_drawn) xbox_hud_box_drawn(page + 1);
+    return 1;
+}
+
 /* The mission's line across the middle on masking tape as it comes, once
  * for each time one is given: off since the owner asked for ReJet's way with
  * it (Dec 31, 2026), where the line in the corner is all there is.
@@ -3836,6 +3997,14 @@ static int hud_centre_banner(void)
 
 static int hud_pending(void)
 {
+    if (g_page_up || g_map_td) return 1;
+    if (xbox_hud_read_loading && xbox_hud_read_loading()) return 1;
+    if (xbox_hud_read_pause) {
+        unsigned char id[HK_PAUSE_ROWS], on[HK_PAUSE_ROWS];
+        char line[256];
+        int pick, d, t;
+        if (xbox_hud_read_pause(id, on, &pick, line, sizeof line, &d, &t)) return 1;
+    }
     int show[3] = { 0, 0, 0 }, cans, cap, boosting;
     float hp, speed;
     if (!xbox_hud_style || !xbox_hud_read || !xbox_hud_style())
@@ -3912,7 +4081,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
     if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()) || dk_menu_phone_hud_off())
-        { g_talk_up = g_scores_up = false; return; }
+        { g_talk_up = g_scores_up = g_page_up = false; map_drop(); return; }
     memset(&s, 0, sizeof s);
     xbox_hud_read(show, &s.health, &s.cans, &s.cans_cap, &s.speed, &s.boosting);
     if (s.health >= trail) {
@@ -4057,12 +4226,13 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         s.tags_aside = aside[0] * w;
         s.speed_aside = aside[1] * w;
     }
-    hk_draw_deck(&b, &s, float(pic[2]), float(pic[3]));   /* DECK or CLASSIC only */
+    const int page = style == 3 && page_draw(fb_w, fb_h, dt);      /* a full screen: nothing of the HUD's under it */
+    if (!page) hk_draw_deck(&b, &s, float(pic[2]), float(pic[3]));  /* DECK or CLASSIC only */
     static int soul_drawn;                /* the other half of the catch's [SOUL] line */
     if (s.show_soul && s.soul_no != soul_drawn)
         fprintf(stderr, "[SOUL] No. %d on screen: Encore's popup\n", s.soul_no);
     soul_drawn = s.show_soul ? s.soul_no : 0;
-    if (style == 3 && g_talk_up) {              /* whoever is talking, over everything else */
+    if (style == 3 && g_talk_up && !page) {     /* whoever is talking, over everything else */
         static HkVert tverts[HK_TALK_VERTS];
         HkBuf tb = { tverts, 0, HK_TALK_VERTS, 0 };
         HkFace face;
@@ -4077,7 +4247,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     if (style == 3 && (g_scores_up || s.ask || s.msg)) {
         static HkVert bverts[HK_TALK_VERTS];
         HkBuf bb = { bverts, 0, HK_TALK_VERTS, 0 };
-        if (g_scores_up) {
+        if (g_scores_up && !page) {
             hk_draw_scores(&bb, &s, float(pic[2]), float(pic[3]));
             kit_put(ImGui::GetBackgroundDrawList(), &bb, pic);
         }
@@ -4211,6 +4381,9 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     if (g_broken || !g_init) return;
     /* Self-gate before any frame begins: a live HUD, corner text or
      * the cutscene skip's prompt is the only reason to run one. */
+    /* The pause page's map is read while there is time, in play: and before the
+     * phone looks, which asks for its own again whenever it does. */
+    if (dk_menu_page_pause() && phone_map_get) phone_map_get();
     const int phone = dk_phone_tick();      /* the flip phone, once a present whatever else shows */
     {
         char abuf[96];

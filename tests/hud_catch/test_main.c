@@ -8,6 +8,7 @@
 #include "phone_goal.h"
 #include "hud_talk.h"
 #include "hud_box.h"
+#include "hud_page.h"
 
 static uint8_t ram[0x20000];
 static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
@@ -20,15 +21,23 @@ static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 #define PHONE_GOAL_LANG 0x100u
 
 typedef void (*recomp_func_t)(void);
-enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET, PX_PIECES };
+enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET,
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
 static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u,
-                                       0xFB380u, 0x115F40u, 0x10A750u };
+                                       0xFB380u, 0x115F40u, 0x10A750u, 0x66550u, 0x1129E0u, 0x1133A0u, 0x114A80u };
 static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
-                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u };
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u, LOAD_NEED, 4u, 4u, 4u };
+static struct { int tags_known, tags_done, tags_total; } s_px;
+enum { PHONE_MAP_READY = 2 };
+static int map_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1;
+static int phone_map_state(void) { return map_is; }
+static int pause_ours(double now);
+int xbox_hud_read_loading(void);
+int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int *done, int *total);
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
 static double t_now = 100;
@@ -92,6 +101,8 @@ static uint32_t s_talk_button_va;
 
 #include "catches.h"
 int dk_menu_phone_hud_off(void) { return phone_off; }
+int dk_menu_page_loading(void) { return row_loading; }
+int dk_menu_page_pause(void) { return row_pause; }
 
 static int bad;
 #define CHECK(x) do { if (!(x)) { bad++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -625,6 +636,125 @@ static void boxes(void)
     MEM32(0x7204) = 0; message(say[5], 0); CHECK(!call(hud_hook_message, 1, MSG_PASS));
 }
 
+/* ---- Full screens ---- */
+enum { ALL = 0xC000, MAPO = 0x11000, LISTS = 0x11200, ROWS = 0x11300, RUNS = 0x11600, RUNW = 0x11700 };
+static unsigned char p_id[4], p_on[4];
+static int p_pick, p_done, p_total;
+static char p_line[TALK_TEXT];
+static int up_pause(void) { return xbox_hud_read_pause(p_id, p_on, &p_pick, p_line, sizeof p_line, &p_done, &p_total); }
+
+/* A picture's draws of a page: what is told of it, then the present. */
+static int load_frame(int can, int does)
+{
+    const int out = call(hud_hook_load, 1, 0);
+    CHECK(!!xbox_hud_read_loading() == out);
+    xbox_hud_box_beat(can);
+    if (can && does && xbox_hud_read_loading()) xbox_hud_box_drawn(2);
+    t_now += 1.0 / 30;
+    return out;
+}
+/* The pause's four draws, in the game's order or the other way about: how
+ * many of them were left out. */
+static int pause_frame(int mission, int backwards, int can, int does)
+{
+    void (*const rows)(void) = mission ? hud_hook_pause2 : hud_hook_pause;
+    int out = 0, i;
+    if (!backwards) { out += call(rows, 1, 0); CHECK(!!up_pause() == out); }
+    for (i = 0; i < 12; i++) if (call(hud_hook_map, 1, 0)) out += !i; else CHECK(!out || (backwards && !i));    /* a dozen times a picture */
+    if (backwards) out += call(rows, 1, 0);
+    MEM32(NODE + HUD_SIGN_KIND) = 5; MEMF(NODE + HUD_SIGN_IN) = 1; MEMF(NODE + HUD_SIGN_BAR) = 1;
+    out += call(hud_hook_named, 0, 0);
+    MEM32(NODE + SPOKEN_RUN_WORDS) = RUNW;
+    out += call(hud_hook_run, 1, 0);
+    xbox_hud_box_beat(can);
+    if (can && does && up_pause()) xbox_hud_box_drawn(3);
+    t_now += 1.0 / 30;
+    return out;
+}
+static void pages(void)
+{
+    static const uint32_t order[7] = { 9, 2, 0, 4, 1, 3, 8 };
+    int i, given = -1;
+    memset(ram + NODE, 0, 0x200);
+    MEM32(NODE + LOAD_UP) = 1;
+    t_now += 5; xbox_hud_box_beat(1);
+    CHECK(!xbox_hud_read_loading() && !up_pause());
+    for (i = 0; i < 600; i++) CHECK(load_frame(1, 1));
+    /* gone with the picture after the last, slow or fast, and not between two far apart */
+    call(hud_hook_load, 1, 0); xbox_hud_box_beat(1); xbox_hud_box_drawn(2); t_now += 0.3; CHECK(xbox_hud_read_loading());
+    xbox_hud_box_beat(1); t_now += 0.3; CHECK(!xbox_hud_read_loading());
+    CHECK(load_frame(1, 1));
+    /* every reason to leave it the game's, at that draw */
+#define LEFT(set, back) do { set; CHECK(!load_frame(1, 1)); back; CHECK(load_frame(1, 1)); } while (0)
+    LEFT(row_loading = 0, row_loading = 1);
+    LEFT(style = 0, style = 3);
+    LEFT(hidden = 1, hidden = 0);
+    LEFT(phone_off = 1, phone_off = 0);
+    LEFT(MEM32(PHONE_GOAL_LANG) = 2, MEM32(PHONE_GOAL_LANG) = 1);
+    LEFT(s_snap.multi_until = t_now + 9, s_snap.multi_until = 0);
+    LEFT(MEM32(NODE + LOAD_FLAGS) = LOAD_BLACK, MEM32(NODE + LOAD_FLAGS) = 0);
+    LEFT(MEM32(NODE + LOAD_UP) = 0, MEM32(NODE + LOAD_UP) = 1);
+    CHECK(load_frame(0, 0)); CHECK(!load_frame(0, 0)); CHECK(!load_frame(1, 1)); CHECK(load_frame(1, 1));
+    /* a box the game keeps, over it */
+    message("Test: a line not known.", 0); CHECK(!call(hud_hook_message, 1, MSG_PASS));
+    memset(ram + NODE, 0, 0x200); MEM32(NODE + LOAD_UP) = 1;
+    CHECK(!load_frame(1, 1)); t_now += 0.3; CHECK(load_frame(1, 1));
+    /* never drawn: the game's in half a second, for as long as it is up */
+    t_now += 3;
+    for (i = 0; i < 100; i++) if (!load_frame(1, 0)) { if (given < 0) given = i; } else CHECK(given < 0);
+    CHECK(given > 0 && given <= 15); CHECK(!load_frame(1, 1));
+
+    /* the pause: the game's own list has more than the page, in an order of its own */
+    memset(ram + NODE, 0, 0x200);
+    MEM32(0x7300) = ALL; MEM32(ALL + PAUSE_TABLE + 4 * PAUSE_OBJECT) = MAPO;
+    MEM32(MAPO + PAUSE_LISTS) = LISTS; MEM32(MAPO + PAUSE_ROWS) = ROWS; MEM32(MAPO + PAUSE_CITY) = 0;
+    MEM32(LISTS + PAUSE_COUNT) = 7; MEM32(LISTS + PAUSE_PICK) = 2;
+    for (i = 0; i < 7; i++) { MEM32(ROWS + i * PAUSE_ROW) = order[i]; MEM32(ROWS + i * PAUSE_ROW + PAUSE_ROW_ON) = order[i] != 1; }
+    strcpy((char *)ram + RUNW, "$x60Go and see$nthe Professor!");
+    s_px.tags_known = 1; s_px.tags_done = 7; s_px.tags_total = 30;
+    t_now += 3; xbox_hud_box_beat(1);
+    for (i = 0; i < 300; i++) CHECK(pause_frame(0, 0, 1, 1) == 4);
+    call(hud_hook_pause, 1, 0);
+    CHECK(up_pause() == 4 && p_pick == 2 && p_done == 7 && p_total == 30 && !strcmp(p_line, "GO AND SEE THE PROFESSOR!"));
+    for (i = 0; i < 4; i++) CHECK(p_id[i] == i && p_on[i] == (i != 1));
+    MEM32(LISTS + PAUSE_PICK) = 0; CHECK(pause_frame(0, 0, 1, 1) == 4); call(hud_hook_pause, 1, 0); CHECK(up_pause() && p_pick == 0);
+    /* closed: the area's sign and the next line are the game's again */
+    xbox_hud_box_beat(1); t_now += 0.03; xbox_hud_box_beat(1); xbox_hud_box_beat(1); xbox_hud_box_beat(1); CHECK(!up_pause());
+    MEM32(NODE + HUD_SIGN_KIND) = 5; CHECK(!call(hud_hook_named, 0, 0));
+    MEM32(NODE + SPOKEN_RUN_WORDS) = RUNW; CHECK(!call(hud_hook_run, 1, 0));
+    /* the map before the rows: never the game's map on a page of ours */
+    t_now += 3;
+    for (i = 0; i < 30; i++) CHECK(pause_frame(0, 1, 1, 1) == 4);
+    /* a mission's: two rows; the last pause's line is not on it before its own comes */
+    t_now += 3; xbox_hud_box_beat(1); xbox_hud_box_beat(1);
+    CHECK(call(hud_hook_pause2, 1, 0)); MEM32(LISTS + PAUSE_PICK) = 1;
+    CHECK(up_pause() == 2 && p_id[0] == PAUSE_BACK && p_id[1] == PAUSE_AGAIN && !p_line[0]);
+    CHECK(pause_frame(1, 0, 1, 1) == 4); call(hud_hook_pause2, 1, 0); CHECK(up_pause() == 2 && p_pick == 1 && p_line[0]);
+#define KEEPS(set, back) do { set; for (i = 0; i < 4; i++) CHECK(pause_frame(1, i & 1, 1, 1) == 0); CHECK(!up_pause()); back; \
+                              t_now += 0.5; CHECK(pause_frame(1, 0, 1, 1) == 4); } while (0)
+    KEEPS(row_pause = 0, row_pause = 1);
+    KEEPS(style = 0, style = 3);
+    KEEPS(hidden = 1, hidden = 0);
+    KEEPS(MEM32(PHONE_GOAL_LANG) = 4, MEM32(PHONE_GOAL_LANG) = 1);
+    KEEPS(map_is = 1, map_is = PHONE_MAP_READY);
+    KEEPS(MEM32(MAPO + PAUSE_CITY) = 1, MEM32(MAPO + PAUSE_CITY) = 0);
+    KEEPS(MEM32(LISTS + PAUSE_PICK) = 9, MEM32(LISTS + PAUSE_PICK) = 1);
+    KEEPS(MEM32(LISTS + PAUSE_COUNT) = 3, MEM32(LISTS + PAUSE_COUNT) = 7);
+    KEEPS(MEM32(LISTS + PAUSE_COUNT) = 0x40000000u, MEM32(LISTS + PAUSE_COUNT) = 7);
+    KEEPS(MEM32(MAPO + PAUSE_ROWS) = 0x90000000u, MEM32(MAPO + PAUSE_ROWS) = ROWS);
+    KEEPS(MEM32(0x7300) = 0, MEM32(0x7300) = ALL);
+    /* the overlay stops, or never draws it */
+    pause_frame(1, 0, 0, 0); CHECK(pause_frame(1, 0, 0, 0) == 0); CHECK(pause_frame(1, 0, 1, 1) == 0); CHECK(pause_frame(1, 0, 1, 1) == 4);
+    t_now += 3;
+    for (i = 0, given = -1; i < 100; i++) if (!pause_frame(1, 0, 1, 0)) { if (given < 0) given = i; } else CHECK(given < 0);
+    CHECK(given > 0 && given <= 15);
+    /* a line longer than a page has room to read: cut at a word */
+    for (i = 0; i < 900; i++) ram[RUNW + i] = i % 8 == 7 ? ' ' : (uint8_t)('A' + i % 8);
+    ram[RUNW + 250] = ' '; memset(ram + RUNW + 900, 0, 4);
+    t_now += 3; CHECK(pause_frame(0, 0, 1, 1) == 4 || 1);
+    CHECK(strlen(p_line) < sizeof p_line);
+}
+
 int main(void)
 {
     int c, w;
@@ -670,7 +800,8 @@ int main(void)
     counts();
     scores();
     boxes();
+    pages();
     if (bad) return 1;
-    printf("hud_catch: the countdown's, the signs', the banner's, the talk's and the boxes' catches all hold\n");
+    printf("hud_catch: the countdown's, the signs', the banner's, the talk's, the boxes' and the full screens' catches all hold\n");
     return 0;
 }

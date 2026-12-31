@@ -41,6 +41,7 @@
 #include "hud_rules.h"
 #include "dk_hud_test.h"
 #include "hud_box.h"
+#include "hud_page.h"
 #include "soul_live.h"
 
 static HkVert s_verts[HK_MAX_VERTS];
@@ -1354,6 +1355,83 @@ static void box_draw(void)
     printf("box_draw: scores, questions and messages fit every picture, %d verts at most\n", worst);
 }
 
+/* Now Loading and the pause page: whole in their buffer and on the picture,
+ * the rows clear of the map, whatever the names, the line and the marks. */
+static void page_draw(void)
+{
+    static const float size[][2] = { { 854, 480 }, { 640, 480 }, { 1024, 480 }, { 1120, 480 }, { 1920, 1080 }, { 1280, 720 } };
+    static const char *const line[] = { "", "GO!", "TEST: SPRAY THREE WALLS BY THE GATE!",
+        "FIND THE FIRST BY THE BUS STATION, THEN FOLLOW HIM OVER THE ROOFTOPS TO THE OLD TERMINAL AND DOWN INTO THE SEWER BEFORE THE POLICE GET THERE AND SHUT THE GATE, AND COME BACK TO THE GARAGE WITH EVERYONE YOU MET ON THE WAY IN ONE PIECE, IF YOU CAN, TONIGHT, OK?" };
+    HkPause p;
+    HkRect at, was = { 0, 0, 0, 0 };
+    HkBuf b;
+    Box box;
+    int i, j, k, n, worst = 0;
+    if (HK_PAUSE_SKATER != (int)PAUSE_SKATER || HK_PAUSE_SAVE != (int)PAUSE_SAVE || HK_PAUSE_NOTEBOOK != (int)PAUSE_NOTEBOOK
+        || HK_PAUSE_BACK != (int)PAUSE_BACK || HK_PAUSE_AGAIN != (int)PAUSE_AGAIN || HK_PAUSE_KINDS != (int)PAUSE_KINDS
+        || HK_PAUSE_ROWS != PAUSE_SHOWN) fail("page_draw: the kit and the port number the rows apart");
+    for (i = 0; i < 6; i++) {
+        const float w = size[i][0], h = size[i][1], u = h / 480;
+        for (j = 0; j < 400; j++) {
+            BUF(HK_PAGE_VERTS);
+            hk_draw_loading(&b, j / 60.0f, w, h);
+            box = box_of(&b);
+            if (b.dropped || b.n < 600) fail("page_draw: the loading page not whole");
+            if (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f) fail("page_draw: the loading page off the picture");
+            if (box.x0 > 0 || box.y0 > 0 || box.x1 < w || box.y1 < h) fail("page_draw: the loading page doesn't cover it");
+        }
+        for (j = 0; j < 64; j++) {
+            const int mission = j & 1;
+            memset(&p, 0, sizeof p);
+            p.n = pause_rows(mission, p.row);
+            p.pick = (j >> 1) % p.n;
+            for (k = 0; k < p.n; k++) p.on[k] = (unsigned char)!(j & 8 && k < 2);
+            snprintf(p.line, sizeof p.line, "%s", line[j >> 4]);
+            snprintf(p.area, sizeof p.area, "%s", j & 8 ? "ROKKAKU EXPO STADIUM, THE LONG WAY RND" : "CANAL YARD");
+            p.age = j & 4 ? 0 : 5; p.pick_age = j & 8 ? 0.05f : 5;
+            p.tags_total = j & 2 ? 0 : 99; p.tags_done = 99; p.souls = j & 4 ? 32 : 0;
+            BUF(HK_PAGE_VERTS);
+            hk_draw_pause(&b, &p, w, h, &at);
+            if (b.dropped) fail("page_draw: the pause page not whole");
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (p.age > 1 && (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f)) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
+                fail("page_draw: the pause page off the picture");
+            }
+            if (at.x0 < w * 0.4f || at.x1 > w || at.y0 < 0 || at.y1 > h - 100 * u) fail("page_draw: the map's place");
+            if (fabsf((at.y1 - at.y0) / (at.x1 - at.x0) - 326.0f / 444.0f) > 1e-3f) fail("page_draw: the map stretched");
+            if (j && memcmp(&at, &was, sizeof at)) fail("page_draw: the map moves about");
+            was = at;
+            if (p.age > 1) {                    /* the rows and the plate keep off each other, and the line off both */
+                float rows = 0, low = 0;
+                for (k = 6; k < b.n; k++) {
+                    if (b.v[k].x < at.x0 - 13.5f * u && b.v[k].y < at.y1 && b.v[k].y > 105 * u && b.v[k].x > rows) rows = b.v[k].x;
+                    if (b.v[k].x < at.x0 - 40 * u && b.v[k].y > low && !p.line[0]) low = b.v[k].y;
+                }
+                if (low > h - 100 * u) fail("page_draw: the rows down in the line's place");
+            }
+            p.here = 1;                         /* as much as there can be, all over the place */
+            p.you.x = (float)(j % 9) / 8; p.you.y = (float)(j % 7) / 6;
+            p.face.x = sinf((float)j); p.face.y = cosf((float)j);
+            p.spots = HK_PAUSE_TAGS; p.souls = HK_PAUSE_SOULS; p.names = HK_PAUSE_NAMES;
+            for (n = 0; n < HK_PAUSE_TAGS; n++) { p.spot[n].x = (n * 37 % 140) / 100.0f - 0.2f; p.spot[n].y = (n * 53 % 140) / 100.0f - 0.2f; }
+            for (n = 0; n < HK_PAUSE_SOULS; n++) p.soul[n] = p.spot[n * 2 + 1];
+            for (n = 0; n < HK_PAUSE_NAMES; n++) { p.at[n].x = (n * 37 % 300) / 100.0f - 1; p.at[n].y = (n * 53 % 300) / 100.0f - 1; snprintf(p.name[n], sizeof p.name[n], "THE LONGEST PLACE NAME OF ALL"); }
+            BUF(HK_PAGE_VERTS);
+            hk_draw_pause_map(&b, &p, w, h, &at);
+            if (b.dropped) fail("page_draw: the map's marks don't fit their buffer");
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (box.x0 < at.x0 - 30 * u || box.x1 > at.x1 + 9 * u || box.y0 < at.y0 - 40 * u || box.y1 > at.y1 + 6 * u) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0 - at.x0, box.x1 - at.x1, box.y0 - at.y0, box.y1 - at.y1);
+                fail("page_draw: a mark off the map");
+            }
+        }
+    }
+    printf("page_draw: the loading and pause pages fit every picture, %d verts at most\n", worst);
+}
+
 static void pickup_draw(void)
 {
     HkState s;
@@ -1597,6 +1675,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "pickup_draw")) pickup_draw();
     else if (!strcmp(argv[1], "talk_draw")) talk_draw();
     else if (!strcmp(argv[1], "box_draw")) box_draw();
+    else if (!strcmp(argv[1], "page_draw")) page_draw();
     else if (!strcmp(argv[1], "letters")) letters();
     else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();

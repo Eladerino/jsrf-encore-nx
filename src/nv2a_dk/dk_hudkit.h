@@ -195,6 +195,31 @@ typedef struct {
     unsigned deck_fx;       /* HK_FX_ bits: the Deck's speed and boost extras (the game sets all four) */
 } HkState;
 
+/* The full screens (hk_draw_loading, hk_draw_pause). A row of the pause page,
+ * by the game's own number for it. */
+enum { HK_PAUSE_SKATER, HK_PAUSE_SAVE, HK_PAUSE_NOTEBOOK, HK_PAUSE_BACK, HK_PAUSE_AGAIN, HK_PAUSE_KINDS };
+#define HK_PAUSE_ROWS  4
+#define HK_PAUSE_TAGS  96
+#define HK_PAUSE_SOULS 32
+#define HK_PAUSE_NAMES 16
+typedef struct { float x, y; } HkSpot;  /* on the map's picture, 0..1 across it and down */
+typedef struct {
+    int   n, pick;                      /* rows, and the one picked */
+    unsigned char row[HK_PAUSE_ROWS], on[HK_PAUSE_ROWS];
+    char  line[256];                    /* what to do, "" for none */
+    char  area[40];
+    int   tags_done, tags_total;        /* total 0: not known */
+    int   here;                         /* you, and the way you face (a unit's step on the screen) */
+    HkSpot you, face;
+    int   spots, souls, names;
+    HkSpot spot[HK_PAUSE_TAGS], soul[HK_PAUSE_SOULS], at[HK_PAUSE_NAMES];
+    char  name[HK_PAUSE_NAMES][32];     /* the places round the area, upper case */
+    float age, pick_age;                /* seconds since it came, and since the pick moved */
+} HkPause;
+
+/* Where a picture goes, in the frame. */
+typedef struct { float x0, y0, x1, y1; } HkRect;
+
 /* The words the game puts up around a race or a mission's end, and a
  * lesson's GO and OK. hk_word_text gives each one's lettering. */
 enum { HK_WORD_NONE, HK_WORD_FINISH, HK_WORD_GAME_OVER, HK_WORD_GAME_SET, HK_WORD_YOU_LOSE,
@@ -364,6 +389,19 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt);
 #define HK_TALK_VERTS 32766
 typedef struct { float x, y, s; } HkFace;
 int hk_draw_talk(HkBuf *b, const HkState *s, float w, float h, HkFace *face);
+
+/* Now Loading: the whole frame dark, and a small tape turning in its corner.
+ * It says that the game is at work, not how far it is: nothing tells. */
+int hk_draw_loading(HkBuf *b, float clock, float w, float h);
+
+/* The pause page: the picture held under it darkened, the choices, the line
+ * and the map's plate, with *map where the map's picture goes (its sides as
+ * PH_MAP_PAUSE_W to PH_MAP_PAUSE_H, all of it to be seen). Then, over that
+ * picture, what is on the map and the area's name. A buffer each, or one
+ * after the other in one: HK_PAGE_VERTS of it is enough for either. */
+#define HK_PAGE_VERTS 49149
+int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map);
+int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect *map);
 
 /* A match's scores, a small deck each. Into a buffer of their own, as the
  * talk is. Returns the vertex count. */

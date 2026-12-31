@@ -602,7 +602,7 @@ static void map_in(Surf full, int x0, int y0, int w, int h, const PhMap *m, cons
     static const Rgb teal = { 70, 146, 146 }, grid = { 56, 126, 128 }, cross = { 226, 222, 60 }, dark = { 30, 26, 8 }, you = { 255, 240, 40 };
     static const Rgb spot0 = { 120, 64, 14 }, spot1 = { 250, 206, 40 }, spot2 = { 255, 240, 140 };
     static const Rgb soul0 = { 70, 18, 6 }, soul1 = { 238, 92, 20 }, soul2 = { 255, 170, 90 };
-    static const int step[PH_MAP_PICS] = { 6, 6, 13, 5 };
+    static const int step[PH_MAP_PICS] = { 6, 6, 13, 5, 20 };
     const PhMapPic *p = m ? &m->pic[pic] : NULL;
     const int close = pic == PH_MAP_CLOSE;
     uint8_t win[PH_MAP_PAGE_H * PH_MAP_PAGE_W * 3];     /* drawn on its own, so no mark can leave the window */

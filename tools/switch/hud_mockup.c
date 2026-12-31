@@ -335,6 +335,17 @@ int main(int argc, char **argv)
                 fprintf(stderr, "scores: %d verts, box: %d\n", sc, bx);
             }
         }
+        {
+            HkPause pg;
+            HkRect map;
+            const int page = hk_test_page(&pg, n, until);
+            if (page) b.n = 0;
+            if (page == 1) hk_draw_loading(&b, until, (float)W, (float)H);
+            if (page == 2) {
+                hk_draw_pause(&b, &pg, (float)W, (float)H, &map);
+                hk_draw_pause_map(&b, &pg, (float)W, (float)H, &map);
+            }
+        }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);
         fprintf(stderr, "test %d at %.1f s, %d triangles, %d dropped\n", n, until, b.n / 3, b.dropped);

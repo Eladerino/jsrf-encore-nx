@@ -452,6 +452,20 @@ int main(int argc, char **argv)
       CHECK(postaa_get(0) == 1 && postsharp_get(0) == 1 && pdepth_get(0) == 0);
       CHECK(gpubudget_get(0) == 2);
     }
+    /* the full screens: Encore's unless the player says otherwise, and never with Classic (which this build is) */
+    { static const struct { const char *row, *key; int (*get)(intptr_t), (*on)(void); } page[2] = {
+          { "LOADING SCREEN", "loading_screen", pgload_get, dk_menu_page_loading },
+          { "PAUSE SCREEN", "pause_screen", pgpause_get, dk_menu_page_pause } };
+      int k, at, d;
+      for (k = 0; k < 2; k++) {
+          for (d = 0, at = -1; at < 0 && d < (int)(sizeof k_pages / sizeof k_pages[0]); d++) at = row_find(d, page[k].row);
+          CHECK(at >= 0);
+          CHECK(cfg_get(page[k].key, -7) == -7 && page[k].get(0) == 1);     /* nothing kept until it is changed */
+          cfg_set(page[k].key, 0); CHECK(page[k].get(0) == 0);
+          cfg_set(page[k].key, 1); CHECK(page[k].get(0) == 1);
+          CHECK(hudstyle_get(0) == 0 && page[k].on() == 0);
+      }
+    }
     printf("menu_pages %s: %d checks, %d failed\n", argc > 1 ? argv[1] : "", checks, fails);
     return fails != 0;
 }

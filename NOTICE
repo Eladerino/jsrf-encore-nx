@@ -513,7 +513,9 @@ Design credit -- ReJet, by Rossybergg
   words; which picture is whose (port/hud_talk.h); that a box, once decided on, stays decided; and
   where the score boxes, the yes or no question, Retry and the message
   box keep what they show, and which message is which (port/hud_box.h);
-  and that Jet Technique's score is one of its own, the player's stat.
+  and that Jet Technique's score is one of its own, the player's stat;
+  and what the loading screen's and the pause page's draws are, and where
+  the page keeps its rows (port/hud_page.h).
   The code, the lettering and the look were written and drawn here; no
   ReJet art is in them.
 

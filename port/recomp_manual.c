@@ -2800,6 +2800,7 @@ unsigned xbox_now_playing_last(char *title, size_t tn)
  * lists and the cutscenes are asked for in xbox_phone_in_play, below. */
 static uint32_t s_phone_play_ms;
 __attribute__((weak)) int dk_menu_phone_on(void);
+int dk_menu_page_pause(void);           /* weak, with the pause page */
 __attribute__((weak)) int dk_menu_phone_on(void) { return 0; }
 static void phone_goal_step(uint32_t mission, double now);
 static void phone_gate_step(uint32_t flow, uint32_t mission, double since, double now)
@@ -4680,7 +4681,7 @@ void sub_00051FC0(void)
         soul_live_flow_step(m, flow, now);
         phone_gate_step(flow, flow_mission, map_state_at, now);
         phone_goal_step(flow_mission, now);
-        phone_map_step(m, flow, dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
+        phone_map_step(m, flow, (dk_menu_phone_on() || dk_menu_page_pause()) && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
         /* A latched restart-to-title request (Cheats batch 1). */
         cheats_restart_step(flow, flow_mission);
         /* JSRF_GMVAR_SET="t:idx=val[,idx=val...]" (test only): write game
@@ -14589,6 +14590,7 @@ void sub_0014C410(void)
 #include "hud_rules.h"
 #include "hud_talk.h"
 #include "hud_box.h"
+#include "hud_page.h"
 #include "soul_live.h"              /* the live soul indicator's reading and state */
 #include "hud_skip.h"
 #include "hud_streak.h"
@@ -14721,7 +14723,8 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
  * here by a logged session. Validated separately in xbox_hud_known. */
 enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
        PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE,
-       PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_RUN, PX_JET, PX_PIECES };
+       PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_RUN, PX_JET,
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call */
@@ -14741,6 +14744,10 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_MSG] = 0x6EC80u,        /* the message box: saving, loading, a lost controller */
     [PX_RUN] = 0x115F40u,       /* a line of words running by: a spoken call's, and the map's */
     [PX_JET] = 0x10A750u,       /* Jet Technique's score */
+    [PX_LOAD] = 0x66550u,       /* Now Loading */
+    [PX_PAUSE] = 0x1129E0u,     /* the street's pause: its rows, */
+    [PX_PAUSE2] = 0x1133A0u,    /* a mission's or a race's, */
+    [PX_MAP] = 0x114A80u,       /* and the area's map beside them */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14967,6 +14974,8 @@ int xbox_hud_known(void)
         s_px_need[PX_CALL] = SPOKEN_NEED;                   /* and in hud_talk.h */
         s_px_need[PX_RUN] = SPOKEN_RUN_NEED;
         s_px_need[PX_JET] = 4u;
+        s_px_need[PX_LOAD] = LOAD_NEED;                     /* and in hud_page.h */
+        s_px_need[PX_PAUSE] = s_px_need[PX_PAUSE2] = s_px_need[PX_MAP] = 4u;
         if (pok) hud_talk_button_find();
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
@@ -15668,6 +15677,11 @@ static void hud_hook_name(void);   /* T3: the trick name's draw (0x1045D0) */
 static void hud_hook_call(void);
 static void hud_hook_run(void);
 static void hud_hook_jet(void);
+static void hud_hook_load(void);
+static void hud_hook_pause(void);
+static void hud_hook_pause2(void);
+static void hud_hook_map(void);
+static int pause_ours(double now);
 static void hud_hook_tags(void);
 static void hud_hook_timer(void);
 static void hud_hook_place(void);
@@ -15680,6 +15694,10 @@ static recomp_func_t hud_watch_hook(uint32_t va);
 
 #define HUD_CODE_LO 0xF8000u
 #define HUD_CODE_HI 0x110000u
+#define PAGE_CODE_LO 0x112000u
+#define PAGE_CODE_HI 0x116000u
+#define LOAD_CODE_LO 0x66000u
+#define LOAD_CODE_HI 0x6F000u
 static uint32_t s_talk_button_va;       /* the talk boxes' button's draw, 0 not known */
 static void hud_hook_talk(void);
 static void hud_hook_face(void);
@@ -15697,11 +15715,19 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         recomp_func_t w = hud_watch_hook(va);
         if (w) return w;
     }
-    /* Every draw caught but three at most lies in this run of the game's code, and
-     * most calls that come through here don't: one test for those. */
+    /* The HUD's draws lie in one run of the game's code, the pause page's in
+     * another and the loading screen's and the messages' in a third; most calls
+     * that come through here are in none of them: a test for each. */
     if (va - HUD_CODE_LO >= HUD_CODE_HI - HUD_CODE_LO) {
-        if (va == s_px_va[PX_MSG] && __atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) return hud_hook_message;
-        if (va == s_px_va[PX_RUN] && __atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) return hud_hook_run;
+        if ((va - PAGE_CODE_LO < PAGE_CODE_HI - PAGE_CODE_LO || va - LOAD_CODE_LO < LOAD_CODE_HI - LOAD_CODE_LO)
+            && __atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
+            if (va == s_px_va[PX_MSG])    return hud_hook_message;
+            if (va == s_px_va[PX_RUN])    return hud_hook_run;
+            if (va == s_px_va[PX_LOAD])   return hud_hook_load;
+            if (va == s_px_va[PX_PAUSE])  return hud_hook_pause;
+            if (va == s_px_va[PX_PAUSE2]) return hud_hook_pause2;
+            if (va == s_px_va[PX_MAP])    return hud_hook_map;
+        }
         return va == s_talk_button_va ? hud_hook_talk_button : (recomp_func_t)0;
     }
     if (va == s_talk_button_va) return hud_hook_talk_button;
@@ -17402,6 +17428,7 @@ static void hud_sign_caught(int piece)
     double now = jsrf_now();
     recomp_func_t f;
     int word, take;
+    if (named && pause_ours(now)) { g_esp += 4; return; }   /* the area's name, over a map of ours: on our page */
     if (hud_ptr_ok(g_esp, 4u) && hud_ptr_ok(node, s_px_need[piece])) {
         kind = MEM32(node + HUD_SIGN_KIND);
         in = MEMF(node + HUD_SIGN_IN);
@@ -17753,7 +17780,7 @@ static void hud_talk_button_caught(void)
     const double now = jsrf_now();
     recomp_func_t f;
     if (hud_ptr_ok(g_esp, 8u) && hud_ptr_ok(node, TALK_FACE_NEED) && MEM32(node) == TALK_BUTTON_VT
-        && (talk_under(node, now)
+        && (talk_under(node, now) || pause_ours(now)        /* or the head of a mission's pause, the same class */
             || (now >= s_notice_at && now - s_notice_at < 0.1 && s_notice_parent
                 && MEM32(node + TALK_PARENT) == s_notice_parent))) {
         g_esp += 8;                             /* ret 4 */
@@ -17889,13 +17916,19 @@ static void hud_call_caught(void)
 }
 static void hud_hook_call(void) { hud_call_caught(); }
 
-/* A line of words running by: left out only under a spoken call of ours. The
- * map's is the same draw, and is the game's. */
+/* A line of words running by: left out only under a spoken call of ours, or
+ * with the pause page, whose line of what to do is the same draw. */
+static void pause_line(uint32_t words);
 static void hud_run_caught(void)
 {
     const double now = jsrf_now();
     if (hud_ptr_ok(g_esp, 8u) && s_spoken.line && g_ecx == s_spoken.line
         && now >= s_spoken_line_at && now - s_spoken_line_at < 0.1) {
+        g_esp += 8;                             /* ret 4 */
+        return;
+    }
+    if (hud_ptr_ok(g_esp, 8u) && hud_ptr_ok(g_ecx, SPOKEN_RUN_NEED) && pause_ours(now)) {
+        pause_line(MEM32(g_ecx + SPOKEN_RUN_WORDS));
         g_esp += 8;                             /* ret 4 */
         return;
     }
@@ -18035,7 +18068,7 @@ static struct {
     int n, middle;
     struct { int32_t face, count; uint32_t whose, team; } side[SCORE_SIDES];
 } s_scores;
-enum { BOX_ASK, BOX_MSG, BOX_KINDS };
+enum { BOX_ASK, BOX_MSG, BOX_LOAD, BOX_PAUSE, BOX_KINDS };     /* the last two are full screens (below) */
 static struct { double seen; int what, pick, port, hold; } s_box[BOX_KINDS];
 static uint32_t s_box_seq;              /* of s_scores and s_box */
 static BoxHold s_box_hold[3];           /* a question's, Retry's, a message's */
@@ -18043,7 +18076,14 @@ static int s_box_can;                   /* the overlay's word at the last presen
 static unsigned s_box_drawn[BOX_KINDS]; /* and how many of each it has drawn */
 static unsigned long s_cnt_box_skip;
 
-void xbox_hud_box_beat(int can_draw) { __atomic_store_n(&s_box_can, can_draw, __ATOMIC_RELEASE); }
+static unsigned s_box_shown;            /* pictures the overlay has been asked over */
+static double s_box_games = -1e9;       /* the game's own box was drawn last: no full screen of ours goes over it */
+
+void xbox_hud_box_beat(int can_draw)
+{
+    __atomic_store_n(&s_box_can, can_draw, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s_box_shown, 1u, __ATOMIC_ACQ_REL);
+}
 void xbox_hud_box_drawn(int kind) { __atomic_add_fetch(&s_box_drawn[kind], 1u, __ATOMIC_ACQ_REL); }
 
 static void hud_scores_caught(void)
@@ -18134,6 +18174,7 @@ static void box_caught(int piece, int hold, int kind, int what, int pick, int po
             s_box[kind].what = 0;
             __atomic_add_fetch(&s_box_seq, 1u, __ATOMIC_RELEASE);
         }
+        s_box_games = now;
         hud_px_through(piece);
         return;
     }
@@ -18363,6 +18404,229 @@ static void hud_banner_caught(void)
     }
     hud_px_through(PX_BANNER);
 }
+/* ---- Full screens --------------------------------------------------------
+ * Now Loading and the pause page, each on a row of the menu (LOADING SCREEN,
+ * PAUSE SCREEN) that gives the game's own back. A full screen of ours covers
+ * all there is, so it is taken only while the overlay can draw it and goes on
+ * to (box_hold), never over a box of the game's own, and never with something
+ * on it that couldn't be read. port/hud_page.h has their fields.
+ *
+ * The pause page is four of the game's draws: its rows, the area's map, the
+ * area's name and the line of what to do. The rows' draw is where the page is
+ * read and decided on; the others go by it. The whole city, the notebook and
+ * the skaters are pages of their own and the game's. */
+__attribute__((weak)) int dk_menu_page_loading(void);
+__attribute__((weak)) int dk_menu_page_loading(void) { return 0; }
+__attribute__((weak)) int dk_menu_page_pause(void);
+__attribute__((weak)) int dk_menu_page_pause(void) { return 0; }
+
+static struct { double at; unsigned shown; } s_page[2];     /* loading, pause: the last draw taken */
+static struct {
+    int n, pick, tags, tags_done, tags_total;
+    uint8_t id[PAUSE_SHOWN], on[PAUSE_SHOWN];
+    char line[TALK_TEXT];
+} s_pause;
+static uint32_t s_page_seq;
+static BoxHold s_page_hold[2];
+
+static void page_mark(int k, double now)
+{
+    s_page[k].at = now;
+    s_page[k].shown = __atomic_load_n(&s_box_shown, __ATOMIC_ACQUIRE);
+}
+
+/* What both ask, whatever is on them. */
+static int page_may(double now) { return hud_say_ours(now) && !(now >= s_box_games && now - s_box_games < 0.2); }
+static int page_hold(int k, uint32_t node, double now)
+{
+    static int refused[2];
+    BoxHold *h = &s_page_hold[k];
+    const int kind = k ? BOX_PAUSE : BOX_LOAD;
+    const int take = box_hold(h, node, __atomic_load_n(&s_box_can, __ATOMIC_ACQUIRE),
+                              __atomic_load_n(&s_box_drawn[kind], __ATOMIC_ACQUIRE), now);
+    if (h->refused && !refused[k])
+        fprintf(stderr, "[HUDPAGE] t=%.2f %s page GIVEN BACK: Encore's was never drawn\n", now, k ? "the pause" : "the loading");
+    refused[k] = h->refused;
+    return take;
+}
+/* The game's from here: never the two of them at once. */
+static void page_drop(int k)
+{
+    if (!s_page[k].at) return;
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_ACQ_REL);
+    s_page[k].at = 0;
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_RELEASE);
+}
+
+static void hud_load_caught(void)
+{
+    static int l_take = -1;
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    uint32_t up, flags;
+    int take;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, LOAD_NEED)) { hud_px_through(PX_LOAD); return; }
+    up = MEM32(node + LOAD_UP);
+    flags = MEM32(node + LOAD_FLAGS);
+    take = up == 1u && !(flags & LOAD_BLACK) && dk_menu_page_loading() && page_may(now) && page_hold(0, node, now);
+    if (hud_logging() && take != l_take)
+        fprintf(stderr, "[HUDPAGE] t=%.2f loading %08X pass %u up %u flags %X -> %s\n", now, node, MEM32(g_esp + 4u), up, flags,
+                take ? "taken" : "the game's");
+    l_take = take;
+    if (!take) { page_drop(0); hud_px_through(PX_LOAD); return; }
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_ACQ_REL);
+    page_mark(0, now);
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_RELEASE);
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_load(void) { hud_load_caught(); }
+
+/* The page's rows as they stand: how many, 0 when it isn't one of ours. */
+static int pause_read(int mission, uint8_t id[PAUSE_SHOWN], uint8_t on[PAUSE_SHOWN], int *pick)
+{
+    const uint32_t all = hud_ptr_ok(PAUSE_HOLDER, 4u) ? MEM32(PAUSE_HOLDER) : 0;
+    uint32_t map, lists, rows, count, i;
+    int n, k;
+    if (!hud_ptr_ok(all, PAUSE_TABLE + PAUSE_OBJECT * 4u + 4u)) return 0;
+    map = MEM32(all + PAUSE_TABLE + PAUSE_OBJECT * 4u);
+    if (!hud_ptr_ok(map, PAUSE_NEED) || MEM32(map + PAUSE_CITY)) return 0;
+    lists = MEM32(map + PAUSE_LISTS);
+    rows = MEM32(map + PAUSE_ROWS);
+    if (!hud_ptr_ok(lists, PAUSE_PICK + 4u)) return 0;
+    count = MEM32(lists + PAUSE_COUNT);
+    if (!count || count > PAUSE_ROWS_MAX || !hud_ptr_ok(rows, count * PAUSE_ROW)) return 0;
+    n = pause_rows(mission, id);
+    for (k = 0; k < n; k++) {
+        for (i = 0; i < count && MEM32(rows + i * PAUSE_ROW) != id[k]; i++) {}
+        if (i == count) return 0;               /* a row that isn't there: not a page known here */
+        on[k] = MEM32(rows + i * PAUSE_ROW + PAUSE_ROW_ON) != 0;
+    }
+    *pick = (int)MEM32(lists + PAUSE_PICK);
+    return *pick >= 0 && *pick < n ? n : 0;
+}
+
+/* Whether the pause page on the screen is ours, for what goes with it. */
+static int pause_ours(double now)
+{
+    return s_page[1].at > 0 && page_up(s_page[1].at, s_page[1].shown, now, __atomic_load_n(&s_box_shown, __ATOMIC_ACQUIRE));
+}
+
+static void hud_pause_caught(int piece)
+{
+    static int l_take = -1;
+    static double l_at;
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    uint8_t id[PAUSE_SHOWN] = { 0 }, on[PAUSE_SHOWN] = { 0 };
+    int n = 0, pick = -1, take;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, 4u) || !box_pass_ok()) { hud_px_through(piece); return; }
+    if (now - l_at > 0.5) s_pause.line[0] = 0;  /* another pause: its line is yet to come */
+    l_at = now;
+    take = dk_menu_page_pause() && page_may(now) && phone_map_state() == PHONE_MAP_READY
+        && (n = pause_read(piece == PX_PAUSE2, id, on, &pick)) != 0 && page_hold(1, node, now);
+    if (hud_logging() && take != l_take)
+        fprintf(stderr, "[HUDPAGE] t=%.2f pause %08X, a %s, %d rows on %d, map %d -> %s\n", now, node,
+                piece == PX_PAUSE2 ? "mission's" : "street's", n, pick, phone_map_state(), take ? "taken" : "the game's");
+    l_take = take;
+    if (!take) { page_drop(1); hud_px_through(piece); return; }
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_ACQ_REL);
+    page_mark(1, now);
+    s_pause.n = n;
+    s_pause.pick = pick;
+    memcpy(s_pause.id, id, sizeof id);
+    memcpy(s_pause.on, on, sizeof on);
+    s_pause.tags = s_px.tags_known;
+    s_pause.tags_done = s_px.tags_done;
+    s_pause.tags_total = s_px.tags_total;
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_RELEASE);
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_pause(void) { hud_pause_caught(PX_PAUSE); }
+static void hud_hook_pause2(void) { hud_pause_caught(PX_PAUSE2); }
+
+/* The line of what to do, whole: the game runs it by a piece at a time. */
+static void pause_line(uint32_t words)
+{
+    uint8_t raw[SPOKEN_TEXT];
+    char line[SPOKEN_TEXT];
+    int n;
+    if (!box_words(words, raw, sizeof raw) || (n = talk_text(raw, line, NULL, sizeof line, NULL)) <= 0) return;
+    if (n >= (int)sizeof s_pause.line) {        /* cut at a word */
+        for (n = (int)sizeof s_pause.line - 4; n && line[n] != ' '; n--) {}
+        memcpy(line + n, "...", 4);
+    }
+    if (!strcmp(line, s_pause.line)) return;
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_ACQ_REL);
+    memcpy(s_pause.line, line, strlen(line) + 1);
+    __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_RELEASE);
+}
+
+/* The area's map: drawn on our page from the phone's copy of the same model. */
+static void hud_map_caught(void)
+{
+    static double l_at = -1e9;
+    static unsigned l_shown;                    /* the picture it first came on, */
+    static int l_first;                         /* and what was guessed there */
+    const double now = jsrf_now();
+    const unsigned shown = __atomic_load_n(&s_box_shown, __ATOMIC_ACQUIRE);
+    uint8_t id[PAUSE_SHOWN], on[PAUSE_SHOWN];
+    int pick, ours = pause_ours(now);
+    /* it may be drawn before the rows, on the page's first picture: then it is
+     * left out if the page looks like being ours */
+    if (now - l_at > 0.3) {
+        l_shown = shown;
+        l_first = dk_menu_page_pause() && page_may(now) && phone_map_state() == PHONE_MAP_READY
+            && __atomic_load_n(&s_box_can, __ATOMIC_ACQUIRE)
+            && (pause_read(0, id, on, &pick) || pause_read(1, id, on, &pick));
+    }
+    l_at = now;
+    if (!ours && l_first && shown == l_shown) ours = 1;
+    if (!hud_ptr_ok(g_esp, 8u) || !ours) { hud_px_through(PX_MAP); return; }
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_map(void) { hud_map_caught(); }
+
+/* The overlay's view: 1 while the loading screen is Encore's. */
+int xbox_hud_read_loading(void)
+{
+    typeof(s_page[0]) v;
+    int tries;
+    memset(&v, 0, sizeof v);
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_page_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        v = s_page[0];
+        if (__atomic_load_n(&s_page_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    return v.at > 0 && page_up(v.at, v.shown, jsrf_now(), __atomic_load_n(&s_box_shown, __ATOMIC_ACQUIRE));
+}
+/* And the pause page: how many rows, which each is and whether it can be
+ * picked, the line, and the area's tags (total 0: not known). 0 when none. */
+int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap,
+                        int *done, int *total)
+{
+    typeof(s_page[0]) v;
+    typeof(s_pause) p;
+    int tries;
+    memset(&v, 0, sizeof v);
+    memset(&p, 0, sizeof p);
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_page_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        v = s_page[1];
+        p = s_pause;
+        if (__atomic_load_n(&s_page_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    if (!(v.at > 0) || !page_up(v.at, v.shown, jsrf_now(), __atomic_load_n(&s_box_shown, __ATOMIC_ACQUIRE))) return 0;
+    memcpy(id, p.id, sizeof p.id);
+    memcpy(on, p.on, sizeof p.on);
+    *pick = p.pick;
+    snprintf(line, cap, "%s", p.line);
+    *done = p.tags_done;
+    *total = p.tags ? p.tags_total : 0;
+    return p.n;
+}
+
 static void hud_hook_banner(void) { hud_banner_caught(); }
 
 /* The overlay's view of the race: the timer while its node drew in the

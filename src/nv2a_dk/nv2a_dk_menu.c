@@ -281,6 +281,7 @@ static int s_np_cache = -1;
 static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
 static int s_loc_cache = -1, s_mis_cache = -1;
+static int s_pgload_cache = -1, s_pgpause_cache = -1;
 static int s_phone_cache = -1, s_pshell_cache = -1, s_pcover_cache = -1, s_pcharm_cache = -1, s_psound_cache = -1, s_phome_cache = -1, s_pzoom_cache = -1;
 static int s_quick_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
@@ -300,6 +301,8 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "tape_label")) s_tape_cache = -1;
     if (!strcmp(key, "hud_location")) s_loc_cache = -1;
     if (!strcmp(key, "hud_mission")) s_mis_cache = -1;
+    if (!strcmp(key, "loading_screen")) s_pgload_cache = -1;
+    if (!strcmp(key, "pause_screen")) s_pgpause_cache = -1;
     if (!strcmp(key, "phone")) s_phone_cache = -1;
     if (!strcmp(key, "phone_shell")) s_pshell_cache = -1;
     if (!strcmp(key, "phone_cover")) s_pcover_cache = -1;
@@ -1412,6 +1415,15 @@ int dk_menu_hud_location(void) { return loc_get(0); }
 static int  mis_get(intptr_t a) { (void)a; if (s_mis_cache < 0) s_mis_cache = cfg_get("hud_mission", 1) != 0; return s_mis_cache; }
 static void mis_set(intptr_t a, int on) { (void)a; cfg_set("hud_mission", !!on); }
 int dk_menu_hud_mission(void) { return mis_get(0) && hudstyle_get(0) != 0; }
+/* The full screens the Deck draws in the game's place (port/hud_page.h):
+ * the loading_screen and pause_screen keys, 1 Encore's, 0 the game's own. */
+static const char *k_page_choices[] = { "GAME'S OWN", "ENCORE" };
+static int  pgload_get(intptr_t a) { (void)a; if (s_pgload_cache < 0) s_pgload_cache = cfg_get("loading_screen", 1) != 0; return s_pgload_cache; }
+static void pgload_set(intptr_t a, int i) { (void)a; cfg_set("loading_screen", i == 1); }
+static int  pgpause_get(intptr_t a) { (void)a; if (s_pgpause_cache < 0) s_pgpause_cache = cfg_get("pause_screen", 1) != 0; return s_pgpause_cache; }
+static void pgpause_set(intptr_t a, int i) { (void)a; cfg_set("pause_screen", i == 1); }
+int dk_menu_page_loading(void) { return pgload_get(0) && hudstyle_get(0) != 0; }
+int dk_menu_page_pause(void)   { return pgpause_get(0) && hudstyle_get(0) != 0; }
 /* The live soul indicator (port/soul_live.h): the settings file's
  * soul_indicator key, read every frame by the flow step's lazy
  * read, so cached here like its HUD neighbours. Off by default:
@@ -1542,6 +1554,8 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. SKATER is the name of the skater you are playing as, and follows a change of skater. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW MISSION", "The DECK HUD keeps the mission's line up above it: what the game last asked you to do.", mis_get, mis_set),
+    CHOICE("LOADING SCREEN", "ENCORE is a small tape turning in the corner while the game loads. GAME'S OWN is the game's. ENCORE needs the DECK HUD, one player and English, and is the default. Applies at once; kept in the settings file.", pgload_get, pgload_set, k_page_choices),
+    CHOICE("PAUSE SCREEN", "ENCORE has the choices in wet paint and on tape beside the area's map. GAME'S OWN is the game's. The whole city, the notebook and the skaters are the game's in both. ENCORE needs the DECK HUD, one player and English, and is the default. Applies at once; kept in the settings file.", pgpause_get, pgpause_set, k_page_choices),
     CHECK("SOUL INDICATOR", "While a graffiti soul challenge is under way and on track, the soul's badge shows at the bottom left of the HUD, in every HUD style; it turns red when the challenge fails, and fades out when the soul is awarded. The challenge is read from the mission's own script, so the badge only ever shows what the game itself knows. Off by default. Applies at once; kept in the settings file.", soulind_get, soulind_set),
     CHECK("FLIP PHONE", "A 2002 flip phone on the D-pad, up while you skate; it never stops the game. Up opens it, Up and Down pick, Right goes in, Left goes back and shuts it. It has your music, the HUD's switches, the volume, and a cover and charm of its own under SETUP, where SHELL makes it a watch or a radio box. GRAFFITI there picks the design you spray, one size at a time, as CHANGE GRAFFITI does. MAP is the pause screen's map with you, the souls and the spots left to spray on it, and HOME in SETUP puts it in the tape's place. PLACE there slides the phone to anywhere across the screen. SKATER changes who you are with none of the game's screens; the area starts again. With the on-screen controls, PHONE beside the gear opens it, and it works by touch. It shuts by itself when you are hit, spray or a race starts. Off is the default while it is new. Kept in the settings file.", phone_get, phone_set),
 };

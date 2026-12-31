@@ -29,6 +29,11 @@ everything about them known. The last three wait for an answer, so for them:
 the game's is back at the very draw after the overlay can't draw, one that is
 never drawn is given back within half a second and stays the game's, and the
 answer shown is the game's own at that draw.
+
+Now Loading and the pause page, each on a menu row: taken whole or not at all,
+given back at the next draw when the overlay can't, never over a box of the
+game's own, and gone with the picture after the game stops drawing them. The
+pause's rows, their order and which can be picked are the game's own list.
 """
 import os
 import pathlib
@@ -55,8 +60,14 @@ weak = "__attribute__((weak)) int dk_menu_phone_hud_off(void) { return 0; }"    
 if weak not in body:
     raise SystemExit("hud_catch: the phone's HUD row is not asked where it was")
 body = body.replace(weak, "")
+for row in ("loading", "pause"):                                                # and its own of these
+    line = "__attribute__((weak)) int dk_menu_page_%s(void) { return 0; }" % row
+    if line not in body:
+        raise SystemExit("hud_catch: the page's row is not asked where it was")
+    body = body.replace(line, "")
 for real, here in (("0x001D0770u", "0x7000u"), ("MEM32(0x0019DCE0u)", "MEM32(0x7100u)"),
-                   ("MEM32(MSG_TABLE + 4u)", "MEM32(0x7204u)"), ("hud_ptr_ok(MSG_TABLE + 4u, 4u)", "hud_ptr_ok(0x7204u, 4u)")):  # into the test's memory
+                   ("MEM32(MSG_TABLE + 4u)", "MEM32(0x7204u)"), ("hud_ptr_ok(MSG_TABLE + 4u, 4u)", "hud_ptr_ok(0x7204u, 4u)"),
+                   ("hud_ptr_ok(PAUSE_HOLDER, 4u) ? MEM32(PAUSE_HOLDER)", "hud_ptr_ok(0x7300u, 4u) ? MEM32(0x7300u)")):  # into the test's memory
     if body.count(real) != 1:
         raise SystemExit("hud_catch: " + real + " is not where it was")
     body = body.replace(real, here)

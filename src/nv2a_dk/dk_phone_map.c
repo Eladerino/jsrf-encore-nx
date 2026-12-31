@@ -320,7 +320,8 @@ static int model_read(Span box, Span list, const Tex *tex, int texs, PhMap *m, T
 
 /* ---- drawing it ------------------------------------------------------------------- */
 
-#define FINE 3      /* dots across a pixel */
+/* Dots across a pixel: fewer for the large picture, whose pixels are small already. */
+#define FINE_OF(p) ((p)->w >= PH_MAP_PAUSE_W ? 2 : 3)
 
 static void sample(const Tex *t, int m, float u, float v, float *o)
 {
@@ -336,7 +337,7 @@ static void sample(const Tex *t, int m, float u, float v, float *o)
 
 static void tri(const PhMapPic *pic, float *zb, float *px, const Tri *t, const Tex *tex)
 {
-    const int w = pic->w * FINE, h = pic->h * FINE;
+    const int FINE = FINE_OF(pic), w = pic->w * FINE, h = pic->h * FINE;
     float x[3], y[3], iz[3], area, mx = 1e9f, my = 1e9f, nx = -1e9f, ny = -1e9f;
     int i, k, X, Y, x0, x1, y0, y1, mip = 0;
     for (i = 0; i < 3; i++) {
@@ -383,6 +384,7 @@ static void tri(const PhMapPic *pic, float *zb, float *px, const Tri *t, const T
 
 static int picture(PhMapPic *p, const Tris *a, const Tex *tex, int names)
 {
+    const int FINE = FINE_OF(p);
     const size_t n = (size_t)p->w * FINE * p->h * FINE;
     float *zb = (float *)calloc(n, sizeof *zb), *px = (float *)calloc(n * 4, sizeof *px);
     int i, x, y, k, u, v, pass;
@@ -451,19 +453,20 @@ PhMap *ph_map_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t 
     *why = "the map has no size";
     if (!(x1 - x0 > 1e-4f) || !(y1 - y0 > 1e-4f)) goto out;
     *why = "no memory";
-    {                                       /* all of it, in the middle */
-        PhMapPic *p = &m->pic[PH_MAP_WHOLE];
-        float zx = (PH_MAP_PAGE_W - 10) / (x1 - x0), zy = (PH_MAP_PAGE_H - 16) / (y1 - y0);
-        p->w = PH_MAP_PAGE_W; p->h = PH_MAP_PAGE_H;
+    for (i = 0; i < 2; i++) {               /* all of it, in the middle: the phone's page, and the pause page */
+        PhMapPic *p = &m->pic[i ? PH_MAP_PAUSE : PH_MAP_WHOLE];
+        float zx, zy;
+        p->w = i ? PH_MAP_PAUSE_W : PH_MAP_PAGE_W; p->h = i ? PH_MAP_PAUSE_H : PH_MAP_PAGE_H;
+        zx = (float)(p->w - (i ? 34 : 10)) / (x1 - x0); zy = (float)(p->h - (i ? 46 : 16)) / (y1 - y0);
         p->zoom = zx < zy ? zx : zy;
         p->ox = (float)p->w / 2 - p->zoom * (x0 + x1) / 2;
         p->oy = (float)p->h / 2 - p->zoom * (y0 + y1) / 2;
-        if (!picture(p, &a, tex, 0)) goto out;
+        if (!picture(p, &a, tex, i)) goto out;
     }
     for (i = 0; i < PH_MAP_PICS; i++) {     /* two that slide under you, and the home screen's whole */
         PhMapPic *p = &m->pic[i];
         float zx = 104 / (x1 - x0), zy = 66 / (y1 - y0);
-        if (i == PH_MAP_WHOLE) continue;
+        if (i == PH_MAP_WHOLE || i == PH_MAP_PAUSE) continue;
         p->zoom = i == PH_MAP_CLOSE ? m->pic[PH_MAP_WHOLE].zoom * PH_MAP_CLOSER : (zx < zy ? zx : zy) * (i == PH_MAP_FAR ? 1 : PH_MAP_HOME_CLOSER);
         p->w = (int)(p->zoom * (x1 - x0)) + 4; p->h = (int)(p->zoom * (y1 - y0)) + 4;
         p->ox = 2 - p->zoom * x0; p->oy = 2 - p->zoom * y0;
