@@ -207,15 +207,24 @@ static void frame(void)
     kernel(99, b_sleep, 0, 0);
 }
 
-/* A guest thread that ends inside the lock. */
+/* A guest thread that ends inside the lock: by its call to end, or by
+ * returning from its routine. */
+static void ends(void) { CALL(sub_0013B0A0); kernel(258, b_nothing, 0, 0); }
+static void returns(void) { CALL(sub_0013B0A0); }
 static void *ends_inside(void *arg)
 {
     guest_thread(2, THREAD_PRIORITY_NORMAL);
-    xbox_guest_lock_acquire();
-    CALL(sub_0013B0A0);
-    kernel(258, b_nothing, 0, 0);
-    xbox_guest_lock_release();
+    bridge_run_worker(arg ? returns : ends, 0, 0);
     return NULL;
+}
+
+/* A read off a slow card, inside the lock: it is not let go. */
+static int s_read_kept;
+static void b_slow_read(void)
+{
+    char line[256];
+    usleep(60000);
+    s_read_kept = xbox_adx_lock_line(line, sizeof line) && strstr(line, "inside, count 1");
 }
 
 static void stuck(int sig)
@@ -274,12 +283,16 @@ int main(int argc, char **argv)
         CHECK(!strstr(line, "given up"), "and was never given up on");
         printf("  %s\n", line);
         xbox_guest_lock_release();
-        pthread_create(&e, NULL, ends_inside, NULL); pthread_join(e, NULL);
+        for (i = 0; i < 2; i++) {
+            pthread_create(&e, NULL, ends_inside, i ? &e : NULL); pthread_join(e, NULL);
+            xbox_adx_lock_line(line, sizeof line);
+            CHECK(strstr(line, "lock: free"), i ? "so does one that returns inside it"
+                                                : "a thread that ends inside it leaves it free");
+        }
         xbox_guest_lock_acquire();
-        CALL(sub_0013B0A0); CALL(sub_0013B0E0);
+        CALL(sub_0013B0A0); kernel(219, b_slow_read, 0, 0); CALL(sub_0013B0E0);
         xbox_guest_lock_release();
-        xbox_adx_lock_line(line, sizeof line);
-        CHECK(strstr(line, "lock: free"), "a thread that ends inside it leaves it free");
+        CHECK(s_read_kept, "a file read keeps it");
     }
     printf("  %lu frames, %lu turns, %lu starts, turn broken into %lu times\n",
            s_frames, s_turns, s_starts, xbox_adx_turn_breaks());

@@ -503,6 +503,25 @@ static void bridge_run_thread_inline(recomp_func_t fn, uint32_t ctx1,
     g_esp += 12;
 }
 
+/* A guest thread that is over, by its call to end or by returning, may be
+ * inside the music library's real lock (port/adx_lock.c). The music thread
+ * would wait for it for ever. */
+static void adx_lock_thread_over(void)
+{
+    extern int xbox_adx_wait_begin(void) __attribute__((weak));
+    int n = xbox_adx_wait_begin ? xbox_adx_wait_begin() : 0;
+    if (n) fprintf(stderr, "[ADXT] a thread ended inside the lock, count %d; let go for it\n", n);
+}
+
+/* The whole life of a guest thread, on the host thread made for it. */
+static void bridge_run_worker(recomp_func_t fn, uint32_t ctx1, uint32_t ctx2)
+{
+    xbox_guest_lock_acquire();
+    bridge_run_thread_inline(fn, ctx1, ctx2);
+    xbox_guest_lock_release();
+    adx_lock_thread_over();
+}
+
 static DWORD WINAPI bridge_thread_main(LPVOID param)
 {
     struct bridge_thread_start *s = (struct bridge_thread_start *)param;
@@ -528,9 +547,7 @@ static DWORD WINAPI bridge_thread_main(LPVOID param)
     }
     free(s);
 
-    xbox_guest_lock_acquire();
-    bridge_run_thread_inline(fn, ctx1, ctx2);
-    xbox_guest_lock_release();
+    bridge_run_worker(fn, ctx1, ctx2);
 
     fprintf(stderr, "  [KERNEL] worker thread returned (eax=0x%08X)\n", g_eax);
     fflush(stderr);
@@ -7891,7 +7908,9 @@ static unsigned long g_slice_tc_kept, g_slice_tc_caps;
  * So while the flag is set, a thread above normal priority keeps the guest
  * lock past the slice, up to the same cap as a time-critical one, and across
  * a section nobody holds. That narrows the gap; the real lock closes it
- * (port/adx_lock.c). RECOMP_ADX_TURN_KEEP=0: as before.
+ * (port/adx_lock.c). JSRF_ADX_LOCK=0 (adx_lock=0) turns both off, for a
+ * comparison with how it was; RECOMP_ADX_TURN_KEEP=0 or 1 settles this half
+ * by itself.
  */
 #define ADX_TURN_FLAG 0x0026173Cu
 /* The real lock's side of a wait (port/adx_lock.c): let it go and say how
@@ -7903,12 +7922,20 @@ extern void xbox_adx_wait_end(int count) __attribute__((weak));
 extern int  xbox_adx_in_turn(void)      __attribute__((weak));
 extern int  xbox_adx_lock_line(char *out, size_t n) __attribute__((weak));
 extern void xbox_adx_stress_close(void) __attribute__((weak));
+extern long long xbox_adx_file_begin(void) __attribute__((weak));
+extern void xbox_adx_file_end(long long since, unsigned ordinal, uint32_t caller) __attribute__((weak));
 static unsigned long g_slice_turn_kept, g_slice_turn_caps;
 static int adx_turn_here(void)
 {
-    static int on = -1;
+    static int on = -1;                 /* read and set with the guest lock held */
     if (!BRIDGE_MEM32(ADX_TURN_FLAG)) return 0;
-    if (on < 0) { const char *e = getenv("RECOMP_ADX_TURN_KEEP"); on = !(e && !atoi(e)); }
+    if (on < 0) {
+        const char *e = getenv("RECOMP_ADX_TURN_KEEP");
+        if (!e || !*e) e = getenv("JSRF_ADX_LOCK");
+        on = !(e && *e && !atoi(e));
+        fprintf(stderr, "[ADXT] the music thread's turn: %s\n",
+                on ? "kept whole" : "may be broken into (JSRF_ADX_LOCK=0 or RECOMP_ADX_TURN_KEEP=0)");
+    }
     return on && xbox_thread_guest_priority(GetCurrentThread()) > THREAD_PRIORITY_NORMAL;
 }
 /* Every take of the lock, by any thread: a hand-over waits for it to move. */
@@ -9330,15 +9357,16 @@ static int kernel_wait_polls(ULONG ordinal)
 }
 
 /* A kernel call that waits lets the music library's real lock go as well,
- * as the console's time-critical holder did. Not a poll, a file read or a
- * free critical section: letting go there would let the game's thread into
- * the middle of the turn. A held section is a wait, and
+ * as the console's time-critical holder did. Not a poll, a file call (why
+ * is in port/adx_lock.c) or a free critical section: letting go there would
+ * let the game's thread into the middle of the turn, or the turn into the
+ * middle of a start. A held section is a wait, and
  * xbox_RtlEnterCriticalSection sees to that one. */
 static int adx_lock_let_go(ULONG ordinal)
 {
     int n;
     if (!xbox_adx_wait_begin) return 0;
-    if (ordinal == 258) { xbox_adx_wait_begin(); return 0; }    /* a thread that ends */
+    if (ordinal == 258) { adx_lock_thread_over(); return 0; }
     if (!kernel_call_waits(ordinal)) return 0;
     if (ordinal == 231 && !bridge_thread_is_self(STACK_ARG(0))) return 0;
     if (!kernel_wait_polls(ordinal)) return xbox_adx_wait_begin();
@@ -9349,6 +9377,11 @@ static int adx_lock_let_go(ULONG ordinal)
     n = xbox_adx_wait_begin();
     if (n) usleep(1000);
     return n;
+}
+
+static int kernel_call_file(ULONG ordinal)
+{
+    return ordinal == 219 || ordinal == 236 || ordinal == 190 || ordinal == 202;
 }
 
 /* Kernel calls that can block: the lock is dropped across them so another
@@ -10150,7 +10183,9 @@ static void kernel_thunk_dispatch(void)
         if (ordinal == 187 && xbox_adx_stress_close) xbox_adx_stress_close();
         if (blocks) xbox_guest_lock_release();
         { int adx = blocks ? adx_lock_let_go(ordinal) : 0;
+          long long file = kernel_call_file(ordinal) && xbox_adx_file_begin ? xbox_adx_file_begin() : 0;
           bridge();
+          if (file) xbox_adx_file_end(file, (unsigned)ordinal, g_xbox_kernel_caller);
           if (adx) xbox_adx_wait_end(adx); }
         if (blocks) xbox_guest_lock_acquire();
         if (wl) {

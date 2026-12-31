@@ -82,6 +82,24 @@ static void given_by_another(void)
     start(&o, &l, 0); pthread_join(o.t, NULL);
     CHECK(got_in(&o), "the lock is free after it");
     CHECK(!adxl_mine(&l, ME), "and no longer this thread's");
+    { int others;
+      adxl_take(&l, ME, 0);
+      adxl_give_whose(&l, ME, &others);
+      CHECK(!others, "a give by the holder is not noted as another's"); }
+}
+
+/* The report on a frozen game asks too. */
+static void looking(void)
+{
+    AdxLock l = fresh();
+    AdxLook k;
+    adxl_take(&l, ME, 0); adxl_take(&l, ME, 0);
+    CHECK(adxl_look(&l, &k) && k.inside && k.depth == 2 && k.takes == 1, "a look says who is inside and how often");
+    pthread_mutex_lock(&l.mu);
+    CHECK(!adxl_look(&l, &k), "and gives up at once if it cannot look");
+    pthread_mutex_unlock(&l.mu);
+    adxl_give_all(&l, ME);
+    CHECK(adxl_look(&l, &k) && !k.inside, "free again");
 }
 
 static void round_a_wait(void)
@@ -241,6 +259,22 @@ static void jam(void)
       CHECK(!got_in(&o) && !adxl_jammed(&m) && s_jams == 0, "the music thread never gives up");
       adxl_give(&m, ME); pthread_join(o.t, NULL); }
 
+    /* A holder that keeps taking and giving inside is at work: it gets longer,
+     * but not for ever. */
+    { AdxLock m = fresh();
+      int n = 0;
+      s_jams = 0;
+      adxl_take(&m, ME, 0);
+      start(&o, &m, 0);
+      for (i = 0; i < ADX_JAM_WAITS + 5; i++) {
+          long long until = adxl_now_us() + 40000;
+          while (adxl_now_us() < until) { adxl_take(&m, ME, 0); usleep(500); adxl_give(&m, ME); }
+      }
+      CHECK(!adxl_jammed(&m) && !got_in(&o), "a holder that still moves is not a stuck one");
+      while (!adxl_jammed(&m) && n++ < 400) { adxl_take(&m, ME, 0); ms(10); adxl_give(&m, ME); }
+      pthread_join(o.t, NULL);
+      CHECK(adxl_jammed(&m) && s_jams == 1, "but one that moves and never lets go is, in the end"); }
+
     /* Slow is not stuck: the lock changes hands all the while. */
     { AdxLock m = fresh();
       Taker q[8];
@@ -256,6 +290,7 @@ int main(void)
 {
     counting();
     given_by_another();
+    looking();
     round_a_wait();
     music_first();
     one_at_a_time();

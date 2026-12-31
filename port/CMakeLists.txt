@@ -465,11 +465,13 @@ if(JSRF_ADX_LOCK AND _jsrf_adx_found)
     # give is a copy would never end. Its holders have the lock instead.
     if("sub_001434D0" IN_LIST _jsrf_adx_inlined OR "sub_001434F0" IN_LIST _jsrf_adx_inlined)
         list(REMOVE_ITEM _jsrf_adx_inlined sub_001434D0 sub_001434F0)
-        list(APPEND _jsrf_adx_defs JSRF_ADX_BUFFER_INLINED=1)
         list(LENGTH _jsrf_adx_holders _n)
+        list(APPEND _jsrf_adx_defs JSRF_ADX_BUFFER_INLINED=${_n})
         message(STATUS "Music lock: the buffer lock is inlined in the generated code; "
                        "the ${_n} functions it is in hold the lock: ${_jsrf_adx_holders}")
         if(_jsrf_adx_left)
+            list(LENGTH _jsrf_adx_left _n)
+            list(APPEND _jsrf_adx_defs JSRF_ADX_BUFFER_LEFT=${_n})      # the game's log says it too
             message(WARNING "Music lock: ${_jsrf_adx_left} has a copy of the buffer lock and a wrap "
                             "of its own, so it does not hold the lock. The turn and the stream "
                             "calls still do. Please report it.")

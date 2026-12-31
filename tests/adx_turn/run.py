@@ -11,7 +11,8 @@ the turn's flag, enters critical sections and burns time, against a game
 thread that takes the guest lock whenever it can. It counts what it sees for
 itself: the game's thread running with the flag set. With the rules on that
 is never, but when the turn really has to wait; with RECOMP_ADX_TURN_KEEP=0,
-as before, it happens, and the witness line says so.
+or JSRF_ADX_LOCK=0 alone, it happens as before, and the witness line says so.
+RECOMP_ADX_TURN_KEEP has the last word when both are set.
 POSIX only; requires GCC on PATH.
 """
 import os
@@ -30,10 +31,13 @@ import cuts  # noqa: E402
 with tempfile.TemporaryDirectory(prefix="adx_turn-") as directory:
     exe = cuts.build(directory, cuts.root / "tests/adx_turn/test_main.c")
     rc = 0
-    for keep in ("1", "0"):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("RECOMP_")}
-        env.update(RECOMP_ADX_TURN_KEEP=keep, RECOMP_LOCK_IDLE="1")
-        run = subprocess.run([exe], capture_output=True, text=True, timeout=120, env=env)
+    for keep, options in (("1", {}), ("0", {"RECOMP_ADX_TURN_KEEP": "0"}),
+                          ("0", {"JSRF_ADX_LOCK": "0"}),
+                          ("1", {"JSRF_ADX_LOCK": "0", "RECOMP_ADX_TURN_KEEP": "1"})):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("RECOMP_", "JSRF_"))}
+        env.update(options, RECOMP_LOCK_IDLE="1")
+        print("adx_turn:", " ".join(f"{k}={v}" for k, v in options.items()) or "no options")
+        run = subprocess.run([exe, keep], capture_output=True, text=True, timeout=120, env=env)
         print(run.stdout, end="")
         said = "ran in the middle of the music thread's turn" in run.stderr
         if said != (keep == "0"):

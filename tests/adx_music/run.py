@@ -9,7 +9,7 @@ waits for a read the turn has to finish, and the place the library goes when a
 buffer doesn't add up. The game's code itself is not here, so this shows that
 the wiring does what it says, not that the real library is as described.
 
-  old      its own lock and no turn rule, as before: the buffer must be found
+  old      JSRF_ADX_LOCK=0 and nothing else, so neither lock nor turn rule, as before: the buffer must be found
            inconsistent, or the model shows nothing (not judged on one core,
            where the threads hardly ever meet)
   rules    its own lock and the turn rule, what the Switch gets for now:
@@ -40,7 +40,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "adx_turn")
 import cuts  # noqa: E402
 
 #        name       JSRF_ADX_LOCK  RECOMP_ADX_TURN_KEEP  JSRF_ADX_STRESS  inconsistent?
-cases = (("old",     "0", "0", None, True),
+cases = (("old",     "0", None, None, True),
          ("rules",   "0", "1", None, None),
          ("real",    "1", "1", None, False),
          ("alone",   "1", "0", None, False),
@@ -69,13 +69,18 @@ with tempfile.TemporaryDirectory(prefix="adx_music-") as directory:
                                   "-DADX_STRESS_STOP_US=300000", *inlined))
         for name, lock, keep, stress, inconsistent in cases:
             env = {k: v for k, v in os.environ.items() if not k.startswith(("RECOMP_", "JSRF_"))}
-            env.update(JSRF_ADX_LOCK=lock, RECOMP_ADX_TURN_KEEP=keep, RECOMP_LOCK_IDLE="1")
+            env.update(JSRF_ADX_LOCK=lock, RECOMP_LOCK_IDLE="1")
+            if keep:
+                env["RECOMP_ADX_TURN_KEEP"] = keep
             if stress:
                 env["JSRF_ADX_STRESS"] = stress
             run = subprocess.run([exe, name], capture_output=True, text=True, timeout=120, env=env)
             print(run.stdout, end="")
             n = [int(x) for x in re.findall(r"buffer inconsistent.*?, (\d+) time\(s\)", run.stderr)]
             n = max(n, default=0)
+            if name == "real" and "took" not in run.stderr:
+                print("  FAIL a slow file call inside the lock was not logged")
+                failed = 1
             ok = run.returncode == 0 and (inconsistent is None or bool(n) == inconsistent)
             print(f"  {'ok  ' if ok else 'FAIL'} {name}: buffer found inconsistent "
                   + (f"at least {n} time(s)" if n else "never"))

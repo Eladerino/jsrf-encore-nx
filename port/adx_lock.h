@@ -22,7 +22,10 @@
  * The rules:
  *   - One thread inside at a time. The one inside may take it again.
  *   - A give lowers the count whoever makes it, as the library's shared
- *     count does. A give with nothing held is ignored.
+ *     count does. A give with nothing held is ignored. "Give as often as
+ *     held" is the holder's alone: the library's own (0x001437B0) goes on
+ *     only while its caller is time-critical, which the lock made it, so a
+ *     thread that is not inside gives nothing there either.
  *   - Like the original, it only shuts others out while its holder runs. A
  *     holder that is about to wait lets it go and takes the same count back
  *     afterwards (adxl_wait_begin, adxl_wait_end).
@@ -35,14 +38,20 @@
  *     has not changed hands once in that time, its holder is stuck. From then
  *     on everybody goes through: the player loses the music, not the game.
  *     Separate waits, so a phone that slept counts as one, and none are
- *     counted while the game is paused. The music thread never gives up,
- *     since letting it through a stuck game helps nobody.
+ *     counted while the game is paused. A holder that still takes and gives
+ *     inside is working, not stuck, and gets ADX_JAM_ALIVE of them before
+ *     the game stops believing it. The music thread never gives up, since
+ *     letting it through a stuck game helps nobody.
+ *   - A lock that was given up on stays that way until the game is started
+ *     again. By then threads have gone through without taking it, and their
+ *     gives would count against whoever took it next.
  */
 #ifndef JSRF_ADX_LOCK_RULES_H
 #define JSRF_ADX_LOCK_RULES_H
 
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <time.h>
@@ -51,6 +60,7 @@
 #define ADX_WAIT_MS 1000        /* one look at a lock that is not coming free */
 #endif
 #define ADX_JAM_WAITS 5         /* that many of them, and the holder is stuck */
+#define ADX_JAM_ALIVE 30        /* or that many, if it does move */
 
 typedef struct AdxLock {
     pthread_mutex_t mu;         /* guards the fields; never held while waiting */
@@ -60,6 +70,7 @@ typedef struct AdxLock {
     int server_waiting;         /* the music thread wants it */
     int jammed;                 /* given up on: everybody goes through */
     unsigned long takes;        /* times it changed hands */
+    unsigned long moves;        /* takes and gives of any kind: the holder is alive */
     unsigned long cross;        /* gives by a thread other than the holder */
     unsigned long waits;        /* takes that had to wait */
     long long wait_total_us, wait_worst_us;
@@ -74,11 +85,17 @@ typedef struct AdxLock {
 
 /* ---- the rules; the caller holds mu --------------------------------------- */
 
+/* Written with the rest under mu, but read without it by adxl_mine. */
+static inline void adx_set_owner(AdxLock *l, uintptr_t who)
+{
+    __atomic_store_n(&l->owner, who, __ATOMIC_RELAXED);
+}
+
 static inline int adx_rule_take(AdxLock *l, uintptr_t me, int server)
 {
-    if (l->depth > 0 && l->owner == me) { l->depth++; return 1; }
+    if (l->depth > 0 && l->owner == me) { l->depth++; l->moves++; return 1; }
     if (l->depth > 0 || (l->server_waiting && !server)) return 0;
-    l->owner = me;
+    adx_set_owner(l, me);
     l->depth = 1;
     l->takes++;
     return 1;
@@ -89,8 +106,9 @@ static inline int adx_rule_give(AdxLock *l, uintptr_t me)
 {
     if (l->depth <= 0) return ADX_GAVE_NOTHING;
     if (l->owner != me) l->cross++;
+    l->moves++;
     if (--l->depth > 0) return ADX_GAVE_ONE;
-    l->owner = 0;
+    adx_set_owner(l, 0);
     return ADX_GAVE_LAST;
 }
 
@@ -99,7 +117,7 @@ static inline int adx_rule_give_all(AdxLock *l, uintptr_t me)
     int n = l->depth;
     if (n <= 0 || l->owner != me) return 0;
     l->depth = 0;
-    l->owner = 0;
+    adx_set_owner(l, 0);
     return n;
 }
 
@@ -126,7 +144,9 @@ static inline uintptr_t adxl_me(void)
 }
 
 /* 1 if this thread is inside. Only a thread itself ever makes itself the
- * owner, so its own answer cannot be out of date. */
+ * owner, so a no is always true. A yes can be out of date by one give from
+ * another thread, which takes the lock out of its hands: whoever acts on it
+ * looks again under mu. */
 static inline int adxl_mine(AdxLock *l, uintptr_t me)
 {
     return !adxl_jammed(l) && __atomic_load_n(&l->owner, __ATOMIC_RELAXED) == me;
@@ -135,8 +155,8 @@ static inline int adxl_mine(AdxLock *l, uintptr_t me)
 /* 1 if it was taken, 0 if the lock is jammed and the caller goes on without. */
 static inline int adxl_take(AdxLock *l, uintptr_t me, int server)
 {
-    int held = 0, looks = 0, gave_up = 0, got;
-    unsigned long seen;
+    int held = 0, looks = 0, still = 0, gave_up = 0, got;
+    unsigned long seen, moved;
     long long t0;
 
     if (adxl_jammed(l)) return 0;
@@ -150,6 +170,7 @@ static inline int adxl_take(AdxLock *l, uintptr_t me, int server)
     pthread_mutex_lock(&l->mu);
     if (server) l->server_waiting++;
     seen = l->takes;
+    moved = l->moves;
     while (!l->jammed && !(got = adx_rule_take(l, me, server))) {
         struct timespec until;
         clock_gettime(CLOCK_REALTIME, &until);      /* the clock cv was made with */
@@ -159,10 +180,13 @@ static inline int adxl_take(AdxLock *l, uintptr_t me, int server)
         if (pthread_cond_timedwait(&l->cv, &l->mu, &until) != ETIMEDOUT) continue;
         if (server || l->takes != seen || (l->paused && l->paused())) {
             seen = l->takes;
-            looks = 0;
+            moved = l->moves;
+            looks = still = 0;
             continue;
         }
-        if (++looks >= ADX_JAM_WAITS) {
+        still = l->moves == moved ? still + 1 : 0;
+        moved = l->moves;
+        if (++looks >= ADX_JAM_ALIVE || still >= ADX_JAM_WAITS) {
             __atomic_store_n(&l->jammed, 1, __ATOMIC_RELEASE);
             pthread_cond_broadcast(&l->cv);
             gave_up = 1;
@@ -179,16 +203,24 @@ static inline int adxl_take(AdxLock *l, uintptr_t me, int server)
     return got;
 }
 
-/* One of ADX_GAVE_*. */
-static inline int adxl_give(AdxLock *l, uintptr_t me)
+/* One of ADX_GAVE_*; *others is 1 if another thread had taken it. */
+static inline int adxl_give_whose(AdxLock *l, uintptr_t me, int *others)
 {
     int r;
+    *others = 0;
     if (adxl_jammed(l)) return ADX_GAVE_NOTHING;
     pthread_mutex_lock(&l->mu);
+    *others = l->depth > 0 && l->owner != me;
     r = adx_rule_give(l, me);
     if (r == ADX_GAVE_LAST) pthread_cond_broadcast(&l->cv);
     pthread_mutex_unlock(&l->mu);
     return r;
+}
+
+static inline int adxl_give(AdxLock *l, uintptr_t me)
+{
+    int others;
+    return adxl_give_whose(l, me, &others);
 }
 
 /* How many it let go of: 0 for a thread that is not inside. */
@@ -212,6 +244,33 @@ static inline void adxl_wait_end(AdxLock *l, uintptr_t me, int server, int count
     pthread_mutex_lock(&l->mu);
     if (l->owner == me) l->depth = count;
     pthread_mutex_unlock(&l->mu);
+}
+
+/* What the log says about it. Never waits: mu is held for a few instructions
+ * at a time, but a report on a frozen game must not freeze too. 0 if it could
+ * not look. */
+typedef struct {
+    int inside, depth, jammed;
+    unsigned long takes, cross, waits;
+    long long wait_total_us, wait_worst_us;
+} AdxLook;
+static inline int adxl_look(AdxLock *l, AdxLook *out)
+{
+    int tries = 0;
+    while (pthread_mutex_trylock(&l->mu)) {
+        if (++tries > 200) return 0;
+        sched_yield();
+    }
+    out->inside = l->owner != 0;
+    out->depth = l->depth;
+    out->jammed = l->jammed;
+    out->takes = l->takes;
+    out->cross = l->cross;
+    out->waits = l->waits;
+    out->wait_total_us = l->wait_total_us;
+    out->wait_worst_us = l->wait_worst_us;
+    pthread_mutex_unlock(&l->mu);
+    return 1;
 }
 
 #endif

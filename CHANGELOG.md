@@ -20,8 +20,8 @@ Not in any build yet: tested on a computer only, without the game.
   real lock on Android, Windows, Linux and the Mac; the Switch gets a smaller
   fix until its next speed profile is recorded. If the lock ever fails, the
   game goes on, and a line tells you to save and restart. The finding is
-  ReJet's, by Rossybergg. `adx_lock=0` in `options.txt` turns it off on
-  Android, `JSRF_ADX_LOCK=0` elsewhere.
+  ReJet's, by Rossybergg. `adx_lock=0` in `options.txt` brings the old
+  way back on Android and the Switch, `JSRF_ADX_LOCK=0` elsewhere.
 
 ## After 0.7.4 - in development
 

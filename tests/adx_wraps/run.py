@@ -115,7 +115,8 @@ buffers = (body(["sub_00143500"]) + with_copies("sub_00143510", D0, F0, D0)
 files = dict(whole, **{"recomp_0006.c": buffers})
 rc, out, defs, copies, sources = configure(files)
 made = copies.get("adx_buffer_wraps.c", "")
-check("an inlined buffer lock turns the pair off", rc == 0 and "JSRF_ADX_BUFFER_INLINED=1" in defs)
+check("an inlined buffer lock turns the pair off", rc == 0 and "JSRF_ADX_BUFFER_INLINED=3" in defs
+      and "BUFFER_LEFT" not in defs)
 check("and just the functions with a copy in them are wrapped, once each",
       sorted(re.findall(r"^void (sub_\w+)\(void\)$", made, re.M))
       == ["sub_00143510", "sub_00143560", "sub_001435A0"]
@@ -129,7 +130,45 @@ if shutil.which("gcc"):
 rc, out, defs, copies, sources = configure(
     dict(whole, **{"recomp_0006.c": '#include "recomp_types.h"\n' + with_copies("sub_00012770", D0)}))
 check("one that is wrapped by hand already is left alone, and named",
-      rc == 0 and "sub_00012770 has a copy" in out and "adx_buffer_wraps.c" not in copies)
+      rc == 0 and "sub_00012770 has a copy" in out and "JSRF_ADX_BUFFER_LEFT=1" in defs and "adx_buffer_wraps.c" not in copies)
+
+# The same with copies made by the tool that makes them in a real regen, in the
+# thirteen functions that hold one in the release builds' generated code (Sudo,
+# on that code). It copies the pair and leaves the calls of everything else.
+HOLDERS = ["sub_00" + a for a in ("13F950 13F9E0 13FAD0 13FBC0 13FCA0 13FD60 13FF10 13FF90 "
+                                  "13FFE0 140090 142210 142320 142400").split()]
+
+
+def leaf(name, *lines):
+    return (f"\nvoid {name}(void)\n{{\n    RECOMP_PREEMPT();\n"
+            "    uint32_t g_eax = recomp_leaf_ld_eax(), g_esp = recomp_leaf_ld_esp(); /* registers in locals */\n"
+            f"\nloc_{name[4:]}: ;\n" + "".join(f"    {x}\n" for x in lines)
+            + "    esp += 4; { RECOMP_RL_SPILL return; } /* ret */\n}\n")
+
+
+def call(name):
+    return (f"PUSH32(esp, 0x00013FA0u); {{ RECOMP_RL_SPILL RECOMP_ABI_CALL(0x{name[4:]}u, {name}); "
+            "RECOMP_RL_RELOAD }")
+
+
+PAIR = ("sub_001434D0", "sub_001434F0")
+others = [w for w in wraps if w not in PAIR]
+text = '#include "recomp_types.h"\n' + "".join(leaf(n, "eax = MEM32(0x2617C8u); eax++;") for n in PAIR)
+text += "".join(leaf(h, call(PAIR[0]), call("sub_0013B0A0"), *([call(PAIR[1])] * (i % 3 == 0)))
+                for i, h in enumerate(HOLDERS)) + leaf("sub_00142500", call("sub_00142400"))
+with tempfile.TemporaryDirectory(prefix="adx_wraps-") as directory:
+    path = pathlib.Path(directory) / "recomp_0005.c"
+    path.write_text(text, encoding="utf-8")
+    subprocess.run([sys.executable, str(root / "tools/regen/jsrf_inline_leaves.py"), directory, "--apply"],
+                   check=True, capture_output=True)
+    text = path.read_text(encoding="utf-8")
+check("the inliner itself copies the pair", all(f"/* {n} inlined */" in text for n in PAIR))
+rc, out, defs, copies, sources = configure({"recomp_0001.c": body(others), "recomp_0005.c": text})
+made = copies.get("adx_buffer_wraps.c", "")
+check("and the build finds the thirteen functions it copied it into",
+      rc == 0 and "JSRF_ADX_BUFFER_INLINED=13" in defs and "BUFFER_LEFT" not in defs
+      and re.findall(r"^void (sub_\w+)\(void\)$", made, re.M) == HOLDERS
+      and all(f"\nvoid {h}_gen(void)\n" in copies["recomp_0005_wrapped.c"] for h in HOLDERS))
 files = dict(whole, **{"recomp_0006.c": body(["sub_00014000"], "/* sub_0013C480 inlined */\n")})
 rc, out, defs, copies, sources = configure(files)
 check("any other inlined copy stops the build", rc != 0 and "inlined copies of sub_0013C480" in out)

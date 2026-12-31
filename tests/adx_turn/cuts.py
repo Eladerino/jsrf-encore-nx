@@ -16,6 +16,7 @@ def cut(start, end):
 macros = "\n".join(line for line in bridge.splitlines()
                    if line.startswith(("#define BRIDGE_MEM32(", "#define XBOX_TO_NATIVE(",
                                        "#define STACK_ARG(")))
+worker = cut("static void bridge_run_thread_inline(", "static DWORD WINAPI bridge_thread_main(")
 lock = (cut("static unsigned long g_slice_owner;",
             "/*\n * Who is holding the thing everyone else is waiting for.")
         + cut("void xbox_guest_lock_release(void)\n{",
@@ -43,7 +44,8 @@ prelude = """
 ptrdiff_t g_xbox_mem_offset;
 uint32_t g_xbox_code_lo, g_xbox_code_hi;
 RECOMP_TLS uint32_t g_esp, g_eax;
-RECOMP_TLS uint32_t g_xbox_kernel_caller;
+RECOMP_TLS uint32_t g_xbox_kernel_caller, g_seh_ebp;
+typedef void (*recomp_func_t)(void);
 void xbox_log(int level, const char *subsystem, const char *fmt, ...)
 { (void)level; (void)subsystem; (void)fmt; }
 unsigned char xbox_KeCurrentIrql(void) { return 0; }
@@ -83,7 +85,7 @@ def build(directory, main, *more, defines=()):
     """Compile the cuts, `main` appended, and the real sources; the program's path."""
     directory = pathlib.Path(directory)
     src = directory / "bridge_cut.c"
-    src.write_text(prelude + macros + "\n" + lock + dispatch
+    src.write_text(prelude + macros + "\n" + worker + lock + dispatch
                    + main.read_text(encoding="utf-8"), encoding="utf-8")
     exe = str(directory / "test")
     inc = [f"-I{root / d}" for d in ("include", "src", "src/kernel", "src/platform", "port")]

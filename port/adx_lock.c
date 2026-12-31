@@ -8,12 +8,21 @@
  *   - the music thread's turn, once a vblank, and the five calls the game
  *     makes that change a stream hold it from start to end;
  *   - every wait a guest thread makes lets it go (kernel_bridge.c and
- *     kernel_rtl.c, through xbox_adx_wait_begin and xbox_adx_wait_end);
+ *     kernel_rtl.c, through xbox_adx_wait_begin and xbox_adx_wait_end), and
+ *     so does a guest thread that ends;
+ *   - a file call does not. Letting go there would put the music thread back
+ *     in the middle of a start, which is what the lock is against. It needs
+ *     nothing from another guest thread to finish: the guest lock is let go,
+ *     and a read's completion routine runs later, at an alertable wait. What
+ *     a file call costs is the music thread's
+ *     time, so a slow one is logged (xbox_adx_file_end);
  *   - where the library would stop for good on a buffer it finds
  *     inconsistent, it says so and goes on.
  *
- * JSRF_ADX_LOCK=0 in options.txt (adx_lock=0) runs the library's own code
- * everywhere instead, as before.
+ * JSRF_ADX_LOCK=0, or adx_lock=0 in options.txt, is the old way: the
+ * library's own code everywhere, and no rule for the turn in the guest lock
+ * either, on a build without this lock too. RECOMP_ADX_TURN_KEEP=1 with it
+ * keeps that rule alone.
  *
  * Which functions these are, and what each is for, is Rossybergg's finding
  * for ReJet (NOTICE); the addresses are the US disc's.
@@ -36,6 +45,8 @@ int  xbox_adx_in_turn(void);
 int  xbox_adx_lock_line(char *out, size_t n);
 int  xbox_adx_lock_notice(char *out, size_t n);
 void xbox_adx_stress_close(void);
+long long xbox_adx_file_begin(void);
+void xbox_adx_file_end(long long since, unsigned ordinal, uint32_t caller);
 int  adx_call_enter(void);
 void adx_call_leave(int took);
 int  adx_buffer_enter(void);
@@ -60,6 +71,7 @@ void adx_stress_frame(void);
 int  xbox_guest_lock_drop(void);        /* kernel_bridge.c */
 void xbox_guest_lock_retake(int held);
 int  xbox_game_is_held(void);
+int  xbox_thread_guest_priority_self(void);     /* kernel_thread.c */
 
 #define ARG(n) (*(uint32_t *)((uint8_t *)g_xbox_mem_offset + g_esp + 4 * (n)))
 #define GUEST(va) ((uint8_t *)g_xbox_mem_offset + (uint32_t)(va))
@@ -74,7 +86,8 @@ static AdxLock s_lock = {
 };
 static unsigned long s_holder;          /* the system's id of the thread inside, for the log */
 static volatile long long s_jammed_us;
-static __thread int t_server;           /* the thread whose turn it is, once a vblank */
+static long long s_file_worst_us;       /* the longest file call made inside */
+static __thread int t_server;           /* the music thread: goes first, never gives up */
 static __thread int t_turn;             /* and in it now */
 
 /* JSRF_ADX_STRESS, for finding out in a minute what takes half an hour of
@@ -89,14 +102,32 @@ static __thread int t_turn;             /* and in it now */
 static int stress(void)
 {
     static int v = -1;
-    if (v < 0) {
+    int now = __atomic_load_n(&v, __ATOMIC_ACQUIRE);
+    if (now < 0) {
         const char *e = getenv("JSRF_ADX_STRESS");
         int n = e ? atoi(e) : 0;
-        if (n) fprintf(stderr, "[ADXT] JSRF_ADX_STRESS=%d\n", n);
-        v = n > 0 && n <= 3 ? n : 0;
+        now = n > 0 && n <= 3 ? n : 0;
+        if (__atomic_exchange_n(&v, now, __ATOMIC_ACQ_REL) < 0 && n)
+            fprintf(stderr, "[ADXT] JSRF_ADX_STRESS=%d\n", n);
     }
-    return v;
+    return now;
 }
+
+/* How many functions with a copy of the buffer lock in them hold this one,
+ * and how many do not, from the build (port/CMakeLists.txt). In the log
+ * because the build's own output is seldom at hand when a log is read. */
+#if defined(JSRF_ADX_BUFFER_INLINED)
+#define STR_(x) #x
+#define STR(x) STR_(x)
+#if defined(JSRF_ADX_BUFFER_LEFT)
+#define HOLDERS ", held by " STR(JSRF_ADX_BUFFER_INLINED) " with the buffer lock copied in, NOT by " \
+                STR(JSRF_ADX_BUFFER_LEFT) " more"
+#else
+#define HOLDERS ", held by " STR(JSRF_ADX_BUFFER_INLINED) " with the buffer lock copied in"
+#endif
+#else
+#define HOLDERS ""
+#endif
 
 static int on(void)
 {
@@ -107,7 +138,7 @@ static int on(void)
         now = !(e && *e && !atoi(e));
         if (__atomic_exchange_n(&v, now, __ATOMIC_ACQ_REL) < 0)
             fprintf(stderr, "[ADXT] the music library's lock: %s\n",
-                    now ? "a real one (JSRF_ADX_LOCK=0: its own)" : "its own (JSRF_ADX_LOCK=0)");
+                    now ? "a real one (JSRF_ADX_LOCK=0: its own)" HOLDERS : "its own (JSRF_ADX_LOCK=0)");
     }
     return now;
 }
@@ -115,18 +146,19 @@ static int on(void)
 static int take(void)
 {
     int got = adxl_take(&s_lock, adxl_me(), t_server);
-    if (got) s_holder = GetCurrentThreadId();
+    if (got) __atomic_store_n(&s_holder, GetCurrentThreadId(), __ATOMIC_RELAXED);
     return got;
 }
 
 static void give(void)
 {
     static unsigned long said;
-    unsigned long before = s_lock.cross;
-    if (adxl_give(&s_lock, adxl_me()) != ADX_GAVE_NOTHING && s_lock.cross != before && said < 8) {
-        said++;
+    int others;
+    adxl_give_whose(&s_lock, adxl_me(), &others);
+    if (others && __atomic_load_n(&said, __ATOMIC_RELAXED) < 8) {
+        __atomic_add_fetch(&said, 1, __ATOMIC_RELAXED);
         fprintf(stderr, "[ADXT] thread %lu gave the lock thread %lu had taken, from %08X\n",
-                (unsigned long)GetCurrentThreadId(), s_holder, ARG(0));
+                (unsigned long)GetCurrentThreadId(), __atomic_load_n(&s_holder, __ATOMIC_RELAXED), ARG(0));
     }
 }
 
@@ -135,7 +167,7 @@ static void jammed(AdxLock *l)
     char line[256];
     __atomic_store_n(&s_jammed_us, adxl_now_us(), __ATOMIC_RELEASE);
     xbox_adx_lock_line(line, sizeof line);
-    fprintf(stderr, "[ADXT] LOCK FAILED: thread %lu waited %d s and it never changed hands; "
+    fprintf(stderr, "[ADXT] LOCK FAILED: thread %lu waited %d s or more and it never changed hands; "
                     "going on without it, and so probably without music. %s\n",
             (unsigned long)GetCurrentThreadId(), ADX_JAM_WAITS * ADX_WAIT_MS / 1000, line);
     fflush(stderr);
@@ -168,7 +200,7 @@ void sub_0013B0E0(void)                 /* unlock */
     give(); cdecl_return();
 }
 extern void sub_001437B0_gen(void);
-void sub_001437B0(void)                 /* unlock as often as held; returns how often */
+void sub_001437B0(void)                 /* unlock as often as the caller holds it; returns how often */
 {
     if (!on()) { sub_001437B0_gen(); return; }
     g_eax = (uint32_t)adxl_give_all(&s_lock, adxl_me());
@@ -258,17 +290,18 @@ static void minute_line(void)
     if (!said) said = now;
     if (now - said < 60000000) return;
     said = now;
-    if (s_lock.waits != last) {
+    { AdxLook l;
+      if (adxl_look(&s_lock, &l) && l.waits != last) {
         char line[256];
-        last = s_lock.waits;
+        last = l.waits;
         if (xbox_adx_lock_line(line, sizeof line)) fprintf(stderr, "[ADXT] %s\n", line);
-    }
+      } }
 }
 
 extern void sub_00141F10_gen(void);
 void sub_00141F10(void)
 {
-    int took = 0;
+    int took = 0, inner = t_turn;
     t_server = 1;
     if (on()) { minute_line(); took = take(); }
     if (stress() == 3) {
@@ -282,7 +315,10 @@ void sub_00141F10(void)
     }
     t_turn = 1;
     sub_00141F10_gen();         /* skips itself if a turn is under way */
-    t_turn = 0;
+    t_turn = inner;             /* a turn asked for in a turn is over; the outer one is not */
+    /* The music thread stays the music thread between turns: it outranks the
+     * game's. A thread that doesn't, and only ran one, is as before. */
+    if (!inner) t_server = xbox_thread_guest_priority_self() > THREAD_PRIORITY_NORMAL;
     if (took) give();
 }
 
@@ -387,26 +423,48 @@ int xbox_adx_wait_begin(void) { return adxl_wait_begin(&s_lock, adxl_me()); }
 void xbox_adx_wait_end(int count)
 {
     adxl_wait_end(&s_lock, adxl_me(), t_server, count);
-    if (count > 0 && adxl_mine(&s_lock, adxl_me())) s_holder = GetCurrentThreadId();
+    if (count > 0 && adxl_mine(&s_lock, adxl_me()))
+        __atomic_store_n(&s_holder, GetCurrentThreadId(), __ATOMIC_RELAXED);
 }
 int xbox_adx_in_turn(void) { return t_turn; }
 
+/* Round a file call. It keeps the lock (see the top of this file), so the
+ * music thread may be waiting for a slow card meanwhile. One past
+ * ADX_FILE_SLOW_US, three of its turns, is said in the log. */
+#ifndef ADX_FILE_SLOW_US
+#define ADX_FILE_SLOW_US 50000
+#endif
+long long xbox_adx_file_begin(void) { return adxl_mine(&s_lock, adxl_me()) ? adxl_now_us() : 0; }
+void xbox_adx_file_end(long long since, unsigned ordinal, uint32_t caller)
+{
+    static unsigned long slow;
+    long long us;
+    if (!since) return;
+    us = adxl_now_us() - since;
+    if (us > __atomic_load_n(&s_file_worst_us, __ATOMIC_RELAXED))
+        __atomic_store_n(&s_file_worst_us, us, __ATOMIC_RELAXED);
+    if (us < ADX_FILE_SLOW_US) return;
+    { unsigned long n = __atomic_add_fetch(&slow, 1, __ATOMIC_RELAXED);
+      if (n <= 5 || !(n & (n - 1)))
+          fprintf(stderr, "[ADXT] file call %u from %08X took %.1f ms inside the lock%s, %lu time(s)\n",
+                  ordinal, caller, (double)us / 1000.0, t_turn ? ", in the turn" : "", n); }
+}
+
 /* One line on the lock, for the log and the freeze report. 0 if it was
- * never used. Takes no lock: whoever holds it may be what is being asked
- * about, and a number out of step with the next does no harm here. */
+ * never used. */
 int xbox_adx_lock_line(char *out, size_t n)
 {
-    if (!s_lock.takes) return 0;
-    if (s_lock.owner)
-        snprintf(out, n, "lock%s: thread %lu inside, count %d; %lu waits, %.1f ms in all, worst "
-                         "%.1f ms; %lu given by another thread", s_lock.jammed ? " (given up on)" : "",
-                 s_holder, s_lock.depth, s_lock.waits, (double)s_lock.wait_total_us / 1000.0,
-                 (double)s_lock.wait_worst_us / 1000.0, s_lock.cross);
-    else
-        snprintf(out, n, "lock%s: free; %lu waits, %.1f ms in all, worst %.1f ms; %lu given by "
-                         "another thread", s_lock.jammed ? " (given up on)" : "",
-                 s_lock.waits, (double)s_lock.wait_total_us / 1000.0,
-                 (double)s_lock.wait_worst_us / 1000.0, s_lock.cross);
+    AdxLook l;
+    char inside[64] = "free";
+    if (!adxl_look(&s_lock, &l)) { snprintf(out, n, "lock: busy, could not look"); return 1; }
+    if (!l.takes) return 0;
+    if (l.inside)
+        snprintf(inside, sizeof inside, "thread %lu inside, count %d",
+                 __atomic_load_n(&s_holder, __ATOMIC_RELAXED), l.depth);
+    snprintf(out, n, "lock%s: %s; %lu waits, %.1f ms in all, worst %.1f ms; %lu given by another "
+                     "thread; longest file call inside %.1f ms", l.jammed ? " (given up on)" : "",
+             inside, l.waits, (double)l.wait_total_us / 1000.0, (double)l.wait_worst_us / 1000.0,
+             l.cross, (double)__atomic_load_n(&s_file_worst_us, __ATOMIC_RELAXED) / 1000.0);
     return 1;
 }
 
@@ -427,6 +485,8 @@ int  xbox_adx_in_turn(void) { return 0; }
 int  xbox_adx_lock_line(char *out, size_t n) { (void)out; (void)n; return 0; }
 int  xbox_adx_lock_notice(char *out, size_t n) { (void)out; (void)n; return 0; }
 void xbox_adx_stress_close(void) { }
+long long xbox_adx_file_begin(void) { return 0; }
+void xbox_adx_file_end(long long since, unsigned ordinal, uint32_t caller) { (void)since; (void)ordinal; (void)caller; }
 int  adx_call_enter(void) { return 0; }
 void adx_call_leave(int took) { (void)took; }
 int  adx_buffer_enter(void) { return 0; }

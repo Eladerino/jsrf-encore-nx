@@ -90,15 +90,13 @@ static void run(int what, int turns, int sharing)
     pthread_join(t, NULL);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
-    const char *k = getenv("RECOMP_ADX_TURN_KEEP");
-    int keep = !(k && !atoi(k));
+    int keep = argc < 2 || atoi(argv[1]);
     unsigned long before;
     g_guest = calloc(1, GUEST_BYTES);
     g_xbox_mem_offset = (ptrdiff_t)g_guest;
     guest_thread(0, THREAD_PRIORITY_ABOVE_NORMAL);
-    printf("adx_turn: RECOMP_ADX_TURN_KEEP=%d\n", keep);
 
     run(SECTIONS, 400, 0);
     CHECK(s_game_runs > 100, "the game's thread runs between turns");
