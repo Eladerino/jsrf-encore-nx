@@ -29,6 +29,10 @@ static char arm[640], heard[64], carrier[640];
 static uint32_t replaced;                               /* one id at a time is enough here */
 void xbox_custom_track_arm(const char *p) { snprintf(arm, sizeof arm, "%s", p); armed = 1; }
 void xbox_custom_track_disarm(void) { armed = 0; }
+static int mapped; static char map[640];                /* the standing map (kernel_file.c): the arm answers first */
+void xbox_custom_track_map(const char *p) { snprintf(map, sizeof map, "%s", p); mapped = 1; }
+void xbox_custom_track_unmap(void) { mapped = 0; }
+int  xbox_custom_track_mapped(void) { return mapped; }
 int  xbox_music_mix_override(void) { return mix; }
 void xbox_music_mix_select(int s) { mix = s; }
 void xbox_now_playing_notify_id(uint32_t id) { (void)id; }
@@ -54,6 +58,7 @@ static uint32_t guest_call_cdecl(void (*fn)(void), uint32_t ra, int n, const uin
     plays++;
     if (mix > 0 && own >= 0) { snprintf(heard, sizeof heard, "mix %d", mix); replaced = mix == own ? 0xFFFFFFFFu : id; if (id == 0x3C) on_custom = 0; }
     else if (armed && id == 0x3C) { armed = 0; on_custom = 1; snprintf(carrier, sizeof carrier, "%s", arm); snprintf(heard, sizeof heard, "%s", strrchr(arm, '/') + 1); }
+    else if (mapped && id == 0x3C) { on_custom = 1; snprintf(carrier, sizeof carrier, "%s", map); snprintf(heard, sizeof heard, "%s", strrchr(map, '/') + 1); }
     else { snprintf(heard, sizeof heard, "%u", id); if (id == replaced) replaced = 0xFFFFFFFFu; if (id == 0x3C) on_custom = 0; }
     W(SM + 0x78) = next; W(SM + 0x7C + 4 * next) = 1; W(SM + 0x9C) = id;
     return 1;
@@ -93,7 +98,7 @@ static void fresh(void)
     memset(mem, 0, sizeof mem); g_xbox_mem_offset = (uintptr_t)mem;
     W(FLOW + 0x5C) = 15; W(SM + 0x9C) = W(SM + 0x18) = 0xFFFFFFFFu; last = replaced = 0xFFFFFFFFu; s_bgm_sndmgr = SM;
     s_music_back.n = 0; s_music_back.next.id = MUSIC_BACK_NONE; s_music_back_request = 0; s_handback.active = 0; s_menu_custom_state = 0;
-    mix = armed = on_custom = plays = 0; now += 100; heard[0] = 0;
+    mix = armed = mapped = on_custom = plays = 0; now += 100; heard[0] = 0;
 }
 
 int main(void)

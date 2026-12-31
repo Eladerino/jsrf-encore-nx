@@ -567,7 +567,7 @@ if(NOT (TARGET xbox_encore_menu OR TARGET xbox_nv2a_dk OR TARGET xbox_menu))
         COMPILE_DEFINITIONS JSRF_NO_MENU_LIB=1)
 endif()
 # The menu's hooks, which shared code takes as weak references and calls
-# only when they are there (the music next button, the settings read,
+# only when they are there (the music shuffle button and draw, the settings read,
 # the HUD markers, the menu-pause pad and event service, the menu-open
 # check). Their definitions are in the Encore menu (Android and Switch
 # only), the SDL window, or SDL's in-game menu, none of which a default
@@ -579,7 +579,7 @@ endif()
 # last three) links to it as usual; -U changes nothing for it.
 if(APPLE)
     foreach(_hook
-            dk_ui_music_next_button encore_cfg_get
+            dk_ui_music_shuffle_button dk_ui_music_shuffle_autodraw encore_cfg_get
             hk_marker_reset hk_marker_load_guest hk_marker_load_picture
             menu_pause_host_poll_pad menu_pause_host_pump_events xbox_MenuIsOpen)
         target_link_options(jsrf_recomp PRIVATE "LINKER:-U,_${_hook}")
