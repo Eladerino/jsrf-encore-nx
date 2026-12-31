@@ -859,14 +859,31 @@ void sub_00012770(void)
     sub_00012770_gen();
 }
 
+/* GUEST-TEXT-START (tests/guest_span) */
+/* The guest's string at va, as much of it as can be read and fits: a
+ * pointer the title handed over may lie outside its RAM or run onto a
+ * page that has been taken away (row 1624). */
+static void guest_text(uint32_t va, char *out, size_t n)
+{
+    size_t i;
+    for (i = 0; i + 1 < n && xbox_guest_readable(va + (uint32_t)i, 1); i++) {
+        out[i] = *((const char *)g_xbox_mem_offset + va + i);
+        if (!out[i]) return;
+    }
+    snprintf(out + i, n - i, "%s", i ? "" : "?");
+}
+/* GUEST-TEXT-END */
+
 /* ---- sub_00143240: CRI ADX error reporter (ADXERR) -- print what it says */
 extern void sub_00143240_gen(void);
 void sub_00143240(void)
 {
-    const char *fmt = (const char *)((uint8_t *)g_xbox_mem_offset + GARG(1));
+    char fmt[256], msg[256];
+    guest_text(GARG(1), fmt, sizeof fmt);
     fprintf(stderr, "[ADXERR] fmt=\"%s\"\n", fmt);
     sub_00143240_gen();
-    fprintf(stderr, "[ADXERR] msg=\"%s\"\n", (const char *)((uint8_t *)g_xbox_mem_offset + 0x26a280));
+    guest_text(0x26a280u, msg, sizeof msg);
+    fprintf(stderr, "[ADXERR] msg=\"%s\"\n", msg);
     fflush(stderr);
 }
 
