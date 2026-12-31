@@ -25,6 +25,10 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "kernel/kernel.h"
+#if defined(_WIN32)
+#include <direct.h>
+#define mkdir(path, mode) _mkdir(path)
+#endif
 #include "npw_watch.h"
 
 void xbox_log(int level, const char *subsystem, const char *fmt, ...)

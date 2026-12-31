@@ -667,11 +667,10 @@ int xbox_custom_track_armed(void)
     return __atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE);
 }
 
-/* This claim and the DJ mix's rewrite below run in every POSIX build
- * (the Switch, Android, Linux and macOS); they were the Switch's alone,
- * and on Android the Music page's mix and custom picks then fired the
- * game's own SET 01A. Windows has its own NtCreateFile and neither. */
-#if !defined(_WIN32)
+/* This claim and the DJ mix's rewrite below run in every build, from
+ * both NtCreateFiles. They were the Switch's alone once, and Windows went
+ * without the longest: its mix and custom picks fired the game's own
+ * SET 01A. */
 /* Claim the arm for this open, if it names the carrier stream. The
  * claim is a compare-exchange, so two racing opens cannot both take
  * it; a non-matching open never spends it. Caller guarantees out_n
@@ -725,9 +724,7 @@ static int switch_custom_track_take(const char *path, char *out, size_t out_n)
     xbox_now_playing_notify_custom(out);   /* the custom track starts here */
     return 1;
 }
-#endif
 
-#if !defined(_WIN32)
 /* DJ mixes are whole streams. Redirect only an exact leaf-name match, keep
  * its directory, and leave the default area selection untouched at set 0. */
 static int switch_music_override_path(const char *path, char out[MAX_PATH])
@@ -768,9 +765,7 @@ static int switch_music_override_path(const char *path, char out[MAX_PATH])
     xbox_now_playing_notify_leaf(p);   /* the mix's stream starts here */
     return 1;
 }
-#endif
 
-#if !defined(_WIN32)
 /* Every plain file open passes here with the path the guest asked for
  * and what it was given instead: a custom track's host path, a mix's
  * path, or neither. Only the game's own streams (a BGM folder path) are
@@ -813,7 +808,6 @@ static void np_served_note(const char *asked, const char *custom, const char *mi
     }
     np_served_leave();
 }
-#endif
 
 /* A partition device reads to the end of its partition (platform-independent).
  * The image behind it holds only what has been written (kernel_path.c), and
@@ -983,9 +977,23 @@ NTSTATUS __stdcall xbox_NtCreateFile(
      * FILE_DIRECTORY_FILE | FILE_OPEN_FOR_FREE_SPACE_QUERY and wants the
      * volume, not the bytes. */
     const char *xbox_path = get_xbox_path(ObjectAttributes);
+    /* The Music page's DJ mix and the player's own songs, as in the POSIX
+     * backend below. A custom track's path is the host's, in the code page
+     * its folder was listed in. */
+    char music_path[MAX_PATH], custom_path[MAX_PATH];
+    if (switch_music_override_path(xbox_path, music_path))
+        xbox_path = music_path;
+    int use_custom = !(CreateOptions & XBOX_FILE_DIRECTORY_FILE)
+        && switch_custom_track_take(xbox_path, custom_path, sizeof custom_path);
+    if (!(CreateOptions & XBOX_FILE_DIRECTORY_FILE))
+        np_served_note(get_xbox_path(ObjectAttributes), use_custom ? custom_path : NULL,
+                       xbox_path == music_path ? music_path : NULL);
     extern int g_xbox_translate_want_dir;
     g_xbox_translate_want_dir = (CreateOptions & XBOX_FILE_DIRECTORY_FILE) ? 1 : 0;
-    BOOL tr = translate_obj_path(ObjectAttributes, win_path, MAX_PATH);
+    BOOL tr = xbox_path && xbox_translate_path_at(ObjectAttributes->RootDirectory, xbox_path,
+                                                  win_path, MAX_PATH);
+    if (use_custom)
+        tr = MultiByteToWideChar(CP_ACP, 0, custom_path, -1, win_path, MAX_PATH) != 0;
     g_xbox_translate_want_dir = 0;
     if (!tr) {
         xbox_log(XBOX_LOG_ERROR, XBOX_LOG_FILE, "NtCreateFile: path translation failed");
