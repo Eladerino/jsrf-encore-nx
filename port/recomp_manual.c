@@ -3732,6 +3732,10 @@ extern void sub_00116F50(void);
  * this flow step, so the hand-back (later in the same step) never talks
  * over it. Cleared at the head of each step's music block. */
 static int s_flow_music_fired;
+/* And when either fire site started a custom track: the hand-back is
+ * armed for that one, so it has no reason to stand down, but the entry
+ * guard (below) has. */
+static int s_flow_custom_fired;
 
 static void music_track_step(uint32_t flow, double state_at, double now)
 {
@@ -3826,6 +3830,7 @@ static void music_back_step(uint32_t flow, double state_at, double now)
     mix = xbox_music_mix_override();
     with = s->mix > 0 ? s->mix : 0;
     if (mix != with) xbox_music_mix_select(with);
+    xbox_custom_track_unmap();   /* a song of the game's, SET 01A too: its own file */
     { uint32_t a[3]; a[0] = s->id; a[1] = 0; a[2] = 1;
       fprintf(stderr, "[BACK] PlayBGM(%u) returned %08X\n", s->id, guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a)); }
     if (mix != with) xbox_music_mix_select(mix);
@@ -4131,6 +4136,7 @@ static void music_cutscene_step(uint32_t flow, double state_at, double now)
             int mix = xbox_music_mix_override();
             int with = s_cutscene_music.pick_mix > 0 ? s_cutscene_music.pick_mix : 0;
             if (mix != with) xbox_music_mix_select(with);
+            xbox_custom_track_unmap();
             { uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
               fprintf(stderr, "[CUTMUSIC] t=%.2f the cutscene took id %u; PlayBGM(%u, 0, 1) brings it back\n",
                       now, fire_id, fire_id);
@@ -4192,6 +4198,7 @@ static void music_custom_step(uint32_t flow, double state_at, double now)
         fprintf(stderr, "[CUSTOM] PlayBGM(60) returned %08X; '%s' plays as SET 01A (the hand-back watches for its end)\n",
                 r, s_menu_custom_leaf); } }
     xbox_custom_track_map(abs);
+    s_flow_custom_fired = 1;
     handback_arm("pick", s_menu_custom_leaf, mission, 0, 0, now);
 }
 /* ---- the shuffle reseed: the game's own rand, from the clock --------
@@ -4433,42 +4440,48 @@ static void music_district_step(uint32_t flow, double state_at, double now)
             fprintf(stderr, "[DISTRICT] PlayBGM(60) returned %08X; '%s' plays as SET 01A (the hand-back watches for its end)\n",
                     r, leaf); } }
         xbox_custom_track_map(abs);
+        s_flow_custom_fired = 1;
         handback_arm("district", leaf, mission, s_entry_id, s_entry_id_valid, now);
     }
 }
 /* ---- the entry guard: a stranded entry request is re-fired --------
  *
- * The fail-open half of the custom music rework. The game's entry
- * music fires through its dispatcher during the load, while every
- * Encore music machine is gated off; on a mission change the
- * hand-back stands down by design and fires nothing. When a custom
- * was live at the change (a pick sounding, or the hand-back
- * watching one), one missed or stranded entry start used to be
- * permanent silence until a manual pick -- the Garage to
- * Rokkaku-dai Heights report. This step is the net under that
- * transition, and only that transition: an entry with no custom in
- * play is the game's own business.
+ * The game's entry music fires through its dispatcher during the load,
+ * while every Encore music machine is gated off; on a mission change
+ * the hand-back stands down by design and fires nothing. When a custom
+ * was live at the change (a pick sounding, or the hand-back watching
+ * one), a missed or stranded entry start is silence until a manual
+ * pick -- the Garage to Rokkaku-dai Heights report. This step is the
+ * net under that transition, and only that one: an entry with no
+ * custom in play is the game's own business.
  *
- * One decision per entry, in the district step's window: three
- * seconds of in-play time for the game's entry request to land and
- * sound. A [BGM] publish in the window names the entry id. If by
- * the window's end neither ADX channel is sounding, the request is
- * re-fired once through PlayBGM, the game's own play call, which
- * sets the channel's volume and the manager's current id itself --
- * a gain strand and a prepare/commit strand both end there. When
- * the entry id is the carrier and a custom stands mapped on it, the
- * re-fire arms the one-shot redirect again so the stream reopens
- * on the custom's file. When no publish ever came there is no
- * honest target to fire -- another area's song would be a new bug,
- * not a cure -- so the guard logs its evidence line and stands
- * down. Silence is never the silent outcome. */
+ * One decision per entry, once play has settled and at least three
+ * seconds after the mission changed (the load counts). The first [BGM]
+ * publish after the change names the entry's id; with none, the id the
+ * manager still holds does: an area that asks for the id already
+ * current gets no new start from the game, and a custom's id is SET
+ * 01A's. If neither ADX channel is sounding then, that id is fired once
+ * more through PlayBGM. It stands down when:
+ *  - there was no publish and no id is held: no honest target, since
+ *    another area's song would be a new bug, and the log line is the
+ *    evidence;
+ *  - a pick or an assignment fired in this same step: its stream is
+ *    still opening, and it is the player's choice;
+ *  - the manager already holds a different id: something newer than the
+ *    entry was asked for.
+ * While a cutscene is live nothing is decided: a scene can stop the
+ * music on purpose, and the wait starts over when it ends.
+ *
+ * What it can't see: a stream that plays at no volume reads as
+ * sounding, so a song that lost its gain on the way in stays quiet. */
 static void music_entry_guard_step(uint32_t flow, double state_at, double now)
 {
     static uint32_t s_seen_mission, s_seq0, s_entry_id;
     static double s_change_at;
-    static int s_custom_was, s_done = 1, s_entry_id_valid;
+    static int s_done = 1, s_entry_id_valid;
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
-    uint32_t state, mission, sm = s_bgm_sndmgr;
+    uint32_t state, mission, id9c, sm = s_bgm_sndmgr;
+    int adx0 = -1, adx1 = -1;
     state = *(uint32_t *)(m + flow + 0x5Cu);
     mission = *(uint32_t *)(m + flow + 0x58u);
     if (mission != s_seen_mission) {
@@ -4476,10 +4489,9 @@ static void music_entry_guard_step(uint32_t flow, double state_at, double now)
         s_change_at = now;
         s_seq0 = recomp_music_now_seq();
         s_entry_id_valid = 0;
-        s_custom_was = __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE) == 2
-                    || s_handback.active;
-        s_done = !s_custom_was;
-        if (s_custom_was)
+        s_done = __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE) != 2
+              && !s_handback.active;
+        if (!s_done)
             fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: a custom was live at the change; watching the entry\n",
                     now, mission);
     }
@@ -4493,45 +4505,39 @@ static void music_entry_guard_step(uint32_t flow, double state_at, double now)
             s_entry_id_valid = 1;
         }
     }
-    if (now - s_change_at < 3.0) return;   /* the entry's window, as the district step keeps it */
+    if (xbox_cutscene_live()) { s_change_at = now; return; }
+    if (now - s_change_at < 3.0) return;
     s_done = 1;   /* one decision per entry, whatever it is */
+    if (s_flow_music_fired || s_flow_custom_fired) return;
     if (!sm || !xbox_guest_readable(sm, 0x120u)) return;
-    {
-        uint32_t id9c = *(uint32_t *)(m + sm + 0x9Cu);
-        int adx0 = -1, adx1 = -1, sounding;
-        { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
-          if (h && xbox_guest_span(h, 2u)) adx0 = *(int8_t *)(m + h + 1); }
-        { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
-          if (h && xbox_guest_span(h, 2u)) adx1 = *(int8_t *)(m + h + 1); }
-        sounding = custom_handback_sounding(adx0) || custom_handback_sounding(adx1);
-        if (sounding) return;   /* the entry landed and plays: nothing to guard */
-        if (!s_entry_id_valid) {
-            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: no entry publish and nothing sounding after a custom transition; no honest target to re-fire -- standing down, and this line is the evidence\n",
-                    now, mission);
-            return;
-        }
-        if (s_entry_id == CUSTOM_HANDBACK_CARRIER && xbox_custom_track_mapped()) {
-            char abs[320];
-            snprintf(abs, sizeof abs, "%s/%s", recomp_custom_tracks_dir(), s_menu_custom_leaf);
-            xbox_custom_track_arm(abs);
-            { uint32_t a[3]; a[0] = 0x3Cu; a[1] = 0; a[2] = 1;
-              fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: the carrier entry never sounded; PlayBGM(60, 0, 1) again for the mapped custom '%s'\n",
-                      now, mission, s_menu_custom_leaf);
-              { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
-                xbox_custom_track_disarm();
-                fprintf(stderr, "[ENTRYGUARD] PlayBGM(60) returned %08X\n", r); } }
-        } else if (s_entry_id != CUSTOM_HANDBACK_CARRIER) {
-            uint32_t a[3]; a[0] = s_entry_id; a[1] = 0; a[2] = 1;
-            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: entry id %u published (id9c %08X) but nothing is sounding; PlayBGM(%u, 0, 1) -- the stranded request re-fired\n",
-                    now, mission, s_entry_id, id9c, s_entry_id);
-            { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
-              fprintf(stderr, "[ENTRYGUARD] PlayBGM(%u) returned %08X\n", s_entry_id, r);
-              xbox_now_playing_notify_id(s_entry_id); }
-        } else {
-            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: the carrier is the entry id but no custom stands mapped and nothing sounds; standing down\n",
-                    now, mission);
-        }
+    id9c = *(uint32_t *)(m + sm + 0x9Cu);
+    { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
+      if (h && xbox_guest_span(h, 2u)) adx0 = *(int8_t *)(m + h + 1); }
+    { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
+      if (h && xbox_guest_span(h, 2u)) adx1 = *(int8_t *)(m + h + 1); }
+    if (custom_handback_sounding(adx0) || custom_handback_sounding(adx1))
+        return;   /* the entry landed and plays: nothing to guard */
+    if (!s_entry_id_valid && id9c == 0xFFFFFFFFu) {
+        fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: no entry publish and nothing sounding after a custom transition; no honest target to re-fire -- standing down, and this line is the evidence\n",
+                now, mission);
+        return;
     }
+    if (!s_entry_id_valid) s_entry_id = id9c;
+    if (id9c != 0xFFFFFFFFu && id9c != s_entry_id) {
+        fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: entry id %u, but id %u is current now; standing down\n",
+                now, mission, s_entry_id, id9c);
+        return;
+    }
+    /* The carrier as the entry's id needs nothing of its own: a map that
+     * still stands serves the custom, and without one the area's own
+     * SET 01A is what it asked for. */
+    { uint32_t a[3]; a[0] = s_entry_id; a[1] = 0; a[2] = 1;
+      fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: entry id %u (id9c %08X) but nothing is sounding; PlayBGM(%u, 0, 1) -- the stranded request re-fired\n",
+              now, mission, s_entry_id, id9c, s_entry_id);
+      { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+        fprintf(stderr, "[ENTRYGUARD] PlayBGM(%u) returned %08X\n", s_entry_id, r);
+        if (s_entry_id != CUSTOM_HANDBACK_CARRIER || !xbox_custom_track_mapped())
+            xbox_now_playing_notify_id(s_entry_id); } }
 }
 static void cheats_restart_step(uint32_t flow, uint32_t mission);   /* Cheats batch 1, below */
 /* The flow's current mission is the title's (0x5A): the deko3d
@@ -4618,6 +4624,7 @@ void sub_00051FC0(void)
          * fresh state read inside keeps a same-call map jump ahead of
          * it: the pick then fires once the new area settles). */
         s_flow_music_fired = 0;
+        s_flow_custom_fired = 0;
         /* The phone's Down: the song again, or the one before. */
         music_back_step(flow, map_state_at, now);
         music_track_step(flow, map_state_at, now);

@@ -631,23 +631,23 @@ void xbox_custom_track_disarm(void)
     __atomic_store_n(&s_custom_track_armed, 0, __ATOMIC_RELEASE);
 }
 
-/* The standing map: the carrier stream's id-to-file resolution for
- * as long as a custom is the intended current song. The one-shot arm
- * above serves the single open inside a fabricated PlayBGM call; the
- * map is what later natural opens of the same stream resolve through
- * -- an area re-entry, a crossfade re-open -- so a custom survives
- * the game's own re-requests of its carrier instead of silently
- * reverting to the carrier's own file or to nothing. It is set by
- * the fire sites when a custom starts and cleared by the music
- * consumers when the custom stops being current (a game track fired,
- * the hand-back fired or dropped, the pick's state cleared). The
- * arm's claim runs first, so a fire in flight is never disturbed. */
+/* The standing map: the carrier stream's file for as long as a custom
+ * is the intended current song. The one-shot arm above serves the single
+ * open inside a fabricated PlayBGM call; the map answers a later natural
+ * open of the same stream, such as the game asking for its carrier again
+ * after a mission's jingle, so the custom comes back and not the
+ * carrier's own file. The fire sites set it once a custom has started,
+ * and the music consumers clear it when the custom stops being current
+ * (a game track fired, the hand-back fired or dropped, the pick's state
+ * cleared). The arm's claim runs first: a second custom fired over a
+ * first is a new file, and the map still names the first one then. */
 static volatile int s_custom_track_mapped;
 static char s_custom_track_map_path[MAX_PATH];
 
 void xbox_custom_track_map(const char *abs_host_path)
 {
     if (!abs_host_path) return;
+    __atomic_store_n(&s_custom_track_mapped, 0, __ATOMIC_RELEASE);
     snprintf(s_custom_track_map_path, MAX_PATH, "%s", abs_host_path);
     __atomic_store_n(&s_custom_track_mapped, 1, __ATOMIC_RELEASE);
 }
@@ -700,16 +700,23 @@ static int switch_custom_track_take(const char *path, char *out, size_t out_n)
     leaf = leaf ? leaf + 1 : folded;
     if (strcmp(leaf, "s_set_01a.adx") != 0)
         return 0;
-    if (__atomic_load_n(&s_custom_track_mapped, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_compare_exchange_n(&s_custom_track_armed, &want, 0, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* No arm, or another open took it first: the standing map's, as
+         * long as its file is still there. */
+        FILE *there;
+        if (!__atomic_load_n(&s_custom_track_mapped, __ATOMIC_ACQUIRE))
+            return 0;
         snprintf(out, out_n, "%s", s_custom_track_map_path);
-        fprintf(stderr, "[CUSTOM] stream %s -> %s (standing map)\n",
-                leaf, out);
+        if (!(there = fopen(out, "rb"))) {
+            fprintf(stderr, "[CUSTOM] stream %s: '%s' is gone; the game's own file\n", leaf, out);
+            return 0;
+        }
+        fclose(there);
+        fprintf(stderr, "[CUSTOM] stream %s -> %s (standing map)\n", leaf, out);
         xbox_now_playing_notify_custom(out);
         return 1;
     }
-    if (!__atomic_compare_exchange_n(&s_custom_track_armed, &want, 0, 0,
-                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
-        return 0;   /* another open took it first */
     snprintf(out, out_n, "%s", s_custom_track_path);
     p = strrchr(path, '/');
     { const char *back = strrchr(path, '\\');
