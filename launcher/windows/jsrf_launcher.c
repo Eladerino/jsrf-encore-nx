@@ -142,22 +142,29 @@ static void cfg_set(const char *key, const char *val)
 {
     char line[2048];
     wchar_t tmp[MAX_PATH];
-    size_t kl = strlen(key);
+    size_t kl = strlen(key), l;
+    int start = 1, skip = 0, bad = 0;    /* at a line's start; inside the line that goes */
     FILE *in, *out;
     _snwprintf(tmp, MAX_PATH, L"%ls.tmp", g_cfg);
     tmp[MAX_PATH - 1] = 0;
     if (!(out = _wfopen(tmp, L"wb"))) return;
     if ((in = _wfopen(g_cfg, L"rb")) != NULL) {
+        /* A line longer than the buffer comes in pieces: they stay one line. */
         while (fgets(line, sizeof line, in)) {
-            if (!strncmp(line, key, kl) && line[kl] == '=') continue;
-            fputs(line, out);
-            if (line[0] && line[strlen(line) - 1] != '\n') fputc('\n', out);
+            if (start) skip = !strncmp(line, key, kl) && line[kl] == '=';
+            if (!skip && fputs(line, out) == EOF) bad = 1;
+            l = strlen(line);
+            start = l && line[l - 1] == '\n';
         }
+        if (!start && !skip && fputc('\n', out) == EOF) bad = 1;
+        if (ferror(in)) bad = 1;
         fclose(in);
     }
-    fprintf(out, "%s=%s\n", key, val);
-    fclose(out);
-    MoveFileExW(tmp, g_cfg, MOVEFILE_REPLACE_EXISTING);
+    if (fprintf(out, "%s=%s\n", key, val) < 0) bad = 1;
+    /* The last of it is written as the file closes. A copy that is not whole
+     * never takes the settings' place. */
+    if (fclose(out) != 0) bad = 1;
+    if (bad || !MoveFileExW(tmp, g_cfg, MOVEFILE_REPLACE_EXISTING)) DeleteFileW(tmp);
 }
 
 static int find_image_in(const wchar_t *dir, wchar_t *out, size_t n);
