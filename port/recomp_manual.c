@@ -2355,15 +2355,18 @@ static int trkrm_backup_wiring(void *vctx)
         char sbroot[1200];
         char pruned[16][BKPR_NAME_MAX];
         const char *base = strrchr(w->dest, '/');
-        int np, i;
+        int np, i, total;
         snprintf(sbroot, sizeof sbroot, "%.*s/save-backups",
                  (int)(slash - w->dir), w->dir);
         np = bkpr_prune(sbroot, "-removetrack", 10, pruned, 16,
-                        base ? base + 1 : NULL);
+                        base ? base + 1 : NULL, &total);
         for (i = 0; i < np; i++)
             fprintf(stderr, "[TRACK] remove: backup pruning: %s is "
                             "out (the newest 10 -removetrack backups "
                             "stay)\n", pruned[i]);
+        if (total > np)
+            fprintf(stderr, "[TRACK] remove: backup pruning: and %d more\n",
+                    total - np);
     }
     return 1;
 }
@@ -6554,15 +6557,18 @@ static int grfi_backup_guest(void *ctx, const char *folder)
         char sbroot[1200];
         char pruned[16][BKPR_NAME_MAX];
         const char *base = strrchr(dest, '/');
-        int np, i;
+        int np, i, total;
         snprintf(sbroot, sizeof sbroot, "%.*s/save-backups",
                  (int)(slash - f), f);
         np = bkpr_prune(sbroot, "-remove", 10, pruned, 16,
-                        base ? base + 1 : NULL);
+                        base ? base + 1 : NULL, &total);
         for (i = 0; i < np; i++)
             fprintf(stderr, "[GRFI] remove: backup pruning: %s is "
                             "out (the newest 10 -remove backups "
                             "stay)\n", pruned[i]);
+        if (total > np)
+            fprintf(stderr, "[GRFI] remove: backup pruning: and %d more\n",
+                    total - np);
     }
     return 1;
 }

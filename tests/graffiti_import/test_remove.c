@@ -710,7 +710,7 @@ static void test_prune_backups(void)
     CHECK(bkpr_is_family_name("20261212-000000-remove-2", "-remove"),
           "prune: the collision form is family");
 
-    np = bkpr_prune(root, "-remove", 10, pruned, 16, NULL);
+    np = bkpr_prune(root, "-remove", 10, pruned, 16, NULL, NULL);
     CHECK(np == 3, "prune: three oldest of thirteen pruned");
     CHECK(strcmp(pruned[0], "20261201-000000-remove") == 0 &&
           strcmp(pruned[2], "20261203-000000-remove") == 0,
@@ -731,7 +731,7 @@ static void test_prune_backups(void)
     CHECK(exists(p), "prune: the stranger stays");
     snprintf(p, sizeof p, "%s/2026121-000000-remove/f.bin", root);
     CHECK(exists(p), "prune: the near-miss stays");
-    np = bkpr_prune(root, "-removetrack", 10, pruned, 16, NULL);
+    np = bkpr_prune(root, "-removetrack", 10, pruned, 16, NULL, NULL);
     CHECK(np == 0, "prune: under the keep count prunes nothing");
 }
 
