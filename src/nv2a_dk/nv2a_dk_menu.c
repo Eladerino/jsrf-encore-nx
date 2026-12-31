@@ -777,12 +777,17 @@ enum { ACT_NONE = DK_ACT_NONE, ACT_CHEAT_WARNING = DK_ACT_CHEAT_WARNING,
 static volatile int s_modal_action;
 static volatile uint32_t s_modal_param;
 static char s_modal_title[48];
-static char s_modal_body[320];
+/* Room for the longest question there is (REMOVE CUSTOM TRACK with a full
+ * track label), so its last line, the one that says what can't be undone,
+ * is on screen (row 2007). A caller's own copy is this size too. */
+#define MODAL_BODY_MAX 640
+static char s_modal_body[MODAL_BODY_MAX];
 
 static void modal_open(int action, uint32_t param, const char *title, const char *body)
 {
-    snprintf(s_modal_title, sizeof s_modal_title, "%s", title);
-    snprintf(s_modal_body, sizeof s_modal_body, "%s", body);
+    if (snprintf(s_modal_title, sizeof s_modal_title, "%s", title) >= (int)sizeof s_modal_title
+        || snprintf(s_modal_body, sizeof s_modal_body, "%s", body) >= (int)sizeof s_modal_body)
+        fprintf(stderr, "[MENU] \"%s\": its text is cut off on screen\n", title);
     __atomic_store_n(&s_modal_param, param, __ATOMIC_RELEASE);
     __atomic_store_n(&s_modal_action, action, __ATOMIC_RELEASE);
 }
@@ -2220,6 +2225,7 @@ static char s_custom_label[CUSTOM_MAX][CUSTOM_LABEL_MAX];   /* what each one is 
 static const char *s_custom_names[CUSTOM_MAX];              /* the lists show these */
 static int s_custom_count, s_custom_invalid, s_custom_capped;
 static volatile int s_custom_choice;
+static volatile int s_trkrm_choice;     /* REMOVE CUSTOM TRACK's pick, below */
 
 /* District soundtracks: the shared choice list (DEFAULT, the track
  * table's names, the scanned custom leaves) is likewise declared
@@ -2833,6 +2839,7 @@ static void custom_scan(void)
 {
     custom_scan_dir(CUSTOM_DIR);
     __atomic_store_n(&s_custom_choice, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&s_trkrm_choice, 0, __ATOMIC_RELEASE);   /* its list is this one too (row 1980) */
     fprintf(stderr, "[CUSTOM] scan: %d track(s) ready, %d skipped (not valid ADX)%s\n",
             s_custom_count, s_custom_invalid, s_custom_capped ? ", list capped" : "");
 }
@@ -2885,7 +2892,7 @@ static void custom_stage_step(const DkRow *row, int d)
  * run, the delete. No ALLOW switch, by the owner's ask: the
  * two-step (pick it from the list, then confirm it by name) is
  * the gate, the same shape as REMOVE IMPORTED TAG's confirm. */
-static volatile int s_trkrm_choice;
+static char s_trkrm_leaf[CUSTOM_NAME_MAX];   /* the file the question on screen names */
 static int  trkrm_stage(void) { return __atomic_load_n(&s_trkrm_choice, __ATOMIC_ACQUIRE); }
 static int  trkrm_get(intptr_t a)
 {
@@ -2897,7 +2904,7 @@ static int  trkrm_get(intptr_t a)
 }
 static void trkrm_set(intptr_t a, int i)   /* the commit: list confirm only */
 {
-    char body[320], label[256];
+    char body[MODAL_BODY_MAX], label[256];
     (void)a;
     if (s_custom_count <= 0) return;
     if (i < 0) i = 0;
@@ -2911,6 +2918,7 @@ static void trkrm_set(intptr_t a, int i)   /* the commit: list confirm only */
              "and the removal only runs when that copy checks out. "
              "Then the track file and its name file are deleted by "
              "name. This cannot be undone.", label);
+    snprintf(s_trkrm_leaf, sizeof s_trkrm_leaf, "%s", s_custom_leaf[i]);
     modal_open(ACT_TRACK_REMOVE, (uint32_t)i, "REMOVE CUSTOM TRACK",
                body);
 }
@@ -3143,18 +3151,25 @@ static void district_clear_all(void)
         __atomic_store_n(&s_district_stage[i], 0, __ATOMIC_RELEASE);
     }
 }
+/* A song's name is cut here to what tells it from the next, so that all
+ * the areas fit the front end's buffer (DK_INFO_MAX) even with every one
+ * on a song that has left the folder (row 1775). */
+#define DISTRICT_LABEL_MAX 48
+#define DISTRICT_LINE_MAX  160
 static const char *district_status(intptr_t a, char *buf, size_t n)
 {
     size_t off = 0;
-    int i, any = 0;
+    int i, any = 0, more = 0;
     (void)a;
     for (i = 0; i < JSRF_MAP_COUNT; i++) {
         uint32_t id = 0;
+        char line[DISTRICT_LINE_MAX];
+        size_t len;
         char leaf[CUSTOM_NAME_MAX];
         int kind = recomp_district_music_get(k_jsrf_maps[i].mission,
                                              &id, leaf, sizeof leaf), j, t;
         char name[48];
-        if (!kind || off >= n) continue;
+        if (!kind) continue;
         any = 1;
         snprintf(name, sizeof name, "%s", k_jsrf_maps[i].name);
         for (t = 0; name[t]; t++)
@@ -3163,22 +3178,29 @@ static const char *district_status(intptr_t a, char *buf, size_t n)
         if (kind == DISTRICT_KIND_TRACK) {
             const char *nm = track_name_for_id(id);
             if (nm)
-                off += (size_t)snprintf(buf + off, n - off, "%s%s: %s.",
-                                        off ? "\n" : "", name, nm);
+                snprintf(line, sizeof line, "%s: %s.", name, nm);
             else
-                off += (size_t)snprintf(buf + off, n - off, "%s%s: TABLE ID %u.",
-                                        off ? "\n" : "", name, id);
+                snprintf(line, sizeof line, "%s: TABLE ID %u.", name, id);
         } else {
             int found = 0;
             char label[256];
             recomp_custom_track_label(leaf, label, sizeof label);
+            if (strlen(label) > DISTRICT_LABEL_MAX) {
+                int cut = DISTRICT_LABEL_MAX - 3;
+                while (cut > 0 && ((unsigned char)label[cut] & 0xC0) == 0x80) cut--;
+                strcpy(label + cut, "...");
+            }
             for (j = 0; j < s_custom_count; j++)
                 if (!strcmp(s_custom_leaf[j], leaf)) { found = 1; break; }
-            off += (size_t)snprintf(buf + off, n - off, "%s%s: %s%s.",
-                                    off ? "\n" : "", name, label,
-                                    found ? "" : " (NOT IN THE FOLDER NOW - THE GAME'S MUSIC PLAYS)");
+            snprintf(line, sizeof line, "%s: %s%s.", name, label,
+                     found ? "" : " (NOT IN THE FOLDER NOW - THE GAME'S MUSIC PLAYS)");
         }
+        /* Whole lines only, and a count of any that have no room. */
+        len = strlen(line) + (off > 0);
+        if (more || off + len + sizeof "\n+99 MORE" > n) { more++; continue; }
+        off += (size_t)snprintf(buf + off, n - off, "%s%s", off ? "\n" : "", line);
     }
+    if (more) snprintf(buf + off, n - off, "%s+%d MORE", off ? "\n" : "", more);
     if (!any)
         snprintf(buf, n, "NO AREAS SET");
     return buf;
@@ -3335,9 +3357,11 @@ static const char *music_now(intptr_t a, char *buf, size_t n)
         at = say(buf, n, at, "\nNEXT: %s", name ? name : "THE GAME'S OWN MUSIC");
     }
     at = say(buf, n, at, "\nDJ MIX: %s", k_music_names[live]);
-    /* A pick that left and right moved and no list confirmed. */
-    if (mix > 0 && mix < (int)(sizeof k_music_names / sizeof *k_music_names) && mix != live)
-        say(buf, n, at, "\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_music_names[mix]);
+    /* A pick that left and right moved and no list confirmed: USE AREA MIX
+     * (0) as much as any mix (row 2014). */
+    if (mix >= 0 && mix < (int)(sizeof k_music_names / sizeof *k_music_names) && mix != live)
+        say(buf, n, at, mix ? "\nPICKED: %s. OPEN THE LIST TO PLAY IT"
+                            : "\nPICKED: %s. OPEN THE LIST TO SET IT", k_music_names[mix]);
     else if (pend < 0 && custom == 0 && st >= 0 && st < N_TRACKS
              && track_index_for_id(now) >= 0 && k_track_ids[st] != now)
         say(buf, n, at, "\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_track_names[st]);
@@ -3388,7 +3412,7 @@ static const DkRow k_music_rows[] = {
     CHOICE("PLAY A TRACK", "The game's songs and DJ sets. Open the list and select one to play it. Left and right only browse.", track_get, track_set, k_track_names),
     CHOICEA("PLAY A CUSTOM TRACK", "Your own songs. Open the list and select one to play it. Left and right only browse.", custom_get, custom_set, s_custom_names, 0, custom_avail),
     CHOICE("SHUFFLE POOL", "What RANDOM TRACK picks from: the game's tracks, your custom tracks, or both. The game's own shuffle in an area only uses its own tracks. This is the music draw, not the ground slide.", shufflepool_get, shufflepool_set, k_shuffle_pool_choices),
-    CHOICE("DJ MIX (NEXT STREAM)", "Play one DJ mix in place of each area's own, from the next music the game starts. USE AREA MIX gives the choice back to the game.", music_get, music_set, k_music_names),
+    CHOICE("DJ MIX (NEXT STREAM)", "Play one DJ mix in place of each area's own, from the next music the game starts. USE AREA MIX gives the choice back to the game. Open the list and select one to set it. Left and right only browse.", music_get, music_set, k_music_names),
     BUTTON("CANCEL PENDING TRACK", "Take back a pick that hasn't started yet.", track_cancel_run, track_pending),
     INFO("MUSIC STATUS", "What is playing, what is waiting to start, and the DJ mix.", music_now),
     CHECK("SHOW TRACK NAMES", "Show the names of tracks you chose on the Deck HUD's tape. Off, the tape reads SIDE B.", np_get, np_set),
@@ -3414,7 +3438,7 @@ static const DkRow k_music_rows[] = {
     CHECK("MUTE IN BACKGROUND", "Stop the sound while another app is in front.", mbg_get, mbg_set),
 #endif
     CHECK("HEADPHONES 3D SOUND", "For headphones: places the game's 3D voices around you, behind you too. Off, they play in plain stereo. It uses some extra processor time.", hrtf_get, hrtf_set),
-    CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 borrows Yoyo's voice, and Yoyo goes silent after chapter 7. On, both keep their voices. From the next start.", vfix_get, vfix_set),
+    CHECK("FIX YOYO AND NT 3000 VOICES", "NT 3000 borrows Yoyo's voice, and Yoyo goes silent after chapter 7. On, both keep their voices, from the next character that loads. Turning it off waits for the next start.", vfix_get, vfix_set),
     /* The status row leads the section it sums up: under the last
      * district head it read as Benten-cho's own, and the head above
      * SHIBUYA-CHO was otherwise empty (a JUMP stop with nothing on it).
@@ -3453,6 +3477,7 @@ static const DkRow k_music_rows[] = {
  * runs, the engine leaves the tag alone and says so in the log. */
 static int s_grfi_tag_pick;
 static int s_grfi_tag_empty = 1;
+static char s_grfi_tag_hash[65];             /* the tag the question on screen names */
 
 static void grfi_tag_seed(void)
 {
@@ -3480,11 +3505,12 @@ static int grfi_tag_get(intptr_t a) { (void)a; return s_grfi_tag_pick; }
 
 static void grfi_tag_set(intptr_t a, int i)
 {
-    char body[320], name[48];
+    char body[MODAL_BODY_MAX], name[48];
     (void)a;
     if (s_grfi_tag_empty || i < 0 || i >= s_grfi_tag_nchoices) return;
     s_grfi_tag_pick = i;
     if (!recomp_grfi_tag_label(i, name, sizeof name)) return;
+    if (!recomp_grfi_tag_hash(i, s_grfi_tag_hash, sizeof s_grfi_tag_hash)) return;
     snprintf(body, sizeof body,
              "Take %s back out of the game's graffiti list?\n\n"
              "Its save folder is copied into the save-backups "
@@ -3587,7 +3613,7 @@ static int grfi_chg_get(intptr_t a)
 
 static void grfi_chg_set(intptr_t a, int i)
 {
-    char body[320], design[48], size_name[16], current[48];
+    char body[MODAL_BODY_MAX], design[48], size_name[16], current[48];
     (void)a;
     if (i < 0 || i >= s_grfi_chg_nchoices) return;
     s_grfi_chg_pick = i;
@@ -3802,7 +3828,9 @@ static const char *status_value(intptr_t a, char *buf, size_t n)
 static int  redirect_get(intptr_t a) { (void)a; return recomp_mission_redirect_state(); }
 static void redirect_set(intptr_t a, int on)
 { (void)a; (void)on; modal_open(ACT_REDIRECT, 0, "99TH STREET (TEST)",
-    "Start in 99th Street at the title's hidden test stage instead of Shibuya Terminal?\n\nThe toggle is read when a stage loads."); }
+    recomp_mission_redirect_state()
+        ? "Start in Shibuya Terminal again instead of 99th Street, the title's hidden test stage?\n\nThe toggle is read when a stage loads."
+        : "Start in 99th Street, the title's hidden test stage, instead of Shibuya Terminal?\n\nThe toggle is read when a stage loads."); }
 static int  dksw_get(intptr_t a) { return switch_get(&k_dk_sw[a]); }
 static void dksw_set(intptr_t a, int on) { (void)on; switch_flip(&k_dk_sw[a]); }
 /* The renderer takes any threshold, so a hand-set value outside
@@ -4509,14 +4537,11 @@ static void modal_confirm(void)
         /* The engine runs it on its own thread, at its gates;
          * the menu shuts so play (and a closed graffiti list)
          * is what it finds. The request carries the tag's
-         * ledger hash, fetched now, not the row index: the list
-         * may change before the engine takes it, and the hash
-         * still names the tag the player picked. */
-        {
-            char hash[65];
-            if (recomp_grfi_tag_hash((int)param, hash, sizeof hash))
-                recomp_grfi_remove_request(hash);
-        }
+         * ledger hash, taken as the question went up, not the
+         * row index: the list may change before the answer or
+         * before the engine takes it, and the hash still names
+         * the tag the player was asked about. */
+        recomp_grfi_remove_request(s_grfi_tag_hash);
         xbox_MenuSetOpen(0);
         break;
     case ACT_GRFI_CHANGE:
@@ -4532,7 +4557,7 @@ static void modal_confirm(void)
         /* The engine reads its gate on the flow thread and runs
          * the removal on a worker thread; the menu shuts so play
          * is what it finds. */
-        recomp_track_remove_request(s_custom_leaf[param]);
+        recomp_track_remove_request(s_trkrm_leaf);
         xbox_MenuSetOpen(0);
         break;
     default:

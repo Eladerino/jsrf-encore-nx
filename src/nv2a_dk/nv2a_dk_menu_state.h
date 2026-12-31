@@ -137,6 +137,8 @@ int  dk_menu_bind_left(void);
 int  dk_menu_modal_action(void);
 const char *dk_menu_modal_title(void);
 const char *dk_menu_modal_body(void);
+/* What a DK_R_INFO row's value() is given to write into. */
+#define DK_INFO_MAX 2048
 void dk_menu_modal_confirm(void);
 void dk_menu_modal_cancel(void);
 /* The menu look the Display page's MENU LOOK row picks: 0 CLASSIC,

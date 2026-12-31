@@ -1,5 +1,6 @@
 /* The menu's pages, from the row tables themselves (tests/menu_pages/run.py).
  * The core is built in here, so its tables and values can be read. */
+#define _GNU_SOURCE
 #include "nv2a_dk_menu.c"
 
 static uint32_t g_now = 0xFFFFFFFFu;            /* the track playing, by table id */
@@ -12,8 +13,27 @@ int recomp_custom_track_state(void) { return g_custom; }
 const char *recomp_custom_track_name(void) { return g_leaf; }
 const char *recomp_custom_tracks_dir(void) { return g_dir; }
 const char *recomp_graffiti_import_dir(void) { return "/storage/emulated/0/Android/data/io.github.eladerino.jsrfencore/files/graffiti_import"; }
-int xbox_music_mix_override(void) { return 0; }
+static int g_mix_live;
+int xbox_music_mix_override(void) { return g_mix_live; }
 void recomp_custom_track_label(const char *leaf, char *out, size_t n) { snprintf(out, n, "%s", leaf ? leaf : ""); }
+
+/* What the two removals ask the engine for, and the lists they read. */
+void menu_pause_notify(void) {}
+static char g_track_asked[128], g_tag_asked[80], g_tag_hash[2][65] = { "hashA", "hashB" }, g_tag_name[2][48];
+void recomp_track_remove_request(const char *leaf) { snprintf(g_track_asked, sizeof g_track_asked, "%s", leaf); }
+void recomp_grfi_remove_request(const char *hash) { snprintf(g_tag_asked, sizeof g_tag_asked, "%s", hash); }
+int recomp_grfi_tag_count(void) { return 2; }
+int recomp_grfi_tag_label(int i, char *b, size_t n) { snprintf(b, n, "%s", g_tag_name[i]); return 1; }
+int recomp_grfi_tag_hash(int i, char *b, size_t n) { snprintf(b, n, "%s", g_tag_hash[i]); return 1; }
+int recomp_grfi_change_design_label(int c, int i, char *b, size_t n) { (void)c; (void)i; memset(b, 'W', n - 1); b[n - 1] = 0; return 1; }
+int recomp_grfi_change_size_name(int c, char *b, size_t n) { (void)c; memset(b, 'W', n - 1); b[n - 1] = 0; return 1; }
+int recomp_grfi_change_size_label(int c, char *b, size_t n) { (void)c; memset(b, 'W', n - 1); b[n - 1] = 0; return 1; }
+static int g_redirect;
+int recomp_mission_redirect_state(void) { return g_redirect; }
+/* Every area on a song of the player's own that is not in the folder. */
+static const char *g_area_leaf;
+int recomp_district_music_get(uint32_t m, uint32_t *id, char *leaf, size_t n)
+{ (void)m; *id = 0; if (!g_area_leaf) return 0; snprintf(leaf, n, "%s", g_area_leaf); return DISTRICT_KIND_CUSTOM; }
 
 static int g_mix[4];
 void recomp_mix_set(int level, int percent) { g_mix[level] = percent; }
@@ -73,6 +93,77 @@ static int text_is(const char *(*value)(intptr_t, char *, size_t), const char *w
     return 0;
 }
 
+static int ends(const char *s, const char *tail)
+{
+    size_t a = strlen(s), b = strlen(tail);
+    if (a >= b && !strcmp(s + a - b, tail)) return 1;
+    printf("  ends: ...%s\n", a > 40 ? s + a - 40 : s);
+    return 0;
+}
+
+/* The questions: whole on screen to their last word, and answered for the
+ * thing they named. */
+static void questions(void)
+{
+    char b[DK_INFO_MAX], line[80];
+    /* (row 2007) the longest names there are */
+    snprintf(s_custom_leaf[0], sizeof s_custom_leaf[0], "%s", "alpha.adx");
+    memset(s_custom_leaf[1], 'W', sizeof s_custom_leaf[1] - 1);
+    s_custom_count = 2;
+    trkrm_set(0, 1);
+    CHECK(s_modal_action == ACT_TRACK_REMOVE && ends(s_modal_body, "This cannot be undone."));
+    modal_cancel();
+    memset(g_tag_name[1], 'W', sizeof g_tag_name[1] - 1);
+    snprintf(g_tag_name[0], sizeof g_tag_name[0], "TAG 1");
+    grfi_tag_seed();
+    grfi_tag_set(0, 1);
+    CHECK(s_modal_action == ACT_GRFI_REMOVE && ends(s_modal_body, "This cannot be undone."));
+    modal_cancel();
+    s_grfi_chg_nchoices = 3; s_grfi_chg_stage = 1; s_grfi_chg_empty = 0;
+    grfi_chg_set(0, 1);
+    CHECK(s_modal_action == ACT_GRFI_CHANGE && ends(s_modal_body, "is kept when the game saves."));
+    modal_cancel();
+    s_warned = 0;
+    cheat_gate();
+    CHECK(s_modal_action == ACT_CHEAT_WARNING && ends(s_modal_body, "or use a separate save for cheat runs."));
+    modal_close();
+    s_warned = 1;
+    g_redirect = 0; redirect_set(0, 1); CHECK(!strncmp(s_modal_body, "Start in 99th Street,", 21)); modal_close();
+    g_redirect = 1; redirect_set(0, 0); CHECK(!strncmp(s_modal_body, "Start in Shibuya Terminal again", 31)); modal_close();
+
+    /* (row 2017) the list moves while the question is up */
+    snprintf(s_custom_leaf[0], sizeof s_custom_leaf[0], "alpha.adx");
+    snprintf(s_custom_leaf[1], sizeof s_custom_leaf[1], "beta.adx");
+    trkrm_set(0, 1);
+    CHECK(strstr(s_modal_body, "beta.adx") != NULL);
+    snprintf(s_custom_leaf[1], sizeof s_custom_leaf[1], "gamma.adx");
+    modal_confirm();
+    CHECK(!strcmp(g_track_asked, "beta.adx"));
+    grfi_tag_set(0, 1);
+    snprintf(g_tag_hash[1], sizeof g_tag_hash[1], "hashC");
+    modal_confirm();
+    CHECK(!strcmp(g_tag_asked, "hashB"));
+
+    /* (row 1980) REMOVE CUSTOM TRACK's pick starts over with its list */
+    s_custom_count = 40; s_trkrm_choice = 30;
+    custom_scan();
+    CHECK(dk_menu_trkrm_stage() == 0);
+
+    /* (row 1775) DISTRICT STATUS holds every area, or says how many it left out */
+    CHECK(!strcmp(district_status(0, b, sizeof b), "NO AREAS SET"));
+    g_area_leaf = "Some Very Long Artist Name Indeed feat. Another - The Long Title Of The Song (Extended Mix).adx";
+    district_status(0, b, sizeof b);
+    for (int i = 0; i < JSRF_MAP_COUNT; i++) {
+        snprintf(line, sizeof line, "%s: SOME", k_jsrf_maps[i].name);
+        CHECK(strcasestr(b, line) != NULL);
+    }
+    CHECK(ends(b, "THE GAME'S MUSIC PLAYS)."));
+    district_status(0, b, 400);
+    CHECK(strlen(b) < 400 && strstr(b, "\n+1") != NULL && ends(b, " MORE"));
+    g_area_leaf = NULL;
+    s_custom_count = 0;
+}
+
 int main(int argc, char **argv)
 {
     char b[1024], small[24];
@@ -99,6 +190,20 @@ int main(int argc, char **argv)
     CHECK(text_is(music_now, "NOW: MY SONG\nDJ MIX: USE AREA MIX"));
     memset(small, 'x', sizeof small);           /* a short buffer is cut, never passed */
     music_now(0, small, 8); CHECK(!strcmp(small, "NOW: MY") && small[8] == 'x');
+
+    /* (row 2014) giving the choice back is a pick like any mix */
+    g_custom = 0; g_leaf = NULL; g_now = 0xFFFFFFFFu; g_mix_live = 5;
+    snprintf(b, sizeof b, "NOW: NOTHING YET\nDJ MIX: %s\nPICKED: USE AREA MIX. OPEN THE LIST TO SET IT", k_music_names[5]);
+    __atomic_store_n(&s_music_choice, 0, __ATOMIC_RELEASE);
+    CHECK(text_is(music_now, b));
+    snprintf(b, sizeof b, "NOW: NOTHING YET\nDJ MIX: %s\nPICKED: %s. OPEN THE LIST TO PLAY IT", k_music_names[5], k_music_names[3]);
+    __atomic_store_n(&s_music_choice, 3, __ATOMIC_RELEASE);
+    CHECK(text_is(music_now, b));
+    __atomic_store_n(&s_music_choice, 5, __ATOMIC_RELEASE);
+    CHECK(!strstr(music_now(0, b, sizeof b), "PICKED"));
+    g_mix_live = 0; __atomic_store_n(&s_music_choice, 0, __ATOMIC_RELEASE);
+
+    questions();
 
     /* CUSTOM STATUS */
     s_custom_count = 1; CHECK(text_is(custom_folder, "1 SONG READY"));
