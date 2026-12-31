@@ -112,4 +112,32 @@ static inline int hud_streak_sample(struct hud_streak *s, int visible, float fad
     return carried;
 }
 
+/* The window has not been drawn for a while: the game takes it away two and
+ * a half seconds after the last trick. If the combo has ended since the last
+ * sample, whatever window comes next is another combo's. Call before the
+ * sample that finds it back. */
+static inline void hud_streak_gone(struct hud_streak *s, unsigned long case_seq)
+{
+    if (!s->active) return;
+    if (case_seq != s->case_seq) s->ended = 1;
+    s->case_seq = case_seq;
+    if (s->ended) s->dipped = 1;
+}
+
+/* What the headline shows of a combo that is kept going on the ground, past
+ * the life of the game's window. alive: the skater still has it. same: the
+ * window's last sample was of this combo, no end since. up: that window is
+ * still up, and says it all. gone_for: how long the window had been away when
+ * the combo ended; since: how long ago that was. The finished total then
+ * holds a moment and fades, as it does in the game's window. */
+enum { HUD_COMBO_NONE, HUD_COMBO_RUNS, HUD_COMBO_ENDED };
+static inline int hud_streak_without_window(int alive, int same, int up, double gone_for, double since, float *fade)
+{
+    if (up) return HUD_COMBO_NONE;
+    if (alive && same) { *fade = 1.0f; return HUD_COMBO_RUNS; }
+    if (alive || same || gone_for < 0.1 || since < 0 || since >= 1.0) return HUD_COMBO_NONE;
+    *fade = since < 0.5 ? 1.0f : (float)(2.0 * (1.0 - since));
+    return HUD_COMBO_ENDED;
+}
+
 #endif

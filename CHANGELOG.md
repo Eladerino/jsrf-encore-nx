@@ -32,6 +32,13 @@ Not in any build yet: tested on a computer only.
   as it runs out. The slide turns with the stick, downhill costs nothing, and
   a boost starts it over for its usual cans. SHUFFLE STEERING and SHUFFLE
   SPEED tune it. Not in versus.
+- **SHUFFLE: COMBO, after its first phone run.** The combo tape stays up for
+  as long as the combo does. It used to go with the game's own combo window,
+  about two and a half seconds after the last trick, so a landing that held
+  the combo looked as if it had lost it. Rolling off a kerb or down steps no
+  longer drops the slide or asks for a new tap, and the tap can come a third
+  of a second before the ground or a quarter after. The log now has a [COMBO]
+  line for each landing, slide and end. Not run on a phone yet.
 - **Volume mixer.** MUSIC VOLUME, EFFECTS VOLUME and VOICE VOLUME, under
   VOLUME on the Music page, each from 0 to 100 and all at 100 to begin with.
   VOICE VOLUME is for everyone who speaks or shouts: the people in the

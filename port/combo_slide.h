@@ -14,7 +14,11 @@
  *    own call;
  *  - a slide: it holds the combo for a while, longer the faster it began.
  *    When that is up, or the slide is over on the ground, the combo ends. A
- *    jump or a rail before then takes the combo on.
+ *    jump or a rail before then takes the combo on;
+ *  - a kerb, a stair, the lip of a slope: the game takes the skater off the
+ *    ground and lands them again, and puts the slide away as it does. With no
+ *    trick in it and within COMBO_ROLL updates that is not a landing of its
+ *    own: the slide, or the wait for one, goes on where it was.
  *
  * The slide's own speed can't be the limit: the game's bleeds so slowly (a
  * measured 0.0016 an update from about 1.5) that it lasts some twelve
@@ -35,8 +39,9 @@
 
 #include <stdint.h>
 
-#define COMBO_PRESS_EARLY 10    /* updates a tap in the air is kept */
-#define COMBO_GRACE       10    /* skating steps a landing waits for a slide */
+#define COMBO_PRESS_EARLY 20    /* updates a tap in the air is kept: a third of a second */
+#define COMBO_GRACE       15    /* skating steps a landing waits for a slide */
+#define COMBO_ROLL        40    /* updates off the ground that are still the same slide */
 #define COMBO_TAP_GUARD   10    /* steps of a slide a second tap can't end it in */
 #define COMBO_HOLD        160   /* updates a slide holds the combo, for each 1.0 of its speed */
 #define COMBO_HOLD_LEAST  60
@@ -53,6 +58,9 @@ typedef struct {
     int age;            /* its steps so far */
     int left, full;     /* steps it still holds the combo, and how many it began with */
     float boost;        /* a boost was pressed in it: how much of one was paid for */
+    int32_t count;      /* the combo's tricks at its last step */
+    float bleed;        /* and what the slide lost an update */
+    int roll;           /* it rolled off something: the next slide is this one, going on */
 } ComboSlide;
 
 /* Landings a combo can live through: onto the ground (kinds 1 to 4 by height,
@@ -72,17 +80,47 @@ static inline int combo_press_fresh(int have, uint32_t at, uint32_t now)
 static inline void combo_slide_begin(ComboSlide *c, float speed, int pct)
 {
     const float n = speed * COMBO_HOLD * (float)pct / 100.0f;
-    c->grace = c->want = 0;
+    c->grace = c->want = c->roll = 0;
     c->live = 1;
     c->age = 0;
     c->left = c->full = n > COMBO_HOLD_MOST ? COMBO_HOLD_MOST : n > COMBO_HOLD_LEAST ? (int)n : COMBO_HOLD_LEAST;
     c->boost = 0;
 }
 
+/* Whether who's landing now, with count tricks in the combo, is the same
+ * slide, or the same wait for one, after a kerb. A jump has forgotten it by
+ * then, and a trick on the way makes it a new one. */
+static inline int combo_rolled(const ComboSlide *c, uint32_t who, uint32_t now, int32_t count)
+{
+    const int32_t off = (int32_t)(now - c->next);       /* -1 in the update it left the ground in */
+    return who && c->who == who && off >= -1 && off <= COMBO_ROLL && count > 0 && count == c->count
+        && (c->live ? c->left > 0 : c->grace > 0);
+}
+
+/* The landing of one. */
+static inline void combo_slide_rolled(ComboSlide *c, uint32_t now, int tapped)
+{
+    c->next = now + 1u;
+    c->boost = 0;
+    if (c->live || c->roll) {
+        c->live = 0;
+        c->roll = c->want = 1;
+        c->grace = COMBO_GRACE;
+    } else
+        c->want |= tapped;      /* a wait goes on with the steps it had */
+}
+
+/* Its slide has started again: the hold, and what the slide loses, as they were. */
+static inline void combo_slide_resume(ComboSlide *c)
+{
+    c->grace = c->want = c->roll = 0;
+    c->live = 1;
+}
+
 /* How much of the hold is left, 1 to 0. */
 static inline float combo_slide_meter(const ComboSlide *c)
 {
-    return c->live && c->full > 0 ? (float)c->left / (float)c->full : 0;
+    return (c->live || c->roll) && c->full > 0 ? (float)c->left / (float)c->full : 0;
 }
 
 /* The game's skating turn at this speed, in 65536ths of a circle an update

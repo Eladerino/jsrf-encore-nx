@@ -22,6 +22,7 @@ static uint8_t *M;
 static int fails, checks;
 extern int shmode, shsteer, shspeed, shlean, hold;    /* prefs.c */
 uint32_t nv2a_gl_flips(void) { return 0; }
+uint8_t g_xbox_page_taken[XBOX_GUEST_MAX_PAGES / 8u];
 const char *encore_env_get(const char *k) { return getenv(k); }
 recomp_func_t recomp_lookup(uint32_t va) { (void)va; fails++; printf("a lookup of %08X\n", va); return 0; }
 
@@ -87,7 +88,12 @@ void sub_000A0610_gen(void)     /* onto the ground */
     spoil();
     ret(1);
 }
-void sub_0009B190_gen(void) { EQ(g_ecx, WHO); STATE = 2; COUNT++; *I(WHO + 0x104C) += 20; spoil(); ret(1); }  /* a jump, a trick in it */
+void sub_0009B190_gen(void)     /* a jump, a trick in it, or off an edge, with none */
+{
+    EQ(g_ecx, WHO); STATE = 2;
+    if (*U(g_esp + 4) != 5) { COUNT++; *I(WHO + 0x104C) += 20; }
+    spoil(); ret(1);
+}
 void sub_0009C690_gen(void)     /* the boost button */
 {
     if (*I(WHO + 0xFB4) < 0 && (WORD & 0x20000u) && !TIMER && CANS >= 10) {
@@ -137,7 +143,7 @@ int kernel_flipq_on(void) { return 0; }
 
 /* ---- an update of the game: the pad, the skater's step, the camera, then
  * the move: the ground, the jump and the boost button ---- */
-static int was, cam_last = 1, land_now, land_from = 2;
+static int was, cam_last = 1, land_now, land_from = 2, edge_now;
 static void call(void (*fn)(void), int arg)
 {
     g_ecx = WHO; g_ebx = 0x11; g_esi = 0x22; g_edi = 0x33; g_esp = STACK;
@@ -158,15 +164,17 @@ static void update(int b)
     } else call(sub_0009A170, -1);
     if (!cam_last) camera();
     if (STATE <= 1) {
-        if (word & 0x10000u) call(sub_0009B190, 0);
+        if (edge_now) call(sub_0009B190, 5);        /* before the button, as the move finds no ground first */
+        else if (word & 0x10000u) call(sub_0009B190, 0);
         else call(sub_0009C690, 1);
     } else if (land_now) { STATE = land_from; call(sub_000A0610, land_kind); }
-    land_now = 0;
+    land_now = edge_now = 0;
     UPD += 1;
     if (cam_last) camera();
 }
 static void run(int n, int b) { while (n-- > 0) update(b); }
 static void land(int b) { land_now = 1; update(b); }
+static void edge(int air, int b) { edge_now = 1; update(b); EQ(STATE, 2); run(air, b); land(b); }     /* off a kerb and down */
 static void stick(int deg, float push) { *U(DRV + 0x8BC) = DEG(deg) & 0xFFFF; *F(DRV + 0x8C0) = push; }
 
 static void fresh(int mode)
@@ -188,7 +196,8 @@ static void fresh(int mode)
     *I(WHO + 0xFB4) = -1; CANS = 20; *I(WHO + 0xFA4) = 30;
     *F(SHUFFLE_TURN_RATE_ADDR) = -182.0f; *F(SHUFFLE_LEAN_STEP_ADDR) = 0.1f;
     memset(&s_combo, 0, sizeof s_combo); memset(&s_boost_hold, 0, sizeof s_boost_hold);
-    s_combo_landing = 0; s_combo_tap = 0;
+    s_combo_landing = 0; s_combo_tap = 0; s_combo_alive = 0;
+    memset(g_xbox_page_taken, 0, sizeof g_xbox_page_taken);
     ends = counts = entries = sounds = exits = deepest = 0; was = 0; hold = 0;
     shmode = mode; shsteer = shspeed = shlean = 100; land_kind = 1; land_from = 2;
     UPD = 1000; STATE = 2; COUNT = 5; *I(WHO + 0x104C) = 1234; *I(WHO + 0x1B8) = 1;
@@ -216,13 +225,13 @@ int main(void)
       c = 4; NEAR(combo_boost_pay(&c, 10, 1, 0), 0.5, 1e-6); EQ(c, 0);
       c = 9; NEAR(combo_boost_pay(&c, 10, 0, 1), 1, 0); EQ(c, 9); }
 
-    /* the tap, from twelve updates before the ground to twelve after, let
+    /* the tap, from two updates more than count before the ground to two after, let
      * go after three or kept down, the camera before or after the move (after
      * it, it sees a tap one update late, which is one update more to land in) */
-    for (cam_last = 0; cam_last < 2; cam_last++) for (held = 0; held < 2; held++) for (off = -12; off <= 12; off++) {
+    for (cam_last = 0; cam_last < 2; cam_last++) for (held = 0; held < 2; held++) for (off = -COMBO_PRESS_EARLY - 2; off <= COMBO_GRACE + 2; off++) {
         int f, keep;
         fresh(2);
-        for (f = -20; f <= 25; f++) {
+        for (f = -30; f <= 35; f++) {
             const int b = (held ? f >= off : f >= off && f < off + 3) ? B_CLICK : 0;
             if (f == 0) land(b); else update(b);
         }
@@ -265,7 +274,7 @@ int main(void)
     /* a jump carries it, and the next landing asks again */
     landed_sliding(); run(20, 0); update(B_JUMP); EQ(STATE, 2); EQ(COUNT, 6); EQ(ends, 0);
     run(30, 0); update(B_CLICK); run(3, 0); land(0); update(0); EQ(SLIDE, 1); EQ(COUNT, 6); EQ(entries, 2);
-    update(B_JUMP); run(10, 0); land(0); EQ(COUNT, 7); run(9, 0); EQ(COUNT, 7); update(0); EQ(COUNT, 0); EQ(counts, 1);
+    update(B_JUMP); run(10, 0); land(0); EQ(COUNT, 7); run(COMBO_GRACE - 1, 0); EQ(COUNT, 7); update(0); EQ(COUNT, 0); EQ(counts, 1);
     /* a hop inside the wait is not a slide: the end comes before the jump's trick */
     fresh(2); run(3, 0); land(0); run(3, 0); EQ(COUNT, 5); update(B_JUMP); EQ(counts, 1); EQ(COUNT, 1); EQ(STATE, 2);
     /* a rail from the slide, off it by a jump, and down: carried */
@@ -280,8 +289,8 @@ int main(void)
     fresh(2); update(B_CLICK); land_from = 4; land_kind = 2; land(0); update(0); EQ(COUNT, 5); EQ(SLIDE, 1);
     fresh(2); update(B_CLICK); land_from = 27; land_kind = 0; land(0); EQ(COUNT, 0);
 
-    /* too slow to slide: ten steps, then the end */
-    fresh(2); SPEED = 0.3f; stick(0, 0); update(B_CLICK); land(B_CLICK); run(9, B_CLICK); EQ(COUNT, 5); update(B_CLICK); EQ(COUNT, 0); EQ(entries, 0);
+    /* too slow to slide: the wait, then the end */
+    fresh(2); SPEED = 0.3f; stick(0, 0); update(B_CLICK); land(B_CLICK); run(COMBO_GRACE - 1, B_CLICK); EQ(COUNT, 5); update(B_CLICK); EQ(COUNT, 0); EQ(entries, 0);
     /* a second tap ends it, but not one of a double tap at the ground */
     landed_sliding(); update(B_CLICK); update(0); EQ(SLIDE, 1); EQ(COUNT, 5); run(12, 0); update(B_CLICK); EQ(SLIDE, 0); EQ(COUNT, 0); EQ(counts, 1);
 
@@ -318,6 +327,60 @@ int main(void)
     fresh(2); update(B_CLICK); land(0); UPD = 5; COUNT = 0; run(3, 0); EQ(entries, 0); EQ(ends, 0);
     fresh(2); *U(MGR + 0x98 + 4 * 0xD) = DRV2; *U(DRV2) = DRV_CLASS; *U(DRV2 + 0x8AC) = 1; update(B_CLICK); land(B_CLICK); EQ(COUNT, 0);
 
+    /* off a kerb and down again: no jump, so no end, and the slide goes on
+     * with the hold, the speed and the bleed it had, no new tap asked */
+    for (i = 0; i <= 36; i += 6) { landed_sliding(); run(20, 0); edge_now = 1; update(0); EQ(STATE, 2); OK(xbox_hud_combo_hold() > 0);
+        run(i, 0); OK(xbox_hud_combo_hold() > 0); land(0); OK(xbox_hud_combo_hold() > 0); EQ(COUNT, 5); update(0); EQ(SLIDE, 1); EQ(entries, 2); }
+    landed_sliding(); run(20, 0);
+    { const float v = SPEED, d = DECEL; const int left = s_combo.left, full = s_combo.full; int n = 0;
+      edge(12, 0); EQ(SLIDE, 0); EQ(COUNT, 5); EQ(ends, 0);
+      update(0); EQ(SLIDE, 1); EQ(COUNT, 5); EQ(s_combo.full, full); OK(left - s_combo.left <= 2); NEAR(SPEED, v + d, 0.01f); NEAR(DECEL, d, 1e-6);
+      while (COUNT && n < 400) { update(0); n++; } NEAR(n, left, 2); EQ(ends, 1); EQ(counts, 1); }
+    /* a flight of steps, one after another */
+    landed_sliding(); for (i = 0; i < 8; i++) { run(3, 0); edge(4, 0); } EQ(COUNT, 5); run(2, 0); EQ(SLIDE, 1); EQ(ends, 0);
+    /* a bump right after the landing, with the tap still to come, and with it made */
+    fresh(2); run(3, 0); land(0); run(4, 0); edge(5, 0); EQ(COUNT, 5); EQ(ends, 0); update(B_CLICK); update(0); EQ(SLIDE, 1); EQ(COUNT, 5);
+    fresh(2); update(B_CLICK); edge_now = 0; land(0); edge(5, 0); update(0); EQ(SLIDE, 1); EQ(COUNT, 5);
+    /* and with no tap at all the wait is no longer for it: one end */
+    fresh(2); run(3, 0); land(0); run(4, 0); edge(5, 0); run(COMBO_GRACE + 1, 0); EQ(COUNT, 0); EQ(counts, 1); EQ(SLIDE, 0);
+    /* a long way down is a landing of its own: a tap, or the end */
+    landed_sliding(); edge(COMBO_ROLL + 5, 0); run(COMBO_GRACE + 1, 0); EQ(COUNT, 0); EQ(counts, 1);
+    landed_sliding(); edge_now = 1; update(0); run(COMBO_ROLL + 5, 0); NEAR(xbox_hud_combo_hold(), 0, 0); update(B_CLICK); land(0); update(0); EQ(SLIDE, 1); EQ(COUNT, 5); NEAR(combo_slide_meter(&s_combo), 1, 1e-6);
+    /* a trick on the way down, or a jump, asks for its own tap too */
+    landed_sliding(); edge_now = 1; update(0); COUNT++; run(5, 0); land(0); run(COMBO_GRACE + 1, 0); EQ(COUNT, 0);
+    landed_sliding(); update(B_JUMP); COUNT--; run(5, 0); land(0); run(COMBO_GRACE + 1, 0); EQ(COUNT, 0);
+    /* into a half pipe's bottom and out of it, the same */
+    landed_sliding(); run(10, 0); STATE = 5; run(10, 0); OK(xbox_hud_combo_hold() > 0); land_from = 5; land(0); EQ(COUNT, 5); update(0); EQ(SLIDE, 1);
+
+    /* the skater's pages, or the pad's, given back by an area on its way out: not read */
+    landed_sliding(); g_xbox_page_taken[WHO >> 15] = 0xFF;
+    OK(!combo_skater(M, WHO)); combo_slide_frame(M, WHO); NEAR(xbox_hud_combo_hold(), 0, 0); NEAR(s_combo_alive, 0, 0);
+    landed_sliding(); g_xbox_page_taken[DRV >> 15] = 0xFF; OK(!combo_skater(M, WHO));
+
+    /* the HUD's combo tape, for as long as the combo: the game's own window
+     * is gone two and a half seconds after the last trick */
+    { int ss, sc, fin, st; uint32_t score, base, mult, accum, total, tricks; float fade;
+#define READ() xbox_hud_read_score(&ss, &score, &sc, &base, &mult, &accum, &total, &fade, &fin, &st, &tricks)
+#define CORE() (s_snap.valid = 1, s_snap.multi_until = 0, s_snap.visible[HUD_HEALTH] = 1, s_snap.seen[HUD_HEALTH] = jsrf_now())
+      memset(&s_trio, 0, sizeof s_trio);
+      landed_sliding(); run(20, 0); CORE();
+      s_trio.valid = s_trio.visible = s_trio.live = s_trio.case_valid = 1; s_trio.case_seq = s_trio.seq_seen = 3;
+      s_trio.base = 50; s_trio.mult = 4; s_trio.accum = 700; s_trio.total = 900; s_trio.fade = 1;
+      s_trio.seen = jsrf_now(); READ(); EQ(sc, 1); EQ(ss, 1); EQ(score, 900);     /* the window up */
+      s_trio.seen = jsrf_now() - 1.5; READ();                                     /* gone, the combo not */
+      EQ(sc, 1); EQ(ss, 1); EQ(score, 900); EQ(total, 900); EQ(mult, 4); EQ(base, 50); EQ(accum, 700); EQ(fin, 0); NEAR(fade, 1, 0);
+      s_trio.case_valid = s_trio.live = 0; s_trio.finished = 1; s_trio.fade = 0.4f; s_trio.seen = jsrf_now(); READ(); EQ(sc, 1); EQ(fin, 0); NEAR(fade, 1, 0);  /* a session's first combo: a fade is no end */
+      s_trio.finished = 0; s_trio.case_valid = s_trio.live = 1; s_trio.fade = 1; s_trio.seen = jsrf_now() - 1.5;
+      s_snap.seen[HUD_HEALTH] = jsrf_now() - 1; READ(); EQ(sc, 0); EQ(ss, 0); CORE();   /* no HUD, as in a pause */
+      shmode = 0; READ(); EQ(sc, 0); shmode = 2; READ(); EQ(sc, 1);                     /* COMBO's alone */
+      { int n = 0; while (COUNT && n < 400) { CORE(); READ(); EQ(sc, 1); update(0); n++; } OK(n > 150); }
+      CORE(); s_trio.case_seq++; s_trio.tricks_seen = jsrf_now();                       /* the end: the total, going */
+      READ(); EQ(sc, 1); EQ(ss, 1); EQ(fin, 1); EQ(score, 900); NEAR(fade, 1, 0);
+      s_trio.tricks_seen -= 0.75; READ(); EQ(fin, 1); OK(fade > 0.3f && fade < 0.6f);
+      s_trio.tricks_seen -= 0.3; READ(); EQ(sc, 0); EQ(ss, 0);
+      COUNT = 1; combo_slide_frame(M, WHO); READ(); EQ(sc, 0);                          /* a new combo: not the last one's total */
+      memset(&s_trio, 0, sizeof s_trio); }
+
     /* half a million updates of anything at all */
     { int on_ground_no_slide = 0, held_for = 0, slides = 0, b = 0, n;
       fresh(2); land_kind = 1;
@@ -335,6 +398,7 @@ int main(void)
           if (rnd(700) == 0 && STATE <= 1) { STATE = 9; }                                 /* a hit */
           if (rnd(400) == 0 && STATE <= 2) { STATE = 3; SLIDE = 0; COUNT++; }             /* a rail */
           if (rnd(900) == 0) { hold = !hold; }
+          edge_now = STATE <= 1 && rnd(60) == 0;
           if (rnd(50) == 0) shspeed = 50 + 10 * (int)rnd(26);
           land_now = STATE > 1 && rnd(30) == 0;
           land_from = (int)STATE; land_kind = (int[]){ 1, 2, 3, 4, 8, 9 }[rnd(6)];
