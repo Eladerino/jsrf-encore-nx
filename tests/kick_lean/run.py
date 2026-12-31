@@ -29,7 +29,7 @@ def cut(start, end):
 
 
 handshake = cut("static pthread_mutex_t s_kick_mu = PTHREAD_MUTEX_INITIALIZER;",
-                "/* Executor load counters for the renderer's [perf] report")
+                "static void nv2a_flush_ack_start(void *regs)")
 kick = cut("void xbox_nv2a_kick(void)\n{", "#else\nvoid xbox_nv2a_kick(void) { }")
 prelude = """#define _GNU_SOURCE
 #include <pthread.h>
