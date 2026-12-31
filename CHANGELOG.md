@@ -10,6 +10,19 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
+## After 0.7.5 - in development
+
+Not in any build yet: tested on a computer only, without the game.
+
+- **The music can't lock itself up.** The game's music library counts on the
+  Xbox having one processor. Here, changing or stopping a song at the wrong
+  moment could catch it halfway and stop the music for good. It now has a
+  real lock on Android, Windows, Linux and the Mac; the Switch gets a smaller
+  fix until its next speed profile is recorded. If the lock ever fails, the
+  game goes on, and a line tells you to save and restart. The finding is
+  ReJet's, by Rossybergg. `adx_lock=0` in `options.txt` turns it off on
+  Android, `JSRF_ADX_LOCK=0` elsewhere.
+
 ## After 0.7.4 - in development
 
 Not in any build yet: tested on a computer only.
