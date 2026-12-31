@@ -12,7 +12,12 @@ off or a node that holds no such thing all keep the game's.
 The banner is played whole, from an empty window to a closed one, a letter a
 frame: the game's own never shows for one frame of a mission's line, wrapped,
 longer than is read, ahead of the runner or left behind by it. Any other
-banner, and every talk box, stays the game's.
+banner, and every talk box, stays the game's, where nothing says what it holds.
+
+Calls, speech bubbles and notices are played whole too, node by node as the
+game walks them: for one of ours nothing of the game's shows at any frame, the
+words are the page's as far as typed, and the caller's picture is read once.
+One with a question, or a letter the Deck has not, is the game's throughout.
 """
 import os
 import pathlib
@@ -34,11 +39,15 @@ def cut(start, end):
 body = (cut("/* ---- The countdown, and the words at the end ----",
             "/* ---- The pieces still to be redrawn, under the HUD log ----")
         + cut("static uint32_t s_talk_box_ms;", "/* Counts the lines the centre banner has been given")
-        + cut("#define HUD_BANNER_TEXT_OFF", "static void hud_hook_banner(void) {"))
+        + cut("/* ---- Calls, speech bubbles and notices ----", "static void hud_hook_banner(void) {"))
 weak = "__attribute__((weak)) int dk_menu_phone_hud_off(void) { return 0; }"    # the test has its own
 if weak not in body:
     raise SystemExit("hud_catch: the phone's HUD row is not asked where it was")
 body = body.replace(weak, "")
+for real, here in (("0x001D0770u", "0x7000u"), ("MEM32(0x0019DCE0u)", "MEM32(0x7100u)")):  # into the test's memory
+    if body.count(real) != 1:
+        raise SystemExit("hud_catch: " + real + " is not where it was")
+    body = body.replace(real, here)
 
 with tempfile.TemporaryDirectory(prefix="hud_catch-") as d:
     d = pathlib.Path(d)

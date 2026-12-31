@@ -324,6 +324,13 @@ int main(int argc, char **argv)
         s.anim = &an;
         backdrop(0);
         hk_draw_deck(&b, &s, (float)W, (float)H);
+        {
+            HkFace face;
+            const int n0 = b.n;
+            b.cap = 8 * HK_MAX_VERTS;
+            hk_draw_talk(&b, &s, (float)W, (float)H, &face);
+            fprintf(stderr, "talk: %d verts\n", b.n - n0);
+        }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);
         fprintf(stderr, "test %d at %.1f s, %d triangles, %d dropped\n", n, until, b.n / 3, b.dropped);

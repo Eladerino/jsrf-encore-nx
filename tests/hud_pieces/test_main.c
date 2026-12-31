@@ -1132,6 +1132,116 @@ static void say_draw(void)
 
 /* A pickup sits under the deck's left end, clear of the tags' plate however
  * wide that is, kicks as it lands and fades with the slot. */
+/* The calls, speech bubbles and notices: the picks of Dec 31, 2026. */
+static int talk_only(HkBuf *b, const HkState *s, float w, float h, HkFace *f)
+{
+    b->v = s_verts; b->n = 0; b->cap = HK_TALK_VERTS; b->dropped = 0;
+    hk_draw_talk(b, s, w, h, f);
+    if (b->dropped) fail("talk_draw: pieces dropped");
+    return b->n;
+}
+static void talk_put(HkTalk *k, const char *words)
+{
+    memset(k, 0, sizeof *k);
+    k->show = 1;
+    snprintf(k->text, sizeof k->text, "%s", words);
+    k->shown = (int)strlen(k->text);
+}
+static void talk_draw(void)
+{
+    static const float size[][2] = { { 854, 480 }, { 640, 480 }, { 1024, 480 }, { 1920, 1080 } };
+    static const char *const words[] = {
+        "HI!", "TEST: A CALL OF THE USUAL LENGTH, ABOUT TWO ROWS OF IT.",
+        "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW MMMMMMMMMMMMMMMMMMMMMMMMMMMMM AND THE REST",
+        "\"POISON-JAM-LONGER\" HAS JOINED YOU! WHAT A LONG LINE THIS ONE IS, THOUGH.", "\"NOVA\" HAS JOINED YOU!", "\"\" ODD", "\"" };
+    HkState s;
+    HkBuf b;
+    HkDeckAnim an;
+    HkFace f;
+    Box box;
+    char most[256];
+    int i, j, k, worst = 0, up;
+    float home = 0;
+    for (i = 0; i < 255; i++) most[i] = i % 6 == 5 ? ' ' : (char)('A' + i % 26);
+    most[255] = 0;
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 8; j++)
+            for (k = 0; k < 3; k++) {
+                const float w = size[i][0], h = size[i][1], u = h / 480;
+                memset(&s, 0, sizeof s);
+                strcpy(s.press, k ? "SPACE" : "A");
+                talk_put(k == 0 ? &s.call : k == 1 ? &s.bubble : &s.news, j == 7 ? most : words[j]);
+                snprintf(s.call.who, sizeof s.call.who, "%s", j ? "ROKKAKU COMMANDER" : "");
+                s.call.button = s.bubble.button = s.news.button = 1;
+                s.call_picture = j & 1;
+                if (talk_only(&b, &s, w, h, &f) < 60) fail("talk_draw: next to nothing drawn");
+                if (b.n > worst) worst = b.n;
+                box = box_of(&b);
+                if (box.x0 < 0 || box.y0 < 0 || box.x1 > w || box.y1 > h) {
+                    printf("  %d %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, k, box.x0, box.x1, box.y0, box.y1);
+                    fail("talk_draw: off the picture");
+                }
+                if (k == 0 && box.y0 < h - 150 * u) fail("talk_draw: a call that fills the picture");
+                if (k == 1 && (box.y0 < 105 * u || box.y1 > 260 * u)) fail("talk_draw: a bubble over the deck, or half the picture");
+                if (k == 2 && box.x1 > w / 2 + 12 * u) { printf("  %d %d: %.0f of %.0f\n", i, j, box.x1, w); fail("talk_draw: a notice over whoever it is about"); }
+                if (k == 0 && (f.s > 0) != (j & 1)) fail("talk_draw: the picture's place");
+                if (f.s > 0 && (f.x < box.x0 || f.y < box.y0 || f.x + f.s > box.x1 || f.y + f.s > box.y1)) fail("talk_draw: the picture is outside its cassette");
+                /* typed so far: what is there does not move as the rest comes */
+                if (k < 2) {
+                    HkTalk *t = k ? &s.bubble : &s.call;
+                    const Box whole = box;
+                    t->shown = 0;
+                    talk_only(&b, &s, w, h, &f);
+                    box = box_of(&b);
+                    if (box.x0 != whole.x0 || box.x1 != whole.x1 || box.y0 != whole.y0) fail("talk_draw: the box grows as it types");
+                }
+            }
+    /* coloured letters stand where plain ones would */
+    for (k = 0; k < 2; k++) {
+        static HkVert plain[HK_TALK_VERTS];
+        HkTalk *t = k ? &s.bubble : &s.call;
+        int n;
+        memset(&s, 0, sizeof s);
+        talk_put(t, words[1]);
+        n = talk_only(&b, &s, 854, 480, &f);
+        memcpy(plain, b.v, (size_t)n * sizeof *plain);
+        for (i = 0; t->text[i]; i++) t->marked[i] = i / 3 % 2;
+        if (talk_only(&b, &s, 854, 480, &f) != n) fail("talk_draw: colouring changes the letters");
+        for (i = 0; i < n; i++)
+            if (!near(plain[i].x, b.v[i].x) || !near(plain[i].y, b.v[i].y)) fail("talk_draw: coloured letters move");
+    }
+    /* the phone standing in the corner: the call goes beside it */
+    memset(&s, 0, sizeof s);
+    talk_put(&s.call, words[1]);
+    s.phone_x0 = 20; s.phone_x1 = 150;
+    talk_only(&b, &s, 854, 480, &f);
+    if (box_of(&b).x0 < 150) fail("talk_draw: a call over the phone");
+    /* the way in and out: up from under the picture and back, its words with
+     * it; and one call straight after another never leaves */
+    memset(&an, 0, sizeof an);
+    memset(&s, 0, sizeof s);
+    for (up = 0, i = 0; i < 60 * 6; i++) {
+        const float t = i / 60.0f;
+        memset(&s, 0, sizeof s);
+        if (t >= 1 && t < 3) talk_put(&s.call, words[1]);
+        if (t >= 3 && t < 4) talk_put(&s.call, words[0]);
+        if (t >= 1 && t < 2) { talk_put(&s.bubble, words[1]); talk_put(&s.news, words[4]); }
+        hk_deck_step(&an, &s, 1.0f / 60);
+        s.anim = &an;
+        talk_only(&b, &s, 854, 480, &f);
+        if ((t < 0.99f || t > 4.6f) && b.n) fail("talk_draw: something there before, or left after");
+        if (t > 1.6f && t < 1.9f && !home) home = box_of(&b).y1;
+        if (t > 2.6f && t < 3.99f) {
+            box = box_of(&b);
+            if (box.y1 > 480) fail("talk_draw: a call dips between two");
+            up++;
+        }
+        if (t > 4.05f && t < 4.15f && !strstr(an.call.text, words[0])) fail("talk_draw: a call leaves without its words");
+    }
+    if (up < 80) fail("talk_draw: no call");
+    printf("talk_draw: calls, bubbles and notices fit every picture, %d verts at most\n", worst);
+}
+
 static void pickup_draw(void)
 {
     HkState s;
@@ -1183,7 +1293,7 @@ static void pickup_draw(void)
             hk_test_state(&s, p, i / 60.0f);
             hk_deck_step(&an, &s, 1.0f / 60);
             s.anim = &an;
-            if (i % 7 == 0) { draw(&b, &s); if (b.dropped) fail("pickup_draw: a test view drops pieces"); }
+            if (i % 7 == 0) { HkFace f; talk_only(&b, &s, 854, 480, &f); draw(&b, &s); if (b.dropped) fail("pickup_draw: a test view drops pieces"); }
         }
     }
     printf("pickup_draw: %d pickups on tape, clear of the tags\n", HK_PICKS);
@@ -1373,6 +1483,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "count_rules")) count_rules();
     else if (!strcmp(argv[1], "say_draw")) say_draw();
     else if (!strcmp(argv[1], "pickup_draw")) pickup_draw();
+    else if (!strcmp(argv[1], "talk_draw")) talk_draw();
     else if (!strcmp(argv[1], "letters")) letters();
     else if (!strcmp(argv[1], "banner_skip")) banner_skip();
     else if (!strcmp(argv[1], "soul_live_read")) live_read_case();

@@ -1451,6 +1451,10 @@ static uint32_t hot_col(float f, void *ctx)
 #define DK_BANNER_HIT_S  0.13f   /* ... the label lands at this age, at full speed */
 #define DK_BANNER_HOLD_S 3.6f    /* ... then holds, settled */
 #define DK_BANNER_OUT_S  0.55f   /* ... and slides away over this */
+#define DK_CALL_S     0.28f    /* a call's cassette comes up, and goes, over this */
+#define DK_BUBBLE_S   0.18f    /* a speech bubble pops out of its tail, and back */
+#define DK_NOTICE_IN_S 0.14f   /* a notice's name stamps down, and its tape comes after */
+#define DK_NOTICE_OUT_S 0.24f  /* a notice slides off */
 #define DK_ASIDE_S    0.20f    /* the corner's strips slide out for a talk box, and back, over this */
 
 static float ease_out(float t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return 1 - (1 - t) * (1 - t) * (1 - t); }
@@ -1462,6 +1466,18 @@ static float ease_back(float t)
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     t -= 1;
     return 1 + (c + 1) * t * t * t + c * t * t;
+}
+
+/* One of the talk's boxes from one frame to the next: the last of it is kept
+ * for the way out, whole as it stood. */
+static void talk_step(HkTalk *was, const HkTalk *now, float *up, float by, float *press, float dt)
+{
+    *press = now->show && now->button && was->button ? *press + dt : 0;
+    if (now->show) *was = *now;
+    else was->button = 0;
+    *up += now->show ? by : -by;
+    if (*up < 0) *up = 0;
+    if (*up > 1) *up = 1;
 }
 
 void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
@@ -1495,6 +1511,11 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
         a->strip_age = DK_LONG_AGO;
         snprintf(a->strip_line, sizeof a->strip_line, "%s", s->show_mission ? s->mission : "");
         a->corner_away = s->corner_busy ? 1 : 0;
+        a->call = s->call; a->bubble = s->bubble; a->news = s->news;
+        a->call_up = s->call.show ? 1 : 0;
+        a->bubble_up = s->bubble.show ? 1 : 0;
+        a->notice_age = s->news.show ? DK_LONG_AGO : 0;
+        a->notice_out = s->news.show ? 0 : 1;
         a->pickup_age = DK_LONG_AGO;
         a->was_pickup = s->show_pickup ? s->pickup + (s->pickup_spin ? 100 : 0) : -1;
         return;
@@ -1560,6 +1581,21 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt)
     a->corner_away += (s->corner_busy ? dt : -dt) / DK_ASIDE_S;
     if (a->corner_away < 0) a->corner_away = 0;
     if (a->corner_away > 1) a->corner_away = 1;
+    talk_step(&a->call, &s->call, &a->call_up, dt / DK_CALL_S, &a->press_age[0], dt);
+    talk_step(&a->bubble, &s->bubble, &a->bubble_up, dt / DK_BUBBLE_S, &a->press_age[1], dt);
+    a->notice_age += dt;
+    if (s->news.show && (a->notice_out > 0 || strcmp(s->news.text, a->news.text))) {
+        a->notice_age = 0;                      /* a notice, or the next of them, slaps on */
+        a->notice_out = 0;
+    }
+    if (!s->news.show) {
+        a->notice_out += dt / DK_NOTICE_OUT_S;
+        if (a->notice_out > 1) a->notice_out = 1;
+    }
+    {
+        float up = 1;
+        talk_step(&a->news, &s->news, &up, 0, &a->press_age[2], dt);
+    }
     /* the reels idle slowly and run with speed, faster still on a boost */
     a->reel += dt * (0.8f + 7.0f * sp + (s->boosting ? 4.0f : 0.0f));
     if (a->reel > 62.831853f) a->reel -= 62.831853f;
@@ -3739,6 +3775,234 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
         b->dropped = d0;
         hk_draw_deck_pass(b, s, w, h, 0);
     }
+    return b->n - n0;
+}
+
+/* ---- Calls, speech bubbles and notices -----------------------------------
+ * The owner's picks, Dec 31, 2026: a call on a cassette with the caller's
+ * picture in its window, a character's words in a painted bubble, a notice
+ * with its name in paint and the rest on tape. */
+
+typedef struct { int a, z; } TalkRow;
+#define TALK_ROWS 4
+
+static float talk_wide_of(const char *t, int a, int z, float size)
+{
+    char run[256];
+    if (z - a >= (int)sizeof run) z = a + (int)sizeof run - 1;
+    memcpy(run, t + a, (size_t)(z - a));
+    run[z - a] = 0;
+    return text_width(run, size);
+}
+
+/* t's words dealt out to rows no wider than most: how many, or most_rows + 1
+ * when they don't fit. A word wider than a row keeps one to itself. */
+static int talk_rows(const char *t, float size, float most, TalkRow *row, int most_rows)
+{
+    int n = 0, a = 0, z = 0, i = 0;
+    while (t[i]) {
+        int e = i;
+        while (t[e] && t[e] != ' ') e++;
+        if (z > a && talk_wide_of(t, a, e, size) > most) {
+            if (n == most_rows) return most_rows + 1;
+            row[n].a = a; row[n++].z = z;
+            a = i;
+        }
+        z = e;
+        i = t[e] ? e + 1 : e;
+    }
+    if (z > a) {
+        if (n == most_rows) return most_rows + 1;
+        row[n].a = a; row[n++].z = z;
+    }
+    return n;
+}
+
+static float talk_widest(const char *t, const TalkRow *row, int n, float size)
+{
+    float wide = 0;
+    int i;
+    for (i = 0; i < n; i++) wide = fmaxf(wide, talk_wide_of(t, row[i].a, row[i].z, size));
+    return wide;
+}
+
+/* The same at the largest size, from *size down, that keeps to most_rows, and
+ * to most for a word wider than that by itself. */
+static int talk_fit(const char *t, float *size, float most, TalkRow *row, int most_rows)
+{
+    float wide;
+    int k, n = 0;
+    for (k = 0; k < 14; k++, *size *= 0.93f)
+        if ((n = talk_rows(t, *size, most, row, most_rows)) <= most_rows) break;
+    if (n > most_rows) n = most_rows;
+    if ((wide = talk_widest(t, row, n, *size)) > most) *size *= most / wide;
+    return n;
+}
+
+/* A row's letters as far as the game has typed, the marked ones in cm. */
+static void talk_row(HkBuf *b, const HkTalk *k, TalkRow r, float x, float y, float size, uint32_t c, uint32_t cm)
+{
+    int i = r.a;
+    if (r.z > k->shown) r.z = k->shown;
+    while (i < r.z) {
+        char run[256];
+        const int m = k->marked[i] != 0;
+        int n = 0;
+        while (i < r.z && (k->marked[i] != 0) == m) run[n++] = k->text[i++];
+        run[n] = 0;
+        label(b, run, x, y, size, m ? cm : c);
+        x += text_width(run, size) + (2.0f + s_track) * size / 6;   /* and the gap before the next run */
+    }
+}
+
+/* The button to press, on a cap that pops in and bobs. */
+static void talk_press(HkBuf *b, const HkState *s, int which, float cx, float cy, float r, uint32_t cap, uint32_t ink)
+{
+    const HkDeckAnim *an = s->anim;
+    const char *key = s->press[0] ? s->press : "A";
+    const float ks = r * 1.02f, kw = text_width(key, ks), wide = fmaxf(2 * r, kw + 1.1f * r);
+    const float age = an ? an->press_age[which] : 1;
+    const int n0 = b->n;
+    round_rect(b, cx - wide / 2 - 0.16f * r, cy - 1.16f * r, cx + wide / 2 + 0.16f * r, cy + 1.16f * r, 1.16f * r, ink);
+    round_rect(b, cx - wide / 2, cy - r, cx + wide / 2, cy + r, r, cap);
+    label(b, key, cx - kw / 2 - 0.04f * ks, cy - ks / 2, ks, ink);
+    if (age < 0.18f) scale_since(b, n0, cx, cy, ease_back(age / 0.18f));
+    move_since(b, n0, 0, 0.12f * r * sinf((an ? an->clock : 0) * 6.0f));
+}
+
+static void talk_call(HkBuf *b, const HkState *s, const HkTalk *k, float up, float w, float h, float u, HkFace *face)
+{
+    TalkRow row[TALK_ROWS];
+    float t = 10.5f * u, x = EDGE * u - 4 * u, y, wide, ch, L, R, dy;
+    const int rows = talk_fit(k->text, &t, 330 * u, row, TALK_ROWS);
+    const float line = t + 6.5f * u, ph = 58 * u;
+    const char *who = k->who[0] ? k->who : "ON AIR";
+    const int n0 = b->n;
+    float clock = s->anim ? s->anim->clock : 0.6f;
+    int i;
+    ch = fmaxf(74 * u, 34 * u + rows * line + 5 * u);
+    wide = fmaxf(talk_widest(k->text, row, rows, t) + 0.2f * t, text_width(who, 10.5f * u) + 74 * u);
+    wide = fmaxf(wide, 190 * u);
+    y = h - ch - 16 * u;
+    if (under_phone(s, x, x + 74 * u + wide + 24 * u)) x = s->phone_x1 + 9 * u;
+    L = x + 74 * u; R = L + wide + 22 * u;
+    if (R > w - (EDGE + SPEED_W + 8) * u - s->speed_aside) y -= 26 * u;     /* over the speed band, not on it */
+    if (R > w - 6 * u) { x -= R - (w - 6 * u); L = x + 74 * u; R = w - 6 * u; }
+    round_rect(b, x + 2 * u, y + 2 * u, R + 5 * u, y + ch + 5 * u, 9 * u, C_SHADOW);
+    round_rect(b, x - 2 * u, y - 2 * u, R + 2 * u, y + ch + 2 * u, 9 * u, C_INK);
+    round_rect(b, x, y, R, y + ch, 7 * u, C_PLATE);
+    /* the window, and in it the caller, or a reel for one without a picture */
+    rect(b, x + 7 * u, y + 7 * u, x + 9 * u + ph, y + 9 * u + ph, C_INK, C_INK);
+    rect(b, x + 8 * u, y + 8 * u, x + 8 * u + ph, y + 8 * u + ph, C_CYAN_T, C_CYAN_B);
+    if (!s->call_picture) reel(b, x + 8 * u + ph / 2, y + 8 * u + ph / 2, 20 * u, 1.6f * u, clock * 1.5f, 0);
+    /* the label, its reels turning for as long as they talk */
+    rect(b, L + 2 * u, y + 8 * u, R - 9 * u, y + 28 * u, C_YEL_T, C_YEL_B);
+    label(b, who, L + 8 * u, y + 12.8f * u, 10.5f * u, C_INK);
+    reel(b, R - 45 * u, y + 18 * u, 7.6f * u, 0.7f * u, clock * 2.6f, 0);
+    reel(b, R - 22 * u, y + 18 * u, 7.6f * u, 0.7f * u, clock * 2.6f + 0.7f, 0);
+    for (i = 0; i < rows; i++)
+        talk_row(b, k, row[i], L + 5 * u, y + 34.5f * u + i * line, t, C_WHITE, C_YEL_T);
+    for (i = 0; i < 2; i++) disc(b, R - 4.6f * u, y + (i ? ch - 4.6f * u : 4.6f * u), 1.5f * u, 1.5f * u, C_DIM, C_DIM);
+    if (k->button) talk_press(b, s, 0, R - 12 * u, y + ch, 8.5f * u, C_YEL_T, C_INK);
+    dy = (1 - (up < 1 ? ease_out(up) : 1)) * (h - y + 12 * u);
+    move_since(b, n0, 0, dy);
+    if (face && s->call_picture) { face->x = x + 8 * u; face->y = y + 8 * u + dy; face->s = ph; }
+}
+
+/* The bubble's shape, g larger all round: its body, and the tail that points
+ * down to whoever is speaking. */
+static void bubble_shape(HkBuf *b, float x, float y, float bw, float bh, float g, float dx, float dy, float u, uint32_t c)
+{
+    const float tx = x + bw * 0.72f + dx, ty = y + bh + dy;
+    round_rect(b, x - g + dx, y - g + dy, x + bw + g + dx, y + bh + g + dy, 13 * u + g, c);
+    tri(b, tx - 13 * u - 1.4f * g, ty - 3 * u, c, tx + 13 * u + 1.4f * g, ty - 3 * u, c, tx - 24 * u - g, ty + 20 * u + 1.5f * g, c);
+}
+
+static void talk_bubble(HkBuf *b, const HkState *s, const HkTalk *k, float up, float w, float u)
+{
+    TalkRow row[TALK_ROWS];
+    float t = 12 * u;
+    const int rows = talk_fit(k->text, &t, 350 * u, row, 3);
+    const float line = t + 6 * u, bw = fmaxf(talk_widest(k->text, row, rows, t) + 40 * u, 150 * u);
+    const float bh = 20 * u + rows * line, x = (w - bw) / 2 - 24 * u, y = 116 * u;
+    const float g = 2.8f * u;
+    const int n0 = b->n;
+    int i;
+    bubble_shape(b, x, y, bw, bh, 2.4f * u, 4 * u, 4.5f * u, u, C_CYAN_B);
+    bubble_shape(b, x, y, bw, bh, g, 0, 0, u, C_INK);
+    hk_drip(b, x + bw * 0.2f, y + bh + 2 * u, 15 * u, 5 * u, 1.4f * u, C_INK, C_INK);
+    hk_drip(b, x + bw * 0.27f, y + bh + 2 * u, 9 * u, 4 * u, 1.2f * u, C_INK, C_INK);
+    bubble_shape(b, x, y, bw, bh, 0, 0, 0, u, C_WHITE);
+    for (i = 0; i < rows; i++)
+        talk_row(b, k, row[i], x + 18 * u, y + 13 * u + i * line, t, C_INK, C_CYAN_B);
+    if (k->button) talk_press(b, s, 1, x + bw - 6 * u, y + bh - 1 * u, 9 * u, C_YEL_T, C_INK);
+    if (up < 1) scale_since(b, n0, x + bw * 0.72f - 24 * u, y + bh + 20 * u, s->bubble.show ? ease_back(up) : ease_out(up));
+}
+
+/* "NOVA" HAS JOINED YOU!: the name, and where the words after it start; 0 for
+ * a notice that starts with none. */
+static int notice_name(const char *t, char *name, size_t cap, const char **rest)
+{
+    size_t n = 0;
+    *rest = t;
+    if (*t != '"') return 0;
+    while (t[n + 1] && t[n + 1] != '"') n++;
+    if (!n || t[n + 1] != '"' || n >= cap) return 0;
+    memcpy(name, t + 1, n);
+    name[n] = 0;
+    for (t += n + 2; *t == ' '; t++) {}
+    *rest = t;
+    return 1;
+}
+
+static void talk_notice(HkBuf *b, const HkState *s, const HkTalk *k, float w, float h, float u)
+{
+    const HkDeckAnim *an = s->anim;
+    const float age = an ? an->notice_age : DK_LONG_AGO, out = an ? an->notice_out : 0;
+    const float x = 46 * u, most = w / 2 - 70 * u - x;      /* whoever has joined stands in the middle */
+    const int n0 = b->n;
+    TalkRow row[TALK_ROWS];
+    char name[20], part[256];
+    const char *rest;
+    float y = h * 0.62f, t = 13 * u, px, py = y, tape;
+    int i, rows, n1;
+    if (notice_name(k->text, name, sizeof name, &rest)) {
+        float size = 58 * u, tw = text_width(name, size);
+        if (tw > most) { size *= most / tw; tw = most; }
+        paint_word(b, name, x + tw / 2, y, size, -0.06f, C_YEL_T, mix_col(C_YEL_T, C_YEL_B, 0.6f), C_CYAN_B, 0x5, 0);
+        if (age < DK_NOTICE_IN_S) {
+            const float f = 1 - age / DK_NOTICE_IN_S;
+            scale_since(b, n0, x + tw / 2, y, 1 + 0.6f * f * f);
+        }
+        px = x + 0.45f * tw;
+        py = y + 0.74f * size;
+    } else {
+        px = x;
+        t = 15 * u;
+    }
+    n1 = b->n;
+    rows = talk_fit(rest, &t, w / 2 - 50 * u - px, row, TALK_ROWS);
+    tape = 0;
+    for (i = 0; i < rows; i++, py += t + 10.5f * u) {
+        const float in = 8 * u * (i & 1);
+        memcpy(part, rest + row[i].a, (size_t)(row[i].z - row[i].a));
+        part[row[i].z - row[i].a] = 0;
+        tape = in + hk_tape_label(b, part, px + in, py, t, u, 49 + 6 * i, i & 1 ? -0.008f : 0.012f, i == rows - 1);
+    }
+    if (k->button) talk_press(b, s, 2, px + tape + 12 * u, py - 0.5f * t - 6.5f * u, 9 * u, C_WHITE, C_INK);
+    if (age < 2 * DK_NOTICE_IN_S) fade_since(b, n1, age < DK_NOTICE_IN_S ? 0 : age / DK_NOTICE_IN_S - 1);
+    if (out > 0) move_since(b, n0, -ease_out(out) * (w / 2 + 40 * u), 0);
+}
+
+int hk_draw_talk(HkBuf *b, const HkState *s, float w, float h, HkFace *face)
+{
+    const HkDeckAnim *an = s->anim;
+    const float u = h / 480.0f;
+    const int n0 = b->n;
+    if (face) face->x = face->y = face->s = 0;
+    if (an ? an->notice_out < 1 && an->news.text[0] : s->news.show) talk_notice(b, s, an ? &an->news : &s->news, w, h, u);
+    if (an ? an->bubble_up > 0 : s->bubble.show) talk_bubble(b, s, an ? &an->bubble : &s->bubble, an ? an->bubble_up : 1, w, u);
+    if (an ? an->call_up > 0 : s->call.show) talk_call(b, s, an ? &an->call : &s->call, an ? an->call_up : 1, w, h, u, face);
     return b->n - n0;
 }
 

@@ -3706,7 +3706,76 @@ __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, i
                                               int *place, int *lap, int *laps);
 __attribute__((weak)) void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *word, float *in);
 __attribute__((weak)) void xbox_hud_read_pickup(int *show, int *pickup, int *spin, float *fade);
+__attribute__((weak)) int xbox_hud_read_talk(int kind, char *text, unsigned char *marked, size_t cap, int *shown,
+                                             int *button, const char **who);    /* 0 a call, 1 a speech bubble, 2 a notice */
+__attribute__((weak)) unsigned xbox_hud_talk_face(unsigned char *out, unsigned have);   /* who is calling, kFaceSide square */
 __attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
+}
+
+/* The picture of who is calling, for a call's cassette: the game's own, from
+ * the player's disc (port/hud_talk.h), in a texture that lives only as long as
+ * the call does, since the renderer has few places for textures. */
+constexpr int kFaceSide = 96;                   /* TALK_FACE_SIDE */
+static ImTextureData *g_face_td = nullptr;
+static unsigned g_face_have = 0;                /* the picture it holds, 0 none */
+static int g_face_idle = 0;
+static bool g_talk_up = false;                  /* one of them is on the screen, or on its way out */
+
+static void face_take(void)
+{
+    static uint8_t px[kFaceSide * kFaceSide * 4];
+    const unsigned now = xbox_hud_talk_face ? xbox_hud_talk_face(px, g_face_td ? g_face_have : 0) : 0;
+    g_face_idle = 0;
+    if (g_face_td && (g_face_td->WantDestroyNextFrame || g_face_td->Status == ImTextureStatus_WantDestroy
+                      || g_face_td->Status == ImTextureStatus_Destroyed))
+        return;                                 /* the last call's is still going: a few frames */
+    if (!now) { g_face_have = 0; return; }
+    if (g_face_td && now == g_face_have) return;
+    if (!g_face_td) {
+        g_face_td = IM_NEW(ImTextureData)();
+        g_face_td->Create(ImTextureFormat_RGBA32, kFaceSide, kFaceSide);
+        g_face_td->SetStatus(ImTextureStatus_WantCreate);
+        ImGui::RegisterUserTexture(g_face_td);
+    }
+    memcpy(g_face_td->Pixels, px, sizeof px);
+    if (g_face_td->Status != ImTextureStatus_WantCreate) {
+        ImTextureRect r = { 0, 0, (unsigned short)kFaceSide, (unsigned short)kFaceSide };
+        g_face_td->Updates.resize(0);
+        g_face_td->Updates.push_back(r);
+        g_face_td->UpdateRect = r;
+        g_face_td->SetStatus(ImTextureStatus_WantUpdates);
+    }
+    g_face_have = now;
+}
+
+/* Between calls: let the texture go, as pv_tex_drop does. */
+static void face_drop(void)
+{
+    if (!g_face_td) return;
+    g_face_have = 0;
+    if (g_face_td->TexID != ImTextureID_Invalid) {
+        if (g_face_td->Status != ImTextureStatus_WantDestroy && ++g_face_idle >= 4) {
+            g_face_td->WantDestroyNextFrame = true;
+            g_face_td->UnusedFrames = 1;
+            g_face_td->SetStatus(ImTextureStatus_WantDestroy);
+        }
+        return;
+    }
+    g_face_idle = 0;
+    ImGui::UnregisterUserTexture(g_face_td);
+    IM_DELETE(g_face_td);
+    g_face_td = nullptr;
+}
+
+/* One of the three as the game has it. */
+static int talk_read(int kind, HkTalk *k)
+{
+    const char *who = "";
+    memset(k, 0, sizeof *k);
+    if (!xbox_hud_read_talk || !xbox_hud_read_talk(kind, k->text, k->marked, sizeof k->text, &k->shown, &k->button, &who))
+        return 0;
+    snprintf(k->who, sizeof k->who, "%s", who);
+    return k->show = 1;
 }
 
 /* RECOMP_DK_HUD_TEST=<n>: a test view of the HUD (dk_hud_test.h), 0 none. */
@@ -3745,6 +3814,12 @@ static int hud_pending(void)
     xbox_hud_read(show, &hp, &cans, &cap, &speed, &boosting);
     if (show[0] || show[1] || show[2] || hud_test())
         return 1;
+    {
+        /* somebody can be talking with the rest hidden; and one that is done
+         * has its way out to go, and its picture to let go of */
+        static HkTalk k;
+        if (g_talk_up || g_face_td || talk_read(0, &k) || talk_read(1, &k) || talk_read(2, &k)) return 1;
+    }
     if (xbox_hud_read_say) {
         /* a race's countdown and its end can come with the rest hidden */
         int c, word;
@@ -3799,7 +3874,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
     if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()) || dk_menu_phone_hud_off())
-        return;
+        { g_talk_up = false; return; }
     memset(&s, 0, sizeof s);
     xbox_hud_read(show, &s.health, &s.cans, &s.cans_cap, &s.speed, &s.boosting);
     if (s.health >= trail) {
@@ -3862,6 +3937,14 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         xbox_hud_read_say(&s.show_count, s.count_bright, s.count_grow, &s.word, &s.word_in);
     if (xbox_hud_read_pickup)
         xbox_hud_read_pickup(&s.show_pickup, &s.pickup, &s.pickup_spin, &s.pickup_fade);
+    if (style == 3) {
+        talk_read(0, &s.call);
+        talk_read(1, &s.bubble);
+        talk_read(2, &s.news);
+        /* the button that jumps is the one the game waits for, by the name this pad has for it */
+        snprintf(s.press, sizeof s.press, "%s", dk_menu_bind_name(dk_menu_bind_src(0 /* PAD_ACT_JUMP */, 0)));
+        if (char *more = strstr(s.press, " /")) *more = 0;
+    }
     s.group = ',';
     if (style == 3 && hud_test()) {
         static double began;
@@ -3889,6 +3972,10 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
         static HkDeckAnim deck_anim;
         hk_deck_step(&deck_anim, &s, dt);
         s.anim = &deck_anim;
+        if (s.call.show && !hud_test()) face_take();
+        else if (deck_anim.call_up <= 0) face_drop();
+        s.call_picture = g_face_td && g_face_have;
+        g_talk_up = deck_anim.call_up > 0 || deck_anim.bubble_up > 0 || deck_anim.notice_out < 1;
         /* the speed colour ramp and, on a boost, the hot tip, the paint
          * flecks and the deck's glow */
         s.deck_fx = HK_FX_RAMP | HK_FX_HOTTIP | HK_FX_STREAKS | HK_FX_GLOW;
@@ -3914,6 +4001,22 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     if (s.show_soul && s.soul_no != soul_drawn)
         fprintf(stderr, "[SOUL] No. %d on screen: Encore's popup\n", s.soul_no);
     soul_drawn = s.show_soul ? s.soul_no : 0;
+    if (style == 3 && g_talk_up) {              /* whoever is talking, over everything else */
+        static HkVert tverts[HK_TALK_VERTS];
+        HkBuf tb = { tverts, 0, HK_TALK_VERTS, 0 };
+        HkFace face;
+        hk_draw_talk(&tb, &s, float(pic[2]), float(pic[3]), &face);
+        ImDrawList *tdl = ImGui::GetForegroundDrawList();
+        const ImVec2 tuv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+        tdl->PrimReserve(tb.n, tb.n);
+        for (i = 0; i < tb.n; i++) {
+            tdl->PrimWriteIdx((ImDrawIdx)(tdl->_VtxCurrentIdx));
+            tdl->PrimWriteVtx(ImVec2(tb.v[i].x + float(pic[0]), tb.v[i].y + float(pic[1])), tuv, tb.v[i].col);
+        }
+        if (face.s > 0 && s.call_picture)
+            tdl->AddImage(g_face_td->GetTexRef(), ImVec2(face.x + float(pic[0]), face.y + float(pic[1])),
+                          ImVec2(face.x + face.s + float(pic[0]), face.y + face.s + float(pic[1])));
+    }
     if (!b.n)
         return;
     for (i = 0; i < b.n; i++) { b.v[i].x += float(pic[0]); b.v[i].y += float(pic[1]); }

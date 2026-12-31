@@ -14587,6 +14587,7 @@ void sub_0014C410(void)
  * game's own count agrees with them (port/hud_rules.h decides), so an
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
+#include "hud_talk.h"
 #include "soul_live.h"              /* the live soul indicator's reading and state */
 #include "hud_skip.h"
 #include "hud_streak.h"
@@ -14718,7 +14719,7 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
 enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
-       PX_COUNT, PX_WORD, PX_NAMED, PX_PIECES };
+       PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call: logged, never left out */
@@ -14730,6 +14731,8 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_COUNT] = 0x10E750u,     /* a race's countdown, and a lesson's GO and OK */
     [PX_WORD] = 0xFD3E0u,       /* a sign's words: FINISH, YOU WIN, TIME UP, FINAL LAP... */
     [PX_NAMED] = 0xFD190u,      /* a sign's names: areas and missions, and 1ST to 4TH */
+    [PX_TALK] = 0xFDCD0u,       /* a bubble: a call's, or a character's speech */
+    [PX_FACE] = 0xFFA80u,       /* the portrait under a call's */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14848,6 +14851,7 @@ static int hud_skip_style(void)
     return dk_imgui_overlay_ready() ? xbox_hud_style() : 0;
 }
 
+static void hud_talk_button_find(void);
 /* A 4-byte field at off lies inside an object checked with need. */
 static int hud_field_ok(uint32_t off, uint32_t need)
 { return need >= 4u && off <= need - 4u; }
@@ -14946,6 +14950,9 @@ int xbox_hud_known(void)
         }
         s_px_need[PX_COUNT] = HUD_COUNT_NEED;               /* their fields are named in hud_rules.h */
         s_px_need[PX_WORD] = s_px_need[PX_NAMED] = HUD_SIGN_NEED;
+        s_px_need[PX_TALK] = TALK_NEED;                     /* and in hud_talk.h */
+        s_px_need[PX_FACE] = TALK_FACE_NEED;
+        if (pok) hud_talk_button_find();
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
                 pok ? "configured" : "invalid, popups stay the game's");
@@ -15656,6 +15663,10 @@ static recomp_func_t hud_watch_hook(uint32_t va);
 
 #define HUD_CODE_LO 0xF8000u
 #define HUD_CODE_HI 0x110000u
+static uint32_t s_talk_button_va;       /* the talk boxes' button's draw, 0 not known */
+static void hud_hook_talk(void);
+static void hud_hook_face(void);
+static void hud_hook_talk_button(void);
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
     if (__atomic_load_n(&s_hud_any, __ATOMIC_ACQUIRE) < 0) xbox_hud_known();
@@ -15667,7 +15678,9 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     }
     /* Every draw caught lies in this run of the game's code, and most calls
      * that come through here don't: one test for those. */
-    if (va - HUD_CODE_LO >= HUD_CODE_HI - HUD_CODE_LO) return (recomp_func_t)0;
+    if (va - HUD_CODE_LO >= HUD_CODE_HI - HUD_CODE_LO)
+        return va == s_talk_button_va ? hud_hook_talk_button : (recomp_func_t)0;
+    if (va == s_talk_button_va) return hud_hook_talk_button;
     if (va == s_hud_va[HUD_HEALTH]) return hud_hook_health;
     if (va == s_hud_va[HUD_GAUGE])  return hud_hook_gauge;
     if (va == s_hud_va[HUD_SPRAY])  return hud_hook_spray;
@@ -15694,6 +15707,8 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         if (va == s_px_va[PX_COUNT]) return hud_hook_count_word;
         if (va == s_px_va[PX_WORD])  return hud_hook_word;
         if (va == s_px_va[PX_NAMED]) return hud_hook_named;
+        if (va == s_px_va[PX_TALK])  return hud_hook_talk;
+        if (va == s_px_va[PX_FACE])  return hud_hook_face;
     }
     return (recomp_func_t)0;
 }
@@ -17430,8 +17445,6 @@ void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *wor
  * this disc before anything is drawn in their place. Off, not one of these
  * addresses is so much as compared. */
 static const struct { uint32_t va; const char *what; uint16_t from, n, on; } k_hud_watch[] = {
-    { 0x0FDCD0u, "talk box (a call or a speech bubble)", 0x40u, 24u, 0x7Cu },
-    { 0x0FFA80u, "a call's portrait",                    0x40u, 12u, 0x44u },
     { 0x0FA580u, "a match's call",                       0x74u, 20u, 0x7Cu },
     { 0x100D80u, "a marker (1 the talk icon)",           0x40u, 16u, 0x60u },
     { 0x10CA60u, "the score boxes",                      0x130u, 8u, 0x46Cu },
@@ -17462,15 +17475,352 @@ static void hud_watched(int i)
 }
 #define HUD_WATCHED(i) static void hud_watched_##i(void) { hud_watched(i); }
 HUD_WATCHED(0) HUD_WATCHED(1) HUD_WATCHED(2) HUD_WATCHED(3) HUD_WATCHED(4)
-HUD_WATCHED(5) HUD_WATCHED(6) HUD_WATCHED(7) HUD_WATCHED(8)
+HUD_WATCHED(5) HUD_WATCHED(6)
 static recomp_func_t hud_watch_hook(uint32_t va)
 {
     static const recomp_func_t f[HUD_WATCHES] = { hud_watched_0, hud_watched_1, hud_watched_2, hud_watched_3,
-        hud_watched_4, hud_watched_5, hud_watched_6, hud_watched_7, hud_watched_8 };
+        hud_watched_4, hud_watched_5, hud_watched_6 };
     int i;
     for (i = 0; i < HUD_WATCHES; i++)
         if (va == k_hud_watch[i].va) return recomp_lookup(va) ? f[i] : (recomp_func_t)0;
     return (recomp_func_t)0;
+}
+
+/* ---- Calls, speech bubbles and notices -----------------------------------
+ * A call (DJ K's, a skater's) and a character's speech bubble are one class
+ * of node, the bubble, drawn by 0xFDCD0, with the caller's portrait, the
+ * window typing the words and the button to press as nodes under it. A notice
+ * ("BEAT" has joined you!) is a banner-styled window that isn't the mission's
+ * line (hud_banner_caught). Deck draws all three itself (dk_hudkit.c).
+ *
+ * The bubble's draw comes first, so that is where a box is read and decided
+ * on, and the nodes under it follow. The game keeps everything but the
+ * pictures: the typing, the timing, what waits for a button and what comes
+ * next. Left to it whole are a talk with a question in it, words the Deck's
+ * lettering has no letter for, and all that hud_say_ours leaves it. A box
+ * keeps to what was decided for it, so neither ever shows for a moment as it
+ * comes or goes. (port/hud_talk.h has the rules and says where they are from.) */
+#define TALK_BUTTON_VT 0x001D0770u      /* the button's class */
+static struct {
+    double seen;
+    int shown, button;                  /* letters typed so far; it waits for the button */
+    uint32_t who;                       /* a call's picture */
+    int n;
+    char text[TALK_TEXT];
+    uint8_t marked[TALK_TEXT];
+} s_talk[TALK_KINDS];
+static uint32_t s_talk_seq;
+static struct { uint32_t node; int taken; double at; } s_talk_was[4];
+static uint32_t s_talk_now;             /* the bubble taken last, */
+static double s_talk_now_at = -1e9;     /* and when: the nodes under it go with it */
+static uint32_t s_notice_parent;        /* what holds the notice taken last, and its button */
+static double s_notice_at = -1e9;
+static unsigned long s_cnt_talk_skip;
+static uint8_t s_face_px[TALK_FACE_SIDE * TALK_FACE_SIDE * 4];
+static uint32_t s_face_seq, s_face_who = ~0u;
+static int s_face_have, s_face_tries;
+
+/* The entry for a box: the one it had a moment ago, or the oldest, fresh. */
+static int talk_slot(uint32_t node, double now)
+{
+    int i, k = 0;
+    for (i = 0; i < 4; i++) {
+        if (s_talk_was[i].node == node && now >= s_talk_was[i].at && now - s_talk_was[i].at < 0.1) return i;
+        if (s_talk_was[i].at < s_talk_was[k].at) k = i;
+    }
+    s_talk_was[k].node = node;
+    s_talk_was[k].taken = -1;
+    return k;
+}
+
+static int talk_draw_is(uint32_t node, uint32_t va)
+{
+    const uint32_t vt = MEM32(node);
+    return hud_ptr_ok(vt, 16u) && MEM32(vt + 12u) == va;
+}
+
+/* Page i's words (talk_text). raw is room for the page as it is. */
+static int talk_page(uint32_t pages, uint32_t i, uint8_t raw[TALK_PAGE_KIND + 1], char *text, uint8_t *marked,
+                     size_t cap, int *odd)
+{
+    uint32_t k;
+    for (k = 0; k < TALK_PAGE_KIND; k++)
+        if (!(raw[k] = MEM8(pages + i * TALK_PAGE_SIZE + k))) break;
+    raw[k] = 0;
+    return talk_text(raw, text, marked, cap, odd);
+}
+
+/* What a window says, for one of ours: 1 taken, 0 the game's, -1 can't be told
+ * yet. before is the last answer for it (2 taken with no words there yet), and
+ * a 0 stands until the box is gone:
+ * a talk with one page the Deck can't show is the game's from its first. */
+static int talk_words(uint32_t words, int kind, uint32_t who, int button, int before, double now)
+{
+    uint8_t raw[TALK_PAGE_KIND + 1];
+    char text[TALK_TEXT];
+    uint8_t marked[TALK_TEXT];
+    uint32_t pages, count, page, state, i;
+    int asks = 0, n, shown, odd = 0, step;
+    if (before == 0 || !hud_ptr_ok(words, TALK_WORDS_NEED)) return 0;
+    pages = MEM32(words + TALK_PAGES);
+    count = MEM32(words + TALK_COUNT);
+    page = MEM32(words + TALK_PAGE);
+    state = MEM32(words + TALK_STATE);
+    if (!count || count > TALK_PAGES_MAX || page >= count || !hud_ptr_ok(pages, count * TALK_PAGE_SIZE))
+        return before;                          /* being made, or gone already */
+    for (i = 0; i < count; i++)
+        asks |= MEM32(pages + i * TALK_PAGE_SIZE + TALK_PAGE_KIND) == 1u;
+    if (before != 1 && !asks)                   /* every page, once */
+        for (i = 0; i < count; i++)
+            if (talk_page(pages, i, raw, text, NULL, sizeof text, &odd) < 0) {
+                if (hud_logging())
+                    fprintf(stderr, "[HUDTALK] t=%.2f window %08X: %04X on page %u is nothing the Deck can show, "
+                            "the game's box stays\n", now, words, odd, i + 1);
+                return 0;
+            }
+    step = talk_step(state, asks, before);
+    if (step != TALK_READ) return step == TALK_KEEP;
+    n = talk_page(pages, page, raw, text, marked, sizeof text, &odd);
+    if (n < 0) return 0;
+    if (!n) return 1;
+    /* waiting to start, the last page's letters are still in the window */
+    shown = 0;
+    if (state != 1u) {
+        for (i = 0; i < TALK_PAGE_KIND; i++)
+            if (!(raw[i] = MEM8(words + TALK_TYPED + i))) break;
+        raw[i] = 0;
+        shown = state >= 3u ? n : talk_text(raw, NULL, NULL, sizeof text, NULL);
+        if (shown < 0) shown = 0;
+        if (shown > n) shown = n;
+    }
+    if (hud_logging() && strcmp(s_talk[kind].text, text))
+        fprintf(stderr, "[HUDTALK] t=%.2f %s, picture %u, page %u of %u: \"%s\"\n", now,
+                kind == TALK_CALL ? "a call" : kind == TALK_BUBBLE ? "a speech bubble" : "a notice", who,
+                page + 1, count, text);
+    __atomic_add_fetch(&s_talk_seq, 1u, __ATOMIC_ACQ_REL);
+    s_talk[kind].seen = now;
+    s_talk[kind].shown = shown;
+    s_talk[kind].button = button || (state == 4u && MEM32(words + TALK_PRESS) != 0);
+    s_talk[kind].who = who;
+    s_talk[kind].n = n;
+    memcpy(s_talk[kind].text, text, (size_t)n + 1);
+    memcpy(s_talk[kind].marked, marked, (size_t)n);
+    __atomic_add_fetch(&s_talk_seq, 1u, __ATOMIC_RELEASE);
+    return 1;
+}
+
+/* A call or a speech bubble, by its node: as talk_words. */
+static int talk_bubble(uint32_t node, double now, int before)
+{
+    uint32_t k, words = 0, face = 0, kind;
+    int i;
+    if (!hud_ptr_ok(node, TALK_NEED) || (kind = MEM32(node + TALK_KIND)) > 1u || !hud_say_ours(now)) return 0;
+    for (k = MEM32(node + TALK_FIRST), i = 0; i < 16 && hud_ptr_ok(k, TALK_FACE_NEED + 4u); k = MEM32(k + TALK_NEXT), i++) {
+        if (talk_draw_is(k, s_px_va[PX_FACE])) face = k;
+        else if (talk_draw_is(k, s_px_va[PX_BANNER]) && !(MEM32(k + s_hud_poff[PO_BANNER_STYLE]) & HUD_BANNER_STYLE)) words = k;
+    }
+    /* the bubble is there a few frames before its words and after them */
+    if (!words) return before >= 0 ? before : kind == 1u || face ? 2 : -1;
+    if (kind == 0 && !face) return before > 0 ? 1 : -1;
+    return talk_words(words, kind ? TALK_BUBBLE : TALK_CALL, face ? MEM32(face + TALK_FACE) : 0,
+                      MEM32(node + TALK_BUTTON) != 0, before, now);
+}
+
+static void hud_talk_caught(void)
+{
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    int k, was;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, TALK_NEED)) { hud_px_through(PX_TALK); return; }
+    k = talk_slot(node, now);
+    was = s_talk_was[k].taken;
+    s_talk_was[k].taken = talk_bubble(node, now, was);
+    s_talk_was[k].at = now;
+    if (hud_logging() && was != s_talk_was[k].taken)
+        fprintf(stderr, "[HUDTALK] t=%.2f box %08X kind %u is %s\n", now, node, MEM32(node + TALK_KIND),
+                s_talk_was[k].taken > 0 ? "Encore's" : s_talk_was[k].taken ? "not known yet" : "the game's");
+    if (s_talk_was[k].taken <= 0) { hud_px_through(PX_TALK); return; }
+    s_talk_now = node;
+    s_talk_now_at = now;
+    s_cnt_talk_skip++;
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_talk(void) { hud_talk_caught(); }
+
+/* Whether node is under the bubble that was just taken. */
+static int talk_under(uint32_t node, double now)
+{
+    return s_talk_now && now >= s_talk_now_at && now - s_talk_now_at < 0.1
+        && hud_ptr_ok(node, TALK_FIRST + 4u) && MEM32(node + TALK_PARENT) == s_talk_now;
+}
+
+/* Run the portrait's own draw once for what it says of the picture, with
+ * nothing of it to see (talk_tex_scan), and take a copy for the overlay. */
+static void talk_face_read(uint32_t who, double now)
+{
+    static uint32_t w[4096];
+    static uint8_t px[sizeof s_face_px];
+    const uint32_t dev = MEM32(0x0019DCE0u);
+    uint32_t a = 0, z, n = 0, i, va = 0;
+    const char *why = NULL;
+    TalkTex t;
+    TalkTexInfo f;
+    memset(&t, 0, sizeof t);
+    memset(&f, 0, sizeof f);
+    if (hud_ptr_ok(dev, 0x35Cu) && !(MEM32(dev + 8u) & 4u)) a = MEM32(dev);     /* 4: a list being recorded */
+    hud_px_through(PX_FACE);
+    z = a ? MEM32(dev) : 0;
+    if (z > a && !((a | z) & 3u) && z - a <= sizeof w && ws_mapped_span(a, z - a)) n = (z - a) / 4u;
+    for (i = 0; i < n; i++) w[i] = MEM32(a + 4u * i);
+    if (!n || !talk_tex_scan(w, n, &t)) why = "its commands could not be read";
+    else {
+        for (i = 0; i < n; i++) MEMW32(a + 4u * i, w[i]);
+        if (!t.found) why = "no texture in its commands";
+        else if (!talk_tex_info(&t, &f)) why = "a kind of texture not read here";
+        else {
+            const uint32_t arena = xbox_ContiguousAllocatedBytes();
+            uint32_t pal = 0;
+            va = t.offset < arena ? 0x80000000u + t.offset : t.offset;
+            if (f.code == 0x0B) {
+                pal = t.palette & ~63u;
+                pal = pal < arena ? 0x80000000u + pal : pal;
+                if ((t.palette >> 2 & 3u) || !ws_mapped_span(pal, 1024u)) why = "its colours could not be read";
+            }
+            if (!why && !ws_mapped_span(va, f.bytes)) why = "its texels could not be read";
+            if (!why) talk_tex_read((const uint8_t *)XBOX_PTR(va), &t, &f, (const uint8_t *)XBOX_PTR(pal), px);
+        }
+    }
+    if (!why) {
+        __atomic_add_fetch(&s_face_seq, 1u, __ATOMIC_ACQ_REL);
+        memcpy(s_face_px, px, sizeof s_face_px);
+        s_face_who = who;
+        s_face_have = 1;
+        __atomic_add_fetch(&s_face_seq, 1u, __ATOMIC_RELEASE);
+    }
+    if (!why || s_face_tries >= 5)
+        fprintf(stderr, "[HUDTALK] t=%.2f picture %u: %ux%u, format %02X at %08X, %u words sent%s%s\n", now, who,
+                f.w, f.h, f.code, va, n, why ? " -> no picture shown: " : "", why ? why : "");
+}
+
+/* The portrait: left out with its bubble. A caller's first draw is run for
+ * their picture, up to five times, should it take the game a moment to have
+ * it there; without it the call shows a reel in its place. */
+static void hud_face_caught(void)
+{
+    static uint32_t trying = ~0u;
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    uint32_t who;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, TALK_FACE_NEED) || !talk_under(node, now)) {
+        hud_px_through(PX_FACE);
+        return;
+    }
+    who = MEM32(node + TALK_FACE);
+    if (who != trying) { trying = who; s_face_tries = 0; }
+    if ((!s_face_have || s_face_who != who) && s_face_tries < 5) {
+        s_face_tries++;
+        talk_face_read(who, now);
+        return;
+    }
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_face(void) { hud_face_caught(); }
+
+/* The button to press, a class of its own: left out under a bubble of ours,
+ * or beside a notice. Its draw's address is read from its class. */
+static void hud_talk_button_caught(void)
+{
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    recomp_func_t f;
+    if (hud_ptr_ok(g_esp, 8u) && hud_ptr_ok(node, TALK_FACE_NEED) && MEM32(node) == TALK_BUTTON_VT
+        && (talk_under(node, now)
+            || (now >= s_notice_at && now - s_notice_at < 0.1 && s_notice_parent
+                && MEM32(node + TALK_PARENT) == s_notice_parent))) {
+        g_esp += 8;                             /* ret 4 */
+        return;
+    }
+    f = recomp_lookup(s_talk_button_va);
+    if (f) f(); else g_esp += 8;
+}
+static void hud_hook_talk_button(void) { hud_talk_button_caught(); }
+static void hud_talk_button_find(void)
+{
+    const uint32_t va = hud_ptr_ok(TALK_BUTTON_VT, 16u) ? MEM32(TALK_BUTTON_VT + 12u) : 0;
+    s_talk_button_va = va && recomp_lookup(va) ? va : 0;
+    fprintf(stderr, "[HUD] a talk's button is drawn by %08X%s\n", va,
+            s_talk_button_va ? "" : ": not in this build, so it stays the game's");
+}
+
+/* A window of the text box's draw that goes with one of ours: a bubble's
+ * words, or the caption of the name under a notice. */
+static int talk_window(uint32_t node, uint32_t style, double now)
+{
+    char typed[10];
+    int i;
+    if (style & HUD_BANNER_STYLE) return 0;
+    if (talk_under(node, now)) return 1;
+    if (now < s_notice_at || now - s_notice_at > 0.6) return 0;
+    for (i = 0; i < 9; i++) typed[i] = (char)MEM8(node + TALK_TYPED + (uint32_t)i);
+    typed[9] = 0;
+    return talk_caption(typed);
+}
+
+/* A banner that isn't the mission's line, in a state it draws in: 1 ours. */
+static int talk_notice(uint32_t node, double now)
+{
+    int k, was;
+    if (!hud_say_ours(now)) return 0;
+    k = talk_slot(node, now);
+    was = s_talk_was[k].taken;
+    s_talk_was[k].taken = talk_words(node, TALK_NOTICE, 0, 0, was, now);
+    s_talk_was[k].at = now;
+    if (s_talk_was[k].taken > 0) {
+        s_notice_parent = MEM32(node + TALK_PARENT);
+        s_notice_at = now;
+        s_cnt_talk_skip++;
+    }
+    return s_talk_was[k].taken > 0;
+}
+
+/* The overlay's view of one of the three: 1 while it is up. */
+int xbox_hud_read_talk(int kind, char *text, unsigned char *marked, size_t cap, int *shown, int *button,
+                       const char **who)
+{
+    const double now = jsrf_now();
+    typeof(s_talk[0]) v;
+    int tries;
+    memset(&v, 0, sizeof v);
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_talk_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        v = s_talk[kind];
+        if (__atomic_load_n(&s_talk_seq, __ATOMIC_ACQUIRE) == a) break;
+    }
+    if (!v.n || !(now - v.seen < 0.1) || (size_t)v.n >= cap) return 0;
+    memcpy(text, v.text, (size_t)v.n + 1);
+    memcpy(marked, v.marked, (size_t)v.n);
+    *shown = v.shown;
+    *button = v.button;
+    *who = talk_who(v.who);
+    return 1;
+}
+
+/* The picture of who is calling, TALK_FACE_SIDE square, R G B A: 0 while there
+ * is none, else a number that changes with it. Copied to out only when it is
+ * another than have. */
+unsigned xbox_hud_talk_face(unsigned char *out, unsigned have)
+{
+    int tries;
+    for (tries = 0; tries < 1000; tries++) {
+        const uint32_t a = __atomic_load_n(&s_face_seq, __ATOMIC_ACQUIRE);
+        if (a & 1u) continue;
+        if (!s_face_have || s_face_who != s_talk[TALK_CALL].who) return 0;
+        if (a == have) return a;
+        memcpy(out, s_face_px, sizeof s_face_px);
+        if (__atomic_load_n(&s_face_seq, __ATOMIC_ACQUIRE) == a) return a;
+    }
+    return 0;
 }
 
 /* ---- The game's own mission banner --------------------------------------
@@ -17511,7 +17861,7 @@ static void hud_banner_caught(void)
     static char held[HUD_BANNER_TEXT_MAX + 1];
     static double held_at = -1e9;
     size_t tn = 0;
-    int obj = 0, ours;                          /* obj: -1 not known yet (hud_banner_shows) */
+    int obj = 0, ours, notice = 0;              /* obj: -1 not known yet (hud_banner_shows) */
     typed[0] = 0;
     if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, s_px_need[PX_BANNER])) {
         hud_px_through(PX_BANNER);
@@ -17519,6 +17869,11 @@ static void hud_banner_caught(void)
     }
     style = MEM32(node + s_hud_poff[PO_BANNER_STYLE]);
     state = MEM32(node + s_hud_poff[PO_BANNER_STATE]);
+    if (talk_window(node, style, now)) {        /* one of ours has it (above) */
+        if (talk_under(node, now) && hud_talk_box(state))
+            __atomic_store_n(&s_talk_box_ms, (uint32_t)(now * 1000.0) | 1u, __ATOMIC_RELEASE);
+        g_esp += 8; return;
+    }
     if ((style & HUD_BANNER_STYLE) && state >= 2u && state <= 7u) {
         while (tn < HUD_BANNER_TEXT_MAX) {
             uint8_t c = MEM8(node + HUD_BANNER_TEXT_OFF + (uint32_t)tn);
@@ -17556,12 +17911,16 @@ static void hud_banner_caught(void)
     ours = hud_banner_skip((hud_skip_style() != 0 && dk_menu_hud_mission()) || recomp_hud_hidden(),
                            style, state, obj != 0)
         && now >= s_snap.multi_until;
+    if (!ours && obj <= 0 && (style & HUD_BANNER_STYLE) && state >= 2u && state <= 7u
+        && (obj == 0 || talk_named(typed))) {   /* a notice, or a name's first letters */
+        ours = notice = talk_notice(node, now);
+    }
     if (hud_logging() && (node != l_node || style != l_style || state != l_state
                           || obj != l_obj || ours != l_ours)) {
         l_node = node; l_style = style; l_state = state; l_obj = obj; l_ours = ours;
         fprintf(stderr, "[HUDBANNER] t=%.2f node %08X style %08X state %u typed \"%s\" -> %s, left out %lu\n",
                 now, node, style, state, typed,
-                ours ? obj < 0 ? "held back, nothing to tell it by yet" : "stood down, Encore carries the line" : "the game's own draw",
+                notice ? "a notice, Encore's" : ours ? obj < 0 ? "held back, nothing to tell it by yet" : "stood down, Encore carries the line" : "the game's own draw",
                 s_cnt_banner_skip);
     }
     if (ours) {

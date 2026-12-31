@@ -508,8 +508,11 @@ Design credit -- ReJet, by Rossybergg
   of a second while a talk box shows and back after. How a talk box and
   a banner that can't be told yet are recognised comes from ReJet's
   source. So do the fields of the countdown, of the signs at a race's
-  end and of a held pickup. The code, the lettering and the look were
-  written and drawn here; no ReJet art is in them.
+  end and of a held pickup; how a talk's box keeps its pages, its
+  typing, its marks and its portrait; which picture is whose
+  (port/hud_talk.h); and that a box, once decided on, stays decided.
+  The code, the lettering and the look were written and drawn here; no
+  ReJet art is in them.
 
   True widescreen's handling of screens built for 4:3 (the graffiti
   editor canvas sharing the boost's render target sizes, and 2D cut to

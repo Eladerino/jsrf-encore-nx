@@ -7,6 +7,8 @@
  *  2 the words at the end, one by one        talk box over the corner later
  *  3 the pickups: the spin, then each      6 a timed mission's timer
  *  4 GET No. N                             7 a race's place, lap and timer
+ *  8 a call, typing, then waiting for a press, then a long one
+ *  9 a character's speech bubble           10 notices, with a name and without
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -17,7 +19,21 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 7
+#define HK_TESTS 10
+
+/* A box with words typing at 30 letters a second, the ones from mark to
+ * mark_end coloured, and the button up a moment after the last. */
+static inline void hk_test_talk(HkTalk *k, const char *words, float t, int mark, int mark_end)
+{
+    const int n = (int)strlen(words), at = (int)(t * 30);
+    int i;
+    memset(k, 0, sizeof *k);
+    k->show = 1;
+    snprintf(k->text, sizeof k->text, "%s", words);
+    for (i = mark; i < mark_end && i < n; i++) k->marked[i] = 1;
+    k->shown = at < n ? at : n;
+    k->button = at > n + 15;
+}
 
 /* t: seconds since the test began. */
 static inline void hk_test_state(HkState *s, int n, float t)
@@ -77,6 +93,24 @@ static inline void hk_test_state(HkState *s, int n, float t)
         s->laps = 3;
         s->show_timer = 1;
         s->timer_s = t;
+        break;
+    case 8:                     /* one of 5 s, a second of nothing, a long one of 7 */
+        f = fmodf(t, 14.0f);
+        if (f < 5.0f) hk_test_talk(&s->call, "TEST: THE TAGS ON THE ROOF PAY THE MOST TONIGHT.", f, 18, 26);
+        else if (f >= 6.0f && f < 13.0f)
+            hk_test_talk(&s->call, "TEST: A LONG CALL, TO SEE THAT IT STILL FITS. TAKE THE STAIRS BEHIND THE STATION, GRIND "
+                         "THE LONG RAIL TO THE END AND SPRAY WHATEVER YOU FIND UP THERE!", (f - 6.0f) * 2, 46, 81);
+        snprintf(s->call.who, sizeof s->call.who, "%s", "DJ PROFESSOR K");
+        s->corner_busy = s->call.show;
+        break;
+    case 9:
+        f = fmodf(t, 6.0f);
+        if (f < 5.0f) hk_test_talk(&s->bubble, "TEST: YOU LOOK QUICK. BEAT MY TIME AND THE ROOF KEY IS ALL YOURS.", f, 39, 51);
+        break;
+    case 10:
+        f = fmodf(t, 9.0f);
+        if (f < 4.0f) hk_test_talk(&s->news, "\"NOVA\" HAS JOINED YOU!", f + 1, 0, 0);
+        else if (f >= 5.0f && f < 8.0f) hk_test_talk(&s->news, "TEST: A NOTICE WITH NO NAME IN IT, ON TWO ROWS OF TAPE.", f - 4, 0, 0);
         break;
     default:
         break;

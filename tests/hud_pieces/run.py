@@ -71,6 +71,7 @@ cases = {
     "count_rules": ["count_rules: the countdown and the signs' words hold"],
     "say_draw": ["say_draw: 17 words and the count hold"],
     "pickup_draw": ["pickup_draw: 11 pickups on tape, clear of the tags"],
+    "talk_draw": ["talk_draw: calls, bubbles and notices fit every picture"],
     "letters": ["letters:"],
     "banner_skip": ["banner_skip: the game's own banner stands down in Deck"],
     "soul_live_read": ["soul_live_read: course and sheets"],

@@ -37,6 +37,13 @@ Not in any build yet: tested on a computer only.
   strip of its own by the deck.
 - **The timer is Encore's in every timed mode.** It was the game's own in
   some.
+- **Calls, speech bubbles and notices are Encore's.** In Deck a call comes up
+  on a cassette, with the caller's own picture from your disc in its window;
+  a character talks in a painted bubble; and whoever joins you gets their
+  name in paint. The words type along with the game, the ones it colours are
+  coloured, and the button to press is named as your controller has it. In
+  English and with one player. A talk that asks you something is still the
+  game's own.
 - **A mission's spoken call is never left out.** Deck could hide the caller's
   words along with the pieces it replaces.
 

@@ -42,6 +42,18 @@ typedef struct { HkVert *v; int n, cap, dropped; } HkBuf;
 /* The Deck style's motion, kept between frames by whoever draws it (the
  * overlay in game, the mockup's clips). hk_deck_step moves it on by dt from
  * what the HUD shows now; a NULL HkState.anim draws the Deck still. */
+/* What somebody is saying: a call, a character's speech bubble or a notice
+ * (hk_draw_talk). The words are the page's whole, in capitals, and shown is
+ * how many of its letters the game has typed. */
+typedef struct {
+    int   show;
+    int   shown;
+    int   button;               /* the game waits for a press */
+    char  text[256];
+    unsigned char marked[256];  /* the letters the game colours */
+    char  who[24];              /* a call: who it is, "" not known */
+} HkTalk;
+
 typedef struct {
     int   primed;
     float clock;            /* seconds since the first step */
@@ -69,6 +81,10 @@ typedef struct {
     char  strip_line[200];
     unsigned banner_serial; /* HkState's mission_serial the banner last slapped on for */
     float hold;             /* HkState's combo_hold as drawn */
+    HkTalk call, bubble, news;      /* each as last shown, for its way out */
+    float call_up, bubble_up;       /* 0 away, 1 there */
+    float notice_age, notice_out;   /* since it came; 0 there, 1 gone */
+    float press_age[3];             /* since each began to wait for a press */
 } HkDeckAnim;
 
 typedef struct {
@@ -122,6 +138,9 @@ typedef struct {
     int   pickup;           /* HK_PICK_ */
     int   pickup_spin;
     float pickup_fade;      /* 0..1 */
+    HkTalk call, bubble, news;  /* news: a notice, as when someone joins */
+    char  press[12];        /* the button to press for them, as this pad names it */
+    int   call_picture;     /* there is a picture of who is calling: hk_draw_talk leaves it its place */
     int   show_soul;
     int   soul_no;
     float soul_out;         /* 0 while the soul popup holds, rising to 1 as it fades out */
@@ -303,6 +322,13 @@ void hk_deck_step(HkDeckAnim *a, const HkState *s, float dt);
  * (verb, the kit's capitals), and with bar set a track the hold sprays
  * along, fill 0..1. alpha 0..1 fades the whole of it; at 0 nothing is
  * drawn. Returns the vertices written. */
+/* The calls, speech bubbles and notices, over everything else and so in a
+ * buffer of their own (HK_TALK_VERTS of it is enough). face, when given, is
+ * where a call's picture goes: a square of side s at x, y, or s 0 for none. */
+#define HK_TALK_VERTS 32766
+typedef struct { float x, y, s; } HkFace;
+int hk_draw_talk(HkBuf *b, const HkState *s, float w, float h, HkFace *face);
+
 int hk_draw_skip(HkBuf *b, const char *key, const char *verb, float fill, int bar, float alpha,
                  float w, float h);
 

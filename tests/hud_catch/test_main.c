@@ -6,23 +6,26 @@
 #include <string.h>
 #include "hud_rules.h"
 #include "phone_goal.h"
+#include "hud_talk.h"
 
 static uint8_t ram[0x20000];
 static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 #define MEM32(a) (*g32(a))
 #define MEMF(a) (*(float *)(void *)(ram + (a)))
 #define MEM8(a) (ram[a])
+#define MEMW32(a, v) (*g32(a) = (v))
+#define XBOX_PTR(a) ((uintptr_t)(ram + (a)))
 #undef PHONE_GOAL_LANG                  /* the real one is outside the memory made up here */
 #define PHONE_GOAL_LANG 0x100u
 
 typedef void (*recomp_func_t)(void);
-enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_PIECES };
+enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
-static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u };
-static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u };
+static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u };
+static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED };
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
 static double t_now = 100;
@@ -34,7 +37,20 @@ static int recomp_hud_hidden(void) { return hidden; }
 static int hud_logging(void) { return 0; }
 static void hud_race_words(const char *w, uint32_t n, uint32_t f, int c, double t) { (void)w; (void)n; (void)f; (void)c; (void)t; }
 static int hud_ptr_ok(uint32_t a, uint32_t need) { return a >= 0x1000u && a + need < sizeof ram; }
-static void game(void) { ran++; g_esp += (uint32_t)pops; }
+static int ws_mapped_span(uint32_t a, uint32_t n) { return a >= 0x1000u && (uint64_t)a + n <= sizeof ram; }
+static uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
+/* A portrait's own draw: its texture, then a triangle strip of four. */
+static int face_draws, face_late;
+static void face_game(void)
+{
+    static const uint32_t w[] = { 2u << 18 | 0x1B00u, 0x10000u, 2u << 4 | 0x05u << 8 | 5u << 20 | 5u << 24, 1u << 18 | 0x17FCu, 6u,
+                                  0x40000000u | 3u << 18 | 0x1818u, 7, 8, 9, 1u << 18 | 0x17FCu, 0 };
+    const uint32_t put = MEM32(MEM32(0x7100u));
+    if (++face_draws <= face_late) return;
+    memcpy(ram + put, w, sizeof w);
+    MEM32(MEM32(0x7100u)) = put + (uint32_t)sizeof w;
+}
+static void game(void) { ran++; g_esp += (uint32_t)pops; if (g_ecx == 0x8200u) face_game(); }
 static recomp_func_t recomp_lookup(uint32_t va) { (void)va; return game; }
 static void hud_px_through(int piece) { (void)piece; s_cnt_through++; game(); }
 
@@ -57,6 +73,9 @@ static int hud_goal_now(char *out, size_t n, double now) { (void)now; snprintf(o
 static int dk_menu_hud_mission(void) { return mission_row; }
 int xbox_hud_call(void);
 int xbox_phone_goal_typed(void);
+int xbox_hud_read_talk(int kind, char *text, unsigned char *marked, size_t cap, int *shown, int *button, const char **who);
+unsigned xbox_hud_talk_face(unsigned char *out, unsigned have);
+static uint32_t s_talk_button_va;
 
 #include "catches.h"
 int dk_menu_phone_hud_off(void) { return phone_off; }
@@ -174,6 +193,172 @@ static void banner(void)
     goal(LINE); CHECK(shown(LINE, 90) == 0);
 }
 
+/* The game's walk of a box: each node it has, in order, by its own class's
+ * draw. How many were drawn by the game; the stack is right after each. */
+enum { BUB = 0x8000, FACE = 0x8200, WORDS = 0x8400, PRESS = 0x8800, HOLD = 0x8A00, CAPT = 0x8C00, PAGES = 0x9000, DEV = 0x7400 };
+static int drawn_words;
+static int walk(const uint32_t *node, int n)
+{
+    int i, all = 0;
+    for (i = 0; i < n; i++) {
+        const uint32_t va = MEM32(MEM32(node[i]) + 12u);
+        ran = 0; pops = 8;
+        g_esp = SP; g_ecx = node[i];
+        MEM32(SP) = 1; MEM32(SP + 4) = 0;
+        if (va == 0xFDCD0u) hud_hook_talk();
+        else if (va == 0xFFA80u) hud_hook_face();
+        else if (va == s_talk_button_va) hud_hook_talk_button();
+        else hud_banner_caught();
+        CHECK(g_esp == SP + 8u && g_ecx == node[i]);
+        all += ran;
+        if (node[i] == WORDS) drawn_words += ran;
+    }
+    return all;
+}
+static void vt(uint32_t node, uint32_t at, uint32_t va) { MEM32(node) = at; MEM32(at + 12) = va; }
+static void put_page(int i, const char *text, uint32_t asks)
+{
+    memset(ram + PAGES + i * 0x114, 0, 0x114);
+    strcpy((char *)ram + PAGES + i * 0x114, text);
+    MEM32(PAGES + (uint32_t)i * 0x114u + 0x100u) = asks;
+}
+static void words_at(uint32_t state, int page, const char *typed, size_t n)
+{
+    MEM32(WORDS + 0x170) = state;
+    MEM32(WORDS + 0x15C) = (uint32_t)page;
+    memset(ram + WORDS + 0x54, 0, 0x100);
+    memcpy(ram + WORDS + 0x54, typed, n);
+}
+/* The bubble with its words there or not, and its button. */
+static void link_up(int words, int press, int face)
+{
+    uint32_t last = 0;
+    MEM32(BUB + 0x28) = 0;
+#define ADD(n) do { MEM32((n) + 0x24) = BUB; MEM32((n) + 0x30) = 0; if (last) MEM32(last + 0x30) = (n); else MEM32(BUB + 0x28) = (n); last = (n); } while (0)
+    if (face) ADD(FACE);
+    if (words) ADD(WORDS);
+    if (press) ADD(PRESS);
+    MEM32(BUB + 0x78) = (uint32_t)press;
+}
+static char t_text[256];
+static unsigned char t_marked[256];
+static int t_shown, t_button;
+static const char *t_who;
+static int up(int kind) { t_shown = t_button = -1; return xbox_hud_read_talk(kind, t_text, t_marked, sizeof t_text, &t_shown, &t_button, &t_who); }
+/* A talk of two pages from its first frame to its last: how many of the
+ * game's draws there were. want: the words it should have read, or NULL. */
+static int life(int kind, int press, const char *want)
+{
+    const uint32_t first[] = { BUB, FACE }, said[] = { BUB, FACE, WORDS, PRESS };
+    const uint32_t bare[] = { BUB, WORDS, PRESS };
+    int n = 0, k, p;
+    size_t i;
+    MEM32(BUB + 0x7C) = (uint32_t)kind;
+    MEM32(WORDS + 0x1A0) = (uint32_t)press;
+#define FRAME(w, b) do { t_now += 1.0 / 60; link_up(w, b, !kind); \
+        n += !(w) ? walk(first, kind ? 1 : 2) : kind ? walk(bare, 2 + (b)) : walk(said, 3 + (b)); } while (0)
+    for (k = 0; k < 3; k++) { FRAME(0, 0); CHECK(!up(kind)); }
+    for (p = 0; p < 2; p++) {
+        const char *text = (const char *)ram + PAGES + p * 0x114;
+        const size_t len = strlen(text);
+        words_at(1, p, "THE LAST PAGE'S", 15);
+        FRAME(1, 0);
+        if (want) CHECK(up(kind) && t_shown == 0 && !t_button);
+        for (i = 1; i <= len; i++) {
+            words_at(2, p, text, i);
+            FRAME(1, 0);
+            if (want && p == 0 && i == 10) CHECK(up(kind) && !strcmp(t_text, want) && t_shown == 3 && t_marked[0] && !t_marked[5] && xbox_hud_call());
+        }
+        words_at(4, p, text, len);
+        for (k = 0; k < 20; k++) FRAME(1, press);
+        if (want) CHECK(up(kind) && t_shown == (int)strlen(t_text) && t_button == press);
+    }
+    for (k = 0; k < 10; k++) { words_at(7, 1, "", 0); FRAME(1, 0); }
+    CHECK(!up(kind) || !want);
+    for (k = 0; k < 3; k++) FRAME(0, 0);
+    t_now += 1;
+    CHECK(!up(kind));
+    return n;
+}
+
+static void talk(void)
+{
+    static unsigned char px[96 * 96 * 4];
+    unsigned id;
+    int i, whole, k, seen;
+    memset(ram + 0x7000, 0, 0x3000);
+    vt(BUB, 0x7200, 0xFDCD0u); vt(FACE, 0x7220, 0xFFA80u); vt(WORDS, 0x7240, 0xF8130u); vt(PRESS, 0x7000, 0xFE000u);
+    vt(CAPT, 0x7240, 0xF8130u);
+    hud_talk_button_find();
+    CHECK(s_talk_button_va == 0xFE000u);
+    MEM32(0x7100) = DEV; MEM32(DEV) = 0xB000;
+    for (i = 0; i < 32 * 32; i++) { ram[0x10000 + 2 * i] = 0xE0; ram[0x10001 + 2 * i] = 0x07; }     /* a green face */
+    MEM32(WORDS + 0x50) = PAGES; MEM32(WORDS + 0x158) = 2;
+    MEM32(FACE + 0x44) = 19;
+    runner_up = 0; behind[0] = 0;
+    put_page(0, "$x60$c2Hello$c1 there,$nyou two!", 0); put_page(1, "Second page.", 0);
+    /* a call: nothing of the game's but the portrait's one draw, and of that nothing to see */
+    CHECK(life(0, 0, "HELLO THERE, YOU TWO!") == 1 && face_draws == 1);
+    CHECK(MEM32(0xB000) == (2u << 18 | 0x1B00u) && MEM32(0xB014) == (0x40000000u | 3u << 18 | 0x100u) && !MEM32(0xB018));
+    CHECK(!strcmp(talk_who(19), t_who));
+    CHECK((id = xbox_hud_talk_face(px, 0)) != 0 && px[0] == 0 && px[1] == 255 && px[2] == 0 && px[3] == 255 && xbox_hud_talk_face(px, id) == id);
+    /* the same caller again: the picture is had. One the game is late with is waited for, and not for ever */
+    CHECK(life(0, 1, "HELLO THERE, YOU TWO!") == 0);
+    MEM32(FACE + 0x44) = 2; face_draws = 0; face_late = 3; MEM32(DEV) = 0xB000;
+    CHECK(life(0, 0, "HELLO THERE, YOU TWO!") == 4); CHECK(xbox_hud_talk_face(px, 0) != id);
+    MEM32(FACE + 0x44) = 3; face_draws = 0; face_late = 99; MEM32(DEV) = 0xB000;
+    CHECK(life(0, 0, "HELLO THERE, YOU TWO!") == 5); CHECK(!xbox_hud_talk_face(px, 0));
+    face_late = 0;
+    /* a character's bubble, waiting for the button */
+    CHECK(life(1, 1, "HELLO THERE, YOU TWO!") == 0);
+    /* the game's whole, every node of every frame: a question, even two pages
+     * on; a letter there is none for; and all that leaves the game its own */
+    put_page(1, "Ready?", 1);
+    drawn_words = 0; seen = life(1, 0, NULL); CHECK(drawn_words > 40 && seen >= 2 * drawn_words - 6);
+    drawn_words = 0; seen = life(0, 0, NULL); CHECK(drawn_words > 40 && seen >= 3 * drawn_words - 6);
+    put_page(1, "Second page.", 0); put_page(0, "Ol\xE9, you two there!", 0);
+    drawn_words = 0; life(1, 0, NULL); CHECK(drawn_words > 40);
+    put_page(0, "You two there!", 0); put_page(1, "Press $b1.", 0);
+    drawn_words = 0; life(1, 0, NULL); CHECK(drawn_words > 60);
+    put_page(1, "Second page.", 0);
+    put_page(0, "$x60$c2Hello$c1 there,$nyou two!", 0);
+    whole = 0;
+#define GAMES(on, off) do { on; drawn_words = 0; k = life(1, 0, NULL); off; if (!whole) whole = k; CHECK(k == whole && drawn_words > 40); } while (0)
+    GAMES(style = 0, style = 3); GAMES(hidden = 1, hidden = 0); GAMES(phone_off = 1, phone_off = 0);
+    GAMES(s_snap.multi_until = t_now + 99, s_snap.multi_until = 0); GAMES(MEM32(PHONE_GOAL_LANG) = 3, MEM32(PHONE_GOAL_LANG) = 1);
+    CHECK(life(1, 0, "HELLO THERE, YOU TWO!") == 0);
+
+    /* a notice, its button beside it and the caption under it; with the
+     * mission's row on and off, whatever mission is on */
+    for (i = 0; i < 2; i++) {
+        const char *text = "$x168$y200\"Nova\" has joined$nyou!";
+        const uint32_t all[] = { PRESS, CAPT, WORDS }, len = (uint32_t)strlen(text);
+        uint32_t j;
+        mission_row = i;
+        goal("SPRAY EVERY WALL!");
+        put_page(0, text, 0);
+        MEM32(WORDS + 0x158) = 1;
+        MEM32(WORDS + 0x48) = HUD_BANNER_STYLE;
+        MEM32(WORDS + 0x24) = MEM32(PRESS + 0x24) = HOLD; MEM32(CAPT + 0x24) = 0;
+        strcpy((char *)ram + CAPT + 0x54, "$x320$n$x120Nova"); MEM32(CAPT + 0x170) = 4;
+        for (j = 11; j <= len; j++) { words_at(2, 0, text, j); t_now += 1.0 / 60; CHECK(!walk(all + 2, 1)); }
+        CHECK(up(TALK_NOTICE) && !strcmp(t_text, "\"NOVA\" HAS JOINED YOU!") && !t_button);
+        words_at(4, 0, text, len); MEM32(WORDS + 0x1A0) = 1;
+        for (k = 0; k < 9; k++) { t_now += 1.0 / 60; CHECK(!walk(all, 3)); }
+        CHECK(up(TALK_NOTICE) && t_button);
+        words_at(7, 0, text, len);
+        for (k = 0; k < 9; k++) { t_now += 1.0 / 60; CHECK(!walk(all, 3)); }
+        CHECK(!up(TALK_NOTICE));
+        /* with the notice gone the same button and the same window are the game's again */
+        t_now += 1;
+        CHECK(walk(all, 2) == 2);
+    }
+    /* the mission's own line is no notice */
+    goal("SPRAY EVERY WALL!"); put_page(0, "SPRAY EVERY WALL!", 0); words_at(3, 0, "SPRAY EVERY WALL!", 17);
+    t_now += 1.0 / 60;
+    { const uint32_t one = WORDS; CHECK(!walk(&one, 1)); CHECK(!up(TALK_NOTICE)); }
+}
+
 int main(void)
 {
     int c, w;
@@ -214,7 +399,8 @@ int main(void)
     sign(7, 1, 1); CHECK(call(hud_hook_word, 0, 0));
     phone_off = 0;
     banner();
+    talk();
     if (bad) return 1;
-    printf("hud_catch: the countdown's, the signs' and the banner's catches all hold\n");
+    printf("hud_catch: the countdown's, the signs', the banner's and the talk's catches all hold\n");
     return 0;
 }
