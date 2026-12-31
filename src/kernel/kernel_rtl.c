@@ -560,8 +560,13 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
      * holder may need the guest lock to give it back. */
     { extern int  xbox_guest_lock_drop(void)       __attribute__((weak));
       extern void xbox_guest_lock_retake(int held) __attribute__((weak));
+      extern int  xbox_adx_wait_begin(void)        __attribute__((weak));
+      extern void xbox_adx_wait_end(int count)     __attribute__((weak));
       int guest = xbox_guest_lock_drop ? xbox_guest_lock_drop() : 0;
+      /* And it may want the music library's lock first (port/adx_lock.c). */
+      int adx = xbox_adx_wait_begin ? xbox_adx_wait_begin() : 0;
       EnterCriticalSection(cs);
+      if (adx) xbox_adx_wait_end(adx);
       if (guest) xbox_guest_lock_retake(guest); }
     xbox_cs_note_owner(cs);
     if (g_cs_contention_reports <= 16) {

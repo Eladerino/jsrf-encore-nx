@@ -3607,6 +3607,10 @@ static int host_in_background(void)
 {
     return __atomic_load_n(&s_host_background, __ATOMIC_ACQUIRE) != 0;
 }
+/* 1 while the game stands still on purpose (port/adx_lock.c asks before it
+ * calls a thread stuck). */
+int xbox_game_is_held(void);
+int xbox_game_is_held(void) { return menu_pause_is_held() || host_in_background(); }
 unsigned long menu_pause_swallowed(void) { return s_mp_swallowed; }
 void menu_pause_notify(void)
 {
@@ -7890,6 +7894,15 @@ static unsigned long g_slice_tc_kept, g_slice_tc_caps;
  * (port/adx_lock.c). RECOMP_ADX_TURN_KEEP=0: as before.
  */
 #define ADX_TURN_FLAG 0x0026173Cu
+/* The real lock's side of a wait (port/adx_lock.c): let it go and say how
+ * many times it was held, and take as many back. Always between giving the
+ * guest lock up and taking it again, so nobody waits for one with the other
+ * in hand. */
+extern int  xbox_adx_wait_begin(void)   __attribute__((weak));
+extern void xbox_adx_wait_end(int count) __attribute__((weak));
+extern int  xbox_adx_in_turn(void)      __attribute__((weak));
+extern int  xbox_adx_lock_line(char *out, size_t n) __attribute__((weak));
+extern void xbox_adx_stress_close(void) __attribute__((weak));
 static unsigned long g_slice_turn_kept, g_slice_turn_caps;
 static int adx_turn_here(void)
 {
@@ -8497,9 +8510,11 @@ void xbox_guest_lock_yield_now(void)
         extern int  w32_suspend_pending(void)    __attribute__((weak));
         extern void w32_suspend_checkpoint(void) __attribute__((weak));
         if (w32_suspend_pending && w32_suspend_pending()) {
-            int held = t_guest_holds;
+            int held = t_guest_holds, adx;
             if (held) xbox_guest_lock_release();
+            adx = xbox_adx_wait_begin ? xbox_adx_wait_begin() : 0;
             w32_suspend_checkpoint();
+            if (adx) xbox_adx_wait_end(adx);
             if (held) xbox_guest_lock_acquire();
         }
     }
@@ -9300,6 +9315,42 @@ static int kernel_call_waits(ULONG ordinal)
     }
 }
 
+/* 1 for a wait whose timeout is zero: it only looks. */
+static int kernel_wait_polls(ULONG ordinal)
+{
+    uint32_t p = 0;
+    switch (ordinal) {
+    case  99: p = STACK_ARG(2); break;
+    case 158: p = STACK_ARG(6); break;
+    case 159: p = STACK_ARG(4); break;
+    case 233: case 234: p = STACK_ARG(2); break;
+    case 235: p = STACK_ARG(5); break;
+    }
+    return p && !BRIDGE_MEM32(p) && !BRIDGE_MEM32(p + 4);
+}
+
+/* A kernel call that waits lets the music library's real lock go as well,
+ * as the console's time-critical holder did. Not a poll, a file read or a
+ * free critical section: letting go there would let the game's thread into
+ * the middle of the turn. A held section is a wait, and
+ * xbox_RtlEnterCriticalSection sees to that one. */
+static int adx_lock_let_go(ULONG ordinal)
+{
+    int n;
+    if (!xbox_adx_wait_begin) return 0;
+    if (ordinal == 258) { xbox_adx_wait_begin(); return 0; }    /* a thread that ends */
+    if (!kernel_call_waits(ordinal)) return 0;
+    if (ordinal == 231 && !bridge_thread_is_self(STACK_ARG(0))) return 0;
+    if (!kernel_wait_polls(ordinal)) return xbox_adx_wait_begin();
+    /* The library's stop waits for a read with a sleep of zero, over and
+     * over, and the read ends in the music thread's turn. That thread needs
+     * a moment to get in. */
+    if (ordinal != 99 || xbox_adx_in_turn()) return 0;
+    n = xbox_adx_wait_begin();
+    if (n) usleep(1000);
+    return n;
+}
+
 /* Kernel calls that can block: the lock is dropped across them so another
  * guest thread can make the progress this one is waiting for. */
 static int kernel_call_blocks(ULONG ordinal)
@@ -9708,6 +9759,8 @@ static void kernel_freeze_watch(void)
         }
         fprintf(stderr, "  [FROZEN] APU interrupts: %u raised, %u claimed by "
                         "the title's ISR\n", g_apu_raised, g_apu_claimed);
+        if (xbox_adx_lock_line && xbox_adx_lock_line(line, sizeof line))
+            fprintf(stderr, "  [FROZEN] music library's %s\n", line);
     }
     {   extern void manual_vsw_frozen_line(void) __attribute__((weak));
         LONG q = (g_dpc_tail - g_dpc_head + XBOX_MAX_PENDING_DPC) % XBOX_MAX_PENDING_DPC;
@@ -10094,8 +10147,11 @@ static void kernel_thunk_dispatch(void)
             blocks = 0;
         if (blocks && adx_turn_keeps_lock(ordinal))
             blocks = 0;
+        if (ordinal == 187 && xbox_adx_stress_close) xbox_adx_stress_close();
         if (blocks) xbox_guest_lock_release();
-        bridge();
+        { int adx = blocks ? adx_lock_let_go(ordinal) : 0;
+          bridge();
+          if (adx) xbox_adx_wait_end(adx); }
         if (blocks) xbox_guest_lock_acquire();
         if (wl) {
             if (waitlog_is_wait(ordinal))

@@ -658,6 +658,7 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "grfi_remove",  "RECOMP_GRFI_REMOVE",  0 },
     { "fast_gpu",     "RECOMP_NV2A_FLUSH_ACK", 0 },
     { "cs_lean",      "RECOMP_CS_LEAN",      0 },
+    { "adx_lock",     "JSRF_ADX_LOCK",       0 },
     { "icall_kfirst", "RECOMP_ICALL_KFIRST", 0 },
     { "nintendo_layout", "RECOMP_NINTENDO_LAYOUT", 0 },
     { "rumble",       "RECOMP_RUMBLE",       0 },
