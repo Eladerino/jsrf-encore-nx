@@ -14,6 +14,9 @@ page.
 
 Not in any build yet: tested on a computer only.
 
+- **See-through fix off by default.** On a Switch it turned characters black
+  or white (issue #83). SEE-THROUGH FIX on the Graphics page still turns it
+  on. If you have used RESET ALL SETTINGS in 0.7.2, turn it off there once.
 - **Change graffiti, on the spot.** A design picked on the phone's GRAFFITI
   page or with CHANGE GRAFFITI is on the walls at once: the game's designs
   and your own, saved or imported, in all five sizes. No save and reload,
@@ -21,6 +24,14 @@ Not in any build yet: tested on a computer only.
   each size, so the tags of that size you've already sprayed change with it,
   as they did after a reload. It no longer waits for you to be on your feet
   with every button up; only a wall being sprayed is finished first.
+- **SHUFFLE: COMBO.** A third choice beside ORIGINAL, still the default, and
+  ENHANCED. Tap the shuffle button just before or after you land and the
+  slide holds your combo for about four seconds, longer the faster you come
+  in: jump or grind to carry it on, or run out and it counts as usual. The
+  Deck HUD's combo tape runs long while it holds and shortens to the numbers
+  as it runs out. The slide turns with the stick, downhill costs nothing, and
+  a boost starts it over for its usual cans. SHUFFLE STEERING and SHUFFLE
+  SPEED tune it. Not in versus.
 - **Volume mixer.** MUSIC VOLUME, EFFECTS VOLUME and VOICE VOLUME, under
   VOLUME on the Music page, each from 0 to 100 and all at 100 to begin with.
   VOICE VOLUME is for everyone who speaks or shouts: the people in the
@@ -30,6 +41,10 @@ Not in any build yet: tested on a computer only.
   cutscene's effects are on EFFECTS VOLUME, your own songs on MUSIC VOLUME,
   and the Phone's keys only on VOLUME. At 100 the sound is the game's own,
   and the levels work on top of the two in its Options.
+- **Stopped music stays stopped.** When the game stopped your own song on
+  purpose just after another track or a line of speech had ended, Encore
+  could take it for the song's end and start the area's music again. It now
+  listens only to the channel your song is on.
 - **Mods folder on the phone.** The phone's graffiti pictures and maps come
   from a pack in `mods/` when there is one, as the game's own do.
 - **Put the phone where you like.** PLACE, in SETUP on the phone, slides it
@@ -41,6 +56,15 @@ Not in any build yet: tested on a computer only.
   and at the right the tag counter and the speed band move beside it. The
   Classic HUD's pieces are the game's own and stay put, and a touch button
   the phone lies under still works as the button.
+- **A watch or a radio box in place of the phone.** SHELL, in SETUP on the
+  phone, turns the whole thing into a watch: a screen of the same size with the same
+  pages, on a grey strap, tipping up at you like checking the time. Up and
+  Down are on its side, and a speaker is all there is under it. Once more and
+  it's a radio box, with an antenna, two keys and a bigger speaker. The covers, the
+  charms, PLACE and touch all carry over, and a new song comes up on its own
+  screen. PHONE is the default. The ideas are Marouanbou's, from issues 81 to 83,
+  after the watch Professor K calls in on; the drawings are Encore's own. The
+  phone's cover called WATCH in 0.7.2 is now SILVER, the same as it was.
 - **CANS FROM TRICKS** pays for every trick done during a grind or chained
   in midair, in every area. It takes the game's own score for each trick in
   place of a count that some missions clear. Landing on a rail pays nothing.

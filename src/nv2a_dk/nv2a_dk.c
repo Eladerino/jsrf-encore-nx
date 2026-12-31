@@ -105,6 +105,7 @@
 #include "dk_ws_43.h"
 #include "dk_zrev.h"
 #include "dk_dxtfix.h"
+#include "dk_seethru.h"   /* the see-through fix's decisions */
 #include "../kernel/nv2a_backend.h"
 #include "../kernel/nv2a_ae16_neon.h"   /* nv2a_u16_rebase (RECOMP_PB_U16IDX) */
 #if defined(XBOXRECOMP_DK_MENU)
@@ -226,7 +227,10 @@ static int         s_tex_every = -1;    /* RECOMP_DK_TEX_EVERY: see tex_get */
 static volatile int s_at_prove_req = -1;
 static volatile int s_ez_req = -1;
 static int          s_ez_on = -1;       /* RECOMP_DK_EZ_TEST: see the draw path */
+static volatile int s_seethru_req = -1; /* the menu's SEE-THROUGH FIX ask: -1 none */
+static int          s_seethru_on = -1;  /* RECOMP_DK_SEETHRU: see apply_state */
 static int at_prove_on(void);
+static int seethru_on(void);
 #define TEX_SETTLED 8
 static uint32_t    s_frames, s_draws, s_draws_skipped, s_clears;
 static const uint32_t *s_regs;          /* the executor's method shadow */
@@ -498,6 +502,9 @@ static int      s_ws_hud_sheet_seen;
 static uint32_t s_ws_boost_tagged, s_ws_boost_moved, s_ws_boost_log_frame = 0xFFFFFFFFu;
 static struct { uint32_t xf, prim, v, i, tex, hud; int keep, texed; } s_ws_boost_sig[16];
 static uint32_t s_ws_boost_nsig, s_ws_boost_sig_overflow;
+static uint32_t s_ws_hudtag_tagged, s_ws_hudtag_moved, s_ws_hudtag_log_frame = 0xFFFFFFFFu;
+static struct { uint32_t tag, xf, prim, v, i, tex, hud; int keep, texed; } s_ws_hudtag_sig[16];
+static uint32_t s_ws_hudtag_nsig, s_ws_hudtag_sig_overflow;
 static uint32_t s_ws_keep_haze, s_ws_keep_blur, s_ws_rt_unkept;
 static struct { uint32_t xf, prim, v, i, cx0, cw, sten, blend, tag, rt[4];
                 int flat, boxok, depth, decision, box[4]; } s_ws_rt_sig[48];
@@ -3574,6 +3581,8 @@ void dk_ui_request_hitch_ms(int ms)    { __atomic_store_n(&s_dk_apply_hitch, ms,
 void dk_ui_request_tex_every(int n)    { __atomic_store_n(&s_dk_apply_tex_every, n, __ATOMIC_RELEASE); }
 void dk_ui_request_nodraw(int on)      { __atomic_store_n(&s_dk_apply_nodraw, on, __ATOMIC_RELEASE); }
 void dk_ui_request_trace(int on)       { __atomic_store_n(&s_dk_apply_trace, on, __ATOMIC_RELEASE); }
+void dk_ui_request_seethru(int on)  { __atomic_store_n(&s_seethru_req, on != 0, __ATOMIC_RELEASE); }
+int dk_ui_seethru(void)             { return seethru_on(); }
 void dk_ui_request_at_prove(int on)    { __atomic_store_n(&s_at_prove_req, on, __ATOMIC_RELEASE); }
 void dk_ui_request_ez_test(int on)     { __atomic_store_n(&s_ez_req, on, __ATOMIC_RELEASE); }
 
@@ -5183,6 +5192,29 @@ static void apply_state(const uint32_t *r, int has_depth, const DkSurf *s, int z
         want.cull = 1; want.cullface = r[0x39C / 4]; want.front = r[0x3A0 / 4];
     }
     want.cm = r[0x358 / 4];
+    /* The see-through fix (dk_seethru.h): a depth-writing
+     * see-through draw is drawn with depth writes off, so what is
+     * drawn after it and behind it shows through it instead of
+     * being cut by its depth. This state point cannot see the
+     * draw's program, so skinning is unknown (-1), and it tracks
+     * neither depth clears nor surface reads, so the over-picture
+     * and reads-surface rules pass 0 and cannot fire from here. */
+    if (want.dmask && seethru_on()) {
+        DkSeeState ss;
+        ss.blend_enable = r[0x304 / 4] != 0;
+        ss.blend_dst = r[0x348 / 4];
+        ss.colour_mask = r[0x358 / 4];
+        ss.depth_test = want.depth;
+        ss.depth_write = 1;
+        ss.alpha_test = r[0x300 / 4] != 0;
+        ss.alpha_func = r[0x33C / 4];
+        ss.stencil_test = want.stencil;
+        ss.skinned = -1;
+        ss.over_picture = 0;
+        ss.reads_surface = 0;
+        if (dk_seethru_decide(&ss, 1) == DK_SEE_SPLIT)
+            want.dmask = 0;
+    }
     /* Polygon offset (SET_POLY_OFFSET_{POINT,LINE,FILL}_ENABLE 0x330-0x338,
      * SCALE_FACTOR 0x384, BIAS 0x388, floats): JSRF draws its shadows and
      * decals over the ground with it; without it they fought the ground for
@@ -6172,6 +6204,23 @@ static int av_final(const UboFsDraw *fd, const int st[4], int v0, int v1, uint32
     }
 }
 
+/* The see-through fix's switch: the menu's ask stands over
+ * RECOMP_DK_SEETHRU, and no word at all is off. It shipped on in
+ * 0.7.2 and drew characters black or white on a Switch (issue #83);
+ * turned off there, they came back. This state point can't tell a
+ * character's draw from a pane of glass, so it stays opt-in. Read at
+ * every apply_state, so a change in the menu applies at once. */
+static int seethru_on(void)
+{
+    int req = __atomic_load_n(&s_seethru_req, __ATOMIC_ACQUIRE);
+    if (req >= 0) return req;
+    if (s_seethru_on < 0) {
+        const char *e = encore_env_get("RECOMP_DK_SEETHRU");
+        s_seethru_on = e && *e == '1';
+    }
+    return s_seethru_on;
+}
+
 static int at_prove_on(void)
 {
     static int on = -1;
@@ -6596,15 +6645,57 @@ static void ws_squeeze_set(const Nv2aRawBatch *b, const uint32_t *r, UboVsDraw *
             } else
                 s_ws_boost_sig_overflow++;
         }
-        if (nv2a_ws_hud_on() && s > 0.2f && s < 0.9999f) {
-            a += 1.0f - s;
-            s_ws_boost_moved++;
-        }
+        { float d = dk_ws_tag_anchor(b->ws_tag, nv2a_ws_hud_on(), s);
+          if (d != 0.0f) { a += d; s_ws_boost_moved++; } }
         if (s_ws_boost_log_frame == 0xFFFFFFFFu || s_frames - s_ws_boost_log_frame >= 300) {
             s_ws_boost_log_frame = s_frames;
             fprintf(stderr, "[WS] f%u boost tagged %u moved %u sig %u overflow %u\n",
                     s_frames, s_ws_boost_tagged, s_ws_boost_moved,
                     s_ws_boost_nsig, s_ws_boost_sig_overflow);
+        }
+    }
+    /* The boost icon's treatment for the other direct-draw HUD scopes
+     * (issue #82): the VS lap count (tag 3) and race position (tag 4)
+     * anchor right like the icon, the trick name (tag 5) anchors left.
+     * The same stream-order tag and conditions, the move itself shared
+     * in dk_ws_tag_anchor; signatures are logged once each, as the
+     * icon's are, so a flight attributes exactly what moved. */
+    if (screen && (b->ws_tag == 3 || b->ws_tag == 4 || b->ws_tag == 5)) {
+        uint32_t q; int seen = 0;
+        s_ws_hudtag_tagged++;
+        for (q = 0; q < s_ws_hudtag_nsig; q++)
+            if (s_ws_hudtag_sig[q].tag == b->ws_tag && s_ws_hudtag_sig[q].xf == b->xform && s_ws_hudtag_sig[q].prim == b->prim
+             && s_ws_hudtag_sig[q].v == b->vertex_count && s_ws_hudtag_sig[q].i == b->index_count
+             && s_ws_hudtag_sig[q].tex == s_stage_content[0] && s_ws_hudtag_sig[q].hud == s_stage_hud[0]
+             && s_ws_hudtag_sig[q].keep == keep && s_ws_hudtag_sig[q].texed == texed)
+                seen = 1;
+        if (!seen) {
+            if (s_ws_hudtag_nsig < 16) {
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].tag = b->ws_tag;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].xf = b->xform;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].prim = b->prim;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].v = b->vertex_count;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].i = b->index_count;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].tex = s_stage_content[0];
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].hud = s_stage_hud[0];
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].keep = keep;
+                s_ws_hudtag_sig[s_ws_hudtag_nsig].texed = texed;
+                s_ws_hudtag_nsig++;
+                fprintf(stderr, "[WS] hud tagged draw tag%u xf%u prim%u v%u i%u tex0 %08X hud%u keep%d texed%d off %.1f,%.1f k%.3f a%.3f\n",
+                        b->ws_tag, b->xform, b->prim, b->vertex_count, b->index_count,
+                        s_stage_content[0], s_stage_hud[0], keep, texed,
+                        (double)b->vp_offset[0], (double)b->vp_offset[1],
+                        (double)k, (double)a);
+            } else
+                s_ws_hudtag_sig_overflow++;
+        }
+        { float d = dk_ws_tag_anchor(b->ws_tag, nv2a_ws_hud_on(), s);
+          if (d != 0.0f) { a += d; s_ws_hudtag_moved++; } }
+        if (s_ws_hudtag_log_frame == 0xFFFFFFFFu || s_frames - s_ws_hudtag_log_frame >= 300) {
+            s_ws_hudtag_log_frame = s_frames;
+            fprintf(stderr, "[WS] f%u hud tagged %u moved %u sig %u overflow %u\n",
+                    s_frames, s_ws_hudtag_tagged, s_ws_hudtag_moved,
+                    s_ws_hudtag_nsig, s_ws_hudtag_sig_overflow);
         }
     }
     /* Widescreen menus (nv2a_wide.h): the batch's mark, applied after

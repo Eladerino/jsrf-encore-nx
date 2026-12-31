@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "grfi_change.h"
+#include "grfi_random.h"
 #include "phone_tags.h"
 #include "grfi_live.h"
 #include "nv2a_rewritten.h"
@@ -123,6 +124,13 @@ uint8_t *phone_file_part(const char *path, size_t at, size_t len, size_t *n)
     return b;
 }
 static int grfi_watch_on(void) { return 0; }
+
+/* RANDOM GRAFFITI (Phase 1): the shuffle's settings, stood in for
+ * here with the switch off -- the step's span calls the service,
+ * which reads them, and this harness exercises the change, not
+ * the shuffle. */
+static int grfi_random_on(void) { return 0; }
+static int grfi_random_src(void) { return 2; }
 
 #include "lists.inc"
 #include "sheets.inc"

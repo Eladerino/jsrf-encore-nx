@@ -94,13 +94,27 @@ def make(cover,painted=True,lit=None):
         a=k*math.pi/3+math.pi/6; d.line([S(rx+math.cos(a)*6.6,ry+math.sin(a)*6.6),S(rx+math.cos(a)*11,ry+math.sin(a)*11)],fill=INK,width=int(2.1*D))
     keys=np.array(im)
     out.append((['key_num','key_soft','key_side','key_pill','ring','hub'],keys,ox,oy,DPI,False))
-    if painted:
+    if painted and cover=='silver':
+        # the broadcast box's base across the foot of the keypad half:
+        # a dark block, and the speaker grille in it as rows of slots,
+        # each slot lit along its lower edge
+        a=canvas(w,h); d=ImageDraw.Draw(a)
+        d.rectangle([*S(-84,186),*S(84,226)],fill=(16,16,22,255))
+        for r in range(3):
+            y=197+r*9
+            x=-66
+            while x<64:
+                d.rounded_rectangle([*S(x,y-1.6),*S(x+12,y+1.6)],int(1.6*D),fill=(4,4,6,255))
+                d.line([S(x+1,y+2.4),S(x+11,y+2.4)],fill=(150,154,164,255),width=int(.8*D))
+                x+=18
+        out.append((['base','basetop','bump','mic'],np.array(a),ox,oy,DPI,False))
+    elif painted:
         # paint across the foot of the keypad half
         a=spray(w,h,[(-6,196),(50,204),(110,196),(176,176)],12,5,drips=((62,208,17,1.6),(118,200,14,1.8),(30,204,11,1.3)))
         out.append((['base','basetop','bump','mic'],a,ox,oy,DPI,False))
     # --- lid front: maker's line and the paint on its shoulder
     w,h=168,236; ox,oy=-84,-230; im=canvas(w,h)
-    if painted:
+    if painted and cover!='silver':
         a=spray(w,h,[(96,-6),(128,8),(150,30),(172,62)],11.5,9,drips=((141,26,22,1.5),(154,46,20,1.7),(127,12,13,1.2)),mist=300)
         out.append((['lid','antcol','bump'],a,ox,oy,DPI,False)); out.append((['lidpanel'],a*np.array([1,1,1,1],np.uint8),ox,oy,DPI,False))
     # maker's name: Encore's yellow label, wrapped round the middle knuckle
@@ -110,8 +124,37 @@ def make(cover,painted=True,lit=None):
     out.append((['hinge_l'],np.array(im),-40,-10,DPI,False))
     # --- lid back (seen closed): sprayed name. y runs up from the hinge, so the picture is flipped
     w,h=168,236; ox,oy=-84,-230; im0=np.zeros((h*D,w*D,4),np.uint8)
-    if painted: im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
-    im=Image.fromarray(im0); t=canvas(w,h); vkit(t,'ENCORE',80,140,23,INK,.2,.23,'m',0,0)
+    if painted and cover!='silver': im0=spray(w,h,[(-8,176),(50,166),(110,150),(178,122)],24,13,drips=((44,186,24,1.9),(88,174,33,2.2),(132,160,18,1.7),(150,150,26,1.5)),mist=520,edge=1.3)
+    im=Image.fromarray(im0); t=canvas(w,h)
+    if cover=='silver':
+        # Professor K's broadcast box on the lid's back. A screenshot
+        # from the game itself (Dec 27) caught what Marouanbou meant: not a
+        # wristwatch, but the little silver unit K speaks through,
+        # a framed screen with a speaker grille at its base. So the
+        # lid wears that box: a chunky plate centred on the outer
+        # display, the display framed as its screen, the grille
+        # slatted beneath it. The display's middle in this picture
+        # is (84, 67); the display itself runs x 38..130, y 54..80.
+        d=ImageDraw.Draw(t)
+        R=lambda x0,y0,x1,y1,r,f: d.rounded_rectangle([(x0*D,y0*D),(x1*D,y1*D)],int(r*D),fill=f)
+        R(19,21,149,133,11,(12,12,18,255))       # the plate's inked edge
+        R(21,23,147,131,10,(178,182,192,255))    # the silver body
+        R(21,23,147,38,9,(240,242,246,255))      # its stepped top lip
+        d.line([(25*D,40.5*D),(143*D,40.5*D)],fill=(104,108,118,255),width=int(1.2*D))
+        R(29,45,139,89,6,(12,12,18,255))         # the screen's frame
+        R(32,48,136,86,4,(240,242,246,255))      # its raised silver rim
+        R(35,51,133,83,3,(16,16,22,255))         # the gasket round the glass
+        for r in range(4):                       # the grille at its base
+            y=99+r*7.5
+            d.rounded_rectangle([(57*D,(y-1.7)*D),(111*D,(y+1.7)*D)],int(1.7*D),fill=(10,10,14,255))
+            d.line([(59*D,(y+2.6)*D),(109*D,(y+2.6)*D)],fill=(240,242,246,255),width=int(.8*D))
+        for sx in (30,138):                      # a screw head at each low corner
+            d.ellipse([((sx-3)*D,119.5*D),((sx+3)*D,125.5*D)],fill=(104,108,118,255))
+            d.line([((sx-2)*D,122.5*D),((sx+2)*D,122.5*D)],fill=(12,12,18,255),width=int(1.1*D))
+        im.alpha_composite(t)
+        out.append((['lid'],np.array(im)[::-1],ox,oy-0,DPI,True))
+        return out
+    vkit(t,'ENCORE',80,140,23,INK,.2,.23,'m',0,0)
     t=t.rotate(12.5,center=(84*D,155*D),resample=Image.BICUBIC); im.alpha_composite(t)
     out.append((['lid'],np.array(im)[::-1],ox,oy-0,DPI,True))
     return out

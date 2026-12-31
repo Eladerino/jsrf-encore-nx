@@ -169,7 +169,11 @@ static void sb_walk(SbSet *set, const char *base, const char *rel, int depth)
         struct stat st;
         snprintf(child, sizeof child, "%s/%s", rel, names[i]);
         snprintf(full, sizeof full, "%s/%s", base, child);
-        if (stat(full, &st) == 0) {
+        /* lstat, the same rule as the rest of this header (row 1096):
+         * a link is neither followed into a folder nor collected as a
+         * file, so a link planted in the save tree cannot pull outside
+         * files into the backup set. */
+        if (lstat(full, &st) == 0) {
             if (S_ISDIR(st.st_mode)) {
                 if (depth < SB_DEPTH_MAX) sb_walk(set, base, child, depth + 1);
                 else set->truncated = 1;

@@ -12,6 +12,13 @@ size_t ph_tag_bytes(int size)
     return size < 0 || size >= PH_SIZES ? 0 : (size_t)k_canvas[size].w * (size_t)k_canvas[size].h;
 }
 
+void ph_tag_room(int pic, int *w, int *h)
+{
+    if (pic < 0 || pic >= PH_TAG_PICS) { *w = 0; *h = 0; return; }
+    *w = k_room[pic].w;
+    *h = k_room[pic].h;
+}
+
 /* One 4 x 4 block: red, green, blue already times the cover (0 to 15), and the cover. */
 static void block(const uint8_t *b, uint16_t out[16][4])
 {

@@ -6,6 +6,10 @@
  * stays the skater's. A new track makes the shut phone look in from the
  * bottom edge with the name on its outer display.
  *
+ * It has three shells (PH_SHELL_*): the flip phone, and a watch and a radio
+ * with the same screens inside, which Marouanbou asked for (issues 81 to 83).
+ * Those two have other drawings and one screen, where a new song shows too.
+ *
  * ph_step runs it at 60 steps a second whatever the frame rate and says
  * which drawing to show and what is on the two displays (dk_phone_lcd.h);
  * dk_phone_imgui.cpp puts that on the screen. What the rows read and do
@@ -23,13 +27,14 @@ extern "C" {
 enum { PH_UP = 1, PH_DOWN = 2, PH_LEFT = 4, PH_RIGHT = 8 };
 
 enum { PH_CHARM_CASSETTE, PH_CHARM_CAN, PH_CHARM_WHEEL, PH_CHARM_RICE, PH_CHARM_NONE, PH_CHARMS };
-enum { PH_COVER_PEARL, PH_COVER_DECK, PH_COVER_SPRAY, PH_COVER_CYAN, PH_COVERS };
+enum { PH_COVER_PEARL, PH_COVER_DECK, PH_COVER_SPRAY, PH_COVER_CYAN, PH_COVER_SILVER, PH_COVERS };
+enum { PH_SHELL_PHONE, PH_SHELL_WATCH, PH_SHELL_RADIO, PH_SHELLS };
 
 /* Switches the HUD and SETUP rows turn over. */
 enum {
     PH_SW_HUD, PH_SW_FPS, PH_SW_FPS_MS, PH_SW_DRAWS, PH_SW_TAPE, PH_SW_LOCATION,
     PH_SW_VOLUME, PH_SW_MUTE, PH_SW_MENU_MUSIC, PH_SW_COVER, PH_SW_CHARM, PH_SW_SOUNDS, PH_SW_SHUFFLE, PH_SW_HOME,
-    PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC, PH_SW_COUNT
+    PH_SW_MUSIC, PH_SW_EFFECTS, PH_SW_CHARACTER, PH_SW_NPC, PH_SW_SOUL, PH_SW_SHELL, PH_SW_COUNT
 };
 
 /* The world outside. Any function may be missing: its row shows grey. */
@@ -107,7 +112,9 @@ typedef struct {
     int  presses;
     const char *area, *goal, *track;            /* as the game has them, UTF-8 */
     unsigned track_serial;                      /* changes when a song starts */
+    int  tags_show, tags_done, tags_total;      /* the area's spots, done of total, as the HUD tile counts them */
     int  hour, minute, wday, mday;              /* the clock; wday 0 is Sunday */
+    int  shell;                                 /* PH_SHELL_* */
 } PhInfo;
 
 /* Its sounds, as port/phone_tone.h has them. */
@@ -129,6 +136,7 @@ typedef struct {
 const PhHost *dk_menu_phone_host(void);
 int dk_menu_phone_on(void);
 int dk_menu_phone_cover(void);
+int dk_menu_phone_shell(void);                  /* its SHELL row: PH_SHELL_* */
 int dk_menu_phone_charm(void);
 int dk_menu_phone_sounds(void);                 /* its KEY SOUNDS row */
 int dk_menu_phone_home(void);                   /* its HOME row: 0 the tape, 1 the map */
@@ -145,6 +153,7 @@ int dk_menu_phone_hud_off(void);                /* its HUD row is off, for this 
 typedef struct {
     int  state;                                 /* PHS_* (dk_phone.c) */
     int  step, tick;                            /* within the state's run of drawings */
+    int  shell;                                 /* PH_SHELL_*, as last told */
     int  screen[PH_DEPTH], depth;               /* the screens gone into; screen[0] is standby */
     int  sel[16], top[16];                      /* the picked row and the first shown, by screen */
     int  area;                                  /* the area whose soundtrack is being picked */

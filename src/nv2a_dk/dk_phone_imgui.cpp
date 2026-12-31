@@ -43,6 +43,7 @@ __attribute__((weak)) int xbox_phone_pad_poll(unsigned *held, unsigned char *pre
 __attribute__((weak)) int xbox_hud_area(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read(int *show, float *health, int *cans, int *cap, float *speed, int *boosting);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race, int *place, int *lap, int *laps);
+__attribute__((weak)) void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *pulse);
 }
 
 namespace {
@@ -52,6 +53,7 @@ constexpr int kSide = 86;                       /* and from the touch controls: 
 constexpr int kTall = 330;                      /* what it needs of the picture's height, with room over it */
 constexpr int kWide = 182;                      /* and what it needs between the controls and the skater, charm and all */
 constexpr double kGlide = .2;                   /* seconds back to where it starts */
+constexpr int kButtons = kWide - kSide;          /* right of the axis: the charm's room, and the watch's and the radio's side buttons */
 constexpr float kSkater = .107f;                /* half the skater's width, as a part of the picture's height */
 constexpr int kBodyW = 248, kBodyH = 360, kAxis = 124;   /* BODY, and the axis in it */
 constexpr int kSmall = 4 + PH_CHARM_NONE;                 /* the keys and the charms */
@@ -90,12 +92,16 @@ void where_put(int s, float x0, float y0, float x1, float y1)
 
 /* ---- the art -------------------------------------------------------------------- */
 
+/* A shell in a cover, as one number. */
+int look_now() { return dk_menu_phone_shell() * PH_COVERS + dk_menu_phone_cover(); }
+
 struct Art {
-    int cover = -1, z = 0;
+    int cover = -1, z = 0;                      /* cover: look_now's */
     const uint8_t *pack = nullptr;
     size_t size = 0;
     PhonePic pic[kPics];
-    uint8_t *px[PH_D_COUNT] = {};               /* unpacked; stored with release by the thread */
+    unsigned char first[PH_D_COUNT];            /* the first drawing with the same picture: the watch's and the radio's share a few */
+    uint8_t *px[PH_D_COUNT] = {};               /* unpacked, by first; stored with release by the thread */
     pthread_t thread;
     bool running = false;
     int stop = 0;
@@ -113,11 +119,13 @@ void *unpack_main(void *)
         PH_D_SHUT1, PH_D_SHUT5, PH_D_SHUT0, PH_D_SHUT2, PH_D_SHUT3, PH_D_SHUT4,
         PH_D_RISE0, PH_D_RISE1, PH_D_RISE2, PH_D_RISE3, PH_D_PEEK };
     for (unsigned i = 0; i < sizeof order && !__atomic_load_n(&g_art.stop, __ATOMIC_ACQUIRE); i++) {
-        const PhonePic &p = g_art.pic[order[i]];
+        const int d = g_art.first[order[i]];
+        const PhonePic &p = g_art.pic[d];
+        if (g_art.px[d]) continue;
         uint8_t *b = (uint8_t *)malloc(size_t(p.w) * p.h * 4);
         if (!b) break;
         if (!phone_pic_decode(&p, b, size_t(p.w) * 4)) { free(b); continue; }
-        __atomic_store_n(&g_art.px[order[i]], b, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_art.px[d], b, __ATOMIC_RELEASE);
     }
     return nullptr;
 }
@@ -134,7 +142,7 @@ void art_drop()
     g_art.cover = -1;
 }
 
-/* The pack for a cover and size, its pictures found by name. */
+/* The pack for a look and size, its pictures found by name. The charms are in the phone's packs. */
 bool art_take(int cover, int z)
 {
     static const char *const extra[kSmall] = { "key_left", "key_right", "key_up", "key_down", "charm0", "charm1", "charm2", "charm3" };
@@ -142,27 +150,44 @@ bool art_take(int cover, int z)
     art_drop();
     g_art.cover = cover;
     g_art.z = z;
-    g_art.pack = dk_phone_pack(cover, z, &g_art.size);
-    int scale = 0, n = g_art.pack ? phone_pack_count(g_art.pack, g_art.size, &scale) : 0, found = 0;
-    for (int i = 0; i < n; i++) {
-        PhonePic p;
-        if (!phone_pack_get(g_art.pack, g_art.size, i, &p)) continue;
-        for (int k = 0; k < kPics; k++)
-            if (!strcmp(p.name, k < PH_D_COUNT ? k_ph_geom[k].name : extra[k - PH_D_COUNT])) {
-                g_art.pic[k] = p;
-                found++;
-            }
+    const int shell = cover / PH_COVERS;
+    const PhGeom *geom = ph_geom(shell);
+    g_art.pack = dk_phone_pack(shell, cover % PH_COVERS, z, &g_art.size);
+    int scale = 0, found = 0;
+    auto look_in = [&](const uint8_t *pack, size_t size, int from, int to) {
+        const int n = pack ? phone_pack_count(pack, size, &scale) : 0;
+        for (int i = 0; i < n; i++) {
+            PhonePic p;
+            if (!phone_pack_get(pack, size, i, &p)) continue;
+            for (int k = from; k < to; k++)
+                if (!strcmp(p.name, k < PH_D_COUNT ? geom[k].name : extra[k - PH_D_COUNT])) {
+                    g_art.pic[k] = p;
+                    found++;
+                }
+        }
+    };
+    if (shell == PH_SHELL_PHONE) look_in(g_art.pack, g_art.size, 0, kPics);
+    else {
+        size_t size;
+        const uint8_t *phone = dk_phone_pack(PH_SHELL_PHONE, 0, z, &size);
+        look_in(phone, size, P_CHARM, kPics);
+        look_in(g_art.pack, g_art.size, 0, P_CHARM);
     }
     if (found != kPics || scale != z) {
         fprintf(stderr, "[PHONE] cover %d at %d is not whole (%d of %d pictures)\n", cover, z, found, kPics);
         g_art.pack = nullptr;
         return false;
     }
+    for (int k = 0; k < PH_D_COUNT; k++) {
+        int j = 0;
+        while (g_art.pic[j].data != g_art.pic[k].data) j++;
+        g_art.first[k] = (unsigned char)j;
+    }
     g_art.stop = 0;
     g_art.running = pthread_create(&g_art.thread, nullptr, unpack_main, nullptr) == 0;
     {
         size_t bytes = 0;
-        for (int k = 0; k < PH_D_COUNT; k++) bytes += size_t(g_art.pic[k].w) * g_art.pic[k].h * 4;
+        for (int k = 0; k < PH_D_COUNT; k++) if (g_art.first[k] == k) bytes += size_t(g_art.pic[k].w) * g_art.pic[k].h * 4;
         fprintf(stderr, "[PHONE] pictures for cover %d at %dx: unpacking %.1f MB%s\n", cover, z,
                 double(bytes) / (1024.0 * 1024.0), g_art.running ? "" : " (no thread: not unpacked)");
     }
@@ -233,14 +258,15 @@ void tex_changed(Tex &t, int x, int y, int w, int h)
 
 struct Box { int x, y, w, h; };
 
-/* Where a drawing lies in BODY. */
+/* Where a drawing lies in BODY, down to the picture's bottom edge: the others' go on past it. */
 Box body_box(int d)
 {
     const PhonePic &p = g_art.pic[d];
-    Box b = { kAxis * g_art.z + p.x, int(k_ph_geom[d].hinge * g_art.z + .5f) + p.y, p.w, p.h };
+    Box b = { kAxis * g_art.z + p.x, int(ph_geom(g_art.cover / PH_COVERS)[d].hinge * g_art.z + .5f) + p.y, p.w, p.h };
+    b.h = ImMin(b.h, kBodyH * g_art.z - b.y);
     return b;
 }
-bool inside(const Box &b, int w, int h) { return b.x >= 0 && b.y >= 0 && b.x + b.w <= w && b.y + b.h <= h; }
+bool inside(const Box &b, int w, int h) { return b.x >= 0 && b.y >= 0 && b.h > 0 && b.x + b.w <= w && b.y + b.h <= h; }
 
 void body_put(int d)
 {
@@ -254,17 +280,23 @@ void body_put(int d)
         for (int y = 0; y < last.h; y++) memset(px + (size_t(last.y + y) * W + last.x) * 4, 0, size_t(last.w) * 4);
         tex_changed(g_body, last.x, last.y, last.w, last.h);
     }
-    const uint8_t *src = __atomic_load_n(&g_art.px[d], __ATOMIC_ACQUIRE);
+    const uint8_t *src = __atomic_load_n(&g_art.px[g_art.first[d]], __ATOMIC_ACQUIRE);
     uint8_t *dst = px + (size_t(b.y) * W + b.x) * 4;
     if (src)
         for (int y = 0; y < b.h; y++) memcpy(dst + size_t(y) * W * 4, src + size_t(y) * b.w * 4, size_t(b.w) * 4);
-    else
-        phone_pic_decode(&g_art.pic[d], dst, size_t(W) * 4);
+    else {
+        PhonePic p = g_art.pic[d];
+        p.h = b.h;                              /* no further than it shows */
+        phone_pic_decode(&p, dst, size_t(W) * 4);
+    }
     tex_changed(g_body, b.x, b.y, b.w, b.h);
     last = b;
     g_body_pic = d;
     g_body_cover = g_art.cover;
 }
+
+/* How large SMALL is made: room for any shell's keys, so a change of shell keeps it. */
+constexpr int kSmallW = 56, kSmallH = 260;
 
 void small_size(int *w, int *h)
 {
@@ -455,7 +487,8 @@ void log_open(double now)
     const float part = dk_menu_phone_place(touch);
     char where[48];
     snprintf(where, sizeof where, "moved to %.1f%% across%s", double(part) * 100, touch ? ", touch controls up" : "");
-    fprintf(stderr, "[PHONE] opened: cover %s, charm %s, %s\n", c ? c : "?", k ? k : "?",
+    fprintf(stderr, "[PHONE] opened: cover %s, charm %s, %s%s\n", c ? c : "?", k ? k : "?",
+            dk_menu_phone_shell() == PH_SHELL_RADIO ? "the radio, " : dk_menu_phone_shell() == PH_SHELL_WATCH ? "the watch, " : "",
             part >= 0 ? where : touch ? "beside the touch controls" : "in the corner");
 }
 
@@ -473,7 +506,8 @@ void log_memory()
     size_t px = 0, tex = 0;
     int n = 0;
     for (int i = 0; i < PH_D_COUNT; i++)
-        if (__atomic_load_n(&g_art.px[i], __ATOMIC_ACQUIRE)) { px += size_t(g_art.pic[i].w) * g_art.pic[i].h * 4; n++; }
+        if (g_art.first[i] != i) n++;
+        else if (__atomic_load_n(&g_art.px[i], __ATOMIC_ACQUIRE)) { px += size_t(g_art.pic[i].w) * g_art.pic[i].h * 4; n++; }
     if (n < PH_D_COUNT) return;                 /* still unpacking */
     const Tex *const all[] = { &g_body, &g_small, &g_screen };
     for (const Tex *t : all) if (t->td) tex += size_t(t->td->Width) * t->td->Height * 4;
@@ -507,6 +541,7 @@ int dk_phone_tick(void)
 
     int spray = 0;
     g_in.on = dk_menu_phone_on();
+    g_in.shell = dk_menu_phone_shell();
     if (!g_in.on && !g_frame) return 0;
     g_in.in_play = xbox_phone_in_play && xbox_phone_in_play();
     g_in.press = g_press;
@@ -558,6 +593,12 @@ int dk_phone_tick(void)
         }
     }
     g_in.goal = xbox_phone_goal && xbox_phone_goal(g_goal, sizeof g_goal) ? g_goal : "";
+    if (xbox_hud_read_tags) {           /* standby's spots count: the HUD tile's own read, so the two never disagree */
+        int show = 0, done = 0, total = 0, left = 0;
+        float pulse = -1.0f;
+        xbox_hud_read_tags(&show, &done, &total, &left, &pulse);
+        g_in.tags_show = show; g_in.tags_done = done; g_in.tags_total = total;
+    }
     g_frame = ph_step(&g_phone, h, &g_in, float(dt));
     if (g_frame->drawing < 0) g_fresh = true;
     place_step(g_frame);
@@ -583,7 +624,7 @@ int dk_phone_tick(void)
         return 0;
     }
     /* Unpack ahead of the first opening. */
-    if (g_tex_z) art_take(dk_menu_phone_cover(), g_tex_z);
+    if (g_tex_z) art_take(look_now(), g_tex_z);
     return !g_tex_z || g_frame->drawing >= 0;
 }
 
@@ -628,9 +669,10 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
     place_it(at, dk_menu_phone_place(at.controls > 0), &u, &ax, g_run);
     g_u = u;
     g_at = g_run[1] > g_run[0] ? ImClamp((ax - g_run[0]) / (g_run[1] - g_run[0]), 0.f, 1.f) : -1;
+    const bool sided = dk_menu_phone_shell() != PH_SHELL_PHONE;     /* it has buttons on its side */
     /* Where it is going, not where it is on the way: the HUD's pieces move once. */
     g_span[0] = ax - float(kSide * u);
-    g_span[1] = ax + float((dk_menu_phone_charm() < PH_CHARM_NONE ? kWide - kSide : kSide) * u);
+    g_span[1] = ax + float((sided || dk_menu_phone_charm() < PH_CHARM_NONE ? kButtons : kSide) * u);
     ax = glide(ax, u);
     const int z = u > 2 ? 3 : 2, m = ImMin(u, 4);
     if (z != g_tex_z || m != g_tex_m) {
@@ -644,12 +686,10 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
         g_shown_serial = 0;
     }
     const PhFrame &f = *g_frame;
-    if (!art_take(dk_menu_phone_cover(), z) || f.drawing < 0) return;
+    if (!art_take(look_now(), z) || f.drawing < 0) return;
     if (!g_body.td) {
-        int w, h;
-        small_size(&w, &h);
         tex_make(g_body, kBodyW * z, kBodyH * z);
-        tex_make(g_small, w, h);
+        tex_make(g_small, kSmallW * z, kSmallH * z);
         tex_make(g_screen, PH_LCD_W * m, PH_LCD_H * m);
         g_body_pic = g_small_cover = -1;
         g_shown_serial = 0;
@@ -668,7 +708,7 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
         }
     }
 
-    const PhGeom &g = k_ph_geom[f.drawing];
+    const PhGeom &g = ph_geom(g_art.cover / PH_COVERS)[f.drawing];
     const float U = float(u), k = U / z, bottom = floorf(at.y + at.h + .5f);
     const float top = bottom - 360 * U, hy = top + g.hinge * U;
     const Box b = body_box(f.drawing);
@@ -678,7 +718,7 @@ void dk_phone_draw(ImDrawList *dl, const DkPhonePlace &at, int fb_w, int fb_h)
     g_axis_y = (top + 298 * U) / fb_h;
     g_px = U / fb_w;
     g_aspect = float(fb_w) / fb_h;
-    if (ph_is_up(&g_phone)) where_put(2, (ax - 82 * U) / fb_w, (top + 74 * U) / fb_h, (ax + 82 * U) / fb_w, bottom / fb_h);
+    if (ph_is_up(&g_phone)) where_put(2, (ax - 82 * U) / fb_w, (top + 74 * U) / fb_h, (ax + float(sided ? kButtons : 82) * U) / fb_w, bottom / fb_h);
     dl->PushClipRect(ImVec2(at.x, at.y), ImVec2(at.x + at.w, at.y + at.h));
     quad(dl, g_body.td->GetTexRef(), b, 0, 0, W, H, bx - 5 * U, by + 4 * U, k, IM_COL32(0, 0, 0, 115));
     if (g.charm_behind) charm(dl, g, f, ax, hy, U);

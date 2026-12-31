@@ -9,7 +9,8 @@ Z(dk_ui_fps_ms_state) Z(dk_ui_fps_state) Z(dk_ui_frames) Z(dk_ui_gpu_slow_ms) Z(
 Z(dk_ui_nodraw) Z(dk_ui_post_aa) Z(dk_ui_post_crt) Z(dk_ui_post_sharp) Z(dk_ui_post_vig)
 Z(dk_ui_request_at_prove) Z(dk_ui_request_ez_test) Z(dk_ui_request_fps) Z(dk_ui_request_fps_cap)
 Z(dk_ui_request_fps_drw) Z(dk_ui_request_fps_ms) Z(dk_ui_request_gpu_slow_ms) Z(dk_ui_request_hitch_ms)
-Z(dk_ui_request_music) Z(dk_ui_request_nodraw) Z(dk_ui_request_scale) Z(dk_ui_request_tex_every)
+Z(dk_ui_request_music) Z(dk_ui_request_nodraw) Z(dk_ui_request_scale) Z(dk_ui_request_seethru)
+Z(dk_ui_request_tex_every) Z(dk_ui_seethru)
 Z(dk_ui_request_trace) Z(dk_ui_scale_choice) Z(dk_ui_set_post_aa) Z(dk_ui_set_post_crt)
 Z(dk_ui_set_post_sharp) Z(dk_ui_set_post_vig) Z(dk_ui_tex_every) Z(dk_ui_trace)
 Z(nv2a_set_wide_stretch) Z(nv2a_set_widescreen) Z(nv2a_wide_stretch) Z(nv2a_widescreen)
@@ -20,6 +21,7 @@ Z(recomp_district_music_set) Z(recomp_map_jump_available) Z(recomp_map_jump_requ
 Z(recomp_mission_redirect_state) Z(recomp_mission_redirect_toggle) Z(recomp_music_now_id)
 Z(recomp_music_track_cancel) Z(recomp_music_track_pending) Z(recomp_music_track_request) Z(recomp_hud_hidden)
 Z(xbox_music_mix_override) Z(xbox_now_playing_enable) Z(xbox_now_playing_poll)
+Z(xbox_cutscene_live)   /* the menu toggle's cutscene fence (issue #80): no cutscene in this world */
 float dk_ui_scale_fixed(void) { return -1.0f; }
 const char *dk_ui_scale_name(void) { return "1X"; }
 const char *dk_ui_data_dir(void) { return "."; }
@@ -33,7 +35,6 @@ Z(recomp_cheat_full_cans) Z(recomp_cheat_full_health) Z(recomp_cheat_no_damage_s
 Z(recomp_cheat_no_damage_toggle) Z(recomp_cheat_player_pose) Z(recomp_cheat_position_restore)
 Z(recomp_cheat_restart_request) Z(recomp_cheat_stage_unlock_state) Z(recomp_cheat_stage_unlock_toggle)
 Z(xbox_current_stage) Z(menu_pause_notify) Z(menu_pause_set_enabled)
-Z(xbox_cutscene_live)   /* the menu toggle's cutscene fence (issue #80): no cutscene in this world */
 Z(recomp_grfi_tag_count) Z(recomp_grfi_tag_label) Z(recomp_grfi_tag_hash) Z(recomp_grfi_remove_request)
 Z(recomp_grfi_change_seed) Z(recomp_grfi_change_ready) Z(recomp_grfi_change_size_name)
 Z(recomp_grfi_change_size_label) Z(recomp_grfi_change_design_count)

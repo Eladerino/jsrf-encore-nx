@@ -43,6 +43,12 @@
  * moves out to the edges on purpose (ws_hud: set by the port's marker at
  * each edge move, and held to the flip, so it also covers the sprite quads
  * that are moved when queued and drawn later, outside any scope).
+ *
+ * The producer-tag anchor. A direct-draw HUD scope's offset injection
+ * is rewritten by the guest's own transform setup, so the port tags
+ * those draws in stream order instead and the renderer moves them:
+ * the boost icon first, then the VS lap count, race position and
+ * trick name (issue #82). dk_ws_tag_anchor below is the move.
  */
 #ifndef DK_WS_43_H
 #define DK_WS_43_H
@@ -165,6 +171,25 @@ static inline int dk_ws_band_cut(uint32_t *x, uint32_t *w, uint32_t b0, uint32_t
     *x = lo;
     *w = hi - lo;
     return 1;
+}
+
+/* The producer-tag anchor's move: the x delta a tagged draw takes, in
+ * the same terms the squeeze uses (the boost icon's 1 - s, +0.25 at
+ * s = 0.75). Tags 1 (boost icon), 3 (VS lap count) and 4 (VS race
+ * position) belong to the right edge, tag 5 (the trick name) to the
+ * left; any other tag (0 none, 2 the GL framed picture) does not move.
+ * The move needs the HUD latch on and a genuinely wide squeeze, the
+ * boost icon's own conditions, so a 4:3 frame never moves a tagged
+ * draw, and with the latch off the tag changes nothing. */
+static inline float dk_ws_tag_anchor(uint32_t ws_tag, int hud_on, float s)
+{
+    if (!hud_on || s <= 0.2f || s >= 0.9999f)
+        return 0.0f;
+    if (ws_tag == 1u || ws_tag == 3u || ws_tag == 4u)
+        return 1.0f - s;
+    if (ws_tag == 5u)
+        return -(1.0f - s);
+    return 0.0f;
 }
 
 #endif

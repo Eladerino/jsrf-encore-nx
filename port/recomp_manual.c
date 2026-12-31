@@ -94,7 +94,7 @@ typedef void (*recomp_func_t)(void);
 #include "widescreen_menus.h"    /* Widescreen menus: the game's half (the plain menus, the parts) */
 #include "dk_hudkit.h"           /* the Deck kit: the graffiti counter's marker reader (the ReadMisc wrap below) */
 #include "shuffle_seed.h"         /* item 39: the game's rand, reseeded from the clock */
-#include "music_buttons.h"        /* item 39: Black/White in play -- next track, HUD hide */
+#include "music_buttons.h"        /* item 39: Black/White in play -- shuffle, HUD hide */
 #include "custom_handback.h"    /* the custom track's hand-back: the area's music returns at its end */
 #include "cutscene_music.h"     /* the music a cutscene stopped comes back when the scene ends */
 static void ach_probe_tick(void);
@@ -105,6 +105,7 @@ static void ach_probe_spray(uint32_t player);
 void ach_on_map_jump(void);
 void ach_player_invalidate(void);
 void ach_load_begin(void);
+void soul_live_load_begin(void);   /* the soul tracker's load begin (its section, below) */
 void ach_load_flow_step(uint32_t state, double now);   /* the load window's real end (ach_runtime.c) */
 int ach_load_in_progress(void);
 void ach_player_set(uint32_t who);
@@ -2013,6 +2014,9 @@ static volatile uint32_t s_menu_custom_seq;
 
 extern void xbox_custom_track_arm(const char *abs_host_path);
 extern void xbox_custom_track_disarm(void);
+extern void xbox_custom_track_map(const char *abs_host_path);
+extern void xbox_custom_track_unmap(void);
+extern int  xbox_custom_track_mapped(void);
 extern int  xbox_music_mix_override(void);
 extern void xbox_music_mix_select(int set);
 extern void xbox_now_playing_notify_id(uint32_t id);
@@ -2134,6 +2138,7 @@ int recomp_custom_track_state(void)
          && recomp_music_now_seq()
                 != __atomic_load_n(&s_menu_custom_seq, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&s_menu_custom_state, 0, __ATOMIC_RELEASE);
+            xbox_custom_track_unmap();
             st = 0;
         }
     }
@@ -3203,6 +3208,7 @@ static void mission_hook(const char *what)
 {
     static int init; static uint32_t from[4], to[4]; static double after; static int npairs;
     ach_load_begin();   /* Achievements: the load window opens -- no player re-point until a new player is seen (row 1039) */
+    soul_live_load_begin();   /* the soul tracker drops its cached challenge: its mission is being torn down */
     static uint32_t said[32]; static int nsaid;
     uint32_t *arg = (uint32_t *)((uint8_t *)g_xbox_mem_offset + g_esp + 4);
     uint32_t id = *arg; int i, seen = 0;
@@ -3756,6 +3762,7 @@ static void music_track_step(uint32_t flow, double state_at, double now)
     { uint32_t a[3]; a[0] = id; a[1] = 0; a[2] = 1;
       fprintf(stderr, "[TRACK] t=%.2f tid %u esp %08X: PlayBGM(%u, 0, 1) -- flow state %u mission %08X, was id9c %08X idb8 %08X\n",
               now, (unsigned)GetCurrentThreadId(), g_esp, id, state, mission, id9c, idb8);
+      xbox_custom_track_unmap();
       { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
         s_flow_music_fired = 1;
         fprintf(stderr, "[TRACK] PlayBGM(%u) returned %08X; watch for the [BGM] line and its [ADXOPEN]\n",
@@ -3850,7 +3857,15 @@ static void music_back_step(uint32_t flow, double state_at, double now)
  *
  * The re-fire is a plain PlayBGM(resume, 0, 1) through the same
  * guest call the track consumer uses, never with the redirect
- * armed: the stream that opens is the game's own file. */
+ * armed: the stream that opens is the game's own file.
+ *
+ * The machine also watches the jingle episode (custom_handback.h
+ * has the whole account): this side reads the jingle player's
+ * busy field and the two channels' gains and fades into the
+ * facts each step, answers a stranded theft with the same
+ * re-fire the natural end gets, and answers a duck whose restore
+ * never landed by writing the restore's own fade (target and
+ * rate verbatim) on the carrier's channel. */
 static struct custom_handback s_handback;
 static char s_handback_leaf[96];
 static const char *s_handback_kind;
@@ -3864,6 +3879,7 @@ static const char *handback_drop_name(int drop)
     case CUSTOM_HANDBACK_DROP_GAME_STOPPED:  return "the game stopped the music";
     case CUSTOM_HANDBACK_DROP_NEVER_CURRENT: return "the fire never landed";
     case CUSTOM_HANDBACK_DROP_NO_TARGET:     return "nothing was playing before it";
+    case CUSTOM_HANDBACK_DROP_EPISODE_LOST:  return "the jingle's outcome never settled";
     default:                                 return "no reason recorded";
     }
 }
@@ -3913,6 +3929,31 @@ static void handback_arm(const char *kind, const char *leaf,
                 now, kind, s_handback_leaf);
 }
 
+/* The auto-draw's menu export, weak like the bumper's button: a
+ * build without the menu commits nothing, and the hand-back then
+ * runs exactly as it always has. */
+__attribute__((weak)) extern int dk_ui_music_shuffle_autodraw(
+    const char *finished_leaf, char *drew, size_t drew_sz,
+    char *scope, size_t scope_sz);
+
+/* A custom that ended on its own draws the next track first
+ * (Dec 26): the menu's shuffle draw over the SHUFFLE
+ * POOL, avoiding the file that just finished. Returns 1 when a
+ * pick was committed; the pick plays next through the latch,
+ * and a custom pick re-arms this machine when it fires, so
+ * chained customs keep drawing with no extra machinery here. */
+static int handback_autodraw(double now)
+{
+    char drew[160], scope[32];
+    if (!dk_ui_music_shuffle_autodraw) return 0;
+    if (!dk_ui_music_shuffle_autodraw(s_handback_leaf, drew, sizeof drew,
+                                       scope, sizeof scope))
+        return 0;
+    fprintf(stderr, "[AUTODRAW] t=%.2f %s '%s' ended on its own; drew %s (shuffle pool: %s) -- it plays next\n",
+            now, s_handback_kind, s_handback_leaf, drew, scope);
+    return 1;
+}
+
 static void music_handback_step(uint32_t flow, double state_at, double now)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
@@ -3924,6 +3965,7 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
         /* A pick or an assignment fired a game track in this same step:
          * the player's choice wins, so the hand-back stands down. */
         custom_handback_drop(&s_handback, CUSTOM_HANDBACK_DROP_GAME_CHANGED);
+        xbox_custom_track_unmap();
         fprintf(stderr, "[HANDBACK] t=%.2f '%s': a pick fired this step; the hand-back stands down\n",
                 now, s_handback_leaf);
         return;
@@ -3938,26 +3980,70 @@ static void music_handback_step(uint32_t flow, double state_at, double now)
     f.now_seq = recomp_music_now_seq();
     f.id9c = *(uint32_t *)(m + sm + 0x9Cu);
     f.idb8 = *(uint32_t *)(m + sm + 0xB8u);
+    f.cur_ch = (int)*(uint32_t *)(m + sm + 0x78u);
     f.adx0 = f.adx1 = -1;
     { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
       if (h && xbox_guest_span(h, 2u)) f.adx0 = *(int8_t *)(m + h + 1); }
     { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
       if (h && xbox_guest_span(h, 2u)) f.adx1 = *(int8_t *)(m + h + 1); }
     { char path[640]; f.on_carrier = xbox_custom_track_on_carrier(path, sizeof path); }
+    /* The jingle episode's facts: +0xCC is the jingle player's own
+     * busy field, and the gains and fades are the two BGM channels'
+     * (the duck and the restore both live there). */
+    f.jingle_busy = *(uint32_t *)(m + sm + 0xCCu) != 0;
+    f.gain0 = *(const float *)(m + sm + 0x8Cu);
+    f.gain1 = *(const float *)(m + sm + 0x90u);
+    f.fade0_on = *(uint32_t *)(m + sm + 0xF0u) != 0;
+    f.fade1_on = *(uint32_t *)(m + sm + 0xF4u) != 0;
+    f.fade0_to = *(const float *)(m + sm + 0xE0u);
+    f.fade1_to = *(const float *)(m + sm + 0xE4u);
     f.mission = mission;
     f.now = now;
     act = custom_handback_step(&s_handback, &f, &fire_id);
+    if (act == CUSTOM_HANDBACK_ACT_FIRE || act == CUSTOM_HANDBACK_ACT_DROP)
+        xbox_custom_track_unmap();   /* the custom is over; its map goes with it */
     if (act == CUSTOM_HANDBACK_ACT_FIRE) {
-        uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
-        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s' ended; PlayBGM(%u, 0, 1) -- the area's music returns\n",
-                now, s_handback_kind, s_handback_leaf, fire_id);
-        { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
-          fprintf(stderr, "[HANDBACK] PlayBGM(%u) returned %08X\n", fire_id, r);
-          xbox_now_playing_notify_id(fire_id); }
+        /* A natural end: the auto-draw answers first, and the
+         * resume id stands down when it commits. It commits
+         * nothing only in a build with no menu; the hand-back
+         * below then runs exactly as it always has. */
+        if (custom_handback_natural_end(act, s_handback.drop)
+            && handback_autodraw(now)) {
+            /* the draw answered; nothing more this step */
+        } else {
+            uint32_t a[3]; a[0] = fire_id; a[1] = 0; a[2] = 1;
+            fprintf(stderr, "[HANDBACK] t=%.2f %s '%s' ended; PlayBGM(%u, 0, 1) -- the area's music returns\n",
+                    now, s_handback_kind, s_handback_leaf, fire_id);
+            { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+              fprintf(stderr, "[HANDBACK] PlayBGM(%u) returned %08X\n", fire_id, r);
+              xbox_now_playing_notify_id(fire_id); }
+        }
+    } else if (act == CUSTOM_HANDBACK_ACT_GAIN) {
+        /* The jingle ducked the carrier's channel and the game's
+         * own restore (the frame update's +0x110 latch, fed by the
+         * +0xCC clear) never landed: set the fade it would have
+         * set, its target and its rate verbatim, on the carrier's
+         * channel. The stream itself never stopped; only its gain
+         * was taken. */
+        int ch = s_handback.carrier_ch >= 0 ? s_handback.carrier_ch
+                 : (int)*(uint32_t *)(m + sm + 0x78u);
+        if (ch == 0 || ch == 1) {
+            uint32_t o = 4u * (uint32_t)ch;
+            *(uint32_t *)(m + sm + 0xE0u + o) = 0x3F800000u;   /* fade target: full */
+            *(uint32_t *)(m + sm + 0xD0u + o) = 0x3D088889u;   /* the restore's own rate */
+            *(uint32_t *)(m + sm + 0xF0u + o) = 1u;            /* the fade runs */
+            fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': the jingle took channel %d's gain and never gave it back; the fade back up is set\n",
+                    now, s_handback_kind, s_handback_leaf, ch);
+        }
     } else if (act == CUSTOM_HANDBACK_ACT_DROP) {
-        fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': no hand-back (%s)\n",
-                now, s_handback_kind, s_handback_leaf,
-                handback_drop_name(s_handback.drop));
+        /* The no-target drop is the other natural end: the draw
+         * answers over the silence. Every other drop is the game
+         * taking its music back, and the line below stands. */
+        if (!(custom_handback_natural_end(act, s_handback.drop)
+              && handback_autodraw(now)))
+            fprintf(stderr, "[HANDBACK] t=%.2f %s '%s': no hand-back (%s)\n",
+                    now, s_handback_kind, s_handback_leaf,
+                    handback_drop_name(s_handback.drop));
     }
 }
 /* ---- the cutscene watcher: the music a cutscene stopped returns --------
@@ -4105,6 +4191,7 @@ static void music_custom_step(uint32_t flow, double state_at, double now)
         xbox_custom_track_disarm();
         fprintf(stderr, "[CUSTOM] PlayBGM(60) returned %08X; '%s' plays as SET 01A (the hand-back watches for its end)\n",
                 r, s_menu_custom_leaf); } }
+    xbox_custom_track_map(abs);
     handback_arm("pick", s_menu_custom_leaf, mission, 0, 0, now);
 }
 /* ---- the shuffle reseed: the game's own rand, from the clock --------
@@ -4141,7 +4228,7 @@ static void shuffle_reseed_step(uint32_t flow)
             pad_now(), mission, seed);
 }
 
-/* ---- Black and White in play: next track, HUD hide (item 39) ---------
+/* ---- Black and White in play: shuffle, HUD hide (item 39) ---------
  *
  * The game never reads analog buttons 4 (Black) and 5 (White);
  * Encore's pad bridges feed them from the host pad's shoulders,
@@ -4150,8 +4237,9 @@ static void shuffle_reseed_step(uint32_t flow)
  * is music_buttons.h's pure machine, gated the way the music
  * consumers are -- in-play state 15 or 31, not the title mission,
  * the state a second old -- with the Encore menu shut on top, so
- * a press in the menu is the menu's. Black runs the menu's NEXT
- * TRACK through its export (the same latch a pick uses; weak, so
+ * a press in the menu is the menu's. Black runs the menu's
+ * shuffle through its export (the pool draw RANDOM TRACK makes,
+ * re-drawn while it names the track already playing; weak, so
  * a build without the menu simply has no button). White flips
  * the HUD-hide flag the catches and the overlay read. */
 static volatile int s_hud_hidden;
@@ -4165,7 +4253,7 @@ static int xbox_MenuIsOpen(void) { return 0; }
 #else
 extern int xbox_MenuIsOpen(void);
 #endif
-__attribute__((weak)) extern void dk_ui_music_next_button(void);
+__attribute__((weak)) extern void dk_ui_music_shuffle_button(void);
 static void music_pad_step(uint32_t flow, double state_at, double now)
 {
     static struct music_btn_state s_btn;
@@ -4177,13 +4265,13 @@ static void music_pad_step(uint32_t flow, double state_at, double now)
             && now - state_at >= 1.0 && !xbox_MenuIsOpen();
     struct music_btn_pulse p =
         music_btn_step(&s_btn, bw & 1, (bw >> 1) & 1, gate);
-    if (p.next) {
-        if (dk_ui_music_next_button) {
-            dk_ui_music_next_button();
-            fprintf(stderr, "[MUSICBTN] t=%.2f Black: next track, through the menu's NEXT TRACK latch\n",
+    if (p.shuffle) {
+        if (dk_ui_music_shuffle_button) {
+            dk_ui_music_shuffle_button();
+            fprintf(stderr, "[MUSICBTN] t=%.2f Black: shuffle, a fresh draw from the pool through the menu's latch\n",
                     now);
         } else {
-            fprintf(stderr, "[MUSICBTN] t=%.2f Black: pressed, but this build has no menu to step the track\n",
+            fprintf(stderr, "[MUSICBTN] t=%.2f Black: pressed, but this build has no menu to draw a track\n",
                     now);
         }
     }
@@ -4315,6 +4403,7 @@ static void music_district_step(uint32_t flow, double state_at, double now)
             xbox_music_mix_select(0);
             fprintf(stderr, "[DISTRICT] file override -> USE AREA MIX (it would have rewritten the assigned set's stream)\n");
         }
+        xbox_custom_track_unmap();
         { uint32_t a[3]; a[0] = id; a[1] = 0; a[2] = 1;
           fprintf(stderr, "[DISTRICT] t=%.2f tid %u esp %08X: PlayBGM(%u, 0, 1) -- area assignment, mission %08X; was id9c %08X idb8 %08X\n",
                   now, (unsigned)GetCurrentThreadId(), g_esp, id, mission,
@@ -4343,7 +4432,105 @@ static void music_district_step(uint32_t flow, double state_at, double now)
             xbox_custom_track_disarm();
             fprintf(stderr, "[DISTRICT] PlayBGM(60) returned %08X; '%s' plays as SET 01A (the hand-back watches for its end)\n",
                     r, leaf); } }
+        xbox_custom_track_map(abs);
         handback_arm("district", leaf, mission, s_entry_id, s_entry_id_valid, now);
+    }
+}
+/* ---- the entry guard: a stranded entry request is re-fired --------
+ *
+ * The fail-open half of the custom music rework. The game's entry
+ * music fires through its dispatcher during the load, while every
+ * Encore music machine is gated off; on a mission change the
+ * hand-back stands down by design and fires nothing. When a custom
+ * was live at the change (a pick sounding, or the hand-back
+ * watching one), one missed or stranded entry start used to be
+ * permanent silence until a manual pick -- the Garage to
+ * Rokkaku-dai Heights report. This step is the net under that
+ * transition, and only that transition: an entry with no custom in
+ * play is the game's own business.
+ *
+ * One decision per entry, in the district step's window: three
+ * seconds of in-play time for the game's entry request to land and
+ * sound. A [BGM] publish in the window names the entry id. If by
+ * the window's end neither ADX channel is sounding, the request is
+ * re-fired once through PlayBGM, the game's own play call, which
+ * sets the channel's volume and the manager's current id itself --
+ * a gain strand and a prepare/commit strand both end there. When
+ * the entry id is the carrier and a custom stands mapped on it, the
+ * re-fire arms the one-shot redirect again so the stream reopens
+ * on the custom's file. When no publish ever came there is no
+ * honest target to fire -- another area's song would be a new bug,
+ * not a cure -- so the guard logs its evidence line and stands
+ * down. Silence is never the silent outcome. */
+static void music_entry_guard_step(uint32_t flow, double state_at, double now)
+{
+    static uint32_t s_seen_mission, s_seq0, s_entry_id;
+    static double s_change_at;
+    static int s_custom_was, s_done = 1, s_entry_id_valid;
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    uint32_t state, mission, sm = s_bgm_sndmgr;
+    state = *(uint32_t *)(m + flow + 0x5Cu);
+    mission = *(uint32_t *)(m + flow + 0x58u);
+    if (mission != s_seen_mission) {
+        s_seen_mission = mission;
+        s_change_at = now;
+        s_seq0 = recomp_music_now_seq();
+        s_entry_id_valid = 0;
+        s_custom_was = __atomic_load_n(&s_menu_custom_state, __ATOMIC_ACQUIRE) == 2
+                    || s_handback.active;
+        s_done = !s_custom_was;
+        if (s_custom_was)
+            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: a custom was live at the change; watching the entry\n",
+                    now, mission);
+    }
+    if (s_done) return;
+    if ((state != 15u && state != 31u) || mission == 0x5Au || now - state_at < 1.0)
+        return;
+    if (!s_entry_id_valid && recomp_music_now_seq() != s_seq0) {
+        uint32_t nid = recomp_music_now_id();
+        if (nid != 0xFFFFFFFFu) {
+            s_entry_id = nid;
+            s_entry_id_valid = 1;
+        }
+    }
+    if (now - s_change_at < 3.0) return;   /* the entry's window, as the district step keeps it */
+    s_done = 1;   /* one decision per entry, whatever it is */
+    if (!sm || !xbox_guest_readable(sm, 0x120u)) return;
+    {
+        uint32_t id9c = *(uint32_t *)(m + sm + 0x9Cu);
+        int adx0 = -1, adx1 = -1, sounding;
+        { uint32_t h = *(uint32_t *)(m + sm + 0x68u);
+          if (h && xbox_guest_span(h, 2u)) adx0 = *(int8_t *)(m + h + 1); }
+        { uint32_t h = *(uint32_t *)(m + sm + 0x6Cu);
+          if (h && xbox_guest_span(h, 2u)) adx1 = *(int8_t *)(m + h + 1); }
+        sounding = custom_handback_sounding(adx0) || custom_handback_sounding(adx1);
+        if (sounding) return;   /* the entry landed and plays: nothing to guard */
+        if (!s_entry_id_valid) {
+            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: no entry publish and nothing sounding after a custom transition; no honest target to re-fire -- standing down, and this line is the evidence\n",
+                    now, mission);
+            return;
+        }
+        if (s_entry_id == CUSTOM_HANDBACK_CARRIER && xbox_custom_track_mapped()) {
+            char abs[320];
+            snprintf(abs, sizeof abs, "%s/%s", recomp_custom_tracks_dir(), s_menu_custom_leaf);
+            xbox_custom_track_arm(abs);
+            { uint32_t a[3]; a[0] = 0x3Cu; a[1] = 0; a[2] = 1;
+              fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: the carrier entry never sounded; PlayBGM(60, 0, 1) again for the mapped custom '%s'\n",
+                      now, mission, s_menu_custom_leaf);
+              { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+                xbox_custom_track_disarm();
+                fprintf(stderr, "[ENTRYGUARD] PlayBGM(60) returned %08X\n", r); } }
+        } else if (s_entry_id != CUSTOM_HANDBACK_CARRIER) {
+            uint32_t a[3]; a[0] = s_entry_id; a[1] = 0; a[2] = 1;
+            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: entry id %u published (id9c %08X) but nothing is sounding; PlayBGM(%u, 0, 1) -- the stranded request re-fired\n",
+                    now, mission, s_entry_id, id9c, s_entry_id);
+            { uint32_t r = guest_call_cdecl(sub_00116F50, 0x00116F50u, 3, a);
+              fprintf(stderr, "[ENTRYGUARD] PlayBGM(%u) returned %08X\n", s_entry_id, r);
+              xbox_now_playing_notify_id(s_entry_id); }
+        } else {
+            fprintf(stderr, "[ENTRYGUARD] t=%.2f mission %08X: the carrier is the entry id but no custom stands mapped and nothing sounds; standing down\n",
+                    now, mission);
+        }
     }
 }
 static void cheats_restart_step(uint32_t flow, uint32_t mission);   /* Cheats batch 1, below */
@@ -4383,6 +4570,9 @@ void skater_swap_keep_walls(void)
 /* CHANGE GRAFFITI's per-frame step: defined with the feature's
  * section, below; called from this wrap beside the track picks. */
 static void grfi_change_step(uint32_t flow, double now, int pad_down);
+/* The live soul indicator's per-frame step: defined with its
+ * section, below; called from this wrap beside the area stage. */
+static void soul_live_flow_step(const uint8_t *m, uint32_t flow, double now);
 void sub_00051FC0(void)
 {
     static int init = -1, log_on; static double t; static uint32_t id, last_state = 0xFFFFFFFFu;
@@ -4449,12 +4639,18 @@ void sub_00051FC0(void)
         /* The cutscene watcher: a scene that stopped the music
          * gives the pick back when it ends into silence. */
         music_cutscene_step(flow, map_state_at, now);
+        /* The entry guard: a custom live at the mission change must
+         * not strand the new area's entry music in silence. */
+        music_entry_guard_step(flow, map_state_at, now);
         /* The game's shuffle, reseeded from the clock on entry. */
         shuffle_reseed_step(flow);
-        /* Black and White in play: next track, HUD hide (item 39). */
+        /* Black and White in play: shuffle, HUD hide (item 39). */
         music_pad_step(flow, map_state_at, now);
         /* The Deck location strip's stage, from the same in-play gate. */
         area_stage_step(flow);
+        /* The live soul indicator: the mission's challenge, read
+         * at its setup and sampled while it runs. */
+        soul_live_flow_step(m, flow, now);
         phone_gate_step(flow, flow_mission, map_state_at, now);
         phone_goal_step(flow_mission, now);
         phone_map_step(m, flow, dk_menu_phone_on() && __atomic_load_n(&s_phone_play_ms, __ATOMIC_ACQUIRE), now);
@@ -6558,6 +6754,53 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
     return 1;
 }
 
+/* One ledger tag's picture key (phone_tags.h), for REMOVE IMPORTED
+ * TAG's preview in the overlay: the same evidence the label reads --
+ * the ledger's folder and slot, the tag's size from its save's own
+ * length against the game's size tables -- plus the canvas's place
+ * in the save from those same tables. Anything short of the whole
+ * chain (no folder, the tables not sane, a length no size owns, a
+ * folder name the key cannot hold) is no key, and the list shows
+ * no picture for that tag rather than a guess. The reader checks
+ * the save's own header again before it decodes anything. */
+int recomp_grfi_tag_key(int idx, PhoneTagKey *k);
+int recomp_grfi_tag_key(int idx, PhoneTagKey *k)
+{
+    static grfi_ledger_entry entries[GRFI_SLOTS];
+    int count = grfi_ledger_read(grfi_ledger_path(), entries, GRFI_SLOTS);
+    grfi_block_sizes sizes[GRFI_KIND_COUNT];
+    grfi_offsets o;
+    int kind = -1, i, sane = 1;
+    char xp[160];
+    long sz;
+    if (idx < 0 || idx >= count || !entries[idx].folder[0]) return 0;
+    if (strlen(entries[idx].folder) >= sizeof k->folder) return 0;
+    for (i = 0; i < GRFI_KIND_COUNT && sane; i++) {
+        uint32_t base = GRFI_SIZES_VA + 16u * (uint32_t)i;
+        sizes[i].a = MEM32(base);
+        sizes[i].b = MEM32(base + 4);
+        sizes[i].c = MEM32(base + 8);
+        sizes[i].pixels = MEM32(base + 12);
+        if (!sizes[i].a || !sizes[i].b || !sizes[i].c ||
+            !sizes[i].pixels)
+            sane = 0;
+    }
+    if (!sane) return 0;
+    snprintf(xp, sizeof xp, "U:\\%s\\save.dat", entries[idx].folder);
+    sz = grfi_file_size_guest(NULL, xp);
+    if (sz < 0) return 0;
+    kind = grfi_kind_of_file_size((uint32_t)sz, sizes);
+    if (kind < 0) return 0;
+    grfi_offsets_of(&sizes[kind], &o);
+    memset(k, 0, sizeof *k);
+    k->size = kind;
+    k->value = entries[idx].slot;
+    k->custom = 1;
+    snprintf(k->folder, sizeof k->folder, "%s", entries[idx].folder);
+    k->at = o.pixels;
+    return 1;
+}
+
 
 /* ---- CHANGE GRAFFITI (row 1080) ----------------------------------
  * The overlay's GRAFFITI page picks a design for one size class
@@ -6595,6 +6838,7 @@ int recomp_grfi_tag_label(int idx, char *buf, size_t n)
  * headers. No thumbnails: the game's pictures ride action 0x18,
  * which this feature does not touch. */
 #include "grfi_change.h"
+#include "grfi_random.h"
 #include "grfi_live.h"
 #include "nv2a_rewritten.h"
 
@@ -6620,6 +6864,24 @@ static void grfi_slot_setflag_guest(void *ctx, int page, int row,
     a[0] = (uint32_t)row; a[1] = (uint32_t)column;
     a[2] = (uint32_t)flag; a[3] = (uint32_t)page;
     grfi_slot_call(sub_0003A840, 0x0003A840u, 4, a);
+}
+
+/* RANDOM GRAFFITI's settings (Phase 1): the rows' settings,
+ * resolved the removal switch's way -- the RECOMP_ variable
+ * first, then the settings file; the shipped defaults are OFF
+ * and BOTH. The shuffle service below the change's step reads
+ * them through these; they are defined here, with the section's
+ * helpers, and declared beside the step. */
+static int grfi_random_on(void)
+{
+    return lazy_cfg_int("RECOMP_GRFI_RANDOM", "grfi_random", 0) != 0;
+}
+
+static int grfi_random_src(void)
+{
+    int v = lazy_cfg_int("RECOMP_GRFI_RANDOM_POOL", "grfi_random_pool",
+                         GRFI_RANDOM_BOTH);
+    return v < 0 || v > 2 ? GRFI_RANDOM_BOTH : v;
 }
 
 static uint32_t grfi_obj7_ptr(void)
@@ -7122,6 +7384,14 @@ static int grfi_live_show(int cls)
     return 1;
 }
 
+/* RANDOM GRAFFITI's settings and shuffle service (Phase 1): the
+ * accessors are defined with the section's helpers above, the
+ * service itself below the step; both are declared here so the
+ * step can call the service and the service can read them. */
+static int grfi_random_on(void);
+static int grfi_random_src(void);
+static void grfi_random_step(uint32_t flow, double now, int scene_ok,
+                             int in_play, const grfi_change_env *env);
 static void grfi_change_step(uint32_t flow, double now, int pad_down)
 {
     grfi_change_env env;
@@ -7258,6 +7528,11 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
         }
     }
 
+    /* RANDOM GRAFFITI's shuffle (Phase 1), on this thread under
+     * the same snapshot and gates: it arms on an area entry and
+     * lands its classes around the change, never against it. */
+    grfi_random_step(flow, now, scene_ok, in_play, &env);
+
     if (!__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) return;
 
     /* The landing takes the importer's lock for its probe and
@@ -7326,6 +7601,269 @@ static void grfi_change_step(uint32_t flow, double now, int pad_down)
         if (held)
             __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
     }
+}
+
+
+/* ---- RANDOM GRAFFITI, Phase 1: the Slot Shuffle ------------------
+ * (RANDOM-GRAFFITI-SPEC-2026-12-26.md section 5; the pure half is
+ * grfi_random.h, host-tested.) At each area load, one design is
+ * drawn from the player's pool for each size and landed through
+ * the change's own road: the cell writes, then the design into
+ * the live sheet, under the change's gates and its importer lock.
+ * One design per size per area -- every spot of a size shows the
+ * area's pick, sprayed spots included, and the picks become the
+ * player's, kept when the game saves. The per-spot deal is
+ * Phase 2 of the spec and is not this.
+ *
+ * The service runs inside grfi_change_step, on the flow thread,
+ * over the change's snapshot: an area entry arms it, a fresh scan
+ * of the saved designs follows (the menu's own seed), the plan
+ * is drawn from the snapshot, and the classes land one at a
+ * time. A manual CHANGE GRAFFITI always goes first: its ask
+ * takes the design reader ahead of this service every step, and
+ * the shuffle waits with its hands off the reader until the
+ * change retires, then resumes where it stopped. The whole
+ * shuffle is bounded by the change's patient limit
+ * (GRFI_CHANGE_LIMIT); what has not landed by then is given up,
+ * and what already landed stays -- each class's landing is
+ * whole, like a change's. */
+
+enum { GRFI_RAND_IDLE, GRFI_RAND_SCAN, GRFI_RAND_LAND, GRFI_RAND_PAUSED };
+
+typedef struct {
+    int phase;
+    uint32_t area;          /* the mission word this shuffle belongs to */
+    int src;                /* the POOL setting, taken at the arm */
+    int cls;                /* the class being landed */
+    int asked;              /* this class's design read is under way */
+    int landed;             /* classes put on the walls so far */
+    double deadline;        /* arm + GRFI_CHANGE_LIMIT */
+    double checked;         /* the last settings re-read while busy */
+    grfi_pick want[GRFI_CHANGE_CLASSES];
+    int change[GRFI_CHANGE_CLASSES];
+} grfi_rand_state;
+
+static grfi_rand_state s_grfi_rand;
+static uint32_t s_grfi_rand_area;   /* the area the last arm belongs to */
+static uint32_t s_grfi_rand_lcg;    /* the draw state, across areas */
+static int s_grfi_rand_seeded;
+
+/* The rows' settings are read through grfi_random_on and
+ * grfi_random_src, defined with the section's helpers above. */
+
+static void grfi_random_seed_once(double now)
+{
+    if (s_grfi_rand_seeded) return;
+    s_grfi_rand_seeded = 1;
+    s_grfi_rand_lcg = shuffle_seed_from_clock(
+        (uint32_t)now,
+        (uint32_t)((now - (double)(uint32_t)now) * 1000000.0));
+}
+
+/* Give the shuffle up: its read, if one is out and finished, is
+ * dropped (a read still running is the next ask's to drop, the
+ * reader's own rule), and nothing more lands for this area. */
+static void grfi_random_abandon(const char *why)
+{
+    if (s_grfi_rand.asked && grfi_live_state() != GRFI_LIVE_BUSY)
+        grfi_live_drop();
+    s_grfi_rand.asked = 0;
+    s_grfi_rand.phase = GRFI_RAND_IDLE;
+    fprintf(stderr, "[GRFI] random: given up: %s\n", why);
+}
+
+/* The next class that changes, or the end of the shuffle. */
+static void grfi_random_advance(void)
+{
+    grfi_rand_state *r = &s_grfi_rand;
+    r->cls++;
+    while (r->cls < GRFI_CHANGE_CLASSES && !r->change[r->cls]) r->cls++;
+    if (r->cls < GRFI_CHANGE_CLASSES) return;
+    if (r->landed > 0) {
+        /* The menu's lists read the snapshot: put the new cells
+         * in it, the change landing's way. (The once-a-second
+         * refresh would catch them anyway.) */
+        if (!__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL)) {
+            static grfi_change_snap snap;
+            snap = s_grfi_change_snap;
+            grfi_change_read_now(&snap);
+            grfi_change_publish(&snap);
+            __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+        }
+        fprintf(stderr, "[GRFI] random: the area's shuffle is on: "
+                        "%d size%s changed\n",
+                r->landed, r->landed == 1 ? "" : "s");
+    }
+    r->phase = GRFI_RAND_IDLE;
+}
+
+/* One class's landing, the change's own shape: the design read
+ * first, then -- at a moment every gate allows -- the two cell
+ * writes and the design into the live sheet and its cache file,
+ * under the importer's lock. A class whose design has gone, or
+ * whose moment never comes, is skipped whole; nothing is ever
+ * half-applied. */
+static void grfi_random_land(const grfi_change_env *env)
+{
+    grfi_rand_state *r = &s_grfi_rand;
+    const int c = r->cls;
+    if (!r->asked) {
+        PhoneTagKey k;
+        uint32_t whole;
+        if (!grfi_change_key(&s_grfi_change_snap, r->want[c], c,
+                             &k, &whole)) {
+            fprintf(stderr, "[GRFI] random: %s: the drawn design is "
+                            "no longer there to take; skipped\n",
+                    grfi_kind_label[c]);
+            grfi_random_advance();
+            return;
+        }
+        r->asked = grfi_live_ask(&k, whole);
+        if (!r->asked) return;      /* the reader is busy: next step */
+    }
+    {
+        grfi_change_env e2 = *env;
+        int st;
+        e2.design_read = r->asked &&
+                         grfi_live_state() != GRFI_LIVE_BUSY;
+        if (grfi_change_gates_missing(&e2)) return;   /* not the moment */
+        st = grfi_live_state();
+        if (st == GRFI_LIVE_BAD) {
+            fprintf(stderr, "[GRFI] random: %s: the design could not "
+                            "be read (%s); skipped\n",
+                    grfi_kind_label[c], grfi_live_why());
+            grfi_live_drop();
+            r->asked = 0;
+            grfi_random_advance();
+            return;
+        }
+        if (st != GRFI_LIVE_READY) return;
+    }
+    /* The landing takes the importer's lock, like a change's; if
+     * the importer holds it, this step simply waits. */
+    if (__atomic_exchange_n(&s_grfi_running, 1, __ATOMIC_ACQ_REL))
+        return;
+    if (!grfi_live_canvas() || !grfi_change_revalidate(r->want[c], c)) {
+        fprintf(stderr, "[GRFI] random: %s: the drawn design is no "
+                        "longer there to take; skipped\n",
+                grfi_kind_label[c]);
+        grfi_live_drop();
+    } else {
+        grfi_pick from;
+        from.value = grfi_slot_value_guest(NULL, 0, 0, c);
+        from.custom = grfi_slot_custom_guest(NULL, 0, 0, c);
+        if (grfi_random_pick_equal(from, r->want[c])) {
+            grfi_live_drop();   /* the cell already holds the draw */
+        } else {
+            char from_desc[48], to_tail[48];
+            int shown;
+            grfi_slot_restore_guest(NULL, 0, 0, c, r->want[c].value);
+            grfi_slot_setflag_guest(NULL, 0, 0, c, r->want[c].custom);
+            shown = grfi_live_show(c);
+            grfi_live_keep();
+            grfi_change_pick_describe(from, c, from_desc,
+                                      sizeof from_desc);
+            grfi_change_pick_tail(r->want[c], c, to_tail,
+                                  sizeof to_tail);
+            fprintf(stderr, "[GRFI] random: %s: %s -> %s; %s\n",
+                    grfi_kind_label[c], from_desc, to_tail,
+                    shown ? "on the walls now"
+                          : "it shows once the game next rebuilds "
+                            "its graffiti");
+            r->landed++;
+        }
+    }
+    __atomic_store_n(&s_grfi_running, 0, __ATOMIC_RELEASE);
+    r->asked = 0;
+    grfi_random_advance();
+}
+
+static void grfi_random_step(uint32_t flow, double now, int scene_ok,
+                             int in_play, const grfi_change_env *env)
+{
+    grfi_rand_state *r = &s_grfi_rand;
+    uint32_t area = scene_ok ? MEM32(flow + GRFIC_FLOW_MISSION) : 0;
+
+    /* The title is a leaving: the next entry into the same area
+     * is a new load there, and shuffles again. */
+    if (scene_ok && area == GRFIC_MISSION_TITLE) s_grfi_rand_area = 0;
+
+    /* A shuffle still working belongs to its area, to its time
+     * box, and to the switch staying on. */
+    if (r->phase != GRFI_RAND_IDLE && scene_ok && area &&
+        area != r->area)
+        grfi_random_abandon("the area changed under it");
+    if (r->phase != GRFI_RAND_IDLE && now > r->deadline)
+        grfi_random_abandon("no safe moment came");
+    if (r->phase != GRFI_RAND_IDLE && now - r->checked >= 1.0) {
+        r->checked = now;
+        if (!grfi_random_on())
+            grfi_random_abandon("switched off");
+    }
+    if (r->phase == GRFI_RAND_LAND &&
+        __atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE)) {
+        /* A manual change takes the reader: the shuffle waits,
+         * hands off it, until the change retires. Its own read,
+         * if one is out, is the change's ask to drop or wait out;
+         * the class is re-asked on resume. */
+        r->phase = GRFI_RAND_PAUSED;
+        r->asked = 0;
+    }
+    if (r->phase == GRFI_RAND_PAUSED &&
+        !__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s_grfi_change_post, __ATOMIC_ACQUIRE))
+        r->phase = GRFI_RAND_LAND;
+
+    /* The arm: a new in-play area, the feature on, nothing else
+     * landing. An entry seen while a change is live is let go --
+     * the player's own pick is not shuffled over. */
+    if (r->phase == GRFI_RAND_IDLE && scene_ok && in_play && area &&
+        area != GRFIC_MISSION_TITLE && area != s_grfi_rand_area &&
+        !__atomic_load_n(&s_grfi_change_live, __ATOMIC_ACQUIRE) &&
+        !__atomic_load_n(&s_grfi_change_post, __ATOMIC_ACQUIRE) &&
+        grfi_random_on()) {
+        memset(r, 0, sizeof *r);
+        r->phase = GRFI_RAND_SCAN;
+        r->area = area;
+        r->src = grfi_random_src();
+        r->deadline = now + GRFI_CHANGE_LIMIT;
+        r->checked = now;
+        grfi_random_seed_once(now);
+        s_grfi_rand_area = area;
+        __atomic_store_n(&s_grfi_change_seed_want, 1, __ATOMIC_RELEASE);
+        fprintf(stderr, "[GRFI] random: a new area: a shuffle "
+                        "is drawn\n");
+    }
+
+    if (r->phase == GRFI_RAND_SCAN) {
+        static grfi_pick poolbuf[GRFI_RANDOM_POOL_MAX];
+        static grfi_pick scratch[GRFI_RANDOM_POOL_MAX];
+        int n;
+        if (s_grfi_change_scan_slot >= 0 || !s_grfi_change_snap.ready)
+            return;                 /* the scan is still walking */
+        n = grfi_random_plan(&s_grfi_rand_lcg,
+                             s_grfi_change_snap.bits,
+                             s_grfi_change_snap.saved,
+                             s_grfi_change_snap.nsaved, r->src,
+                             s_grfi_change_snap.current,
+                             r->want, r->change, poolbuf, scratch);
+        if (n <= 0) {
+            fprintf(stderr, "[GRFI] random: the draw kept every "
+                            "size as it was\n");
+            r->phase = GRFI_RAND_IDLE;
+            return;
+        }
+        r->cls = 0;
+        while (r->cls < GRFI_CHANGE_CLASSES && !r->change[r->cls])
+            r->cls++;
+        r->asked = 0;
+        r->landed = 0;
+        r->phase = GRFI_RAND_LAND;
+        fprintf(stderr, "[GRFI] random: %d size%s to change\n",
+                n, n == 1 ? "" : "s");
+    }
+    if (r->phase == GRFI_RAND_LAND)
+        grfi_random_land(env);
 }
 
 
@@ -8808,6 +9346,11 @@ static int phone_goal_rd8(void *ctx, uint32_t va, uint8_t *out)
 static pthread_mutex_t s_phone_goal_mu = PTHREAD_MUTEX_INITIALIZER;
 static MissionLine s_phone_goal;
 static int s_phone_goal_play, s_phone_goal_call;
+/* The line as the runner has it at the last read, not the one kept after
+ * it ends: "" while slot 2 is down. The banner catch's proof that the
+ * game's own banner is showing this line (hud_banner_caught). */
+static char s_goal_now[sizeof s_phone_goal.line];
+static double s_goal_now_at = -1e9;
 static void phone_goal_step(uint32_t mission, double now)
 {
     static const PhoneGoalMem mem = { phone_goal_rd32, phone_goal_rd8, NULL };
@@ -8826,6 +9369,8 @@ static void phone_goal_step(uint32_t mission, double now)
     fresh = mission_line_step(&s_phone_goal, line, mission, s_stage);
     s_phone_goal_play = play;
     s_phone_goal_call = call;
+    snprintf(s_goal_now, sizeof s_goal_now, "%s", line);
+    s_goal_now_at = now;
     pthread_mutex_unlock(&s_phone_goal_mu);
     if (fresh || live != (line[0] != 0)) {
         live = line[0] != 0;
@@ -8844,6 +9389,20 @@ int xbox_phone_goal(char *out, size_t n)
     snprintf(out, n, "%s", s_phone_goal_play ? s_phone_goal.line : "");
     pthread_mutex_unlock(&s_phone_goal_mu);
     return out[0] != 0;
+}
+/* The objective as the runner has it right now, for the banner catch:
+ * 1 and the line in out while the last read (four a second) is fresh
+ * and slot 2 was up for it. The kept line above outlives the slot on
+ * purpose; this one does not, which is what the catch needs. */
+static int hud_goal_now(char *out, size_t n, double now)
+{
+    int ok;
+    if (!out || !n) return 0;
+    pthread_mutex_lock(&s_phone_goal_mu);
+    ok = s_goal_now[0] && now >= s_goal_now_at && now - s_goal_now_at < 0.6;
+    if (ok) snprintf(out, n, "%s", s_goal_now);
+    pthread_mutex_unlock(&s_phone_goal_mu);
+    return ok;
 }
 
 /* The pad's D-pad on its way to the game (src/input/xinput_device.c), and
@@ -10718,6 +11277,29 @@ static const struct { uint32_t addr; int anchor; } ws_hud[] = {
     { 0x000F7990u,  9 },    /* the bars opening and closing */
 };
 
+/* Producer tags for the direct-draw scopes (ws_inject_tag below): the
+ * tag rides the stream to the renderer, which anchors the tagged draws
+ * to the scope's edge itself, because the guest's own transform setup
+ * rewrites the viewport offset the scope injected (measured on the
+ * spray can; the boost icon was the first). 1 the boost icon (right),
+ * 3 the VS lap count (right), 4 the VS race position (right), 5 the
+ * trick name (left); 2 is the GL renderer's framed picture, a different
+ * rule. dk_ws_43.h's dk_ws_tag_anchor holds the renderer's side. */
+static const struct { uint32_t addr; uint32_t tag; } ws_hud_tag_ids[] = {
+    { 0x00109B70u, 1 },    /* boost-ready icon */
+    { 0x00103AE0u, 3 },    /* VS lap count */
+    { 0x00102DB0u, 4 },    /* VS race position */
+    { 0x00101F20u, 5 },    /* trick name */
+};
+static uint32_t ws_hud_tag_for(uint32_t addr)
+{
+    unsigned k;
+    for (k = 0; k < sizeof ws_hud_tag_ids / sizeof ws_hud_tag_ids[0]; ++k)
+        if (ws_hud_tag_ids[k].addr == addr)
+            return ws_hud_tag_ids[k].tag;
+    return 0;
+}
+
 typedef struct { int anchor, changed, prev_screen, tagged; float x, y, extra; uint32_t addr; } WsScope;
 static RECOMP_TLS WsScope ws_stack[32];
 static RECOMP_TLS int ws_depth;
@@ -10827,7 +11409,9 @@ static int ws_inject_vp_offset(float x, float y)
  * spray can, the same direct block: digits off 106.7, can next draw off
  * 0.5), and it is not the can's HUD-sheet quad (near stayed 0 with the icon
  * visible), so no renderer selector can name it. The tag names the producer
- * instead; the renderer anchors only tagged draws. */
+ * instead; the renderer anchors only tagged draws. The VS lap count, race
+ * position and trick name are the same shape of draw in their own scopes
+ * (issue #82), so each takes a tag of its own (ws_hud_tag_ids above). */
 static int ws_inject_tag(uint32_t id)
 {
     uint32_t w[2];
@@ -11288,7 +11872,7 @@ void sub_0010EC10(void)
  * changed. A failure also logs its first occurrence at once: a silent
  * +-3 failure would leave a shifted offset with no signal. */
 static unsigned ws_inj_ok, ws_inj_bad, ws_spray_queued, ws_spray_moved;
-static unsigned ws_boost_tags, ws_boost_tag_fail;
+static unsigned ws_tag_sent, ws_tag_fail;
 static unsigned ws_inj_reason[7];   /* ? device flag align window threshold space */
 static int ws_inj_dirty;
 static void ws_inj_fail(int r, int restore)
@@ -11314,10 +11898,10 @@ static void ws_inj_summary(void)
         return;
     last = now;
     ws_inj_dirty = 0;
-    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u boost tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
+    fprintf(stderr, "[WS] t=%.1f hud inj ok %u fail %u dev/flag/align/window/thr/space %u/%u/%u/%u/%u/%u spray queued %u moved %u hud tags %u tagfail %u hudmark %u markfail %u makespace %u ptr %08X thr %08X\n",
             now, ws_inj_ok, ws_inj_bad, ws_inj_reason[1], ws_inj_reason[2],
             ws_inj_reason[3], ws_inj_reason[4], ws_inj_reason[5], ws_inj_reason[6],
-            ws_spray_queued, ws_spray_moved, ws_boost_tags, ws_boost_tag_fail,
+            ws_spray_queued, ws_spray_moved, ws_tag_sent, ws_tag_fail,
             ws_hud_marks, ws_hud_mark_fail, ws_inj_makespace,
             ws_inj_last_ptr, ws_inj_last_thr);
 }
@@ -11365,11 +11949,12 @@ static void ws_enter(uint32_t addr)
         ws_inj_summary();
         if (extra != 0.0f)
             ws_mark_hud();
-        if (addr == 0x00109B70u && extra != 0.0f) {
-            if (ws_inject_tag(1) > 0) { s->tagged = 1; ws_boost_tags++; }
-            else ws_boost_tag_fail++;
-            ws_inj_dirty = 1;
-        }
+        { uint32_t tag = ws_hud_tag_for(addr);
+          if (tag != 0 && extra != 0.0f) {
+              if (ws_inject_tag(tag) > 0) { s->tagged = 1; ws_tag_sent++; }
+              else ws_tag_fail++;
+              ws_inj_dirty = 1;
+          } }
         /* The cache reads below reach past the span the injection
          * checks for this same device, so check their own reach. A
          * failure skips only the offset: the scope is already entered
@@ -11420,7 +12005,7 @@ static void ws_leave(void)
         return;
     s = &ws_stack[ws_depth];
     if (s->tagged && ws_inject_tag(0) <= 0)
-        ws_boost_tag_fail++;    /* the flip also clears the tag */
+        ws_tag_fail++;    /* the flip also clears the tag */
     if (s->changed) {
         /* Restore the outer scope's absolute offset. The restore is a
          * fresh injection; if its guards skip it, the shift persists for
@@ -12303,6 +12888,8 @@ void xbox_hud_rider(char *out, size_t n)
  * camera's blur count: [BOOSTHOLD] lines say what was read. */
 #include "boost_hold.h"
 #include "air_control.h"
+#include "shuffle.h"
+#include "combo_slide.h"
 __attribute__((weak)) int nv_window_pref_boost_hold(void);
 __attribute__((weak)) int nv_window_pref_boost_hold(void) { return 0; }
 /* CANS FROM TRICKS: 1 on rails, 2 in the air, 3 both */
@@ -12353,7 +12940,7 @@ static int boost_hold_skater(const uint8_t *m, uint32_t who)
 }
 
 extern void sub_0009C690_gen(void);
-void sub_0009C690(void)
+static void boost_button(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
@@ -12399,6 +12986,20 @@ void sub_0009C690(void)
                     price, time, s_boost_hold.per, *cans);
         }
     }
+}
+
+/* Pressed in a slide of SHUFFLE: COMBO, a boost is the slide's
+ * (combo_slide_boost, below). */
+static int combo_slide_boost_from(const uint8_t *m, uint32_t who);
+static void combo_slide_boost(uint8_t *m, uint32_t who, int32_t had);
+void sub_0009C690(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    const int from = combo_slide_boost_from(m, who);
+    const int32_t had = from ? *(const int32_t *)(m + who + CHR_CANS) : 0;
+    boost_button();
+    if (from) combo_slide_boost(m, who, had);
 }
 
 /* A can a trick has earned: the game's own can sound (a can lying in the
@@ -12683,15 +13284,400 @@ void sub_0009A170(void)
     }
 }
 
+
+/* ---- SHUFFLE: ENHANCED --------------------------------------------------
+ *
+ * The slide inside the ground mover (port/shuffle.h has the rules, and
+ * SHUFFLE-MOVE-CENSUS-2026-12-26.md the census behind them). ORIGINAL,
+ * the default, is the game's own shuffle and none of this runs. ENHANCED
+ * is for the same skater as BOOST: HOLD (boost_hold_skater), so versus,
+ * computer skaters and recorded runs keep the game's shuffle untouched.
+ *
+ * The mover wrapper watches the slide flag across the game's own pass:
+ * an entry gets the SPEED row on what the entry wrote, a pass with
+ * the slide live runs with the STEERING row on the game's own turn
+ * rate, swapped in for the pass and put back after it, and the lean's
+ * movement across the pass is rebuilt at the LEAN row's step (the
+ * charge constant is the game's shared one and is only read, never
+ * swapped; port/shuffle.h has why). Nothing else is touched: no entry
+ * is made here, no combo is held, no boost is converted. The
+ * auto-start, the hold, the refills and the conversion were cut on
+ * Dec 27, 2026 (see port/shuffle.h). */
+__attribute__((weak)) int nv_window_pref_shuffle_mode(void);
+__attribute__((weak)) int nv_window_pref_shuffle_mode(void) { return 0; }
+__attribute__((weak)) int nv_window_pref_shuffle_steer(void);
+__attribute__((weak)) int nv_window_pref_shuffle_steer(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_shuffle_speed(void);
+__attribute__((weak)) int nv_window_pref_shuffle_speed(void) { return 100; }
+__attribute__((weak)) int nv_window_pref_shuffle_lean(void);
+__attribute__((weak)) int nv_window_pref_shuffle_lean(void) { return 100; }
+
+#define CHR_SLIDE_FLAG     0xE74u   /* the slide itself, inside the mover */
+#define CHR_SLIDE_DECEL    0x12Cu   /* the bleed the entry sets, a float */
+#define CHR_LEAN           0x130u   /* the slide's lean, a float */
+#define PARAM_SLIDE_LOSS   0x1Cu    /* the flat speed an entry costs */
+
+/* 0 ORIGINAL, 1 ENHANCED, 2 COMBO, which has the SPEED row the same way */
+static int shuffle_enhanced(void) { return nv_window_pref_shuffle_mode() == 1; }
+static int shuffle_combo(void) { return nv_window_pref_shuffle_mode() == 2; }
+
+/* The pass after an entry (the flag rose inside it): the SPEED row on
+ * what the entry wrote. */
+static void shuffle_mover_after(uint8_t *m, uint32_t who, uint32_t flag0)
+{
+    float *speed, *decel;
+    uint32_t params;
+    const int spd = nv_window_pref_shuffle_speed();
+    if (!*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) || flag0) return;
+    speed = (float *)(m + who + CHR_SPEED);
+    decel = (float *)(m + who + CHR_SLIDE_DECEL);
+    params = *(const uint32_t *)(m + who + CHR_PARAMS);
+    if (spd != 100 && xbox_guest_span(params, 0x20u))
+        shuffle_scale_entry(speed, decel,
+                            *(const float *)(m + params + PARAM_SLIDE_LOSS), spd);
+    {
+        static int said;
+        if (said < 8) {
+            said++;
+            fprintf(stderr, "[SHUFFLE] slide: speed %.2f, bleed %.4f a frame, steering %d%%, speed row %d%%, lean row %d%%\n",
+                    *speed, *decel, nv_window_pref_shuffle_steer(), spd,
+                    nv_window_pref_shuffle_lean());
+        }
+    }
+}
+
+/* A pass that began with the slide live: the LEAN row on the lean's
+ * movement across it (port/shuffle.h has the rule). The lean standing
+ * before the pass is the caller's; the step is read out of the game's
+ * own data, never written. A slide that ended inside the pass keeps
+ * the game's value: the field is the game's again until the next
+ * entry zeroes it. */
+static void shuffle_lean_after(uint8_t *m, uint32_t who, uint32_t flag0, float lean0)
+{
+    const int pct = nv_window_pref_shuffle_lean();
+    float *lean;
+    if (!flag0 || pct == 100) return;
+    if (!*(const uint32_t *)(m + who + CHR_SLIDE_FLAG)) return;
+    if (!xbox_guest_span(SHUFFLE_LEAN_STEP_ADDR, 4u)) return;
+    lean = (float *)(m + who + CHR_LEAN);
+    *lean = shuffle_lean_moved(lean0, *lean,
+                               *(const float *)(m + SHUFFLE_LEAN_STEP_ADDR), pct);
+}
+
+/* ---- SHUFFLE: COMBO -------------------------------------------------------
+ *
+ * port/combo_slide.h has the rules. For the same skater as ENHANCED and
+ * BOOST: HOLD (boost_hold_skater). Five of the game's functions are looked
+ * at, and each still runs as it is:
+ *  - sub_000A0610, onto the ground: whether this is a landing a combo can
+ *    live through, and whether the button was tapped for it;
+ *  - sub_0009C350, the combo's end: not run, once, inside such a landing;
+ *  - sub_0009B190, a jump (and off an edge): a landing still waiting for its
+ *    slide has waited too long, so the combo ends before the jump;
+ *  - sub_0009C690, the boost button, which puts the slide away itself;
+ *  - sub_000A0F10, the skating step, where everything is settled.
+ * The one call made of the game's is that same sub_0009C350, where the
+ * combo's end was held back or the slide that kept it is over. The entry of
+ * a slide is never made here: its pressed bit is shown for one step.
+ *
+ * Off the skating step nothing is held: whatever else the skater does, the
+ * way back to the ground is sub_000A0610, which starts this over. */
+#define CHR_RAIL_BONUS     0x1B8u   /* the point rail's bonus, on every trick until the combo ends */
+#define CHR_STICK_FREE     0x134u   /* the stick was let go in this slide */
+#define CHR_TAG_OUTLINE    0x464u   /* a tag being sprayed, followed by the heading */
+#define CHR_SPRAY_LONG     0xA54u   /* the graffiti camera has the heading */
+#define CHR_UPDATE         0xC94u   /* counts the skater's updates */
+#define CHR_COMBO_COUNT    0x1050u  /* the tricks in the combo */
+#define CHR_SLOPE          0x1120u  /* up is positive */
+#define MOVE_MOST_SPEED    0x10u
+#define MOVE_DOWN_FROM     0x2Cu    /* the slope a downhill starts at */
+#define MOVE_TURN_BASE     0x5Cu
+#define MOVE_TURN_SPREAD   0x60u
+#define BUTTON_SHUFFLE     0x20u
+#define BUTTON_SHUFFLE_NEW 0x200000u
+static ComboSlide s_combo;
+static uint32_t s_combo_landing;    /* whose landing is running, for its one combo end */
+static int s_combo_held;            /* and whether that end was held back */
+static uint32_t s_combo_tap_who, s_combo_tap_at;    /* the last tap, and its update */
+static int s_combo_tap;
+
+/* The last things that happened, for a freeze's report: kept whole, so what
+ * came just before is always there. Read from another thread as it lies. */
+enum { COMBO_EV_LAND, COMBO_EV_SLIDE, COMBO_EV_BOOST, COMBO_EV_END, COMBO_EV_NONE };
+static struct { uint32_t at; int what, count; float speed; int left; } s_combo_log[64];
+static volatile unsigned s_combo_logged;
+static void combo_note(const uint8_t *m, uint32_t who, int what)
+{
+    const unsigned n = s_combo_logged;
+    s_combo_log[n % 64].at = *(const uint32_t *)(m + who + CHR_UPDATE);
+    s_combo_log[n % 64].what = what;
+    s_combo_log[n % 64].count = *(const int32_t *)(m + who + CHR_COMBO_COUNT);
+    s_combo_log[n % 64].speed = *(const float *)(m + who + CHR_SPEED);
+    s_combo_log[n % 64].left = s_combo.left;
+    __atomic_store_n(&s_combo_logged, n + 1, __ATOMIC_RELEASE);
+}
+void combo_slide_frozen_lines(void);
+void combo_slide_frozen_lines(void)
+{
+    static const char *const k_what[] = { "a landing held its combo", "a slide started", "a boost in the slide",
+                                          "the slide's hold on the combo ended", "the combo ended, no slide came" };
+    const unsigned n = __atomic_load_n(&s_combo_logged, __ATOMIC_ACQUIRE);
+    unsigned i;
+    if (!n) return;
+    fprintf(stderr, "  [FROZEN] SHUFFLE: COMBO, %u events, the last ones (update, tricks, speed, steps left):\n", n);
+    for (i = n > 12 ? n - 12 : 0; i < n; i++)
+        fprintf(stderr, "  [FROZEN]   %u: %s, %d, %.2f, %d\n", s_combo_log[i % 64].at,
+                k_what[s_combo_log[i % 64].what], s_combo_log[i % 64].count,
+                s_combo_log[i % 64].speed, s_combo_log[i % 64].left);
+}
+
+/* The combo's end, by the game's own call, and only if there is a combo. */
+extern void sub_0009C350_gen(void);
+static void combo_bank(const uint8_t *m, uint32_t who, int what)
+{
+    const uint32_t ecx = g_ecx;
+    if (*(const int32_t *)(m + who + CHR_COMBO_COUNT) <= 0) return;
+    combo_note(m, who, what);
+    g_ecx = who;
+    guest_call_cdecl(sub_0009C350_gen, 0x0009C350u, 0, NULL);
+    g_ecx = ecx;
+}
+void sub_0009C350(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    if (who && who == s_combo_landing) {
+        s_combo_landing = 0;        /* this one, no other */
+        if (*(const int32_t *)(m + who + CHR_COMBO_COUNT) > 0) {
+            *(uint32_t *)(m + who + CHR_RAIL_BONUS) = 0;    /* that ends with its rail, as it does */
+            s_combo_held = 1;
+            g_esp += 4;     /* ret: pop the return address, as the call not run would */
+            return;
+        }
+    }
+    sub_0009C350_gen();
+}
+
+static int combo_skater(const uint8_t *m, uint32_t who)
+{
+    return shuffle_combo() && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
+}
+static uint32_t *combo_buttons(uint8_t *m, uint32_t who)
+{
+    return (uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS);
+}
+
+/* What is left of a slide's hold on the combo, 1 to 0, for the Deck HUD's
+ * combo tape; 0 off the ground, with nothing to hold, or with no slide. */
+static volatile float s_combo_meter;
+float xbox_hud_combo_hold(void);
+float xbox_hud_combo_hold(void) { return shuffle_combo() ? s_combo_meter : 0; }
+
+/* Once a frame from the camera: the tape's length, and the tap, which is
+ * there for one update, and in the air nothing of the game's asks for it. */
+static void combo_slide_frame(const uint8_t *m, uint32_t who)
+{
+    const int ours = combo_skater(m, who);
+    s_combo_meter = ours && s_combo.who == who && *(const uint32_t *)(m + who + CHR_STATE) <= 1u
+                    && *(const int32_t *)(m + who + CHR_COMBO_COUNT) > 0 ? combo_slide_meter(&s_combo) : 0;
+    if (!ours
+        || !(*(const uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS) & BUTTON_SHUFFLE_NEW)) return;
+    s_combo_tap = 1;
+    s_combo_tap_who = who;
+    s_combo_tap_at = *(const uint32_t *)(m + who + CHR_UPDATE);
+}
+
+extern void sub_000A0610_gen(void);
+void sub_000A0610(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    if (s_combo.who == who) memset(&s_combo, 0, sizeof s_combo);
+    if (!combo_skater(m, who) || !xbox_guest_span(g_esp, 8u)
+        || !combo_landing(*(const uint32_t *)(m + who + CHR_STATE), *(const uint32_t *)(m + g_esp + 4u))) {
+        sub_000A0610_gen();
+        return;
+    }
+    {
+        const uint32_t now = *(const uint32_t *)(m + who + CHR_UPDATE), b = *combo_buttons(m, who);
+        const int want = (b & (BUTTON_SHUFFLE | BUTTON_SHUFFLE_NEW)) != 0
+                         || (s_combo_tap_who == who && combo_press_fresh(s_combo_tap, s_combo_tap_at, now));
+        s_combo_tap = 0;
+        s_combo_held = 0;
+        s_combo_landing = who;
+        sub_000A0610_gen();
+        s_combo_landing = 0;
+        if ((!want && !s_combo_held) || *(const uint32_t *)(m + who + CHR_STATE) != 1u) return;
+        memset(&s_combo, 0, sizeof s_combo);
+        s_combo.who = who;
+        s_combo.next = now + 1u;
+        s_combo.grace = COMBO_GRACE;
+        s_combo.want = want;
+        combo_note(m, who, COMBO_EV_LAND);
+    }
+}
+
+extern void sub_0009B190_gen(void);
+void sub_0009B190(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    if (who && s_combo.who == who && s_combo.grace > 0 && xbox_guest_span(who, 0x1178u)
+        && *(const uint32_t *)(m + who + CHR_STATE) <= 1u) {
+        memset(&s_combo, 0, sizeof s_combo);
+        combo_bank(m, who, COMBO_EV_NONE);
+    }
+    sub_0009B190_gen();
+}
+
+/* The boost button in a slide: the game takes the paint, starts a boost and
+ * puts the slide away. Not with a pickup held, which the button then uses,
+ * and a boost at a target is left alone. The rest is the next step's. */
+static int combo_slide_boost_from(const uint8_t *m, uint32_t who)
+{
+    return who && s_combo.who == who && s_combo.live && combo_skater(m, who)
+        && *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0
+        && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) == 0
+        && *(const int32_t *)(m + who + CHR_ITEM) < 0;
+}
+static void combo_slide_boost(uint8_t *m, uint32_t who, int32_t had)
+{
+    const uint32_t stats = *(const uint32_t *)(m + who + CHR_STATS);
+    int32_t *cans = (int32_t *)(m + who + CHR_CANS);
+    if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0 || *(const uint32_t *)(m + who + CHR_BOOST_TIMER) == 0
+        || *(const int32_t *)(m + who + CHR_BOOST_TARGET) != -1 || !xbox_guest_span(stats, 0x1D8u)) return;
+    s_combo.boost = combo_boost_pay(cans, *(const int32_t *)(m + stats + 0x4Cu), had - *cans,
+                                    recomp_cheat_infinite_cans_state());
+}
+
+typedef struct {
+    uint32_t *buttons, was;     /* the pad's word, put back after the step */
+    uint32_t slid, yaw;
+    float speed, lean;
+} ComboStep;
+
+static int combo_slide_before(uint8_t *m, uint32_t who, ComboStep *st)
+{
+    const uint32_t now = xbox_guest_span(who, 0x1178u) ? *(const uint32_t *)(m + who + CHR_UPDATE) : 0;
+    if (!combo_skater(m, who)) {
+        if (who && s_combo.who == who) {        /* turned off, or a second player, in the middle of it */
+            memset(&s_combo, 0, sizeof s_combo);
+            if (now) combo_bank(m, who, COMBO_EV_END);
+        }
+        return 0;
+    }
+    if (s_combo.who == who && s_combo.next != now) {    /* not the update after the last one: over */
+        memset(&s_combo, 0, sizeof s_combo);
+        combo_bank(m, who, COMBO_EV_END);
+    }
+    st->buttons = combo_buttons(m, who);
+    st->was = *st->buttons;
+    st->slid = *(const uint32_t *)(m + who + CHR_SLIDE_FLAG);
+    if (s_combo.who == who) {
+        if (!st->slid && s_combo.live && s_combo.boost > 0
+            && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0) {
+            const float top = *(const float *)(m + *(const uint32_t *)(m + who + CHR_STATS)
+                + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0) + MOVE_BOOST_SPEED);
+            float *speed = (float *)(m + who + CHR_SPEED);
+            if (top > *speed) *speed += (top - *speed) * s_combo.boost;
+            *st->buttons |= BUTTON_SHUFFLE_NEW;
+        } else if (!st->slid && s_combo.grace > 0 && (s_combo.want || (st->was & BUTTON_SHUFFLE)))
+            *st->buttons |= BUTTON_SHUFFLE_NEW;
+        else if (st->slid && s_combo.live) {
+            if (s_combo.age < COMBO_TAP_GUARD) *st->buttons &= ~BUTTON_SHUFFLE_NEW;
+            *(uint32_t *)(m + who + CHR_STICK_FREE) = 0;    /* else pushing on again ends it */
+        }
+    }
+    st->yaw = *(const uint32_t *)(m + who + CHR_YAW);
+    st->speed = *(const float *)(m + who + CHR_SPEED);
+    st->lean = *(const float *)(m + who + CHR_LEAN);
+    return 1;
+}
+
+static void combo_slide_after(uint8_t *m, uint32_t who, const ComboStep *st)
+{
+    const uint32_t now = *(const uint32_t *)(m + who + CHR_UPDATE);
+    const uint32_t drv = *(const uint32_t *)(m + who + CHR_DRIVER), stats = *(const uint32_t *)(m + who + CHR_STATS);
+    const uint32_t mv = stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0);
+    float *speed = (float *)(m + who + CHR_SPEED);
+    *st->buttons = st->was;
+    if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) != 0 && !st->slid) {
+        s_combo.who = who;
+        s_combo.next = now + 1u;
+        combo_slide_begin(&s_combo, *speed, nv_window_pref_shuffle_speed());
+        combo_note(m, who, COMBO_EV_SLIDE);
+        return;
+    }
+    if (s_combo.who != who) return;
+    s_combo.next = now + 1u;
+    if (*(const uint32_t *)(m + who + CHR_SLIDE_FLAG) == 0) {
+        if (s_combo.live || --s_combo.grace <= 0) {
+            const int what = s_combo.live ? COMBO_EV_END : COMBO_EV_NONE;
+            memset(&s_combo, 0, sizeof s_combo);
+            combo_bank(m, who, what);
+        }
+        return;
+    }
+    if (!s_combo.live || !xbox_guest_span(stats, 0x1D8u)) return;
+    s_combo.age++;
+    if (*(const int32_t *)(m + who + CHR_SLOPE) < -*(const int32_t *)(m + mv + MOVE_DOWN_FROM)) {
+        if (*speed < st->speed) *speed = st->speed;
+    } else if (s_combo.left > 0 && --s_combo.left == 0)
+        combo_bank(m, who, COMBO_EV_END);       /* the slide goes on, with nothing to hold */
+    if (*(const float *)(m + drv + DRV_STICK_PUSH) > 0 && !*(const uint32_t *)(m + who + CHR_TAG_OUTLINE)
+        && !*(const uint32_t *)(m + who + CHR_SPRAY_LONG)
+        && *(const int32_t *)(m + who + CHR_RAM) <= 0 && *(const int32_t *)(m + who + CHR_TIRED) <= 0) {
+        const uint32_t to = *(const uint32_t *)(m + drv + DRV_STICK_ANGLE);
+        *(uint32_t *)(m + who + CHR_YAW) = combo_turn(st->yaw, to,
+            combo_turn_step(st->speed, *(const float *)(m + mv + MOVE_MOST_SPEED),
+                            *(const float *)(m + mv + MOVE_TURN_BASE), *(const float *)(m + mv + MOVE_TURN_SPREAD),
+                            nv_window_pref_shuffle_steer()));
+        *(float *)(m + who + CHR_LEAN) = combo_lean(st->lean, st->yaw, to);
+    }
+}
+
 /* One frame of skating. The table is the skater's, so the turn is put back
  * at once. */
 extern void sub_000A0F10_gen(void);
+static void skate_step(void);
 void sub_000A0F10(void)
+{
+    uint8_t *m = (uint8_t *)g_xbox_mem_offset;
+    const uint32_t who = g_ecx;
+    ComboStep st;
+    if (!combo_slide_before(m, who, &st)) { skate_step(); return; }
+    skate_step();
+    combo_slide_after(m, who, &st);
+}
+static void skate_step(void)
 {
     uint8_t *m = (uint8_t *)g_xbox_mem_offset;
     const uint32_t who = g_ecx;
     const int pct = nv_window_pref_boost_steer();
     uint32_t stats;
+    /* SHUFFLE: ENHANCED watches the slide across the game's own pass, and
+     * COMBO has the SPEED row of it. */
+    const int enh = shuffle_enhanced();
+    const int shf = (enh || shuffle_combo()) && xbox_guest_span(who, 0x1178u) && boost_hold_skater(m, who);
+    const uint32_t flag0 = shf ? *(const uint32_t *)(m + who + CHR_SLIDE_FLAG) : 0;
+    const float lean0 = (shf && enh && flag0) ? *(const float *)(m + who + CHR_LEAN) : 0;
+    /* SHUFFLE STEERING, on the rate itself: with a slide live, the pass
+     * runs with the game's turn rate (the constant its two slide turns
+     * read, port/shuffle.h) scaled by the row, and the constant is put
+     * back after the pass, bit for bit -- the swap the boost turn below
+     * makes on its table field, made on the slide's rate instead. The
+     * entry pass is not swapped: the game's turns run ahead of its
+     * entries, on a lean the entry is about to zero. */
+    const int steer = (shf && enh && flag0) ? nv_window_pref_shuffle_steer() : 100;
+    uint32_t rate_was = 0;
+    const int rate_set = steer != 100 && xbox_guest_span(SHUFFLE_TURN_RATE_ADDR, 4u);
+    if (rate_set) {
+        float rate;
+        rate_was = *(const uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR);
+        memcpy(&rate, &rate_was, 4);
+        rate = shuffle_turn_rate(rate, steer);
+        memcpy(m + SHUFFLE_TURN_RATE_ADDR, &rate, 4);
+    }
     if (pct != 100 && boost_hold_skater(m, who) && *(const uint32_t *)(m + who + CHR_BOOST_TIMER) != 0
         && xbox_guest_span(stats = *(const uint32_t *)(m + who + CHR_STATS), 0x1D8u)) {
         float *turn = (float *)(m + stats + STATS_MOVE(*(const uint32_t *)(m + who + CHR_INVINCIBLE) != 0) + MOVE_BOOST_TURN);
@@ -12700,10 +13686,16 @@ void sub_000A0F10(void)
             *turn = was * (float)pct / 100.0f;
             sub_000A0F10_gen();
             *turn = was;
+            if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
+            if (shf) shuffle_mover_after(m, who, flag0);
+            if (shf && enh) shuffle_lean_after(m, who, flag0, lean0);
             return;
         }
     }
     sub_000A0F10_gen();
+    if (rate_set) *(uint32_t *)(m + SHUFFLE_TURN_RATE_ADDR) = rate_was;
+    if (shf) shuffle_mover_after(m, who, flag0);
+    if (shf && enh) shuffle_lean_after(m, who, flag0, lean0);
 }
 
 /* Once a frame from the camera, whatever the skater is doing: on anything
@@ -12779,6 +13771,8 @@ void sub_000A5070(void)
         boost_hold_frame(cam, ((const uint32_t *)(m + cam))[0x24 / 4]);
     if (xbox_guest_span(cam, 0x240u) && xbox_guest_span(((const uint32_t *)(m + cam))[0x24 / 4], 0x1000u))
         air_dash_frame(((const uint32_t *)(m + cam))[0x24 / 4]);
+    if (xbox_guest_span(cam, 0x240u) && shuffle_combo())
+        combo_slide_frame(m, ((const uint32_t *)(m + cam))[0x24 / 4]);
     save_menu_open_step();
     mission_at_step();
     find_proj_step();
@@ -13489,6 +14483,7 @@ void sub_0014C410(void)
  * game's own count agrees with them (port/hud_rules.h decides), so an
  * offset that is wrong on this disc leaves the game's popup drawing. */
 #include "hud_rules.h"
+#include "soul_live.h"              /* the live soul indicator's reading and state */
 #include "hud_skip.h"
 #include "hud_streak.h"
 #include "hud_name.h"
@@ -13618,7 +14613,7 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
  * from them. The addresses are this disc's, matched from the PAL disc by
  * ReJet's disc map; the offsets are the PAL disc's and still to be named
  * here by a logged session. Validated separately in xbox_hud_known. */
-enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_PIECES };
+enum { PX_SOUL, PX_TITLE, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_TITLE] = 0xFB380u,      /* the 3D title shown with it */
@@ -13626,6 +14621,7 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_TIMER] = 0x10EC10u,     /* the race (or mission) timer */
     [PX_PLACE] = 0x102DB0u,     /* the race place */
     [PX_LAP] = 0x103AE0u,       /* the race lap, "LAP 2/3" */
+    [PX_BANNER] = 0xF8130u,     /* the text box's draw: every window, the mission's among them */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -13633,7 +14629,7 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
 enum { PO_SOUL_NO, PO_SOUL_STATE, PO_SOUL_FADE, PO_ITEM_HELD, PO_ITEM_ICON,
        PO_ITEM_SPIN, PO_ITEM_STATE, PO_ITEM_FADE, PO_TAGS_DONE, PO_TAGS_TOTAL,
        PO_TAGS_FADE, PO_TIMER_FLAGS, PO_TIMER_SECS, PO_TIMER_MODE, PO_PLACE,
-       PO_LAP, PO_LAPS, PO_N };
+       PO_LAP, PO_LAPS, PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t k_hud_poff[PO_N] = {
     [PO_SOUL_NO] = 0x11Cu, [PO_SOUL_STATE] = 0x128u, [PO_SOUL_FADE] = 0x130u,
     [PO_ITEM_HELD] = 0x74u, [PO_ITEM_ICON] = 0x7Cu, [PO_ITEM_SPIN] = 0x80u,
@@ -13641,6 +14637,7 @@ static const uint32_t k_hud_poff[PO_N] = {
     [PO_TAGS_DONE] = 0x48u, [PO_TAGS_TOTAL] = 0x4Cu, [PO_TAGS_FADE] = 0x134u,
     [PO_TIMER_FLAGS] = 0x48u, [PO_TIMER_SECS] = 0x84u, [PO_TIMER_MODE] = 0x160u,
     [PO_PLACE] = 0x48u, [PO_LAP] = 0x48u, [PO_LAPS] = 0x50u,
+    [PO_BANNER_STYLE] = 0x48u, [PO_BANNER_STATE] = 0x170u,
 };
 /* Which popup's node each field is read from (PX_PIECES: the item slot's,
  * read from the core's boost node), so each node is checked once for the
@@ -13652,6 +14649,7 @@ static const uint8_t k_hud_ppiece[PO_N] = {
     [PO_TAGS_DONE] = PX_TAGS, [PO_TAGS_TOTAL] = PX_TAGS, [PO_TAGS_FADE] = PX_TAGS,
     [PO_TIMER_FLAGS] = PX_TIMER, [PO_TIMER_SECS] = PX_TIMER, [PO_TIMER_MODE] = PX_TIMER,
     [PO_PLACE] = PX_PLACE, [PO_LAP] = PX_LAP, [PO_LAPS] = PX_LAP,
+    [PO_BANNER_STYLE] = PX_BANNER, [PO_BANNER_STATE] = PX_BANNER,
 };
 #define HUD_SOUL_BIT 0x100000u      /* session bit, off through the pickup's camera spin */
 static uint32_t s_px_va[PX_PIECES], s_hud_poff[PO_N];
@@ -14509,6 +15507,7 @@ static void hud_hook_tags(void);
 static void hud_hook_timer(void);
 static void hud_hook_place(void);
 static void hud_hook_lap(void);
+static void hud_hook_banner(void);
 
 static recomp_func_t hud_producer_hook(uint32_t va)
 {
@@ -14537,6 +15536,7 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         if (va == s_px_va[PX_TIMER]) return hud_hook_timer;
         if (va == s_px_va[PX_PLACE]) return hud_hook_place;
         if (va == s_px_va[PX_LAP])   return hud_hook_lap;
+        if (va == s_px_va[PX_BANNER]) return hud_hook_banner;
     }
     return (recomp_func_t)0;
 }
@@ -15509,6 +16509,126 @@ static void hud_title_caught(void)
 }
 static void hud_hook_title(void) { hud_title_caught(); }
 
+/* ---- The live graffiti soul indicator ----------------------------------
+ * While a soul challenge is under way and on track, the soul's badge
+ * shows on the HUD; on failing it turns red (port/soul_live.h, whose
+ * reading and state are the host-tested half). The flow step above is
+ * the only caller: it reads the mission's challenge once, at the
+ * mission's setup (state 14, its script in memory), samples it each
+ * frame while the flow lives, and drops it as the flow hands over.
+ * The published view is three floats behind atomics, read by the
+ * overlay (xbox_hud_read_soul_live) on the renderer's thread.
+ * The row is GRAPHICS > SOUL INDICATOR, off by default: the settings
+ * file's soul_indicator key, read lazily like the other D rows. */
+static SoulLiveChallenge s_soul_live_ch;
+static SoulLiveShow s_soul_live_show;
+static uint32_t s_soul_live_setup_flow;
+static uint32_t s_soul_live_bits[3];    /* alpha, red, scale, as float bits */
+static volatile int s_soul_live_vis;
+
+static int soul_live_enabled(void)
+{
+    return lazy_cfg_int("RECOMP_SOUL_INDICATOR", "soul_indicator", 0) != 0;
+}
+
+static void soul_live_publish(double now)
+{
+    float alpha = 0.0f, red = 0.0f, scale = 1.0f;
+    int vis = soul_live_quad(&s_soul_live_show, now, &alpha, &red, &scale);
+    uint32_t bits[3];
+    memcpy(&bits[0], &alpha, 4);
+    memcpy(&bits[1], &red, 4);
+    memcpy(&bits[2], &scale, 4);
+    for (int i = 0; i < 3; i++)
+        __atomic_store_n(&s_soul_live_bits[i], bits[i], __ATOMIC_RELEASE);
+    __atomic_store_n(&s_soul_live_vis, vis, __ATOMIC_RELEASE);
+}
+
+/* A mission file load begins (mission_hook, beside ach_load_begin):
+ * the cached challenge belongs to the mission being torn down, and
+ * its pages may be decommitted under the sampler before the new
+ * mission's setup reads a fresh one. Drop it here, at the load's
+ * begin, not only at the flow's own handover states (93/94) -- the
+ * Rokkaku exit crash sampled a stale course challenge through the
+ * whole exit load because nothing cleared it at the load itself. */
+void soul_live_load_begin(void)
+{
+    if (s_soul_live_ch.kind != SOUL_LIVE_NONE || s_soul_live_vis) {
+        s_soul_live_ch.kind = SOUL_LIVE_NONE;
+        soul_live_reset(&s_soul_live_show);
+        soul_live_publish(jsrf_now());
+    }
+    s_soul_live_setup_flow = 0;
+}
+
+static void soul_live_flow_step(const uint8_t *m, uint32_t flow, double now)
+{
+    static const char *const said[] = {
+        [SOUL_LIVE_SHOWN] = "under way and on track",
+        [SOUL_LIVE_FAILED] = "failed: red, then out",
+        [SOUL_LIVE_DONE] = "the soul awarded, out",
+        [SOUL_LIVE_ENDED] = "the challenge ended, out",
+    };
+    SoulLiveSample s;
+    uint32_t state;
+    int event;
+    soul_live_set_readable_hook(xbox_guest_readable);
+    if (!soul_live_enabled()) {
+        if (s_soul_live_ch.kind != SOUL_LIVE_NONE || s_soul_live_vis) {
+            s_soul_live_ch.kind = SOUL_LIVE_NONE;
+            soul_live_reset(&s_soul_live_show);
+            soul_live_publish(now);
+        }
+        s_soul_live_setup_flow = 0;
+        return;
+    }
+    state = *(const uint32_t *)(m + flow + SOUL_LIVE_FLOW_STATE);
+    if (state == SOUL_LIVE_STATE_SETUP) {
+        if (flow != s_soul_live_setup_flow) {
+            s_soul_live_setup_flow = flow;
+            soul_live_read(m, xbox_guest_ram(), flow, &s_soul_live_ch);
+            soul_live_reset(&s_soul_live_show);
+            if (s_soul_live_ch.kind != SOUL_LIVE_NONE)
+                fprintf(stderr, "[SOUL] live: mission %04X has a %s challenge (trigger %u)\n",
+                        s_soul_live_ch.mission & 0xFFFFu,
+                        s_soul_live_ch.kind == SOUL_LIVE_COURSE ? "course" : "sheets",
+                        s_soul_live_ch.trigger);
+        }
+        return;
+    }
+    if (flow == s_soul_live_setup_flow) s_soul_live_setup_flow = 0;
+    if (s_soul_live_ch.kind != SOUL_LIVE_NONE && flow == s_soul_live_ch.flow
+     && (state == SOUL_LIVE_STATE_NEXT || state == SOUL_LIVE_STATE_HANDOVER)) {
+        s_soul_live_ch.kind = SOUL_LIVE_NONE;
+        soul_live_reset(&s_soul_live_show);
+    }
+    if (!soul_live_sample(m, xbox_guest_ram(), &s_soul_live_ch, &s)) {
+        soul_live_reset(&s_soul_live_show);
+        soul_live_publish(now);
+        return;
+    }
+    event = soul_live_step(&s_soul_live_show, s_soul_live_ch.kind, &s, now);
+    if (event == SOUL_LIVE_PULSED)
+        fprintf(stderr, "[SOUL] live: a pulse, %d of %u sheets\n", s.progress,
+                s_soul_live_ch.nsheets);
+    else if (event != SOUL_LIVE_SAME)
+        fprintf(stderr, "[SOUL] live: %s\n", said[event]);
+    soul_live_publish(now);
+}
+
+/* The overlay's view of the live indicator: the badge shows while a
+ * challenge is on track, red as it fails. */
+void xbox_hud_read_soul_live(int *show, float *red, float *alpha, float *scale)
+{
+    uint32_t bits[3];
+    for (int i = 0; i < 3; i++)
+        bits[i] = __atomic_load_n(&s_soul_live_bits[i], __ATOMIC_ACQUIRE);
+    *show = __atomic_load_n(&s_soul_live_vis, __ATOMIC_ACQUIRE);
+    memcpy(red, &bits[1], 4);
+    memcpy(alpha, &bits[0], 4);
+    memcpy(scale, &bits[2], 4);
+}
+
 /* The overlay's view of the soul popup: ours shows by hud_soul_shown,
  * one player only, and fades out with the game's own fade. */
 void xbox_hud_read_soul(int *show, int *number, float *out)
@@ -15977,6 +17097,73 @@ static void hud_lap_caught(void)
     hud_px_through(PX_LAP);
 }
 static void hud_hook_lap(void) { hud_lap_caught(); }
+
+/* ---- The game's own mission banner --------------------------------------
+ * The text box draw (0xF8130) puts up every window the game shows. The
+ * mission's window is the banner-styled one (the style word at +0x48),
+ * and the draw itself draws only while the box's state (+0x170) is
+ * 2..7 -- outside that it returns having drawn nothing, so the catch
+ * gates on the same range and calls the rest through. What it draws is
+ * the text typed so far, in the box at +0x54.
+ *
+ * In Deck the Encore banner and the corner strip carry the objective,
+ * so the game's own draw of it stands down (the owner's word, Dec 26,
+ * 2026: replace, not cover up) -- the draw only, and only while the box
+ * is provably showing the objective the mission reader published from
+ * the runner's slot 2: the typed text, cleaned, is the start of that
+ * line (hud_rules.h decides). The reader, the strip, the banner's
+ * trigger and the phone's goal all read the runner's fields, never this
+ * draw, so standing it down touches nothing they read. A talk box, a
+ * different banner, a line that does not match, split screen, Classic:
+ * the game's draw, untouched. */
+#define HUD_BANNER_TEXT_OFF 0x54u   /* the typed-so-far line, inside the box */
+#define HUD_BANNER_TEXT_MAX 160u    /* bytes of it the catch reads; +0x54+160
+                                     * stays inside the need the state field
+                                     * already sets (0x174) */
+static unsigned long s_cnt_banner_skip;
+static void hud_banner_caught(void)
+{
+    static uint32_t l_node, l_style, l_state;
+    static int l_obj = -1, l_ours = -1;
+    uint32_t node = g_ecx, style, state;
+    double now = jsrf_now();
+    char goal[sizeof s_phone_goal.line], typed[HUD_BANNER_TEXT_MAX + 1];
+    size_t tn = 0;
+    int obj = 0, ours, nul = 0;
+    typed[0] = 0;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, s_px_need[PX_BANNER])) {
+        hud_px_through(PX_BANNER);
+        return;
+    }
+    style = MEM32(node + s_hud_poff[PO_BANNER_STYLE]);
+    state = MEM32(node + s_hud_poff[PO_BANNER_STATE]);
+    if ((style & HUD_BANNER_STYLE) && state >= 2u && state <= 7u
+        && hud_goal_now(goal, sizeof goal, now)) {
+        while (tn < HUD_BANNER_TEXT_MAX) {
+            uint8_t c = MEM8(node + HUD_BANNER_TEXT_OFF + (uint32_t)tn);
+            if (!c) { nul = 1; break; }
+            typed[tn++] = (char)c;
+        }
+        typed[tn] = 0;
+        if (nul) obj = hud_banner_is_objective(goal, typed);
+    }
+    ours = hud_banner_skip(hud_skip_style() != 0 || recomp_hud_hidden(), style, state, obj)
+        && now >= s_snap.multi_until;
+    if (hud_logging() && (node != l_node || style != l_style || state != l_state
+                          || obj != l_obj || ours != l_ours)) {
+        l_node = node; l_style = style; l_state = state; l_obj = obj; l_ours = ours;
+        fprintf(stderr, "[HUDBANNER] t=%.2f node %08X style %08X state %u typed \"%s\" -> %s, left out %lu\n",
+                now, node, style, state, typed,
+                ours ? "stood down, Encore's banner carries the line" : "the game's own draw",
+                s_cnt_banner_skip);
+    }
+    if (ours) {
+        s_cnt_banner_skip++;
+        g_esp += 8; return;   /* ret 4 */
+    }
+    hud_px_through(PX_BANNER);
+}
+static void hud_hook_banner(void) { hud_banner_caught(); }
 
 /* The overlay's view of the race: the timer while its node drew in the
  * last 0.1 s and was taken, and the place and lap only while both were. */

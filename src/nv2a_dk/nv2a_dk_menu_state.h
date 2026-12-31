@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "dk_phone_tag.h"   /* PhTag's picture kinds, for the choice previews */
 
 #ifdef __cplusplus
 extern "C" {
@@ -59,6 +60,7 @@ enum {
     DK_ROW_F_NEXTSTART = 1u << 6,  /* takes hold from the next start; on a SECTION it covers its rows */
     DK_ROW_F_TRKRM  = 1u << 7,  /* the Music page's remove-track row: staged like CUSTOM, its own stage */
     DK_ROW_F_NOWRAP = 1u << 8,  /* left/right stop at the ends instead of wrapping (the volume rows) */
+    DK_ROW_F_SUB    = 1u << 9,  /* a setting of the row above it: drawn indented under it (RANDOM GRAFFITI's POOL) */
 };
 
 const DkPage *dk_menu_pages(int *count);
@@ -72,6 +74,34 @@ int  dk_menu_focus_row(void);          /* the page's remembered focus row */
 void dk_menu_set_focus_row(int row);
 int  dk_menu_row_nchoices(const DkRow *r);
 unsigned dk_menu_row_flags(const DkRow *r);
+/* The text a CHOICE row's closed chip shows, when the row's own
+ * choices[cur] is not a state worth naming (CHANGE GRAFFITI's chip
+ * named whichever size sat at its pick index). Returns 1 and fills
+ * buf when the row overrides it; 0 leaves the front-end to its
+ * usual choices[get()]. */
+int  dk_menu_row_closed_value(const DkRow *r, char *buf, size_t n);
+/* A choice list item's picture, the Encore Phone's arrangement
+ * carried to the overlay: the GRAFFITI page's two lists show the
+ * design they are talking about. CHANGE GRAFFITI's sizes step
+ * shows the design now on the focused size (PH_TAG_ROW); its
+ * designs step shows the focused design itself (PH_TAG_BIG);
+ * REMOVE IMPORTED TAG shows the focused tag (PH_TAG_BIG).
+ * Returns 0 when the row's list carries no pictures. Otherwise
+ * out->state is DK_PREVIEW_READY (px holds w x h premultiplied
+ * RGBA) or DK_PREVIEW_WAIT -- still being read, or there is none
+ * to read: the front-end reserves room_h and draws nothing, never
+ * a stand-in. room_w/room_h are the strip to reserve either way,
+ * so the list never jumps when a picture lands. */
+enum { DK_PREVIEW_WAIT, DK_PREVIEW_READY };
+typedef struct {
+    int state;
+    int pic;                    /* PH_TAG_ROW or PH_TAG_BIG */
+    const uint8_t *px;          /* READY only: w * h * 4 bytes */
+    int w, h;                   /* the picture's own size */
+    int room_w, room_h;         /* the strip to reserve */
+    int solid;                  /* how much of the canvas is covered, percent */
+} DkPreview;
+int  dk_menu_choice_preview(const DkRow *r, int idx, DkPreview *out);
 int  dk_menu_tp_ready(void);
 int  dk_menu_map_avail(void);
 int  dk_menu_music_stage(void);

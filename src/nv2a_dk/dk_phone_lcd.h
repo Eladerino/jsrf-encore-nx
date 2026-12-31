@@ -34,6 +34,7 @@ typedef struct { int left, right; } PhKeys;
 typedef struct {
     const char *clock, *dow, *day;      /* "21:47", "THU", "24" */
     const char *area, *goal, *track;    /* "" leaves the piece out */
+    const char *tags;                   /* "12/30": the area's spots done of total, at the right of its tape; NULL leaves it out */
     float reel;                         /* the reels' angle */
     float prog;                         /* tape wound across, 0 to 1 */
     int   scroll;                       /* pixels the tape's label has moved */
@@ -117,6 +118,7 @@ typedef struct {
     float at;                           /* how far across it stands, 0 to 1 */
     int   touch;                        /* say it for a finger */
     PhKeys keys;
+    int   shell;                        /* what stands there: 0 the phone, 1 the watch, 2 the radio */
 } PhPlacePage;
 
 void ph_lcd_place(PhLcd *s, const PhPlacePage *a);
@@ -131,6 +133,8 @@ void ph_lcd_flash(PhLcd *s);            /* the one bright frame of the light com
 void ph_lcd_bars(PhLcd *s);             /* the bars alone, before standby */
 /* Step k (0 to 3) of one screen pushing another off; back comes from the left. */
 void ph_lcd_push(PhLcd *out, const PhLcd *from, const PhLcd *to, int k, int back);
+/* The watch or the radio up for a new song: the song's name in the part of the screen that shows. */
+void ph_lcd_peek(PhLcd *s, const char *clock, const char *line, int scroll);
 void ph_lcd_outer(PhOuter *s, const char *clock, const char *line, int scroll, int note);
 
 /* Names from outside (songs, files) in letters the phone has: accents come

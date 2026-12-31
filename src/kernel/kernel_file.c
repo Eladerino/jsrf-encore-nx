@@ -631,6 +631,37 @@ void xbox_custom_track_disarm(void)
     __atomic_store_n(&s_custom_track_armed, 0, __ATOMIC_RELEASE);
 }
 
+/* The standing map: the carrier stream's id-to-file resolution for
+ * as long as a custom is the intended current song. The one-shot arm
+ * above serves the single open inside a fabricated PlayBGM call; the
+ * map is what later natural opens of the same stream resolve through
+ * -- an area re-entry, a crossfade re-open -- so a custom survives
+ * the game's own re-requests of its carrier instead of silently
+ * reverting to the carrier's own file or to nothing. It is set by
+ * the fire sites when a custom starts and cleared by the music
+ * consumers when the custom stops being current (a game track fired,
+ * the hand-back fired or dropped, the pick's state cleared). The
+ * arm's claim runs first, so a fire in flight is never disturbed. */
+static volatile int s_custom_track_mapped;
+static char s_custom_track_map_path[MAX_PATH];
+
+void xbox_custom_track_map(const char *abs_host_path)
+{
+    if (!abs_host_path) return;
+    snprintf(s_custom_track_map_path, MAX_PATH, "%s", abs_host_path);
+    __atomic_store_n(&s_custom_track_mapped, 1, __ATOMIC_RELEASE);
+}
+
+void xbox_custom_track_unmap(void)
+{
+    __atomic_store_n(&s_custom_track_mapped, 0, __ATOMIC_RELEASE);
+}
+
+int xbox_custom_track_mapped(void)
+{
+    return __atomic_load_n(&s_custom_track_mapped, __ATOMIC_ACQUIRE);
+}
+
 int xbox_custom_track_armed(void)
 {
     return __atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE);
@@ -651,7 +682,8 @@ static int switch_custom_track_take(const char *path, char *out, size_t out_n)
     char folded[MAX_PATH];
     size_t len, i;
     int want = 1;
-    if (!path || !__atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE))
+    if (!path || (!__atomic_load_n(&s_custom_track_armed, __ATOMIC_ACQUIRE)
+                && !__atomic_load_n(&s_custom_track_mapped, __ATOMIC_ACQUIRE)))
         return 0;
     len = strlen(path);
     if (len >= sizeof folded)
@@ -668,6 +700,13 @@ static int switch_custom_track_take(const char *path, char *out, size_t out_n)
     leaf = leaf ? leaf + 1 : folded;
     if (strcmp(leaf, "s_set_01a.adx") != 0)
         return 0;
+    if (__atomic_load_n(&s_custom_track_mapped, __ATOMIC_ACQUIRE)) {
+        snprintf(out, out_n, "%s", s_custom_track_map_path);
+        fprintf(stderr, "[CUSTOM] stream %s -> %s (standing map)\n",
+                leaf, out);
+        xbox_now_playing_notify_custom(out);
+        return 1;
+    }
     if (!__atomic_compare_exchange_n(&s_custom_track_armed, &want, 0, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return 0;   /* another open took it first */

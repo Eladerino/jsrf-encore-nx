@@ -42,6 +42,7 @@ int main(int argc, char **argv)
                         .goal = "Collect 10 Spray Cans!", .track = track, .reel = 1.3f, .prog = .35f, .scroll = 7 };
         ph_lcd_standby(&s, &a); put(f);
         a.keys.right = 1; ph_lcd_standby(&s, &a); put(f);
+        a.keys.right = 0; a.tags = "5/16"; ph_lcd_standby(&s, &a); put(f);   /* the area's spots, at the right of its row */
     }
     ph_lcd_bars(&s); put(f);
     ph_lcd_flash(&s); put(f);
@@ -135,6 +136,16 @@ int main(int argc, char **argv)
         k.spots = 96; k.souls = 32; k.you[1] = 9e5f;
         ph_lcd_map(&s, &a); a.close = 0; ph_lcd_map(&s, &a); ph_lcd_standby(&s, &h);
         ph_map_free(map);
+    }
+    {   /* the watch: up for a new song, a long name and a short one, and on PLACE's page beside the phone */
+        PhPlacePage a = { .clock = "21:47", .at = .2f };
+        ph_lcd_peek(&s, "21:47", track, 0); put(f);
+        ph_lcd_peek(&s, "21:47", track, 90); put(f);
+        ph_lcd_peek(&s, "9:05", "SIDE B", 90); put(f);
+        ph_lcd_place(&s, &a); put(f);
+        a.shell = 1; ph_lcd_place(&s, &a); put(f);
+        a.shell = 2; ph_lcd_place(&s, &a); put(f);
+        for (i = 0; i < 500; i++) ph_lcd_peek(&s, "21:47", i & 1 ? "" : "A NAME THAT GOES ON AND ON AND ON WELL PAST THE EDGE OF THE SCREEN AND THEN SOME", i * 7);
     }
     ph_lcd_outer(&o, "21:47", track, 0, 0); fwrite(o.px, 1, sizeof o.px, f);
     ph_lcd_outer(&o, "21:47", track, 37, 1); fwrite(o.px, 1, sizeof o.px, f);

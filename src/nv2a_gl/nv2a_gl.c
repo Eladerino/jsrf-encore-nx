@@ -1631,7 +1631,7 @@ static int gl_init(uint32_t w, uint32_t h)
                     "settings; --windowed starts in a window)\n");
         }
 #endif
-        g_window = SDL_CreateWindow("JSRF Unleashed",
+        g_window = SDL_CreateWindow("JSRF Encore",
                                     SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                     ww, wh, flags);
     }
@@ -1707,10 +1707,10 @@ __attribute__((unused)) static void sdl_cfg_path(char *buf, size_t n)
     const char *f = getenv("JSRF_SETTINGS_FILE"), *x = getenv("XDG_CONFIG_HOME"),
                *h = getenv("HOME");
 #if defined(_WIN32)
-    /* %LOCALAPPDATA%\JSRF Unleashed\settings: the launcher's, which also
+    /* %LOCALAPPDATA%\JSRF Encore\settings: the launcher's, which also
      * passes it as JSRF_SETTINGS_FILE. */
     const char *ad = getenv("LOCALAPPDATA");
-    if (!(f && *f) && ad && *ad) { snprintf(buf, n, "%s/JSRF Unleashed/settings", ad); return; }
+    if (!(f && *f) && ad && *ad) { snprintf(buf, n, "%s/JSRF Encore/settings", ad); return; }
 #endif
     if (f && *f)      snprintf(buf, n, "%s", f);
     else if (x && *x) snprintf(buf, n, "%s/jsrf-unleashed/settings", x);
