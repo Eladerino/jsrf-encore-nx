@@ -10,6 +10,19 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
+## After 0.7.5 - in development
+
+Not in any build yet: tested on a computer only, without the game.
+
+- **Android: frames can be finished before their moment.** Encore waited for a
+  frame's moment and only then drew it into the window, with the HUD and the
+  menu, so the last work on it landed where an even picture is won or lost.
+  `pace_tail=1` in `options.txt` draws first and waits last. It is off until a
+  phone has shown what it does: `pace_tail=ab` plays a minute of each in turn
+  and writes to the log how many frames were ready in time, and how many were
+  on the screen for as long as they should be. That the drawing belongs before
+  the wait is Rossybergg's finding for ReJet.
+
 ## After 0.7.4 - in development
 
 Not in any build yet: tested on a computer only.

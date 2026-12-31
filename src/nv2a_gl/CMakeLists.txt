@@ -35,6 +35,7 @@ set(NV2A_GL_SOURCES
     nv2a_gfx_thread.c
     nv2a_shader_cache.c
     nv2a_smaa.c                 # SMAA's sources and look-up textures (smaa/)
+    nv2a_pace_egl.c             # when a frame was finished and shown (Android)
     nv2a_post.c                 # CRT filter, vignette, anti-aliasing, sharpen: the window's pass
 )
 if(APPLE)
