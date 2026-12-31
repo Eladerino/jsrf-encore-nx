@@ -7871,6 +7871,33 @@ static unsigned long g_slice_tc_ends, g_slice_tc_handoffs;
  * The first is the exemption working; the second is where CRI's lock can
  * still be broken, so it is logged as it happens, not only in [LOCK]. */
 static unsigned long g_slice_tc_kept, g_slice_tc_caps;
+/*
+ * The music library's turn: CRI ADX's thread, once a vblank.
+ *
+ * The turn (0x00141F10) sets this flag, does its work and clears it. It takes
+ * no lock, because it runs just above normal priority: on the console the
+ * game's thread cannot run until it is done. It is not time-critical, so the
+ * rules for such a thread (RECOMP_SLICE_TC_MS, tc_keeps_lock) pass it by, and
+ * two things here let the game's thread in halfway: the end of a slice, and
+ * every critical section it enters, free or not. A game thread that stops a
+ * song there empties a stream the turn is reading, and the library's answer
+ * to a buffer it finds inconsistent is a jump to itself (0x0013F900): the
+ * music thread never comes back. ReJet (by Rossybergg) froze that way twice.
+ *
+ * So while the flag is set, a thread above normal priority keeps the guest
+ * lock past the slice, up to the same cap as a time-critical one, and across
+ * a section nobody holds. That narrows the gap; the real lock closes it
+ * (port/adx_lock.c). RECOMP_ADX_TURN_KEEP=0: as before.
+ */
+#define ADX_TURN_FLAG 0x0026173Cu
+static unsigned long g_slice_turn_kept, g_slice_turn_caps;
+static int adx_turn_here(void)
+{
+    static int on = -1;
+    if (!BRIDGE_MEM32(ADX_TURN_FLAG)) return 0;
+    if (on < 0) { const char *e = getenv("RECOMP_ADX_TURN_KEEP"); on = !(e && !atoi(e)); }
+    return on && xbox_thread_guest_priority(GetCurrentThread()) > THREAD_PRIORITY_NORMAL;
+}
 /* Every take of the lock, by any thread: a hand-over waits for it to move. */
 static unsigned long g_lock_acquires;
 /* The same count for a hand-over watching from far above in this
@@ -7929,6 +7956,66 @@ static int guest_lock_on(void)
     }
     return g_guest_lock_enabled;
 }
+/*
+ * The witness: how often another thread gets into the middle of the music
+ * library's turn (ADX_TURN_FLAG above). Always on, because no log so far has
+ * a line that would show it, and "it never happens on a phone" and "it
+ * happens a hundred times a minute and mostly does no harm" call for
+ * different fixes. Both calls run with the guest lock held, so the state
+ * needs no lock of its own, and cost one load while no turn is under way.
+ *
+ * What is counted is a thread that could not have run there on the console:
+ * one of no higher priority than the turn's, and not after a wait, which
+ * lets others run there too. The timer thread delivers interrupts, which
+ * interrupt a turn on the console as well.
+ */
+static void kthread_last_call(unsigned *ordinal, uint32_t *caller, int *inside);
+static int kernel_call_waits(ULONG ordinal);
+static unsigned long g_turn_tid;        /* the thread whose turn it is, 0 if not known */
+static int           g_turn_prio;
+static int           g_turn_open;       /* it let the guest lock go, and not to wait */
+static unsigned      g_turn_ord;        /* its last kernel call ... */
+static uint32_t      g_turn_caller;
+static int           g_turn_inside;     /* ... and whether that is where it let go */
+static unsigned long g_turn_breaks;
+unsigned long xbox_adx_turn_breaks(void) { return __atomic_load_n(&g_turn_breaks, __ATOMIC_RELAXED); }
+static void adx_turn_released(void)
+{
+    unsigned long me;
+    if (!BRIDGE_MEM32(ADX_TURN_FLAG)) { g_turn_tid = 0; g_turn_open = 0; return; }
+    /* The thread that set the flag held the guest lock then, so the first
+     * to let it go with the flag set is that thread. */
+    me = GetCurrentThreadId();
+    if (!g_turn_tid) {
+        g_turn_tid = me;
+        g_turn_prio = xbox_thread_guest_priority(GetCurrentThread());
+    }
+    if (g_turn_tid != me) return;
+    kthread_last_call(&g_turn_ord, &g_turn_caller, &g_turn_inside);
+    /* While its turn keeps the lock across free sections, one it lets go
+     * at is held, and that is a wait too. */
+    g_turn_open = !(g_turn_inside && (kernel_call_waits(g_turn_ord)
+                                      || (g_turn_ord == 277 && adx_turn_here())));
+}
+static void adx_turn_acquired(void)
+{
+    unsigned long me, n;
+    if (!g_turn_open) return;
+    if (!BRIDGE_MEM32(ADX_TURN_FLAG)) { g_turn_tid = 0; g_turn_open = 0; return; }
+    me = GetCurrentThreadId();
+    if (me == g_turn_tid) { g_turn_open = 0; return; }
+    if (me == xbox_kernel_tid()
+     || xbox_thread_guest_priority(GetCurrentThread()) > g_turn_prio) return;
+    g_turn_open = 0;            /* once for each time it is let go */
+    n = __atomic_add_fetch(&g_turn_breaks, 1, __ATOMIC_RELAXED);
+    if (n <= 3 || !(n & (n - 1)))
+        fprintf(stderr, "  [ADXT] thread %lu ran in the middle of the music thread's turn "
+                        "(thread %lu, priority %d, %s ordinal %u from 0x%08X; %lu time(s))\n",
+                me, g_turn_tid, g_turn_prio,
+                g_turn_inside ? "inside" : "at a slice end, last call",
+                g_turn_ord, g_turn_caller, n);
+}
+
 void xbox_guest_lock_acquire(void)
 {
     if (!guest_lock_on() || t_guest_holds) return;
@@ -8015,6 +8102,7 @@ void xbox_guest_lock_acquire(void)
     g_lock_owner_pt = pthread_self();
 #endif
     g_lock_since = t_guest_since;
+    adx_turn_acquired();
 }
 
 /*
@@ -8113,6 +8201,9 @@ void xbox_guest_lock_stats(void)
     fprintf(stderr, "        counters cumulative: time-critical slice ends kept %lu, "
                     "time-critical cap reached %lu (RECOMP_SLICE_TC_MS)\n",
             g_slice_tc_kept, g_slice_tc_caps);
+    fprintf(stderr, "        counters cumulative: slice ends the music thread's turn kept %lu, "
+                    "its cap reached %lu, other threads in the middle of it %lu\n",
+            g_slice_turn_kept, g_slice_turn_caps, g_turn_breaks);
     g_slice_handoffs = 0;
     g_slice_handoff_timeouts = 0;
     g_slice_held_raised = 0;
@@ -8124,6 +8215,7 @@ void xbox_guest_lock_release(void)
     if (lock_watch())
         g_lock_hold_ms[lock_slot()] +=
             (long long)GetTickCount64() - t_guest_since;
+    adx_turn_released();
     t_guest_holds = 0;
     g_lock_owner = 0;
     LeaveCriticalSection(&g_guest_lock);
@@ -8481,7 +8573,8 @@ void xbox_guest_lock_yield_now(void)
      * Measured from the slice start, like the raised-IRQL rule, so a cap
      * reached once is not reset by the holder's own retakes.
      */
-    if (tc_holder) {
+    int turn_holder = !tc_holder && adx_turn_here();
+    if (tc_holder || turn_holder) {
         static long long tc_cap = -1;
         long long ran = (long long)GetTickCount64() - g_slice_since;
         if (tc_cap < 0) { const char *e = getenv("RECOMP_SLICE_TC_MS");
@@ -8490,17 +8583,18 @@ void xbox_guest_lock_yield_now(void)
                                               "guest lock past the slice, up to %lld ms "
                                               "(RECOMP_SLICE_TC_MS=0: as before)\n", tc_cap); }
         if (ran < tc_cap) {
-            g_slice_tc_kept++;
+            if (turn_holder) g_slice_turn_kept++; else g_slice_tc_kept++;
             return;
         }
         if (tc_cap) {
-            unsigned long n = ++g_slice_tc_caps;
+            unsigned long n = turn_holder ? ++g_slice_turn_caps : ++g_slice_tc_caps;
             /* Each line is a moment the freeze could start; the first few
              * say where, the powers of two that it keeps happening. */
             if (n <= 3 || !(n & (n - 1)))
-                fprintf(stderr, "  [LOCK] a time-critical holder ran %lld ms without "
+                fprintf(stderr, "  [LOCK] %s ran %lld ms without "
                                 "blocking and offered the guest lock at the cap, "
-                                "%d thread(s) queued (%lu time(s))\n", ran,
+                                "%d thread(s) queued (%lu time(s))\n",
+                        turn_holder ? "the music thread's turn" : "a time-critical holder", ran,
                         (int)__atomic_load_n(&g_xbox_guest_cpu_preempt, __ATOMIC_RELAXED), n);
         }
     }
@@ -9188,6 +9282,24 @@ static int tc_keeps_lock(ULONG ordinal)
     return 1;
 }
 
+/* A critical section entered in the music library's turn keeps the guest lock
+ * too (ADX_TURN_FLAG). Nearly always the section is free, and on the console
+ * taking a free one lets nobody run. One that is held is a real wait: then
+ * xbox_RtlEnterCriticalSection lets the guest lock go itself. */
+static int adx_turn_keeps_lock(ULONG ordinal)
+{
+    return ordinal == 277 && t_guest_holds && adx_turn_here();
+}
+
+/* Kernel calls that wait, on the console too: other threads run meanwhile. */
+static int kernel_call_waits(ULONG ordinal)
+{
+    switch (ordinal) {
+    case 99: case 158: case 159: case 231: case 233: case 234: case 235: return 1;
+    default: return 0;
+    }
+}
+
 /* Kernel calls that can block: the lock is dropped across them so another
  * guest thread can make the progress this one is waiting for. */
 static int kernel_call_blocks(ULONG ordinal)
@@ -9272,6 +9384,14 @@ typedef struct {
 static KThreadState g_kthreads[KTHREAD_SLOTS];
 static volatile long g_kthread_n;
 static RECOMP_TLS KThreadState *t_kthread;
+
+/* This thread's last kernel call, and whether it is still in it. */
+static void kthread_last_call(unsigned *ordinal, uint32_t *caller, int *inside)
+{
+    *ordinal = t_kthread ? t_kthread->ordinal : 0u;
+    *caller = t_kthread ? t_kthread->caller : 0u;
+    *inside = t_kthread && !t_kthread->left_ms;
+}
 
 static void kthread_note_wait(uint32_t obj, int no_timeout)
 {
@@ -9971,6 +10091,8 @@ static void kernel_thunk_dispatch(void)
             wl = 0;
         }
         if (blocks && (ordinal == 224 || ordinal == 231) && tc_keeps_lock(ordinal))
+            blocks = 0;
+        if (blocks && adx_turn_keeps_lock(ordinal))
             blocks = 0;
         if (blocks) xbox_guest_lock_release();
         bridge();

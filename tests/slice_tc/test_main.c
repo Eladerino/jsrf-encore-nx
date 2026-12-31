@@ -50,7 +50,10 @@ int main(void)
     const char *e = getenv("RECOMP_SLICE_TC_MS");
     int cap_on = !(e && atoll(e) == 0);
     unsigned long h0;
-    printf("slice_tc: RECOMP_SLICE_TC_MS=%s\n", e ? e : "(unset)");
+    const char *k = getenv("RECOMP_ADX_TURN_KEEP");
+    int keep_on = !(k && atoi(k) == 0);
+    printf("slice_tc: RECOMP_SLICE_TC_MS=%s RECOMP_ADX_TURN_KEEP=%s\n",
+           e ? e : "(unset)", k ? k : "(unset)");
 
     /* An ordinary holder: the 4 ms slice as it always was. */
     g_prio = 0; g_queued = 1; new_slice();
@@ -89,6 +92,24 @@ int main(void)
     /* A holder that dropped from time-critical goes back to the 4 ms slice. */
     g_prio = 0; g_queued = 1; new_slice();
     CHECK(tick_at(5), "back at normal priority the 4 ms slice applies again");
+
+    /* The music library's turn: above normal, far below time-critical. */
+    { unsigned long kept = g_slice_turn_kept, tc = g_slice_tc_kept, caps;
+      g_prio = THREAD_PRIORITY_ABOVE_NORMAL; g_queued = 1; new_slice();
+      CHECK(tick_at(5), "above normal but in no turn, the 4 ms slice applies");
+      s_turn_flag = 1; new_slice();
+      if (cap_on && keep_on) {
+          CHECK(!tick_at(5) && !tick_at(49), "in its turn the music thread keeps the lock past the slice");
+          CHECK(g_slice_turn_kept == kept + 2 && g_slice_tc_kept == tc,
+                "counted as the turn's, not as time-critical");
+          caps = g_slice_turn_caps;
+          CHECK(tick_at(50) && g_slice_turn_caps == caps + 1, "and offers it at the same cap");
+      } else {
+          CHECK(tick_at(5), "with either switch at 0 it lets go at 4 ms");
+      }
+      g_prio = 0; new_slice();
+      CHECK(tick_at(5), "the game's own thread, at normal priority, is not kept in a turn");
+      s_turn_flag = 0; }
 
     printf("slice_tc: %s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;

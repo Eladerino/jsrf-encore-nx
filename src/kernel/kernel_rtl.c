@@ -554,7 +554,15 @@ VOID __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSectio
         xbox_guest_backtrace(10);
         fflush(stderr);
     }
-    EnterCriticalSection(cs);
+    /* The dispatcher has let the guest lock go before it gets here, but for
+     * the music library's turn, which keeps it across a free section
+     * (adx_turn_keeps_lock, kernel_bridge.c). This one is held, and its
+     * holder may need the guest lock to give it back. */
+    { extern int  xbox_guest_lock_drop(void)       __attribute__((weak));
+      extern void xbox_guest_lock_retake(int held) __attribute__((weak));
+      int guest = xbox_guest_lock_drop ? xbox_guest_lock_drop() : 0;
+      EnterCriticalSection(cs);
+      if (guest) xbox_guest_lock_retake(guest); }
     xbox_cs_note_owner(cs);
     if (g_cs_contention_reports <= 16) {
         fprintf(stderr, "  [CS] thread %lu acquired 0x%08X\n",
