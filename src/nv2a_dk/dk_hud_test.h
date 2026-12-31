@@ -15,6 +15,7 @@
  * 15 the loading screen                   16 the pause page (without its map)
  * 17 the notebook                         18 the skaters (without a picture)
  * 19 the pause page with the city, likewise   20 a mission's briefing, likewise
+ * 21 the Garage's pages, one by one
  *
  * Pure over HkState and a clock, for the mockup and the host tests. */
 #ifndef DK_HUD_TEST_H
@@ -25,7 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define HK_TESTS 20
+#define HK_TESTS 21
 
 /* A box with words typing at 30 letters a second, the ones from mark to
  * mark_end coloured, and the button up a moment after the last. */
@@ -42,7 +43,8 @@ static inline void hk_test_talk(HkTalk *k, const char *words, float t, int mark,
 }
 
 /* The full screens among them: 1 the loading screen, 2 the pause page, which
- * goes down its rows a second each, 3 the notebook, 4 the skaters, 5 a briefing, a kind of mission after another. */
+ * goes down its rows a second each, 3 the notebook, 4 the skaters, 5 a briefing, a kind of mission after another,
+ * 6 the Garage, a page a second. */
 static inline void hk_test_book(HkBook *k, float t)
 {
     static const char *const line[HK_BOOK_LINES] = { "SPRAY EVERY TAG IN THE AREA", "TEN RAILS IN A ROW", "GATE > WALL > ROOF", "50 TRICKS",
@@ -86,11 +88,40 @@ static inline void hk_test_brief(HkBrief *k, float t)
     k->clock = t;
     k->age = k->map_age = fmodf(t, 4);
 }
+static inline void hk_test_garage(HkGarage *g, int page, float t)
+{
+    static const char *const main_[] = { "SYSTEM", "SKATERS", "PRACTICE", "GRAFFITI", "MUSIC", "TEST RUN" }, *const sys[] = { "SAVE GAME", "SETTINGS" },
+        *const set[] = { "RUMBLE", "MUSIC", "EFFECTS" }, *const learn[] = { "FIRST STEPS", "TURNING", "WALLS", "RAILS", "HALFPIPES", "LONG JUMPS", "SPRAYING", "ROOFTOPS", "COMBOS" },
+        *const song[] = { "TEST: SIDE A", "NIGHT BUS", "RUST AND CHROME", "PAPER LANTERN (LONG WAY HOME MIX)", "STATIC BLOOM", "LOW TIDE", "NEON RAIN", "TWELVE STEPS", "OVERPASS", "LAST TRAIN" },
+        *const run[] = { "SPRAY", "TRICKS", "RACE", "FLAGS" }, *const stage[] = { "CANAL YARD", "OLD HARBOUR", "SIXTH STREET", "THE LONG WAY ROUND THE STADIUM", "GLASS MARKET", "HILL TOWN" };
+    static const struct { const char *const *t; int n; } list[HK_GARAGE_PAGES] = { { main_, 6 }, { sys, 2 }, { set, 3 }, { learn, 9 }, { song, 10 }, { run, 4 }, { stage, 6 } };
+    static const char *const best[HK_GARAGE_BEST] = { "NOVA|01:12.40|GOLD", "STATIC|01:15.02|GOLD", "REEL|01:21.77|SILVER", "PATCH|01:30.00|BRONZE", "" };
+    int i;
+    memset(g, 0, sizeof *g);
+    g->page = page;
+    g->at[0] = list[page].n;
+    g->at[1] = (int)(t * 2) % g->at[0];
+    g->at[2] = page == HK_GARAGE_SONGS ? 1 : -1;
+    g->at[3] = (int)t & 1;
+    g->vol[0] = 0.72f; g->vol[1] = 0.5f;
+    for (i = 0; i < g->at[0]; i++) {
+        snprintf(g->text[i], sizeof g->text[i], "%s", list[page].t[i]);
+        g->on[i] = page != HK_GARAGE_MAIN || i != 5;
+        g->done[i] = page == HK_GARAGE_LESSONS && i < 3;
+    }
+    if (page == HK_GARAGE_MAIN) snprintf(g->line, sizeof g->line, "%s", "TEST: WHAT THIS ONE IS FOR.");
+    if (page == HK_GARAGE_SYSTEM) snprintf(g->line, sizeof g->line, "%s", "TEST: KEEP YOUR GAME");
+    if (page == HK_GARAGE_SONGS) { snprintf(g->line, sizeof g->line, "%s", "THE TEST BAND, REMIXED BY SOMEONE ELSE"); snprintf(g->more, sizeof g->more, "%s", song[1]); }
+    if (page == HK_GARAGE_STAGES) { snprintf(g->line, sizeof g->line, "%s", "RACE"); for (i = 0; i < HK_GARAGE_BEST; i++) snprintf(g->best[i], sizeof g->best[i], "%s", best[i]); }
+    g->clock = t;
+    g->age = t;
+    g->pick_age = t - (float)((int)(t * 2)) / 2;
+}
 static inline int hk_test_page(HkPause *p, int n, float t)
 {
     static const HkSpot spot[6] = { { 0.30f, 0.30f }, { 0.62f, 0.24f }, { 0.74f, 0.52f }, { 0.40f, 0.66f }, { 0.24f, 0.52f }, { 0.58f, 0.78f } };
     int i;
-    if (n != 16 && n != 19) return n == 15 ? 1 : n == 17 ? 3 : n == 18 ? 4 : n == 20 ? 5 : 0;
+    if (n != 16 && n != 19) return n == 15 ? 1 : n == 17 ? 3 : n == 18 ? 4 : n == 20 ? 5 : n == 21 ? 6 : 0;
     memset(p, 0, sizeof *p);
     p->city = n == 19; p->both = 1; p->souls_all = 41;
     p->n = HK_PAUSE_ROWS;

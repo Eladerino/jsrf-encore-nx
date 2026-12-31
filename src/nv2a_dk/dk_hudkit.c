@@ -4721,6 +4721,177 @@ int hk_draw_specimen(HkBuf *b, float w, float h)
     return b->n - n0;
 }
 
+/* ---- The Garage -----------------------------------------------------------
+ * The owner's pick, Dec 31, 2026: the menu on the pause's wall, the line you
+ * are on in wet paint and the rest on tape, with a tape beside it. Its pages
+ * are the same: the settings painted as far as they are up, and a stage's best
+ * five in the tape's place. */
+#define GARAGE_SEEN 7           /* lines on the wall at once: a longer list goes by */
+
+/* A tape on the wall, its reels turning. */
+static void garage_tape(HkBuf *b, const char *t, float L, float T, float R, float clock, float u)
+{
+    const float v = (R - L) / (356 * u), z = u * v, cy = T + 134 * z, r = 38 * z, x0 = L + 120 * z, x1 = R - 120 * z;
+    float s = 18 * z;
+    page_plate(b, L, T, R, T + 224 * z, z);
+    rect(b, L + 15 * z, T + 14 * z, R - 15 * z, T + 52 * z, C_YEL_T, C_YEL_B);
+    if (text_width(t, s) > R - L - 50 * z) s *= (R - L - 50 * z) / text_width(t, s);
+    label(b, t, L + 25 * z, T + 33 * z - s / 2, s, C_INK);
+    round_rect(b, L + 14 * z, cy - r - 8 * z, R - 14 * z, cy + r + 8 * z, r + 8 * z, C_RIM);
+    round_rect(b, L + 15.5f * z, cy - r - 6.5f * z, R - 15.5f * z, cy + r + 6.5f * z, r + 6.5f * z, C_WINDOW);
+    reel(b, L + 62 * z, cy, r, 3.4f * z, clock * 1.4f, 0);
+    reel(b, R - 62 * z, cy, r, 3.4f * z, clock * 1.4f + 0.7f, 0);
+    rect(b, x0, cy - 15 * z, x1, cy + 15 * z, C_PRIMER, C_PRIMER);
+    rect(b, x0, cy - 15 * z, x0 + (x1 - x0) * 0.55f, cy + 15 * z, C_YEL_T, C_YEL_B);
+}
+
+/* The list, the pick in its place among what can be seen of it. */
+static void garage_list(HkBuf *b, const HkGarage *g, float x, float y, float room, float u)
+{
+    const int n = g->at[0], pick = g->at[1];
+    int from = n > GARAGE_SEEN ? pick - GARAGE_SEEN / 2 : 0, i;
+    if (from > n - GARAGE_SEEN) from = n - GARAGE_SEEN;
+    if (from < 0) from = 0;
+    for (i = 0; i < 2; i++)                     /* there is more this way */
+        if (i ? from + GARAGE_SEEN < n : from > 0) {
+            const float ax = x - 15 * u, ay = i ? y + 312 * u : y + 6 * u, r = i ? 6 * u : -6 * u;
+            tri(b, ax - 6 * u, ay, C_YEL_T, ax + 6 * u, ay, C_YEL_T, ax, ay + r * 1.3f, C_YEL_T);
+        }
+    for (i = from; i < n && i < from + GARAGE_SEEN; i++) {
+        const char *t = g->text[i];
+        const float mark = g->done[i] || i == g->at[2] ? 46 * u : 0;
+        const int n1 = b->n;
+        float s = i == pick ? 32 * u : 18 * u, tw = text_width(t, s), most = room - mark - (i == pick ? 0 : 24 * u);
+        if (tw > most) { s *= most / tw; tw = most; }
+        if (i == pick) {
+            y += i > from ? 14 * u : 4 * u;
+            if (g->on[i]) paint_word(b, t, x + tw / 2, y + 14 * u, s, -0.045f, C_YEL_T, C_YEL_B, C_CYAN_B, 0x8, 0);
+            else paint_word(b, t, x + tw / 2, y + 14 * u, s, -0.045f, C_DIM, C_DIM, C_INK, 0, 0);
+            if (g->pick_age < DK_POP_S) scale_since(b, n1, x + tw / 2, y + 14 * u, 0.75f + 0.25f * ease_back(g->pick_age / DK_POP_S));
+            if (mark) book_tick(b, x + tw + 31 * u, y + 10 * u, 22 * u);
+            y += 62 * u;
+        } else {
+            hk_tape_label(b, t, x + (i % 3) * 4 * u, y + (18 * u - s) / 2, s, 1.2f * u, 31 + 9 * i, i & 1 ? 0.010f : -0.010f, 0);
+            if (!g->on[i]) fade_since(b, n1, 0.45f);
+            if (mark) book_tick(b, x + tw + 42 * u, y + 10 * u, 20 * u);
+            y += 41 * u;
+        }
+    }
+}
+
+/* One setting's paint, as far as it is up. */
+static void garage_meter(HkBuf *b, float x0, float x1, float y, float v, int on, float u)
+{
+    const float r = 13 * u;
+    if (v > 1) v = 1;
+    spray_fill(b, x0, x1, y - r, y - r, y + r, x1, 1.5f * u, 5, C_PRIMER, C_PRIMER, 0);
+    if (v > 0.004f) spray_fill(b, x0, x1, y - r, y - r, y + r, x0 + (x1 - x0) * v, 1.5f * u, 9, on ? C_YEL_T : C_TAPE_T, on ? C_YEL_B : C_TAPE_B, 1);
+}
+
+static void garage_settings(HkBuf *b, const HkGarage *g, float w, float u)
+{
+    const float x = 44 * u, m = fminf(330 * u, w * 0.42f), end = w - 60 * u;
+    int i, j;
+    for (i = 0; i < g->at[0] && i < 3; i++) {
+        const float y = (150 + i * 84) * u, tw = text_width(g->text[i], 38 * u);
+        const int on = i == g->at[1], n1 = b->n;
+        if (on) {
+            paint_word(b, g->text[i], x + tw / 2, y + 12 * u, 38 * u, -0.045f, C_YEL_T, C_YEL_B, C_CYAN_B, 0x4, 0);
+            if (g->pick_age < DK_POP_S) scale_since(b, n1, x + tw / 2, y + 12 * u, 0.75f + 0.25f * ease_back(g->pick_age / DK_POP_S));
+        } else hk_tape_label(b, g->text[i], x + i * 4 * u, y, 21 * u, 1.3f * u, 31 + 9 * i, i & 1 ? 0.010f : -0.012f, 0);
+        if (i) { garage_meter(b, m, end, y + 12 * u, g->vol[i - 1], on, u); continue; }
+        for (j = 0; j < 2; j++) {               /* on or off, the one it is in paint */
+            const char *t = j ? "OFF" : "ON";
+            const float at = m + (j ? 118 * u : 0);
+            if (j == !g->at[3]) paint_word(b, t, at + text_width(t, 32 * u) / 2, y + 12 * u, 32 * u, -0.05f, on ? C_YEL_T : C_WHITE, on ? C_YEL_B : C_WHITE, C_CYAN_B, 0x1, 0);
+            else hk_tape_label(b, t, at, y + 2 * u, 18 * u, 1.2f * u, 81 + j, 0.015f, 0);
+        }
+    }
+}
+
+/* A stage's best five: who, their time or points, and the rank it earned. */
+static void garage_best(HkBuf *b, const HkGarage *g, float L, float R, float T, float u)
+{
+    static const char *const nth[HK_GARAGE_BEST] = { "1ST", "2ND", "3RD", "4TH", "5TH" };
+    int i, j;
+    for (i = 0; i < HK_GARAGE_BEST; i++) {
+        const float y = T + i * 58 * u;
+        char part[3][HK_GARAGE_TEXT];
+        const char *p = g->best[i];
+        page_plate(b, L, y, R, y + 48 * u, u);
+        label(b, nth[i], L + 14 * u, y + 17 * u, 14 * u, i ? C_DIM : C_YEL_T);
+        for (j = 0; j < 3; j++) {
+            size_t k = 0;
+            while (*p && *p != '|' && k + 1 < sizeof part[j]) part[j][k++] = *p++;
+            part[j][k] = 0;
+            if (*p == '|') p++;
+        }
+        if (!part[0][0]) continue;
+        {
+            const float a = L + 64 * u, half = (R - a) * 0.5f;
+            float s = 13 * u;
+            if (text_width(part[0], s) > R - a - 14 * u) s *= (R - a - 14 * u) / text_width(part[0], s);
+            label(b, part[0], a, y + 9 * u, s, C_WHITE);
+            s = 13 * u;
+            if (text_width(part[1], s) > half) s *= half / text_width(part[1], s);
+            label(b, part[1], a, y + 27 * u, s, i ? C_WHITE : C_YEL_T);
+            s = 11 * u;
+            if (text_width(part[2], s) > half - 20 * u) s *= (half - 20 * u) / text_width(part[2], s);
+            label(b, part[2], R - 14 * u - text_width(part[2], s), y + 28 * u, s, C_CYAN_T);
+        }
+    }
+}
+
+static float garage_wide(const HkGarage *g, float w, float u) { return g->page == HK_GARAGE_STAGES ? fminf(396 * u, w * 0.50f) : fminf(356 * u, w * 0.42f); }
+
+int hk_draw_garage(HkBuf *b, const HkGarage *g, float w, float h)
+{
+    static const char *const title[HK_GARAGE_PAGES] = { "GARAGE", "SYSTEM", "SETTINGS", "PRACTICE", "MUSIC", "TEST RUN", "" };
+    const float u = h / 480.0f, in = g->age < 0.18f ? ease_out(g->age / 0.18f) : 1;
+    const char *t = g->page == HK_GARAGE_STAGES ? g->line : title[g->page];
+    const float wide = garage_wide(g, w, u), R = w - 40 * u, L = R - wide;
+    const int n0 = b->n;
+    float s = 38 * u;
+    int n1, i, learned = 0;
+    page_wall(b, w, h);
+    if (text_width(t, s) > w - 80 * u) s *= (w - 80 * u) / text_width(t, s);
+    paint_word(b, t, 34 * u + text_width(t, s) / 2, 52 * u, s, -0.05f, C_WHITE, C_WHITE, C_CYAN_B, 0x1, 0);
+    n1 = b->n;
+    if (g->page == HK_GARAGE_SETTINGS) return b->n - n0;
+    if (g->page == HK_GARAGE_STAGES) garage_best(b, g, L, R, 112 * u, u);
+    else {
+        const float z = wide / 356, T = 112 * u, B = T + 224 * z + 18 * u;
+        char say[HK_GARAGE_TEXT + 4];
+        garage_tape(b, g->page == HK_GARAGE_SONGS && g->more[0] ? g->more : "SIDE B", L, T, R, g->clock, u);
+        for (i = 0; i < g->at[0]; i++) learned += g->done[i] != 0;
+        if (g->page == HK_GARAGE_LESSONS) snprintf(say, sizeof say, "%d OF %d DONE", learned, g->at[0]);
+        else snprintf(say, sizeof say, "%s%s", g->page == HK_GARAGE_SONGS && g->line[0] ? "BY " : "", g->line);
+        if (say[0]) {                           /* under it, on up to two strips */
+            TalkRow row[2];
+            const int rows = (s = 15 * u, talk_fit(say, &s, wide - 16 * u, row, 2));
+            for (i = 0; i < rows; i++) {
+                char part[sizeof say];
+                memcpy(part, say + row[i].a, (size_t)(row[i].z - row[i].a));
+                part[row[i].z - row[i].a] = 0;
+                hk_tape_label(b, part, L - 4 * u + i * 8 * u, B + i * (s + 13 * u), s, 1.1f * u, 71 + 6 * i, i ? 0.008f : -0.010f, i == rows - 1);
+            }
+        }
+    }
+    fade_since(b, n1, in);
+    return b->n - n0;
+}
+
+int hk_draw_garage_list(HkBuf *b, const HkGarage *g, float w, float h)
+{
+    const float u = h / 480.0f, x = 36 * u, in = g->age < 0.18f ? ease_out(g->age / 0.18f) : 1;
+    const int n0 = b->n;
+    if (g->page == HK_GARAGE_SETTINGS) garage_settings(b, g, w, u);
+    else garage_list(b, g, x, 112 * u, w - 40 * u - garage_wide(g, w, u) - x - 26 * u, u);
+    move_since(b, n0, -(1 - in) * 50 * u, 0);
+    fade_since(b, n0, in);
+    return b->n - n0;
+}
+
 /* ---- A mission's briefing -------------------------------------------------
  * The owner's pick, Dec 31, 2026: the course painted across a wall. */
 const char *hk_mission_text(int kind)

@@ -1,6 +1,6 @@
 /* hud_page.h -- the full screens the Deck draws in the game's place: Now
- * Loading, a mission's briefing and the pause pages (port/recomp_manual.c, "Full screens"). Pure,
- * for tests/hud_catch.
+ * Loading, a mission's briefing, the pause pages and the Garage's
+ * (port/recomp_manual.c, "Full screens"). Pure, for tests/hud_catch.
  *
  * The game runs both as it always has: what loads, what is picked, what a
  * button does. Encore only leaves their pictures out and shows what they
@@ -17,7 +17,7 @@
 #include <string.h>
 
 /* The pages, in the order the overlay tells of them. */
-enum { PAGE_LOAD, PAGE_PAUSE, PAGE_BOOK, PAGE_SKATERS, PAGE_BRIEF, PAGE_KINDS };
+enum { PAGE_LOAD, PAGE_PAUSE, PAGE_BOOK, PAGE_SKATERS, PAGE_BRIEF, PAGE_GARAGE, PAGE_KINDS };
 
 /* Now Loading (0x66550). The same picture held behind a message (0x66660)
  * stays the game's: what comes next already runs in front of it. */
@@ -26,10 +26,12 @@ enum { PAGE_LOAD, PAGE_PAUSE, PAGE_BOOK, PAGE_SKATERS, PAGE_BRIEF, PAGE_KINDS };
 #define LOAD_BLACK  2u          /* a black screen in its place */
 #define LOAD_NEED   0xA8u
 
+/* The game's objects by their numbers: their holder, and where they start in it. */
+#define OBJECT_HOLDER 0x0022FCE0u
+#define OBJECT_TABLE  0x98u
+
 /* The pause screen's object (CPauseScreen), which every page of it asks. */
-#define PAUSE_OBJECT 0x1167u    /* its number among the game's objects, */
-#define PAUSE_HOLDER 0x0022FCE0u
-#define PAUSE_TABLE  0x98u      /* which start here in their holder */
+#define PAUSE_OBJECT 0x1167u    /* its number */
 #define PAUSE_LISTS  0xA0u      /* its lists' state: how many entries, and the row picked */
 #define PAUSE_COUNT  0x04u
 #define PAUSE_PICK   0x08u
@@ -150,6 +152,81 @@ static inline int book_text(const uint8_t *src, char *out, size_t cap)
 #define BRIEF_MAP_NEED 0x188u
 #define BRIEF_WAY_MAX   64
 #define BRIEF_THING_MAX 64
+
+/* The Garage's menu (CRoboyMenuFull), which each of its pages asks: Encore's
+ * page for each, by the draw that is the game's. Saving is a page of the
+ * game's own, and so are the skaters and the graffiti. */
+#define GARAGE_OBJECT 0x128Au
+#define GARAGE_ITEMS  0xB4u     /* its pages' lists, by the game's number for the page */
+#define GARAGE_NEED   0x17Cu
+#define GARAGE_ITEM   0x10u     /* an entry: */
+#define GARAGE_ID     0x00u
+#define GARAGE_ON     0x08u     /* it can be picked */
+#define GARAGE_VALUE  0x0Cu
+#define GARAGE_PICK   0x48u     /* in every page but the stages' */
+#define GARAGE_VALUES 0x50u     /* the settings': rumble, then two volumes, 0 to 1 */
+#define GARAGE_PLAYS  0x54u     /* the songs': the one that plays */
+#define GARAGE_RUN    0x44u     /* the stages': which kind of test run, */
+#define GARAGE_STAGE  0x4Cu     /* and which of them is picked */
+#define GARAGE_PAGE_NEED 0x5Cu
+/* Encore's numbers for them: HK_GARAGE_ in dk_hudkit.h. */
+enum { GARAGE_MAIN, GARAGE_SYSTEM, GARAGE_SETTINGS, GARAGE_LESSONS, GARAGE_SONGS, GARAGE_RUNS, GARAGE_STAGES, GARAGE_PAGES };
+#define GARAGE_LIST_MAX 30      /* the most a page has: its songs */
+#define GARAGE_TEXT  64
+/* The words the pages show, in five languages' tables like the notebook's
+ * but for the songs', which are in one. */
+#define GARAGE_HINTS   0x00225618u
+#define GARAGE_SAVES   0x00225B04u
+#define GARAGE_LEARNS  0x002258FCu
+#define GARAGE_TITLES  0x002254B0u
+#define GARAGE_CREDITS 0x00225528u
+#define GARAGE_TESTS   0x0022567Cu
+#define GARAGE_PLACES  0x0021BA68u
+#define GARAGE_PLACE_N 14
+#define GARAGE_WHO     0x0021BC60u     /* the skaters', by the game's number for each, not their picture's */
+#define GARAGE_WHO_N   24
+#define GARAGE_RANKS   0x0021C624u
+#define GARAGE_RANK_N  6
+/* A stage's best five, each an object of its own (0x11EDE0). */
+#define BEST_STAGE   0x48u      /* the stage's id, as its entry has it */
+#define BEST_ROW     0x4Cu
+#define BEST_RUN     0x50u      /* the kind of test run: 1, points; the others, a time */
+#define BEST_WHO     0x58u
+#define BEST_POINTS  0x5Cu
+#define BEST_POINT_RANK 0x60u
+#define BEST_TIME_RANK  0x64u
+#define BEST_MIN     0x70u
+#define BEST_SEC     0x74u
+#define BEST_HUND    0x78u
+#define BEST_NEED    0x7Cu
+#define BEST_ROWS    5
+
+/* Which of the game's lists each of ours is, and how many it has: the test
+ * runs' stages are four, from 8 on. 0 for the settings, which are in the page. */
+static inline int garage_list(int page, int run, int *count)
+{
+    static const uint8_t list[GARAGE_PAGES] = { 0, 1, 13, 3, 5, 6, 8 }, n[GARAGE_PAGES] = { 6, 2, 3, 13, 30, 4, 0 }, stages[4] = { 13, 13, 6, 7 };
+    *count = page == GARAGE_STAGES ? stages[run & 3] : n[page];
+    return list[page] + (page == GARAGE_STAGES ? run & 3 : 0);
+}
+
+/* On the pages that the game has in a row, only left and right move the pick;
+ * ours has them one under the other, so there up and down do it too. What the
+ * pad says becomes that: the direction bits of its buttons, and its stick. */
+#define GARAGE_UP    1u
+#define GARAGE_DOWN  2u
+#define GARAGE_LEFT  4u
+#define GARAGE_RIGHT 8u
+static inline int garage_in_row(int page) { return page == GARAGE_MAIN || page == GARAGE_SYSTEM || page == GARAGE_LESSONS || page == GARAGE_RUNS; }
+static inline void garage_turn(uint16_t *buttons, int16_t *lx, int16_t *ly)
+{
+    const int x = *lx < 0 ? -*lx : *lx, y = *ly < 0 ? -*ly : *ly;
+    if (*buttons & (GARAGE_UP | GARAGE_DOWN) && !(*buttons & (GARAGE_LEFT | GARAGE_RIGHT)))
+        *buttons |= *buttons & GARAGE_UP ? GARAGE_LEFT : GARAGE_RIGHT;
+    *buttons &= (uint16_t)~(GARAGE_UP | GARAGE_DOWN);
+    if (y > x) *lx = (int16_t)(*ly > 0 ? -*ly : *ly < -32767 ? 32767 : -*ly);       /* up is the one before */
+    *ly = 0;
+}
 
 /* Whether a page last drawn at `at`, when the overlay had shown `then`
  * pictures, is still up at now with `shown` of them. By pictures, so one

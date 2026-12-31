@@ -70,6 +70,12 @@ Not in any build yet: tested on a computer only.
   over a whole wall with the way round painted on it as you watch, what kind
   of mission it is in paint, and what to do on tape. MISSION BRIEFING in the
   menu brings the game's own back. In English and with one player.
+- **The Garage's menu is Encore's.** With the Deck, its menu, settings,
+  practice, music and test runs are on the pause's wall: what you are on in
+  paint, the rest on tape, the volumes sprayed as far as they are up, and all
+  thirty songs in a list. Up and down move through a list, as left and right
+  always did. Saving, choosing a skater and graffiti stay the game's. GARAGE
+  MENU in the menu brings the game's own back. In English.
 
 ## 0.7.5
 

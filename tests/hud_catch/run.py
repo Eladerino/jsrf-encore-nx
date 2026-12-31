@@ -37,6 +37,9 @@ pause's rows, their order and which can be picked are the game's own list; so
 are the notebook's lines, with every English one of the game's kinds readable,
 and the skaters' slots. A briefing says the mission's own kind, line, things and
 way round, and is the game's when any of it can't be read or its area has no map.
+The Garage's pages are the lists in its menu, with only what you have found where
+the game's have only that, its words from the game's own tables, and up and down
+become left and right only on the pages that the game has in a row.
 """
 import os
 import pathlib
@@ -63,7 +66,7 @@ weak = "__attribute__((weak)) int dk_menu_phone_hud_off(void) { return 0; }"    
 if weak not in body:
     raise SystemExit("hud_catch: the phone's HUD row is not asked where it was")
 body = body.replace(weak, "")
-for row in ("loading", "pause", "brief"):                                                # and its own of these
+for row in ("loading", "pause", "brief", "garage"):                                                # and its own of these
     line = "__attribute__((weak)) int dk_menu_page_%s(void) { return 0; }" % row
     if line not in body:
         raise SystemExit("hud_catch: the page's row is not asked where it was")
@@ -71,7 +74,7 @@ for row in ("loading", "pause", "brief"):                                       
 for real, here in (("0x001D0770u", "0x7000u"), ("MEM32(0x0019DCE0u)", "MEM32(0x7100u)"),
                    ("MEM32(MSG_TABLE + 4u)", "MEM32(0x7204u)"), ("hud_ptr_ok(MSG_TABLE + 4u, 4u)", "hud_ptr_ok(0x7204u, 4u)"),
                    ("hud_ptr_ok(BOOK_TEXTS + BOOK_ENGLISH, 4u)", "hud_ptr_ok(0x7304u, 4u)"), ("MEM32(BOOK_TEXTS + BOOK_ENGLISH)", "MEM32(0x7304u)"),
-                   ("hud_ptr_ok(PAUSE_HOLDER, 4u) ? MEM32(PAUSE_HOLDER)", "hud_ptr_ok(0x7300u, 4u) ? MEM32(0x7300u)")):  # into the test's memory
+                   ("hud_ptr_ok(OBJECT_HOLDER, 4u) ? MEM32(OBJECT_HOLDER)", "hud_ptr_ok(0x7300u, 4u) ? MEM32(0x7300u)")):  # into the test's memory
     if body.count(real) != 1:
         raise SystemExit("hud_catch: " + real + " is not where it was")
     body = body.replace(real, here)

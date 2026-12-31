@@ -9163,6 +9163,7 @@ static void boot_hurry_note_pad(uint32_t port, const XBOX_INPUT_STATE *ps)
 }
 
 static void cskip_note_pad(uint32_t port, const XBOX_INPUT_STATE *s);   /* hold Start to skip, below */
+static void garage_note_pad(XBOX_INPUT_STATE *s);                       /* the Garage's list, below */
 void sub_001C3E14(void)
 {
     uint32_t h = GARG(1), st = GARG(2); uint8_t *m = (uint8_t *)g_xbox_mem_offset;
@@ -9176,6 +9177,7 @@ void sub_001C3E14(void)
     if ((h & 3) == 0) rcam_note_pad(&s);
     boot_hurry_note_pad(h & 3, &s);
     cskip_note_pad(h & 3, &s);
+    garage_note_pad(&s);
     { int i, down = s.Gamepad.wButtons != 0;
       for (i = 0; i < 8; i++) down |= s.Gamepad.bAnalogButtons[i] > 30;
       s_pad_down = (s_pad_down & ~(1 << (h & 3))) | down << (h & 3); }
@@ -14725,7 +14727,8 @@ static recomp_func_t s_tags_total_fn, s_tags_done_fn;
 enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
        PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE,
        PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_RUN, PX_JET,
-       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE, PX_PIECES };
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE,
+       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call */
@@ -14754,6 +14757,14 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SKATERS] = 0x115A40u,   /* and the skaters to change to */
     [PX_BRIEF] = 0x111320u,     /* a mission's briefing, */
     [PX_COURSE] = 0x112470u,    /* and its map */
+    [PX_GARAGE + GARAGE_MAIN] = 0x11C070u,      /* the Garage's menu, */
+    [PX_GARAGE + GARAGE_SYSTEM] = 0x11FEB0u,    /* and its pages: saving or settings, */
+    [PX_GARAGE + GARAGE_SETTINGS] = 0x11CF10u,
+    [PX_GARAGE + GARAGE_LESSONS] = 0x11D740u,
+    [PX_GARAGE + GARAGE_SONGS] = 0x11F7D0u,
+    [PX_GARAGE + GARAGE_RUNS] = 0x11C750u,      /* the test runs, */
+    [PX_GARAGE + GARAGE_STAGES] = 0x11A490u,    /* one's stages, */
+    [PX_BEST] = 0x11EDE0u,                      /* and a row of a stage's best five */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -14985,6 +14996,8 @@ int xbox_hud_known(void)
         s_px_need[PX_BOOK] = BOOK_NEED;
         s_px_need[PX_BRIEF] = BRIEF_NEED;
         s_px_need[PX_COURSE] = BRIEF_MAP_NEED;
+        for (j = 0; j < GARAGE_PAGES; j++) s_px_need[PX_GARAGE + j] = GARAGE_PAGE_NEED;
+        s_px_need[PX_BEST] = BEST_NEED;
         if (pok) hud_talk_button_find();
         __atomic_store_n(&s_px_any, pok ? 1 : 0, __ATOMIC_RELEASE);
         fprintf(stderr, "[HUD] popup interface %s\n",
@@ -15696,6 +15709,7 @@ static void hud_hook_skaters(void);
 static int page_ours(int k, double now);
 static void hud_hook_brief(void);
 static void hud_hook_course(void);
+static const recomp_func_t k_garage_hook[GARAGE_PAGES + 1];
 static void hud_hook_tags(void);
 static void hud_hook_timer(void);
 static void hud_hook_place(void);
@@ -15709,7 +15723,7 @@ static recomp_func_t hud_watch_hook(uint32_t va);
 #define HUD_CODE_LO 0xF8000u
 #define HUD_CODE_HI 0x110000u
 #define PAGE_CODE_LO 0x111000u
-#define PAGE_CODE_HI 0x116000u
+#define PAGE_CODE_HI 0x120000u
 #define LOAD_CODE_LO 0x66000u
 #define LOAD_CODE_HI 0x6F000u
 static uint32_t s_talk_button_va;       /* the talk boxes' button's draw, 0 not known */
@@ -15746,6 +15760,8 @@ static recomp_func_t hud_producer_hook(uint32_t va)
             if (va == s_px_va[PX_SKATERS]) return hud_hook_skaters;
             if (va == s_px_va[PX_BRIEF])  return hud_hook_brief;
             if (va == s_px_va[PX_COURSE]) return hud_hook_course;
+            if (va >= PAGE_CODE_LO)
+                for (int i = 0; i <= GARAGE_PAGES; i++) if (va == s_px_va[PX_GARAGE + i]) return k_garage_hook[i];
         }
         return va == s_talk_button_va ? hud_hook_talk_button : (recomp_func_t)0;
     }
@@ -18442,6 +18458,8 @@ __attribute__((weak)) int dk_menu_page_pause(void);
 __attribute__((weak)) int dk_menu_page_pause(void) { return 0; }
 __attribute__((weak)) int dk_menu_page_brief(void);
 __attribute__((weak)) int dk_menu_page_brief(void) { return 0; }
+__attribute__((weak)) int dk_menu_page_garage(void);
+__attribute__((weak)) int dk_menu_page_garage(void) { return 0; }
 
 static struct { double at; unsigned shown; } s_page[PAGE_KINDS];        /* the last draw taken of each */
 static struct {
@@ -18458,6 +18476,13 @@ static struct {
     float way[BRIEF_WAY_MAX][3], at[BRIEF_THING_MAX][3];
     uint8_t what[BRIEF_THING_MAX];
 } s_brief;
+static struct {
+    int page, n, pick, rumble, plays, run;
+    float vol[2];                               /* the settings': the music and the effects, 0 to 1 */
+    char text[GARAGE_LIST_MAX][GARAGE_TEXT], line[GARAGE_TEXT], more[GARAGE_TEXT];
+    uint8_t on[GARAGE_LIST_MAX], done[GARAGE_LIST_MAX];
+    char best[BEST_ROWS][GARAGE_TEXT];
+} s_garage;
 static uint32_t s_page_seq;
 static BoxHold s_page_hold[PAGE_KINDS];
 
@@ -18465,7 +18490,7 @@ static BoxHold s_page_hold[PAGE_KINDS];
 static int page_may(double now) { return hud_say_ours(now) && !(now >= s_box_games && now - s_box_games < 0.2); }
 static int page_hold(int k, uint32_t node, double now)
 {
-    static const char *const what[PAGE_KINDS] = { "loading", "pause", "notebook", "skater", "briefing" };
+    static const char *const what[PAGE_KINDS] = { "loading", "pause", "notebook", "skater", "briefing", "garage" };
     static int refused[PAGE_KINDS];
     BoxHold *h = &s_page_hold[k];
     const int take = box_hold(h, node, __atomic_load_n(&s_box_can, __ATOMIC_ACQUIRE),
@@ -18535,15 +18560,16 @@ static void hud_load_caught(void)
 }
 static void hud_hook_load(void) { hud_load_caught(); }
 
-/* The pause screen's object, 0 when there is none. */
-static uint32_t pause_object(void)
+/* One of the game's objects by its number, 0 when there is none. */
+static uint32_t page_object(uint32_t number, uint32_t need)
 {
-    const uint32_t all = hud_ptr_ok(PAUSE_HOLDER, 4u) ? MEM32(PAUSE_HOLDER) : 0;
+    const uint32_t all = hud_ptr_ok(OBJECT_HOLDER, 4u) ? MEM32(OBJECT_HOLDER) : 0;
     uint32_t at;
-    if (!hud_ptr_ok(all, PAUSE_TABLE + PAUSE_OBJECT * 4u + 4u)) return 0;
-    at = MEM32(all + PAUSE_TABLE + PAUSE_OBJECT * 4u);
-    return hud_ptr_ok(at, PAUSE_NEED) ? at : 0;
+    if (!hud_ptr_ok(all, OBJECT_TABLE + number * 4u + 4u)) return 0;
+    at = MEM32(all + OBJECT_TABLE + number * 4u);
+    return hud_ptr_ok(at, need) ? at : 0;
 }
+static uint32_t pause_object(void) { return page_object(PAUSE_OBJECT, PAUSE_NEED); }
 
 /* The page as it stands: how many rows, 0 when it isn't one of ours. */
 static int pause_read(int mission, typeof(s_pause) *p)
@@ -18819,6 +18845,137 @@ static void hud_course_caught(void)
 }
 static void hud_hook_course(void) { hud_course_caught(); }
 
+/* The Garage's menu and its pages. Each is a list in the menu's object and a
+ * draw of its own, which keeps the pick; the words are the game's, but for the
+ * few that it has as pictures. Where they are lists of what you have found,
+ * only that is on ours, as on the game's. */
+static struct { int run; char best[BEST_ROWS][GARAGE_TEXT]; } s_best;    /* a stage's best five, by their own last draws, */
+static double s_best_at[BEST_ROWS];
+static uint32_t s_best_stage = ~0u;             /* and the stage they are of */
+
+/* A line of a table's, as the Deck has it. */
+static int garage_words(uint32_t table, uint32_t i, char out[GARAGE_TEXT])
+{
+    uint8_t raw[GARAGE_TEXT + 32];
+    out[0] = 0;
+    return hud_ptr_ok(table, 4u * i + 4u) && box_words(MEM32(table + 4u * i), raw, sizeof raw) && talk_text(raw, out, NULL, GARAGE_TEXT, NULL) > 0;
+}
+static uint32_t garage_table(uint32_t five) { return hud_ptr_ok(five, 8u) ? MEM32(five + 4u) : 0; }   /* the English of five languages' */
+
+static int garage_read(int page, uint32_t node, typeof(s_garage) *g, double now)
+{
+    static const char *const own[][6] = { { "SYSTEM", "SKATERS", "PRACTICE", "GRAFFITI", "MUSIC", "TEST RUN" }, { "SAVE GAME", "SETTINGS" }, { "RUMBLE", "MUSIC", "EFFECTS" } };
+    const uint32_t menu = page_object(GARAGE_OBJECT, GARAGE_NEED);
+    const int run = page == GARAGE_STAGES ? (int)MEM32(node + GARAGE_RUN) : 0;
+    const int pick = (int)MEM32(node + (page == GARAGE_STAGES ? GARAGE_STAGE : GARAGE_PICK));
+    uint32_t list, table = 0, stage = ~0u;
+    int count, k, i;
+    if (!menu || run < 0 || run > 3) return 0;
+    k = garage_list(page, run, &count);
+    if (pick < 0 || pick >= count) return 0;
+    list = MEM32(menu + GARAGE_ITEMS + 4u * k);
+    /* the game makes none for the two of the system page, which can always be picked */
+    if (page != GARAGE_SYSTEM && !hud_ptr_ok(list, GARAGE_ITEM * count)) return 0;
+    table = page == GARAGE_LESSONS ? garage_table(GARAGE_LEARNS) : page == GARAGE_SONGS ? GARAGE_TITLES : page == GARAGE_RUNS ? garage_table(GARAGE_TESTS)
+          : page == GARAGE_STAGES ? garage_table(GARAGE_PLACES) : 0;
+    g->page = page;
+    g->run = run;
+    g->pick = g->plays = -1;
+    for (i = 0; i < count; i++) {
+        const uint32_t at = list + GARAGE_ITEM * i;
+        const int on = page == GARAGE_SYSTEM || MEM32(at + GARAGE_ON) != 0;
+        uint32_t what = i;
+        if (!on && (page == GARAGE_LESSONS || page == GARAGE_STAGES)) { if (i == pick) return 0; continue; }
+        if (page == GARAGE_STAGES && (what = MEM32(at + GARAGE_ID)) >= GARAGE_PLACE_N) return 0;
+        if (page <= GARAGE_SETTINGS) snprintf(g->text[g->n], GARAGE_TEXT, "%s", own[page][i]);
+        else if (!garage_words(table, what, g->text[g->n])) return 0;
+        g->on[g->n] = (uint8_t)on;
+        g->done[g->n] = page == GARAGE_LESSONS && MEM32(at + GARAGE_VALUE) == 1u;
+        if (i == pick) { g->pick = g->n; stage = what; }
+        if (page == GARAGE_SONGS && MEM32(node + GARAGE_PLAYS) == (uint32_t)i) g->plays = g->n;
+        g->n++;
+    }
+    if (g->pick < 0) return 0;
+    if (page == GARAGE_MAIN && !garage_words(garage_table(GARAGE_HINTS), pick, g->line)) return 0;
+    if (page == GARAGE_SYSTEM && !garage_words(garage_table(GARAGE_SAVES), pick, g->line)) return 0;
+    if (page == GARAGE_SONGS) {
+        if (g->plays < 0 || !garage_words(GARAGE_CREDITS, pick, g->line)) return 0;
+        snprintf(g->more, sizeof g->more, "%s", g->text[g->plays]);
+    }
+    if (page == GARAGE_STAGES) {
+        if (!garage_words(garage_table(GARAGE_TESTS), (uint32_t)run, g->line)) return 0;
+        for (i = 0; i < BEST_ROWS; i++)
+            if (stage == s_best_stage && s_best.run == run && now - s_best_at[i] < 0.3) memcpy(g->best[i], s_best.best[i], GARAGE_TEXT);
+    }
+    if (page == GARAGE_SETTINGS) {
+        g->rumble = MEM32(node + GARAGE_VALUES) != 0;
+        for (i = 0; i < 2; i++) {
+            g->vol[i] = MEMF(node + GARAGE_VALUES + 4u + 4u * i);
+            if (!(g->vol[i] >= -0.01f && g->vol[i] <= 1.01f)) return 0;
+        }
+    }
+    return 1;
+}
+static void hud_garage_caught(int page)
+{
+    static int l_take = -1, l_page = -1;
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    static typeof(s_garage) g;                  /* this thread's own */
+    int take;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, GARAGE_PAGE_NEED) || !box_pass_ok()) { hud_px_through(PX_GARAGE + page); return; }
+    memset(&g, 0, sizeof g);
+    take = dk_menu_page_garage() && page_may(now) && garage_read(page, node, &g, now) && page_hold(PAGE_GARAGE, node, now);
+    if (hud_logging() && (take != l_take || page != l_page))
+        fprintf(stderr, "[HUDPAGE] t=%.2f garage page %d %08X, %d lines on %d -> %s\n", now, page, node, g.n, g.pick, take ? "taken" : "the game's");
+    l_take = take;
+    l_page = page;
+    if (!take) { page_drop(PAGE_GARAGE); hud_px_through(PX_GARAGE + page); return; }
+    page_take(PAGE_GARAGE, &s_garage, &g, sizeof g, now);
+    g_esp += 8;                                 /* ret 4 */
+}
+static void hud_hook_garage(void)   { hud_garage_caught(GARAGE_MAIN); }
+static void hud_hook_system(void)   { hud_garage_caught(GARAGE_SYSTEM); }
+static void hud_hook_settings(void) { hud_garage_caught(GARAGE_SETTINGS); }
+static void hud_hook_lessons(void)  { hud_garage_caught(GARAGE_LESSONS); }
+static void hud_hook_songs(void)    { hud_garage_caught(GARAGE_SONGS); }
+static void hud_hook_runs(void)     { hud_garage_caught(GARAGE_RUNS); }
+static void hud_hook_stages(void)   { hud_garage_caught(GARAGE_STAGES); }
+
+/* A row of a stage's best five: noted at each draw, and drawn on our page. */
+static void hud_hook_best(void)
+{
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, BEST_NEED) || !(box_pass_ok() || MEM32(g_esp + 4u) == MSG_PASS)) { hud_px_through(PX_BEST); return; }
+    {
+        const uint32_t i = MEM32(node + BEST_ROW), run = MEM32(node + BEST_RUN), rank = MEM32(node + (run == 1u ? BEST_POINT_RANK : BEST_TIME_RANK));
+        char who[GARAGE_TEXT], what[24], how[GARAGE_TEXT];
+        if (i < BEST_ROWS && run < 4u && MEM32(node + BEST_WHO) < GARAGE_WHO_N && garage_words(garage_table(GARAGE_WHO), MEM32(node + BEST_WHO), who)) {
+            if (run == 1u) snprintf(what, sizeof what, "%u", MEM32(node + BEST_POINTS) % 10000000u);
+            else snprintf(what, sizeof what, "%02u:%02u.%02u", MEM32(node + BEST_MIN) % 100u, MEM32(node + BEST_SEC) % 60u, MEM32(node + BEST_HUND) % 100u);
+            if (rank >= GARAGE_RANK_N || !garage_words(garage_table(GARAGE_RANKS), rank, how)) how[0] = 0;
+            snprintf(s_best.best[i], GARAGE_TEXT, "%.20s|%s|%.12s", who, what, how);
+            if (s_best_stage != MEM32(node + BEST_STAGE) || s_best.run != (int)run) memset(s_best_at, 0, sizeof s_best_at);
+            s_best_stage = MEM32(node + BEST_STAGE);
+            s_best.run = (int)run;
+            s_best_at[i] = now;
+        }
+    }
+    if (!page_ours(PAGE_GARAGE, now)) { hud_px_through(PX_BEST); return; }
+    g_esp += 8;                                 /* ret 4 */
+}
+static const recomp_func_t k_garage_hook[GARAGE_PAGES + 1] = { hud_hook_garage, hud_hook_system, hud_hook_settings, hud_hook_lessons, hud_hook_songs,
+    hud_hook_runs, hud_hook_stages, hud_hook_best };
+
+/* What a pad says to the game: while our list is up in place of a row of the
+ * game's, up and down move along it as left and right do. */
+static void garage_note_pad(XBOX_INPUT_STATE *s)
+{
+    if (page_ours(PAGE_GARAGE, jsrf_now()) && garage_in_row(s_garage.page))
+        garage_turn(&s->Gamepad.wButtons, &s->Gamepad.sThumbLX, &s->Gamepad.sThumbLY);
+}
+
 /* The overlay's view: 1 while the loading screen is Encore's. */
 int xbox_hud_read_loading(void) { return page_read(PAGE_LOAD, NULL, NULL, 0); }
 /* The pause page: how many rows, which each is and whether it can be picked,
@@ -18882,6 +19039,26 @@ int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways
     memcpy(at, b.at, sizeof b.at);
     return 1;
 }
+
+/* The Garage: 0 when it isn't up, else 1 and what is on it. page is GARAGE_,
+ * at[] how many lines, the pick, the one that plays (-1 none), rumble. */
+int xbox_hud_read_garage(int *page, int at[4], float vol[2], char text[GARAGE_LIST_MAX][GARAGE_TEXT], unsigned char on[GARAGE_LIST_MAX],
+                         unsigned char done[GARAGE_LIST_MAX], char line[GARAGE_TEXT], char more[GARAGE_TEXT], char best[BEST_ROWS][GARAGE_TEXT])
+{
+    static typeof(s_garage) g;                  /* the overlay's own */
+    if (!page_read(PAGE_GARAGE, &g, &s_garage, sizeof g)) return 0;
+    *page = g.page;
+    at[0] = g.n; at[1] = g.pick; at[2] = g.plays; at[3] = g.rumble;
+    memcpy(vol, g.vol, sizeof g.vol);
+    memcpy(text, g.text, sizeof g.text);
+    memcpy(on, g.on, sizeof g.on);
+    memcpy(done, g.done, sizeof g.done);
+    memcpy(line, g.line, sizeof g.line);
+    memcpy(more, g.more, sizeof g.more);
+    memcpy(best, g.best, sizeof g.best);
+    return 1;
+}
+int xbox_hud_garage_up(void) { return page_read(PAGE_GARAGE, NULL, NULL, 0); }
 
 int xbox_hud_brief_up(void) { return page_read(PAGE_BRIEF, NULL, NULL, 0); }
 

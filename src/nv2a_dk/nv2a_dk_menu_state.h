@@ -128,6 +128,7 @@ int dk_menu_hud_mission(void);
 int dk_menu_page_loading(void);
 int dk_menu_page_pause(void);
 int dk_menu_page_brief(void);
+int dk_menu_page_garage(void);
 /* The BUTTONS rows (DK_R_BIND; arg is the job, slot 0 or 1). src is a
  * PAD_SRC_* seat, already turned for the Nintendo layout, so it is the
  * button to show. start opens the DK_ACT_BIND prompt; the front-end calls

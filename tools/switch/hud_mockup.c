@@ -363,6 +363,12 @@ int main(int argc, char **argv)
                 hk_draw_brief_course(&b, &bf, (float)W, (float)H, &map);
                 hk_draw_brief_words(&b, &bf, (float)W, (float)H);
             }
+            if (page == 6) {
+                HkGarage ga;
+                hk_test_garage(&ga, (int)until % HK_GARAGE_PAGES, until - (float)(int)until);
+                hk_draw_garage(&b, &ga, (float)W, (float)H);
+                hk_draw_garage_list(&b, &ga, (float)W, (float)H);
+            }
         }
         for (i = 0; i + 2 < b.n; i += 3)
             raster(&b.v[i]);

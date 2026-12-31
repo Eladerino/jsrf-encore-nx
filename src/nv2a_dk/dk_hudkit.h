@@ -264,6 +264,21 @@ typedef struct {
 } HkBrief;
 const char *hk_mission_text(int kind);
 
+/* The Garage's menu and its pages: the port's GARAGE_ numbers. */
+enum { HK_GARAGE_MAIN, HK_GARAGE_SYSTEM, HK_GARAGE_SETTINGS, HK_GARAGE_LESSONS, HK_GARAGE_SONGS, HK_GARAGE_RUNS, HK_GARAGE_STAGES, HK_GARAGE_PAGES };
+#define HK_GARAGE_LINES 30
+#define HK_GARAGE_TEXT  64
+#define HK_GARAGE_BEST  5
+typedef struct {
+    int   page, at[4];                  /* at: how many lines, the pick, the song that plays (-1 none), rumble on */
+    float vol[2];                       /* the music and the effects, 0 to 1 */
+    char  text[HK_GARAGE_LINES][HK_GARAGE_TEXT];
+    unsigned char on[HK_GARAGE_LINES], done[HK_GARAGE_LINES];
+    char  line[HK_GARAGE_TEXT], more[HK_GARAGE_TEXT];   /* what the pick is, or a song's maker; and the song that plays */
+    char  best[HK_GARAGE_BEST][HK_GARAGE_TEXT];         /* a stage's: who|score|rank, "" for none */
+    float clock, age, pick_age;
+} HkGarage;
+
 /* The words the game puts up around a race or a mission's end, and a
  * lesson's GO and OK. hk_word_text gives each one's lettering. */
 enum { HK_WORD_NONE, HK_WORD_FINISH, HK_WORD_GAME_OVER, HK_WORD_GAME_SET, HK_WORD_YOU_LOSE,
@@ -447,6 +462,8 @@ int hk_draw_loading(HkBuf *b, float clock, float w, float h);
 int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map);
 int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect *map);
 int hk_draw_book(HkBuf *b, const HkBook *k, float w, float h);
+int hk_draw_garage(HkBuf *b, const HkGarage *g, float w, float h);         /* the wall and what is beside the list, */
+int hk_draw_garage_list(HkBuf *b, const HkGarage *g, float w, float h);    /* then the list, a buffer each as well */
 /* The briefing the same way: the wall, with *map where the area's picture goes
  * (its sides as PH_MAP_WALL_W to _H), then the course and all that is on it,
  * and then the words. */

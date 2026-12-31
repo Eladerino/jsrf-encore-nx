@@ -1370,7 +1370,9 @@ static void page_draw(void)
     if (HK_PAUSE_SKATER != (int)PAUSE_SKATER || HK_PAUSE_SAVE != (int)PAUSE_SAVE || HK_PAUSE_NOTEBOOK != (int)PAUSE_NOTEBOOK
         || HK_PAUSE_BACK != (int)PAUSE_BACK || HK_PAUSE_AGAIN != (int)PAUSE_AGAIN || HK_PAUSE_KINDS != (int)PAUSE_KINDS
         || HK_PAUSE_ROWS != PAUSE_SHOWN) fail("page_draw: the kit and the port number the rows apart");
-    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_PAUSE_NAMES < PAUSE_PLACES || HK_BRIEF_WAY != BRIEF_WAY_MAX || HK_BRIEF_MARKS != BRIEF_THING_MAX || HK_BRIEF_KINDS != MISSION_KINDS) fail("page_draw: the kit and the port size them apart");
+    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_PAUSE_NAMES < PAUSE_PLACES || HK_BRIEF_WAY != BRIEF_WAY_MAX || HK_BRIEF_MARKS != BRIEF_THING_MAX || HK_BRIEF_KINDS != MISSION_KINDS
+        || HK_GARAGE_PAGES != (int)GARAGE_PAGES || HK_GARAGE_SETTINGS != (int)GARAGE_SETTINGS || HK_GARAGE_SONGS != (int)GARAGE_SONGS || HK_GARAGE_STAGES != (int)GARAGE_STAGES
+        || HK_GARAGE_LINES != GARAGE_LIST_MAX || HK_GARAGE_TEXT != GARAGE_TEXT || HK_GARAGE_BEST != BEST_ROWS) fail("page_draw: the kit and the port size them apart");
     for (i = 0; i < 6; i++) {
         const float w = size[i][0], h = size[i][1], u = h / 480;
         for (j = 0; j < 400; j++) {
@@ -1519,8 +1521,37 @@ static void page_draw(void)
                 fail("page_draw: the briefing off the picture");
             }
         }
+        for (j = 0; j < HK_GARAGE_PAGES * 14; j++) {        /* the Garage: every page, any length of list, on any of it, with long words */
+            HkGarage k4;
+            const int pg = j % HK_GARAGE_PAGES, v = j / HK_GARAGE_PAGES;
+            hk_test_garage(&k4, pg, 0);
+            if (v & 1 && pg >= HK_GARAGE_LESSONS) k4.at[0] = pg == HK_GARAGE_SONGS ? 30 : pg == HK_GARAGE_RUNS ? 4 : 13;
+            if (v & 1 && pg != HK_GARAGE_SETTINGS) for (k = 0; k < k4.at[0]; k++) { snprintf(k4.text[k], sizeof k4.text[k], "%s", "ALL AS LONG AS THE LONGEST SONG (THE SUPER MIX)"); k4.on[k] = (unsigned char)(k % 3 != 0); k4.done[k] = 1; }
+            if (v & 2) { snprintf(k4.line, sizeof k4.line, "%s", "SOMEONE WITH A LONG NAME REMIXED BY SOMEONE ELSE WITH ONE TOO"); snprintf(k4.more, sizeof k4.more, "%s", k4.text[0]); }
+            for (k = 0; v & 2 && k < HK_GARAGE_BEST; k++) snprintf(k4.best[k], sizeof k4.best[k], "%s", k == 3 ? "" : "LOVE SHOCKERS|9999999|ENGINE ROOM");
+            k4.at[1] = v * 5 % k4.at[0]; k4.at[2] = pg == HK_GARAGE_SONGS ? k4.at[0] - 1 : -1; k4.at[3] = v & 1;
+            k4.vol[0] = (float)v / 13; k4.vol[1] = 1 - k4.vol[0];
+            k4.age = v & 4 ? 9 : (float)v / 60; k4.pick_age = v & 8 ? 9 : (float)v / 60; k4.clock = (float)j;
+            BUF(HK_PAGE_VERTS);
+            hk_draw_garage(&b, &k4, w, h);
+            if (b.dropped) { printf("  %d %d: %d and %d\n", i, j, b.n, b.dropped); fail("page_draw: the Garage not whole"); }
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (box.x0 > 0 || box.y0 > 0 || box.x1 < w || box.y1 < h) fail("page_draw: the Garage doesn't cover it");
+            if (k4.age > 1 && (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f)) fail("page_draw: the Garage's tape off the picture");
+            BUF(HK_PAGE_VERTS);
+            hk_draw_garage_list(&b, &k4, w, h);
+            if (b.dropped || b.n < 300) { printf("  %d %d: %d and %d\n", i, j, b.n, b.dropped); fail("page_draw: the Garage's list not whole"); }
+            if (b.n > worst) worst = b.n;
+            box = box_of(&b);
+            if (k4.age > 1 && pg != HK_GARAGE_SETTINGS && box.x1 > w - 40 * u - (pg == HK_GARAGE_STAGES ? fminf(396 * u, w * 0.50f) : fminf(356 * u, w * 0.42f)) - 6 * u) printf("  %d %d page %d: list to %.0f of %.0f\n", i, j, pg, box.x1, w), fail("page_draw: the Garage's list over what is beside it");
+            if (k4.age > 1 && (box.x0 < -0.5f || box.y0 < -0.5f || box.x1 > w + 0.5f || box.y1 > h + 0.5f)) {
+                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
+                fail("page_draw: the Garage off the picture");
+            }
+        }
     }
-    printf("page_draw: the loading, pause, notebook, skater and briefing pages fit every picture, %d verts at most\n", worst);
+    printf("page_draw: the loading, pause, notebook, skater, briefing and Garage pages fit every picture, %d verts at most\n", worst);
 }
 
 static void pickup_draw(void)

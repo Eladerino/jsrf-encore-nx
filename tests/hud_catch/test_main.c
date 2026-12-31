@@ -19,10 +19,23 @@ static uint32_t *g32(uint32_t a) { return (uint32_t *)(void *)(ram + a); }
 #define XBOX_PTR(a) ((uintptr_t)(ram + (a)))
 #undef PHONE_GOAL_LANG                  /* the real one is outside the memory made up here */
 #define PHONE_GOAL_LANG 0x100u
+#undef GARAGE_HINTS                     /* nor these */
+#undef GARAGE_SAVES
+#undef GARAGE_LEARNS
+#undef GARAGE_TITLES
+#undef GARAGE_CREDITS
+#undef GARAGE_TESTS
+#undef GARAGE_PLACES
+#undef GARAGE_RANKS
+#undef GARAGE_WHO
+enum { GARAGE_HINTS = 0x15000, GARAGE_SAVES = 0x15020, GARAGE_LEARNS = 0x15040, GARAGE_TESTS = 0x15060, GARAGE_PLACES = 0x15080, GARAGE_RANKS = 0x150A0, GARAGE_WHO = 0x150C0,
+       GARAGE_TITLES = 0x15100, GARAGE_CREDITS = 0x15200 };
+typedef struct { struct { uint16_t wButtons; int16_t sThumbLX, sThumbLY; } Gamepad; } XBOX_INPUT_STATE;
 
 typedef void (*recomp_func_t)(void);
 enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET,
-       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE, PX_PIECES };
+       PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE,
+       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
@@ -40,7 +53,7 @@ static int phone_map_brief(const uint8_t *m, uint32_t kind, unsigned char *what,
 { if (m != ram || kind != 3 || most < 1) return 0; what[0] = 7; at[0][0] = 70; at[0][1] = 0; at[0][2] = 7; return 1; }
 typedef struct { uint32_t file, model, row; } PhoneMapArea;
 static int phone_map_area(uint32_t id, PhoneMapArea *a) { a->row = id >> 16; return a->row < 6; }
-static int map_is = PHONE_MAP_READY, city_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1, row_brief = 1;
+static int map_is = PHONE_MAP_READY, city_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1, row_brief = 1, row_garage = 1;
 static int phone_map_state(void) { return map_is; }
 static int phone_city_state(void) { return city_is; }
 static int page_ours(int k, double now);
@@ -51,6 +64,9 @@ int xbox_hud_read_book(char text[BOOK_LINES][BOOK_TEXT], unsigned char done[BOOK
 int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways, float way[BRIEF_WAY_MAX][3],
                         int *things, unsigned char what[BRIEF_THING_MAX], float at[BRIEF_THING_MAX][3]);
 int xbox_hud_brief_up(void);
+int xbox_hud_garage_up(void);
+int xbox_hud_read_garage(int *page, int at[4], float vol[2], char text[GARAGE_LIST_MAX][GARAGE_TEXT], unsigned char on[GARAGE_LIST_MAX],
+                         unsigned char done[GARAGE_LIST_MAX], char line[GARAGE_TEXT], char more[GARAGE_TEXT], char best[BEST_ROWS][GARAGE_TEXT]);
 int xbox_hud_read_skaters(const char *name[SKATER_SLOTS], unsigned char on[SKATER_SLOTS], signed char face[SKATER_SLOTS], int *pick);
 static struct { double multi_until; } s_snap;
 static unsigned long s_cnt_through;
@@ -118,6 +134,7 @@ int dk_menu_phone_hud_off(void) { return phone_off; }
 int dk_menu_page_loading(void) { return row_loading; }
 int dk_menu_page_pause(void) { return row_pause; }
 int dk_menu_page_brief(void) { return row_brief; }
+int dk_menu_page_garage(void) { return row_garage; }
 
 static int bad;
 #define CHECK(x) do { if (!(x)) { bad++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -725,7 +742,7 @@ static void pages(void)
 
     /* the pause: the game's own list has more than the page, in an order of its own */
     memset(ram + NODE, 0, 0x200);
-    MEM32(0x7300) = ALL; MEM32(ALL + PAUSE_TABLE + 4 * PAUSE_OBJECT) = MAPO;
+    MEM32(0x7300) = ALL; MEM32(ALL + OBJECT_TABLE + 4 * PAUSE_OBJECT) = MAPO;
     MEM32(MAPO + PAUSE_LISTS) = LISTS; MEM32(MAPO + PAUSE_ROWS) = ROWS; MEM32(MAPO + PAUSE_CITY) = 0;
     MEM32(LISTS + PAUSE_COUNT) = 7; MEM32(LISTS + PAUSE_PICK) = 2;
     for (i = 0; i < 7; i++) { MEM32(ROWS + i * PAUSE_ROW) = order[i]; MEM32(ROWS + i * PAUSE_ROW + PAUSE_ROW_ON) = order[i] != 1; }
@@ -809,7 +826,7 @@ static void one_held(void (*f)(void), int (*up_now)(void), int kind)
 #define ITS(set, back) do { set; CHECK(!ONE(f, up_now, kind)); back; CHECK(ONE(f, up_now, kind)); } while (0)
     t_now += 3; xbox_hud_box_beat(1);
     for (i = 0; i < 300; i++) CHECK(ONE(f, up_now, kind));
-    ITS(*(kind == 6 ? &row_brief : &row_pause) = 0, *(kind == 6 ? &row_brief : &row_pause) = 1);
+    ITS(*(kind == 7 ? &row_garage : kind == 6 ? &row_brief : &row_pause) = 0, *(kind == 7 ? &row_garage : kind == 6 ? &row_brief : &row_pause) = 1);
     ITS(style = 0, style = 3);
     ITS(hidden = 1, hidden = 0);
     ITS(MEM32(PHONE_GOAL_LANG) = 2, MEM32(PHONE_GOAL_LANG) = 1);
@@ -934,6 +951,105 @@ static void brief(void)
     call(hud_hook_brief, 1, 0); CHECK(up_brief() && b_things == BRIEF_THING_MAX);
 }
 
+/* ---- The Garage: its menu, each page and a stage's best five ---- */
+static int g_page, g_at[4];
+static float g_vol[2];
+static char g_text[GARAGE_LIST_MAX][GARAGE_TEXT], g_line[GARAGE_TEXT], g_more[GARAGE_TEXT], g_best[BEST_ROWS][GARAGE_TEXT];
+static unsigned char g_on[GARAGE_LIST_MAX], g_done[GARAGE_LIST_MAX];
+static int up_garage(void) { return xbox_hud_read_garage(&g_page, g_at, g_vol, g_text, g_on, g_done, g_line, g_more, g_best); }
+static void garage(void)
+{
+    enum { MENU = 0x13000, LIST = 0x13400, WORDS = 0x16000 };
+    static const uint32_t five[] = { GARAGE_HINTS, GARAGE_SAVES, GARAGE_LEARNS, GARAGE_TESTS, GARAGE_PLACES, GARAGE_RANKS };
+    uint32_t word = WORDS;
+    int i, k, n;
+    CHECK(xbox_hud_garage_up() == 0);
+    memset(ram + NODE, 0, 0x200);
+    memset(ram + MENU, 0, 0x3000);
+    MEM32(ALL + OBJECT_TABLE + 4 * GARAGE_OBJECT) = MENU;
+    for (i = 0; i < 6; i++) MEM32(five[i] + 4) = 0x15400u + 64u * (uint32_t)i;      /* the English of five */
+    MEM32(GARAGE_WHO + 4) = 0x15400;
+    for (i = 0; i < 6 * 16 + 60; i++, word += 48) {
+        if (i < 96) MEM32(0x15400 + 4 * i) = word;
+        else MEM32((i < 126 ? GARAGE_TITLES : GARAGE_CREDITS - 120) + 4 * (i - 96)) = word;
+        snprintf((char *)ram + word, 48, i < 96 ? "Table %d, line$n%d" : i < 126 ? "SONG %d $n(No. %d)" : "MAKER %d $nand %d", i / 16, i % 16);
+    }
+    CHECK(word < sizeof ram);
+    for (k = 0; k < 17; k++) {                  /* the lists: ids of their own, every third one not to be picked */
+        if (k == 1) continue;
+        MEM32(MENU + GARAGE_ITEMS + 4 * k) = LIST + 0x200u * (uint32_t)(k > 13 ? 13 : k);
+        for (i = 0; i < 30; i++) {
+            const uint32_t at = MEM32(MENU + GARAGE_ITEMS + 4 * k) + GARAGE_ITEM * (uint32_t)i;
+            MEM32(at + GARAGE_ID) = (uint32_t)(i + 1) % 14;
+            MEM32(at + GARAGE_ON) = k == 0 || k == 3 || k > 5 ? i % 3 != 2 : 1;
+            MEM32(at + GARAGE_VALUE) = (uint32_t)i & 1;
+        }
+    }
+    for (k = 0; k < GARAGE_PAGES; k++) {
+        memset(ram + NODE, 0, 0x200);
+        MEM32(NODE + GARAGE_PICK) = 1;
+        if (k == GARAGE_STAGES) { MEM32(NODE + GARAGE_PICK) = 0; MEM32(NODE + GARAGE_RUN) = 2; MEM32(NODE + GARAGE_STAGE) = 3; }
+        if (k == GARAGE_SETTINGS) { MEM32(NODE + GARAGE_VALUES) = 1; MEMF(NODE + GARAGE_VALUES + 4) = 0.25f; MEMF(NODE + GARAGE_VALUES + 8) = 1; }
+        if (k == GARAGE_SONGS) MEM32(NODE + GARAGE_PLAYS) = 29;
+        one_held(k_garage_hook[k], up_garage, 7);
+        CHECK(ONE(k_garage_hook[k], up_garage, 7)); CHECK(up_garage() && xbox_hud_garage_up() && g_page == k);
+        n = k == GARAGE_MAIN ? 6 : k == GARAGE_SYSTEM ? 2 : k == GARAGE_SETTINGS ? 3 : k == GARAGE_LESSONS ? 9 : k == GARAGE_SONGS ? 30 : 4;
+        CHECK(g_at[0] == n && g_at[1] == (k == GARAGE_STAGES ? 2 : 1) && g_at[2] == (k == GARAGE_SONGS ? 29 : -1));
+        switch (k) {
+        case GARAGE_MAIN: CHECK(!strcmp(g_text[1], "SKATERS") && !strcmp(g_line, "TABLE 0, LINE 1") && g_on[1] && !g_on[2] && !g_on[5]); break;
+        case GARAGE_SYSTEM: CHECK(!strcmp(g_text[1], "SETTINGS") && !strcmp(g_line, "TABLE 1, LINE 1")); break;
+        case GARAGE_SETTINGS: CHECK(!strcmp(g_text[2], "EFFECTS") && g_at[3] == 1 && g_vol[0] == 0.25f && g_vol[1] == 1); break;
+        case GARAGE_LESSONS: CHECK(!strcmp(g_text[2], "TABLE 2, LINE 3") && !g_done[0] && g_done[1] && g_done[2]); break;    /* the third isn't yours yet */
+        case GARAGE_SONGS: CHECK(!strcmp(g_text[7], "SONG 6 (NO. 7)") && !strcmp(g_line, "MAKER 7 AND 15") && !strcmp(g_more, "SONG 7 (NO. 13)")); break;
+        case GARAGE_RUNS: CHECK(!strcmp(g_text[3], "TABLE 3, LINE 3") && !g_on[2]); break;
+        default: CHECK(!strcmp(g_text[2], "TABLE 4, LINE 4") && !strcmp(g_line, "TABLE 3, LINE 2") && !g_best[0][0]);
+        }
+#define GONE(set, back) do { set; CHECK(!ONE(k_garage_hook[k], up_garage, 7)); back; CHECK(ONE(k_garage_hook[k], up_garage, 7)); } while (0)
+        i = k == GARAGE_STAGES ? GARAGE_STAGE : GARAGE_PICK;
+        { const uint32_t was = MEM32(NODE + i); GONE(MEM32(NODE + i) = 30, MEM32(NODE + i) = was); GONE(MEM32(NODE + i) = ~0u, MEM32(NODE + i) = was); }
+        GONE(MEM32(ALL + OBJECT_TABLE + 4 * GARAGE_OBJECT) = 0, MEM32(ALL + OBJECT_TABLE + 4 * GARAGE_OBJECT) = MENU);
+        { const uint32_t at = MENU + GARAGE_ITEMS + 4u * (uint32_t)garage_list(k, 2, &n), was = MEM32(at); if (k != GARAGE_SYSTEM) GONE(MEM32(at) = 0x90000000u, MEM32(at) = was); }
+        if (k == GARAGE_STAGES) GONE(MEM32(NODE + GARAGE_RUN) = 4, MEM32(NODE + GARAGE_RUN) = 2);
+        if (k == GARAGE_STAGES) GONE(MEM32(LIST + 0x200 * 10 + GARAGE_ID) = 14, MEM32(LIST + 0x200 * 10 + GARAGE_ID) = 1);
+        if (k == GARAGE_SETTINGS) GONE(MEMF(NODE + GARAGE_VALUES + 8) = NAN, MEMF(NODE + GARAGE_VALUES + 8) = 1);
+        if (k == GARAGE_LESSONS) GONE(ram[MEM32(0x15400 + 64 * 2 + 4)] = 0x90, ram[MEM32(0x15400 + 64 * 2 + 4)] = 'T');
+#undef GONE
+        {                                       /* what the pad says there */
+            XBOX_INPUT_STATE s = { { GARAGE_DOWN | 0x10u, 3000, 30000 } };
+            const int row = garage_in_row(k);
+            garage_note_pad(&s);
+            CHECK(s.Gamepad.wButtons == (row ? GARAGE_RIGHT | 0x10u : GARAGE_DOWN | 0x10u) && s.Gamepad.sThumbLX == (row ? -30000 : 3000) && s.Gamepad.sThumbLY == (row ? 0 : 30000));
+        }
+    }
+    {   /* a stage's best five, whose rows are drawn after the page: on it from the next picture, and the game's own never over it */
+        k = GARAGE_STAGES;
+        for (i = 0; i < 3; i++) {
+            int r;
+            uint8_t page[0x80];
+            CHECK(ONE(k_garage_hook[k], up_garage, 7));
+            memcpy(page, ram + NODE, sizeof page);
+            for (r = 0; r < 5; r++) {
+                memset(ram + NODE, 0, 0x80);
+                MEM32(NODE + BEST_STAGE) = 4; MEM32(NODE + BEST_ROW) = (uint32_t)r; MEM32(NODE + BEST_RUN) = 2; MEM32(NODE + BEST_WHO) = 2; MEM32(NODE + BEST_TIME_RANK) = r == 4 ? 9 : 5;
+                MEM32(NODE + BEST_MIN) = 1; MEM32(NODE + BEST_SEC) = 2; MEM32(NODE + BEST_HUND) = (uint32_t)r;
+                CHECK(call(k_garage_hook[GARAGE_PAGES], 1, 0) == 1);
+            }
+            memcpy(ram + NODE, page, sizeof page);
+        }
+        CHECK(up_garage() && !strcmp(g_best[3], "TABLE 0, LINE 2|01:02.03|TABLE 5, LIN") && !strcmp(g_best[4], "TABLE 0, LINE 2|01:02.04|"));
+        MEM32(NODE + GARAGE_STAGE) = 0; CHECK(ONE(k_garage_hook[k], up_garage, 7)); CHECK(up_garage() && !g_best[0][0]);     /* another's */
+    }
+    t_now += 3; xbox_hud_box_beat(1); xbox_hud_box_beat(1); xbox_hud_box_beat(1); xbox_hud_box_beat(1);
+    MEM32(NODE + BEST_ROW) = 0; CHECK(!call(k_garage_hook[GARAGE_PAGES], 1, 0));      /* no page of ours: the game's */
+    {
+        XBOX_INPUT_STATE s = { { GARAGE_UP, 0, -32768 } };
+        garage_note_pad(&s); CHECK(s.Gamepad.wButtons == GARAGE_UP && s.Gamepad.sThumbLY == -32768);
+        garage_turn(&s.Gamepad.wButtons, &s.Gamepad.sThumbLX, &s.Gamepad.sThumbLY); CHECK(s.Gamepad.wButtons == GARAGE_LEFT && s.Gamepad.sThumbLX == 32767 && !s.Gamepad.sThumbLY);
+        s.Gamepad.wButtons = GARAGE_UP | GARAGE_RIGHT; s.Gamepad.sThumbLX = -20000; s.Gamepad.sThumbLY = 9000;
+        garage_turn(&s.Gamepad.wButtons, &s.Gamepad.sThumbLX, &s.Gamepad.sThumbLY); CHECK(s.Gamepad.wButtons == GARAGE_RIGHT && s.Gamepad.sThumbLX == -20000 && !s.Gamepad.sThumbLY);
+    }
+}
+
 int main(void)
 {
     int c, w;
@@ -983,6 +1099,7 @@ int main(void)
     notes();
     rack();
     brief();
+    garage();
     if (bad) return 1;
     printf("hud_catch: the countdown's, the signs', the banner's, the talk's, the boxes' and the full screens' catches all hold\n");
     return 0;

@@ -3724,6 +3724,9 @@ __attribute__((weak)) int xbox_hud_read_book(char text[HK_BOOK_LINES][HK_BOOK_TE
 __attribute__((weak)) int xbox_hud_read_skaters(const char *name[HK_RACK_SLOTS], unsigned char on[HK_RACK_SLOTS],
                                                 signed char face[HK_RACK_SLOTS], int *pick);
 __attribute__((weak)) int xbox_hud_brief_up(void);
+__attribute__((weak)) int xbox_hud_garage_up(void);
+__attribute__((weak)) int xbox_hud_read_garage(int *page, int at[4], float vol[2], char text[HK_GARAGE_LINES][HK_GARAGE_TEXT], unsigned char on[HK_GARAGE_LINES],
+                                               unsigned char done[HK_GARAGE_LINES], char line[HK_GARAGE_TEXT], char more[HK_GARAGE_TEXT], char best[HK_GARAGE_BEST][HK_GARAGE_TEXT]);
 __attribute__((weak)) int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways, float way[HK_BRIEF_WAY][3],
                                               int *things, unsigned char what[HK_BRIEF_MARKS], float at[HK_BRIEF_MARKS][3]);
 __attribute__((weak)) const PhCity *phone_city_get(void);
@@ -4031,7 +4034,7 @@ static bool brief_take(HkBrief *k, const PhMap **m)
 }
 
 /* The page that is up, if one is: 1 when it was drawn. */
-enum { PAGE_NONE, PAGE_LOADING, PAGE_PAUSED, PAGE_NOTES, PAGE_RACK, PAGE_BRIEFING };
+enum { PAGE_NONE, PAGE_LOADING, PAGE_PAUSED, PAGE_NOTES, PAGE_RACK, PAGE_BRIEFING, PAGE_GARAGE };
 static int page_draw(int fb_w, int fb_h, float dt)
 {
     static HkVert verts[HK_PAGE_VERTS];
@@ -4039,8 +4042,9 @@ static int page_draw(int fb_w, int fb_h, float dt)
     static HkBook bk;
     static HkRack rk;
     static HkBrief bf;
+    static HkGarage ga;
     static float clock, age, pick_age, map_age;
-    static int was_pick, was;
+    static int was_pick, was, was_area;
     HkBuf b = { verts, 0, HK_PAGE_VERTS, 0 };
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     const PhMap *m = nullptr;
@@ -4057,11 +4061,16 @@ static int page_draw(int fb_w, int fb_h, float dt)
         if (page == PAGE_NOTES) hk_test_book(&bk, t);
         if (page == PAGE_RACK) hk_test_rack(&rk, t);
         if (page == PAGE_BRIEFING) hk_test_brief(&bf, t);
+        if (page == PAGE_GARAGE) hk_test_garage(&ga, int(t) % HK_GARAGE_PAGES, t - float(int(t)));
     } else if (xbox_hud_read_loading && xbox_hud_read_loading()) page = PAGE_LOADING;
     else if (brief_take(&bf, &m)) page = PAGE_BRIEFING;
     else if (xbox_hud_read_book && xbox_hud_read_book(bk.text, bk.done, &bk.n, &area)) {
         page = PAGE_NOTES;
         pick = area;
+    } else if (xbox_hud_read_garage && xbox_hud_read_garage(&ga.page, ga.at, ga.vol, ga.text, ga.on, ga.done, ga.line, ga.more, ga.best)) {
+        page = PAGE_GARAGE;
+        area = ga.page;
+        pick = ga.at[1];
     } else if (xbox_hud_read_skaters && xbox_hud_read_skaters(rk.name, rk.on, face, &rk.pick)) {
         page = PAGE_RACK;
         pick = rk.pick;
@@ -4080,6 +4089,8 @@ static int page_draw(int fb_w, int fb_h, float dt)
     dk_ui_pic_rect(pic);
     if (pic[2] <= 0 || pic[3] <= 0) { pic[0] = pic[1] = 0; pic[2] = fb_w; pic[3] = fb_h; }
     const float w = float(pic[2]), h = float(pic[3]);
+    if (page == PAGE_GARAGE && was == page && was_area != area) was = PAGE_NONE;       /* another of its pages: it comes as one */
+    was_area = area;
     if (!hud_test()) {
         age = was == page ? age + dt : 0;
         pick_age = was != page ? 9.0f : pick != was_pick ? 0 : pick_age + dt;
@@ -4094,6 +4105,17 @@ static int page_draw(int fb_w, int fb_h, float dt)
             place_name(bk.area, sizeof bk.area, ph_map_name(area));
         }
         hk_draw_book(&b, &bk, w, h);
+        kit_put(dl, &b, pic);
+    } else if (page == PAGE_GARAGE) {
+        if (!hud_test()) {
+            ga.clock = clock;
+            ga.age = age;
+            ga.pick_age = pick_age;
+        }
+        hk_draw_garage(&b, &ga, w, h);
+        kit_put(dl, &b, pic);
+        b.n = 0;
+        hk_draw_garage_list(&b, &ga, w, h);
         kit_put(dl, &b, pic);
     } else if (page == PAGE_RACK) {
         HkRect at;
@@ -4188,6 +4210,7 @@ static int hud_pending(void)
     if (g_page_up || g_map[0].td || g_map[1].td) return 1;
     if (xbox_hud_read_loading && xbox_hud_read_loading()) return 1;
     if (xbox_hud_brief_up && xbox_hud_brief_up()) return 1;
+    if (xbox_hud_garage_up && xbox_hud_garage_up()) return 1;
     if (xbox_hud_read_pause) {
         unsigned char id[HK_PAUSE_ROWS], on[HK_PAUSE_ROWS];
         char line[256], text[HK_BOOK_LINES][HK_BOOK_TEXT];
