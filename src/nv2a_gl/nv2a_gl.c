@@ -3154,6 +3154,7 @@ static struct {
     double    refresh;
     unsigned  asked;
     PaceShow  show;
+    int       no_show;                  /* the system won't be told when */
 } g_pt;
 
 static int pace_tail_mode(void)
@@ -3227,11 +3228,11 @@ static void sdl_swap(void)
     f.arm = g_pt.arm;
     f.counted = g_pt.counted && f.due > 0.0;
     f.late = f.due > 0.0 && g_pt.came > f.due;
-    if (pace_show_on()) {
+    if (pace_show_on() && !g_pt.no_show) {
         double when = 0.0;
         if (r == 2) show_forget_display(&g_pt.show);
         if (r > 0 && f.arm == PM_NEW && pace_egl_display()) when = show_ask(&g_pt.show, f.due, f.period, &f.target);
-        if (!pace_egl_show(when)) f.target = 0.0;
+        if (!pace_egl_show(when)) { f.target = 0.0; g_pt.no_show = 1; }
     }
     f.swapped = mono_now();
     SDL_GL_SwapWindow(g_window);
@@ -3241,7 +3242,7 @@ static void sdl_swap(void)
             PmFrame *p = pm_at(&g_pt.m, i);
             if (p->shown == PM_PENDING || p->ready == PM_PENDING)
                 (void)pace_egl_ask(p->id, &p->ready, &p->shown);
-            if (pace_show_on() && !p->learned && p->ready > 0.0 && p->shown > 0.0) {
+            if (pace_show_on() && !g_pt.no_show && !p->learned && p->ready > 0.0 && p->shown > 0.0) {
                 p->learned = 1;
                 show_learn(&g_pt.show, p->refresh, p->due, p->period, p->ready, p->shown,
                            p->target, p->arm == PM_NEW, p->late);
