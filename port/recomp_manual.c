@@ -14759,7 +14759,7 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_ASK] = 0xF9AE0u,        /* a yes or no question */
     [PX_AGAIN] = 0x10F670u,     /* try again or leave, after a lost mission */
     [PX_MSG] = 0x6EC80u,        /* the message box: saving, loading, a lost controller */
-    [PX_RUN] = 0x115F40u,       /* a line of words running by: a spoken call's, and the map's */
+    [PX_RUN] = 0x115F40u,       /* a line of words running by: the map's, and the pause page's */
     [PX_JET] = 0x10A750u,       /* Jet Technique's score */
     [PX_LOAD] = 0x66550u,       /* Now Loading */
     [PX_PAUSE] = 0x1129E0u,     /* the street's pause: its rows, */
@@ -15004,7 +15004,7 @@ int xbox_hud_known(void)
         s_px_need[PX_AGAIN] = AGAIN_NEED;
         s_px_need[PX_MSG] = MSG_NEED;
         s_px_need[PX_CALL] = SPOKEN_NEED;                   /* and in hud_talk.h */
-        s_px_need[PX_RUN] = SPOKEN_RUN_NEED;
+        s_px_need[PX_RUN] = RUN_LINE_NEED;
         s_px_need[PX_JET] = 4u;
         s_px_need[PX_LOAD] = LOAD_NEED;                     /* and in hud_page.h */
         s_px_need[PX_PAUSE] = s_px_need[PX_PAUSE2] = s_px_need[PX_MAP] = s_px_need[PX_CITY] = s_px_need[PX_SKATERS] = 4u;
@@ -17590,9 +17590,10 @@ void xbox_hud_read_tags(int *show, int *done, int *total, int *left, float *puls
  * holds could be a time. The place and
  * lap nodes are taken only where the stat getter's own count for the
  * player the core resolved agrees with them (single player), so an offset
- * that is wrong on this disc leaves the game's pieces drawing. Deck draws
- * place and lap as one block, so either node is left out only while both
- * are taken. */
+ * that is wrong on this disc leaves the game's pieces drawing, and only while
+ * the game's window shows that piece. Deck draws place and lap as one block,
+ * so with a lap up either node is left out only while both are taken; a race
+ * without one has its place alone (hud_place_take). */
 
 static unsigned long s_cnt_timer_skip, s_cnt_place_skip, s_cnt_lap_skip;
 
@@ -17678,6 +17679,14 @@ static int32_t hud_race_stat(uint32_t id, double now, int *known)
     return *known ? hud_stat_call(ses, id, NULL) : -1;
 }
 
+/* Whether the window of the core's player shows a piece: with its bit off the
+ * node's draw runs and draws nothing. */
+static int hud_race_shown(uint32_t bit, double now)
+{
+    uint32_t bits = 0;
+    return hud_core_session(now, &bits) != 0 && (bits & bit) != 0;
+}
+
 static void hud_place_caught(void)
 {
     static uint32_t l_node;
@@ -17690,9 +17699,9 @@ static void hud_place_caught(void)
     if (hud_split_side(PX_PLACE) || !hud_race_entry(PX_PLACE, node)) return;
     place = (int32_t)MEM32(node + s_hud_poff[PO_PLACE]);
     stat = hud_race_stat(ST_PLACE, now, &known);
-    ok = hud_place_ok(place, known, stat);
+    ok = hud_place_ok(place, known, stat) && hud_race_shown(SPLIT_PLACE_BIT, now);
     hud_race_publish(PX_PLACE, ok, now, 0, place, 0);
-    take = ok && s_px.lap_ok && now - s_px.lap_seen < 0.25;
+    take = hud_place_take(ok, s_px.lap_ok, now - s_px.lap_seen);
     if (hud_logging()) {
         if (node != l_node) hud_race_words("place", node, 0x40u, 8, now);
         if (node != l_node || place != l_place || stat != l_stat || ok != l_ok || take != l_take) {
@@ -17721,6 +17730,7 @@ static void hud_lap_caught(void)
     int32_t lap, laps, stat;
     int known, ok, take;
     if (hud_split_side(PX_LAP) || !hud_race_entry(PX_LAP, node)) return;
+    if (hud_core_session(now, NULL) && !hud_race_shown(SPLIT_LAP_BIT, now)) { hud_px_through(PX_LAP); return; }   /* there, and not shown */
     lap = (int32_t)MEM32(node + s_hud_poff[PO_LAP]);
     laps = (int32_t)MEM32(node + s_hud_poff[PO_LAPS]);
     stat = hud_race_stat(ST_LAP, now, &known);
@@ -18078,12 +18088,12 @@ static int talk_words(uint32_t words, int kind, uint32_t who, int button, int be
     return 1;
 }
 
-/* A call or a speech bubble, by its node: as talk_words. */
-static int talk_bubble(uint32_t node, double now, int before)
+/* A box of the kind, by its node, which holds the words' window and a call's
+ * portrait: as talk_words. */
+static int talk_box(uint32_t node, uint32_t kind, double now, int before)
 {
-    uint32_t k, words = 0, face = 0, kind;
+    uint32_t k, words = 0, face = 0;
     int i;
-    if (!hud_ptr_ok(node, TALK_NEED) || (kind = MEM32(node + TALK_KIND)) > 1u || !hud_say_ours(now)) return 0;
     for (k = MEM32(node + TALK_FIRST), i = 0; i < 16 && hud_ptr_ok(k, TALK_FACE_NEED + 4u); k = MEM32(k + TALK_NEXT), i++) {
         if (talk_draw_is(k, s_px_va[PX_FACE])) face = k;
         else if (talk_draw_is(k, s_px_va[PX_BANNER]) && !(MEM32(k + s_hud_poff[PO_BANNER_STYLE]) & HUD_BANNER_STYLE)) words = k;
@@ -18093,6 +18103,14 @@ static int talk_bubble(uint32_t node, double now, int before)
     if (kind == 0 && !face) return before > 0 ? 1 : -1;
     return talk_words(words, kind ? TALK_BUBBLE : TALK_CALL, face ? MEM32(face + TALK_FACE) : 0,
                       MEM32(node + TALK_BUTTON) != 0, before, now);
+}
+
+/* A call or a speech bubble, by its node. */
+static int talk_bubble(uint32_t node, double now, int before)
+{
+    uint32_t kind;
+    if (!hud_ptr_ok(node, TALK_NEED) || (kind = MEM32(node + TALK_KIND)) > 1u || !hud_say_ours(now)) return 0;
+    return talk_box(node, kind, now, before);
 }
 
 static void hud_talk_caught(void)
@@ -18257,105 +18275,56 @@ static int talk_notice(uint32_t node, double now)
 }
 
 /* ---- A mission's spoken call ----------------------------------------------
- * DJ K's in a mission, and whoever else's: a node of its own (0xFB380), with
- * the box and the face in one model and the words a line that runs through it
- * (0x115F40). Deck puts it on the same cassette as every other call. Who it
- * is isn't kept anywhere that is known of, so the label says ON AIR and a
- * reel turns where a face would be; the words are the call.
+ * What DJ K says in a mission or a race, like the box that comes up when you
+ * fall in the water: a class of its own (0xFB380) over the other calls', with
+ * a row of a table where they have their kind. Under it are the same window
+ * of words and the same portrait, so it is read and left out as they are, and
+ * the nodes under it follow it (talk_under). One with a sound and no words has
+ * nothing to show and is let through.
  *
  * It was once left out by mistake beside a graffiti soul, and a call nobody
  * hears is worse than one in the game's own box, so it is taken only with its
- * words read and while its state says it is up, and it is the game's again at
- * once should they stop being readable. A long one is dealt out in parts
- * (talk_part), as the game would run it by. */
-static struct { uint32_t node, line; double since, at; int n; char text[SPOKEN_TEXT]; uint8_t marked[SPOKEN_TEXT]; } s_spoken;
-static double s_spoken_line_at = -1e9;      /* the line under one of ours was left to us */
-
-/* The call at node: 1 ours, 0 the game's until it is gone, -1 not known yet. */
-static int spoken_read(uint32_t node, uint32_t state, double now, int before)
-{
-    uint8_t raw[SPOKEN_TEXT + 1];
-    char text[SPOKEN_TEXT];
-    uint8_t marked[SPOKEN_TEXT];
-    const int up = state >= SPOKEN_UP && state <= SPOKEN_UP_LAST;
-    uint32_t line, p, k;
-    int n, a, z, shown, odd = 0;
-    if (!hud_say_ours(now)) return 0;
-    if (before == 0) return 0;
-    if (!up) return before;                 /* coming or going: what was decided stands */
-    line = MEM32(node + SPOKEN_LINE);
-    if (!hud_ptr_ok(line, SPOKEN_RUN_NEED) || !talk_draw_is(line, s_px_va[PX_RUN])) return before < 0 ? -1 : 0;
-    p = MEM32(line + SPOKEN_RUN_WORDS);
-    for (k = 0; k < SPOKEN_TEXT; k++) {
-        if (!hud_ptr_ok(p + k, 1u)) return before < 0 ? -1 : 0;
-        if (!(raw[k] = MEM8(p + k))) break;
-    }
-    raw[k] = 0;
-    n = k < SPOKEN_TEXT ? talk_text(raw, text, marked, sizeof text, &odd) : -1;
-    if (n < 0 && hud_logging())
-        fprintf(stderr, "[HUDTALK] t=%.2f spoken call %08X: %04X is nothing the Deck can show, the game's box stays\n",
-                now, node, odd);
-    if (n <= 0) return n;                   /* no words: not known yet, or the game's */
-    /* one of the other calls is on the cassette: this one stays where it was */
-    if (s_talk_by[TALK_CALL] != node && now >= s_talk[TALK_CALL].seen && now - s_talk[TALK_CALL].seen < 0.1)
-        return before < 0 ? -1 : 0;
-    if (s_spoken.node != node || s_spoken.n != n || memcmp(s_spoken.text, text, (size_t)n)) {
-        if (hud_logging())
-            fprintf(stderr, "[HUDTALK] t=%.2f spoken call %08X, %d letters: \"%s\"\n", now, node, n, text);
-        s_spoken.node = node;
-        s_spoken.n = n;
-        s_spoken.since = now;
-        memcpy(s_spoken.text, text, (size_t)n + 1);
-        memcpy(s_spoken.marked, marked, (size_t)n);
-    }
-    s_spoken.line = line;
-    s_spoken.at = now;
-    shown = talk_part(text, n, now - s_spoken.since, &a, &z);
-    talk_publish(TALK_CALL, node, SPOKEN_NOBODY, text + a, marked + a, z - a, shown, 0, now);
-    return 1;
-}
-
+ * words read, and it is the game's whole otherwise. (Batch 4 looked for a line
+ * of words running by in place of the text at SPOKEN_TEXT_AT, and so never
+ * took one: read against Jet2Decomp's CTextBoxTransmission on Dec 31, 2026.) */
 static void hud_call_caught(void)
 {
     static uint32_t l_node, l_state;
     const uint32_t node = g_ecx;
     const double now = jsrf_now();
     uint32_t state;
-    int k, was;
+    int k, was, up;
     if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, SPOKEN_NEED)) { hud_px_through(PX_CALL); return; }
     state = MEM32(node + SPOKEN_STATE);
+    up = state >= SPOKEN_UP && state <= SPOKEN_UP_LAST && MEM32(node + SPOKEN_TEXT_AT);
     k = talk_slot(node, now);
     was = s_talk_was[k].taken;
-    s_talk_was[k].taken = spoken_read(node, state, now, was);
+    if (!hud_say_ours(now)) s_talk_was[k].taken = 0;
+    else if (was >= 0 || up) s_talk_was[k].taken = talk_box(node, 0, now, was);
     s_talk_was[k].at = now;
-    if (state >= SPOKEN_UP && state <= SPOKEN_UP_LAST && MEM32(node + SPOKEN_LINE))     /* whoever's it is, the corner is taken */
+    if (up)                                     /* whoever's it is, the corner is taken */
         __atomic_store_n(&s_talk_box_ms, (uint32_t)(now * 1000.0) | 1u, __ATOMIC_RELEASE);
     if (hud_logging() && (node != l_node || state != l_state || was != s_talk_was[k].taken)) {
-        if (node != l_node) hud_race_words("mission call", node, 0x80u, 20, now);
+        if (node != l_node) hud_race_words("mission call", node, 0x7Cu, 24, now);
         l_node = node; l_state = state;
-        fprintf(stderr, "[HUDTALK] t=%.2f spoken call %08X state %u is %s\n", now, node, state,
+        fprintf(stderr, "[HUDTALK] t=%.2f spoken call %08X row %u state %u is %s\n", now, node, MEM32(node + TALK_KIND), state,
                 s_talk_was[k].taken > 0 ? "Encore's" : s_talk_was[k].taken ? "not known yet" : "the game's");
     }
     if (s_talk_was[k].taken <= 0) { hud_px_through(PX_CALL); return; }
-    s_spoken_line_at = now;
+    s_talk_now = node;
+    s_talk_now_at = now;
     s_cnt_talk_skip++;
     g_esp += 8;                                 /* ret 4 */
 }
 static void hud_hook_call(void) { hud_call_caught(); }
 
-/* A line of words running by: left out only under a spoken call of ours, or
- * with the pause page or a briefing, whose line of what to do is the same draw. */
+/* A line of words running by: left out only with the pause page or a briefing, whose line of what to do is the same draw. */
 static void pause_line(uint32_t words);
 static void hud_run_caught(void)
 {
     const double now = jsrf_now();
-    if (hud_ptr_ok(g_esp, 8u) && s_spoken.line && g_ecx == s_spoken.line
-        && now >= s_spoken_line_at && now - s_spoken_line_at < 0.1) {
-        g_esp += 8;                             /* ret 4 */
-        return;
-    }
-    if (hud_ptr_ok(g_esp, 8u) && hud_ptr_ok(g_ecx, SPOKEN_RUN_NEED) && page_ours(PAGE_PAUSE, now)) {
-        pause_line(MEM32(g_ecx + SPOKEN_RUN_WORDS));
+    if (hud_ptr_ok(g_esp, 8u) && hud_ptr_ok(g_ecx, RUN_LINE_NEED) && page_ours(PAGE_PAUSE, now)) {
+        pause_line(MEM32(g_ecx + RUN_LINE_WORDS));
         g_esp += 8;                             /* ret 4 */
         return;
     }
@@ -19028,8 +18997,8 @@ static void hud_hook_pause2(void) { hud_pause_caught(PX_PAUSE2); }
  * the Deck's letters have all of it. */
 static int page_line(uint32_t words, char out[TALK_TEXT])
 {
-    uint8_t raw[SPOKEN_TEXT];
-    char line[SPOKEN_TEXT];
+    uint8_t raw[RUN_LINE_TEXT];
+    char line[RUN_LINE_TEXT];
     int n;
     if (!box_words(words, raw, sizeof raw) || (n = talk_text(raw, line, NULL, sizeof line, NULL)) <= 0) return 0;
     if (n >= TALK_TEXT) {                       /* cut at a word */
@@ -19481,11 +19450,11 @@ void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
     }
     *show_timer = px.timer_ok && now - px.timer_seen < 0.1 && now >= sn.multi_until;
     *timer_s = px.timer_s;
-    *show_race = px.place_ok && px.lap_ok && now - px.place_seen < 0.1
-              && now - px.lap_seen < 0.1 && now >= sn.multi_until;
+    *show_race = px.place_seen > 0 && hud_place_take(px.place_ok, px.lap_ok, now - px.lap_seen)
+              && now - px.place_seen < 0.1 && now >= sn.multi_until;
     *place = px.place;
     *lap = px.lap;
-    *laps = px.laps;
+    *laps = px.lap_ok && now - px.lap_seen < 0.25 ? px.laps : 0;        /* 0: a race without them */
 }
 
 /* ---- Achievements stage 1 probe: guest wiring (logging only) ------ */

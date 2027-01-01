@@ -186,7 +186,7 @@ typedef struct {
     int   mission_centre;   /* also slap the line across the middle as it comes (deck_banner); 0: the corner strip is all there is */
     int   corner_busy;      /* a talk box is up, bottom left: the area and mission strips slide out of its way, and back after */
     int   show_race;        /* the race block replaces the score */
-    int   race_pos, lap, laps;
+    int   race_pos, lap, laps;  /* laps 0: a race from a start to a finish */
     int   show_timer;
     float timer_s;
     int   show_count;       /* a race's countdown: 3, 2, 1, GO! */

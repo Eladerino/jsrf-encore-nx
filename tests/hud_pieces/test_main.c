@@ -564,6 +564,10 @@ static void race_rules(void)
     if (hud_lap_ok(4, 3, 1, 4) || hud_lap_ok(0, 3, 1, 0) || hud_lap_ok(1, 0, 1, 1)
         || hud_lap_ok(2, 3, 0, 2) || hud_lap_ok(2, 3, 1, 5))
         fail("race_rules: a lap that does not agree, or could not be one, taken");
+    /* with laps both or neither; without them the place by itself */
+    if (!hud_place_take(1, 1, 0.01) || hud_place_take(1, 0, 0.01) || hud_place_take(0, 1, 0.01) || hud_place_take(0, 0, 99))
+        fail("race_rules: a place without its lap, or one that isn't one");
+    if (!hud_place_take(1, 0, 0.3) || !hud_place_take(1, 0, 1e6)) fail("race_rules: a race with no laps keeps the game's place");
     printf("race_rules: timer, place and lap rules hold\n");
 }
 
@@ -594,7 +598,11 @@ static void race_draw(void)
     s.score = 12345;
     draw(&b, &s);
     both = b.n;
-    if (both != race_only) fail("race_draw: the score drew beside the race block");
+    if (both <= race_only) fail("race_draw: no score in a race");
+    b.v += race_only; b.n -= race_only;
+    if (box_of(&b).y0 < rbox.y1 - 1) fail("race_draw: the score over the race block");
+    s.show_score = 0; s.laps = 0;
+    if (!draw(&b, &s) || b.n >= race_only) fail("race_draw: a lap in a race that has none");
     printf("race_draw: timer %.0f..%.0f x %.0f..%.0f, race %.0f..%.0f x %.0f..%.0f, %d verts\n",
            tbox.x0, tbox.x1, tbox.y0, tbox.y1, rbox.x0, rbox.x1, rbox.y0, rbox.y1, race_only);
 }
@@ -1062,6 +1070,25 @@ static void count_rules(void)
     unsigned k, w;
     if (!hud_count_ok(0, 1, 2, on, small)) fail("count_rules: a countdown not taken");
     if (hud_count_ok(0, 1, 5, on, small)) fail("count_rules: taken once done");
+    {   /* a whole one, a step at a time as the game counts it: ours at every step, and each of the four seen whole */
+        float bright[4] = { 0, 0, 0, 0 }, grow[4] = { 1, 1, 1, 1 }, most[4] = { 0, 0, 0, 0 };
+        uint32_t at = 0, state = 2;
+        int steps = 0, i;
+        while (state != 5u && steps < 1000) {
+            if (state == 2u) {
+                volatile float g = grow[at] - 1.0f / 60.0f;
+                bright[at] += 1.0f / 60.0f; if (bright[at] > 1) bright[at] = 1;
+                grow[at] = g;
+                if (g <= 0 && ++at > 3) { at = 3; state = 4; }
+                for (i = 0; i < (int)at; i++) if ((bright[i] -= 1.0f / 30.0f) < 0) bright[i] = 0;
+            } else if ((bright[at] -= 1.0f / 30.0f) <= 0) { bright[at] = 0; state = 5; }
+            steps++;
+            for (i = 0; i < 4; i++) if (bright[i] > most[i]) most[i] = bright[i];
+            if (state != 5u && !hud_count_ok(0, at, state, bright, grow)) fail("count_rules: a count goes back to the game on its way");
+        }
+        if (steps < 240 || most[0] < 0.9f || most[1] < 0.9f || most[2] < 0.9f || most[3] < 0.9f) fail("count_rules: not the whole of it");
+        if (grow[0] > -0.016f) fail("count_rules: the step past nothing isn't there, so this proves less than it did");
+    }
     if (hud_count_ok(0, 4, 2, on, small) || hud_count_ok(3, 1, 2, on, small)) fail("count_rules: a word that is none taken");
     if (hud_count_ok(0, 1, 2, bad, small) || hud_count_ok(0, 1, 2, nan4, small) || hud_count_ok(0, 1, 2, on, bad))
         fail("count_rules: strengths that are none taken");

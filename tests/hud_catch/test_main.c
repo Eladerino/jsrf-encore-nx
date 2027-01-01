@@ -45,7 +45,7 @@ static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 
                                        0xFB380u, 0x115F40u, 0x10A750u, 0x66550u, 0x1129E0u, 0x1133A0u, 0x114A80u,
                                        0x1137B0u, 0x115030u, 0x115A40u, 0x111320u, 0x112470u };
 static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
-                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, SPOKEN_RUN_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u, BRIEF_NEED, BRIEF_MAP_NEED };
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, RUN_LINE_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u, BRIEF_NEED, BRIEF_MAP_NEED };
 enum { PHONE_MAP_NONE, PHONE_MAP_READING, PHONE_MAP_READY };
 #define g_xbox_mem_offset ((uintptr_t)ram)
 static uint32_t wanted;
@@ -268,6 +268,7 @@ static int walk(const uint32_t *node, int n)
         g_esp = SP; g_ecx = node[i];
         MEM32(SP) = 1; MEM32(SP + 4) = 0;
         if (va == 0xFDCD0u) hud_hook_talk();
+        else if (va == 0xFB380u) hud_hook_call();
         else if (va == 0xFFA80u) hud_hook_face();
         else if (va == s_talk_button_va) hud_hook_talk_button();
         else hud_banner_caught();
@@ -309,13 +310,14 @@ static const char *t_who;
 static int up(int kind) { t_shown = t_button = -1; return xbox_hud_read_talk(kind, t_text, t_marked, sizeof t_text, &t_shown, &t_button, &t_who); }
 /* A talk of two pages from its first frame to its last: how many of the
  * game's draws there were. want: the words it should have read, or NULL. */
+static uint32_t row;                    /* a spoken call: the row of its table, where the others have their kind */
 static int life(int kind, int press, const char *want)
 {
     const uint32_t first[] = { BUB, FACE }, said[] = { BUB, FACE, WORDS, PRESS };
     const uint32_t bare[] = { BUB, WORDS, PRESS };
     int n = 0, k, p;
     size_t i;
-    MEM32(BUB + 0x7C) = (uint32_t)kind;
+    MEM32(BUB + 0x7C) = row ? row : (uint32_t)kind;
     MEM32(WORDS + 0x1A0) = (uint32_t)press;
 #define FRAME(w, b) do { t_now += 1.0 / 60; link_up(w, b, !kind); \
         n += !(w) ? walk(first, kind ? 1 : 2) : kind ? walk(bare, 2 + (b)) : walk(said, 3 + (b)); } while (0)
@@ -425,76 +427,41 @@ static void talk(void)
 enum { LINE = 0x8E00, SAID = 0xA000 };
 int xbox_hud_read_count(int *done, int *total, float *in);
 int xbox_hud_read_jet(uint32_t *score);
-/* A frame of the call, its box and then its line: how many of the two were the game's. */
-static int spoken_frame(uint32_t state)
-{
-    int all;
-    t_now += 1.0 / 60;
-    MEM32(NODE + SPOKEN_STATE) = state;
-    all = !call(hud_hook_call, 1, 0);
-    ran = 0; pops = 8; g_esp = SP; g_ecx = LINE; MEM32(SP + 4) = 0;
-    hud_hook_run();
-    CHECK(g_esp == SP + 8u);
-    return all + ran;
-}
-/* From its first frame to its last: how many frames the game's box or its
- * line showed of it while it was up, and whether Encore's ever did. */
-static int spoken_life(int frames, int *ours)
-{
-    int k, n = 0;
-    *ours = 0;
-    MEM32(NODE + SPOKEN_LINE) = 0;
-    for (k = 0; k < 5; k++) { CHECK(spoken_frame(1) == 2); CHECK(!up(TALK_CALL)); }
-    MEM32(NODE + SPOKEN_LINE) = LINE;
-    for (k = 0; k < frames; k++) { n += spoken_frame(3u + (uint32_t)(k > 20)); *ours += up(TALK_CALL); }
-    k = n;
-    n += spoken_frame(6);
-    if (!k) for (k = 0; k < 9; k++) { CHECK(!spoken_frame(6)); }
-    CHECK(!k || !up(TALK_CALL));
-    t_now += 1;
-    return n;
-}
+/* The same window and portrait under a class of its own: everything a call
+ * does, from its first frame to its last, and never nobody's. */
 static void spoken(void)
 {
-    char all[700] = "";
-    int ours, k, at;
-    memset(ram + NODE, 0, 0x100); memset(ram + LINE, 0, 0x100); memset(ram + SAID, 0, 0x400);
-    vt(LINE, 0x7260, 0x115F40u);
-    MEM32(LINE + SPOKEN_RUN_WORDS) = SAID;
-    strcpy((char *)ram + SAID, "$c2Yo$c1, the next one$nis on the roof!");
-    CHECK(!spoken_life(120, &ours) && ours == 120);
-    CHECK(!strcmp(t_text, "YO, THE NEXT ONE IS ON THE ROOF!") && t_marked[0] && !t_marked[4] && !*t_who);
-    spoken_frame(3); CHECK(xbox_hud_call()); t_now += 1; CHECK(!xbox_hud_call());
-    /* a long one: every word of it, in parts, each typed whole before the next */
-    memset(ram + SAID, 0, 0x400);
-    for (k = 0; k < 22; k++) sprintf((char *)ram + SAID + strlen((char *)ram + SAID), "Line %d of it is here.%s", k, k < 21 ? " " : "");
-    MEM32(NODE + SPOKEN_LINE) = LINE;
-    for (k = at = 0; k < 60 * 60; k++) {
-        static char last[256]; static int typed;
-        CHECK(!spoken_frame(4) && up(TALK_CALL));
-        if (strcmp(last, t_text)) { CHECK(!at || typed == (int)strlen(last)); strcpy(last, t_text); if (at++) strcat(all, " "); strcat(all, t_text); }
-        typed = t_shown;
-    }
-    CHECK(at == 5 && !strcmp(all, "LINE 0 OF IT IS HERE. LINE 1 OF IT IS HERE. LINE 2 OF IT IS HERE. LINE 3 OF IT IS HERE. LINE 4 OF IT IS HERE. "
-                 "LINE 5 OF IT IS HERE. LINE 6 OF IT IS HERE. LINE 7 OF IT IS HERE. LINE 8 OF IT IS HERE. LINE 9 OF IT IS HERE. "
-                 "LINE 10 OF IT IS HERE. LINE 11 OF IT IS HERE. LINE 12 OF IT IS HERE. LINE 13 OF IT IS HERE. LINE 14 OF IT IS HERE. "
-                 "LINE 15 OF IT IS HERE. LINE 16 OF IT IS HERE. LINE 17 OF IT IS HERE. LINE 18 OF IT IS HERE. LINE 19 OF IT IS HERE. "
-                 "LINE 20 OF IT IS HERE. LINE 21 OF IT IS HERE."));
+    static unsigned char px[96 * 96 * 4];
+    int k, whole = 0;
+    vt(BUB, 0x7200, 0xFB380u); vt(FACE, 0x7220, 0xFFA80u); vt(WORDS, 0x7240, 0xF8130u); vt(PRESS, 0x7000, 0xFE000u);
+    row = 57;
+    MEM32(WORDS + 0x50) = PAGES; MEM32(WORDS + 0x158) = 2; MEM32(WORDS + 0x48) = 0x20000000u;
+    MEM32(FACE + 0x44) = 19;
+    put_page(0, "$c2Yo$c1, up here,$non the roof!", 0); put_page(1, "Second page.", 0);
+    MEM32(BUB + SPOKEN_TEXT_AT) = SAID; MEM32(BUB + SPOKEN_STATE) = 3;
+    face_late = 0; face_draws = 0; s_face_have = 0; s_face_who = ~0u; MEM32(DEV) = 0xB000; MEM32(FACE + 0x48) = 0x1234;
+    CHECK(life(0, 0, "YO, UP HERE, ON THE ROOF!") == 1 && face_draws == 1);
+    CHECK(xbox_hud_talk_face(px, 0) && !strcmp(talk_who(19), t_who) && MEM32(FACE + 0x48) == 0x1234);
+    t_now += 1; CHECK(!xbox_hud_call());
+    /* loading its voice: nothing of it is up, and nothing is decided */
+    MEM32(BUB + SPOKEN_STATE) = 1; link_up(0, 0, 0); { const uint32_t one = BUB; CHECK(walk(&one, 1) == 1); CHECK(!xbox_hud_call()); }
+    MEM32(BUB + SPOKEN_STATE) = 3;
     t_now += 1;
-    /* never nobody's: whatever can't be read or shown is the game's whole */
-#define NOT_OURS(on, off) do { on; k = spoken_life(60, &ours); CHECK(k == 122 && !ours); off; } while (0)
-    NOT_OURS(style = 0, style = 3); NOT_OURS(hidden = 1, hidden = 0); NOT_OURS(phone_off = 1, phone_off = 0);
-    NOT_OURS(MEM32(PHONE_GOAL_LANG) = 3, MEM32(PHONE_GOAL_LANG) = 1);
-    NOT_OURS(vt(LINE, 0x7260, 0x115F44u), vt(LINE, 0x7260, 0x115F40u));
-    NOT_OURS(MEM32(LINE + SPOKEN_RUN_WORDS) = 0, MEM32(LINE + SPOKEN_RUN_WORDS) = SAID);
-    NOT_OURS(ram[SAID] = 0, ram[SAID] = 'L'); NOT_OURS(ram[SAID] = 0xE9, ram[SAID] = 'L');
-    /* its words gone while it is up: the game's box at once, both halves */
-    MEM32(NODE + SPOKEN_LINE) = LINE;
-    CHECK(!spoken_frame(3));
-    MEM32(LINE + SPOKEN_RUN_WORDS) = 4; CHECK(spoken_frame(3) >= 1); t_now += 0.2; MEM32(LINE + SPOKEN_RUN_WORDS) = SAID;
-    /* another call has the cassette: this one stays the game's, and the other is left alone */
-    s_talk[TALK_CALL].seen = t_now + 1.0 / 60; s_talk_by[TALK_CALL] = 0x8400;
-    CHECK(spoken_frame(3) == 2 && s_talk_by[TALK_CALL] == 0x8400);
+    /* only a sound: the corner is nobody's */
+    MEM32(BUB + SPOKEN_TEXT_AT) = 0; link_up(0, 0, 0); { const uint32_t one = BUB; CHECK(walk(&one, 1) == 1); CHECK(!xbox_hud_call()); }
+    MEM32(BUB + SPOKEN_TEXT_AT) = SAID;
+    t_now += 1;
+#undef GAMES
+#define GAMES(on, off) do { on; drawn_words = 0; k = life(0, 0, NULL); off; if (!whole) whole = k; CHECK(k == whole && drawn_words > 40); } while (0)
+    GAMES(style = 0, style = 3); GAMES(hidden = 1, hidden = 0); GAMES(phone_off = 1, phone_off = 0);
+    GAMES(s_snap.multi_until = t_now + 99, s_snap.multi_until = 0); GAMES(MEM32(PHONE_GOAL_LANG) = 3, MEM32(PHONE_GOAL_LANG) = 1);
+    /* a letter the Deck has none for, on its second page: the game's from the first */
+    put_page(1, "Press $b1.", 0);
+    drawn_words = 0; k = life(0, 0, NULL); CHECK(drawn_words > 40 && k >= 3 * drawn_words - 6);
+    put_page(1, "Second page.", 0);
+    row = 0;
+    MEM32(BUB + SPOKEN_TEXT_AT) = MEM32(BUB + SPOKEN_STATE) = 0; MEM32(WORDS + 0x48) = 0;
+    vt(BUB, 0x7200, 0xFDCD0u);
     t_now += 1;
     /* the map's own line is never touched */
     CHECK(!call(hud_hook_run, 1, 0));
@@ -706,7 +673,7 @@ static int pause_frame(int mission, int backwards, int can, int does)
     CHECK(!call(map, 1, 7));                    /* the pass that only sets its place in the order */
     MEM32(NODE + HUD_SIGN_KIND) = 5; MEMF(NODE + HUD_SIGN_IN) = 1; MEMF(NODE + HUD_SIGN_BAR) = 1;
     out += call(hud_hook_named, 0, 0);
-    MEM32(NODE + SPOKEN_RUN_WORDS) = RUNW;
+    MEM32(NODE + RUN_LINE_WORDS) = RUNW;
     out += call(hud_hook_run, 1, 0);
     xbox_hud_box_beat(can);
     if (can && does && up_pause()) xbox_hud_box_drawn(3);
@@ -765,7 +732,7 @@ static void pages(void)
     /* closed: the area's sign and the next line are the game's again */
     xbox_hud_box_beat(1); t_now += 0.03; xbox_hud_box_beat(1); xbox_hud_box_beat(1); xbox_hud_box_beat(1); CHECK(!up_pause());
     MEM32(NODE + HUD_SIGN_KIND) = 5; CHECK(!call(hud_hook_named, 0, 0));
-    MEM32(NODE + SPOKEN_RUN_WORDS) = RUNW; CHECK(!call(hud_hook_run, 1, 0));
+    MEM32(NODE + RUN_LINE_WORDS) = RUNW; CHECK(!call(hud_hook_run, 1, 0));
     /* the map before the rows: never the game's map on a page of ours */
     t_now += 3;
     for (i = 0; i < 30; i++) CHECK(pause_frame(0, 1, 1, 1) == 4);
@@ -923,7 +890,7 @@ static void brief(void)
     /* its map, name, head and line go with it, but for the pass that sets the map's place; and the way round is the map's */
     COURSE(); CHECK(call(hud_hook_course, 1, 0) && call(hud_hook_course, 1, 8) && call(hud_hook_course, 1, 0x13) && !call(hud_hook_course, 1, 7));
     MEM32(NODE + HUD_SIGN_KIND) = 5; CHECK(call(hud_hook_named, 0, 0));
-    MEM32(NODE + SPOKEN_RUN_WORDS) = LINE; CHECK(call(hud_hook_run, 1, 0));
+    MEM32(NODE + RUN_LINE_WORDS) = LINE; CHECK(call(hud_hook_run, 1, 0));
     MEM32(NODE) = TALK_BUTTON_VT; CHECK(call(hud_hook_talk_button, 1, 0));
     WINDOW(); CHECK(ONE(hud_hook_brief, up_brief, 6)); call(hud_hook_brief, 1, 0); CHECK(up_brief() && b_ways == 45 && b_way[44][0] == 44 && b_way[44][2] == -44);
     MEMF(WAY + 24) = NAN; call(hud_hook_brief, 1, 0); CHECK(up_brief() && !b_ways); MEMF(WAY + 24) = 2;

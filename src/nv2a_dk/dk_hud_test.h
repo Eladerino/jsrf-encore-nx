@@ -227,7 +227,9 @@ static inline void hk_test_state(HkState *s, int n, float t)
         s->show_race = 1;
         s->race_pos = 1 + (int)(t / 3.0f) % 4;
         s->lap = 1 + (int)(t / 12.0f) % 3;
-        s->laps = 3;
+        s->laps = (int)(t / 6.0f) % 3 == 2 ? 0 : 3;             /* and one without laps */
+        s->show_score = s->show_combo = fmodf(t, 6.0f) > 3;     /* a combo under it */
+        s->score = 1360; s->combo_base = 340; s->combo_mult = 4; s->combo_accum = 1360; s->combo_fade = 1;
         s->show_timer = 1;
         s->timer_s = t;
         break;

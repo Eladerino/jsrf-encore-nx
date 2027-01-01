@@ -715,6 +715,7 @@ static void race_block(HkBuf *b, const HkState *s, float u)
     tw = text(b, num, x, y, sz, C_YEL_T);
     text(b, end[e], x + tw + 7 * u, y + sz - 12 * u, 12 * u, C_WHITE);
     sy = y + sz + 8 * u;
+    if (s->laps < 1) return;
     snprintf(lap, sizeof lap, "LAP %d/%d", s->lap, laps);
     lw = text_width(lap, lh);
     strip(b, x - 4 * u, sy, lw + 25 * u, lh + 8 * u, u);
@@ -3530,11 +3531,12 @@ static void take_tail(HkBuf *b, const HkState *s, float x, float y, float u)
 /* The total large and loose in white, with a
  * thin yellow line under it. The combo plays in a small tape window of
  * the deck's own (dark, rounded, a reel at each end turning while it
- * lasts): base points, multiplier in yellow, points so far. */
+ * lasts): base points, multiplier in yellow, points so far.
+ * In a race it stands under the place, and the laps if there are any. */
 static void deck_score(HkBuf *b, const HkState *s, float u)
 {
     char num[24], pts[24], acc[24], mul[16];
-    const float x = EDGE * u, y = 10 * u, sz = 24 * u;
+    const float x = EDGE * u, y = (!s->show_race ? 10 : s->laps > 0 ? 74 : 50) * u, sz = 24 * u;
     float by = y + sz + 8 * u;
     if (s->show_score) {
         const int n0 = b->n;
@@ -3632,8 +3634,8 @@ static void deck_race_timer(HkBuf *b, const HkState *s, float w, float u)
         tag_word(b, place_end(pos), x + tw + 4 * u, y + 2 * u, 13 * u, u, -0.14f);
         ty = y + sz + 10 * u;
         snprintf(lap, sizeof lap, "LAP %d/%d", s->lap, laps);
-        lw = hk_tape_label(b, lap, x - 2 * u, ty, 9 * u, u, 41, -0.025f, 0);
-        for (i = 0; i < laps && i < 9; i++)
+        lw = s->laps < 1 ? 0 : hk_tape_label(b, lap, x - 2 * u, ty, 9 * u, u, 41, -0.025f, 0);     /* from a start to a finish: no laps */
+        for (i = 0; s->laps > 0 && i < laps && i < 9; i++)
             stroke(b, x + lw + 4 * u + i * 9 * u, ty + 12 * u, x + lw + 10 * u + i * 9 * u, ty + 9 * u,
                    2.6f * u, i < s->lap ? C_CYAN_T : C_EMPTY);
     }
@@ -3933,8 +3935,8 @@ static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int b
 {
     const float u = h / 480.0f;
     int n0 = b->n, banner_used = 0;
-    deck_race_timer(b, s, w, u);         /* the race place and laps take the score's place */
-    if (!s->show_race && (s->show_score || s->show_combo || s->show_name || s->show_tricks))
+    deck_race_timer(b, s, w, u);         /* the race place and laps take the score's place, and it goes under them */
+    if (s->show_score || s->show_combo || s->show_name || s->show_tricks)
         deck_score(b, s, u);
     if (s->show_count) deck_count(b, s, w, h, u);   /* the middle's words first: the deck goes over them */
     if (s->word) deck_word(b, s, w, h, u);

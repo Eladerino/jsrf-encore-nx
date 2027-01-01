@@ -19,9 +19,8 @@ game walks them: for one of ours nothing of the game's shows at any frame, the
 words are the page's as far as typed, and the caller's picture is read once.
 One with a question, or a letter the Deck has not, is the game's throughout.
 
-A mission's spoken call, its box and the line of words in it, the same: ours
-from the frame its words can be read, every word of a long one, and the game's
-the moment they can't. The other counts and Jet Technique's score are taken
+A mission's spoken call, a class of its own with the same words and portrait
+under it, the same: ours from its first frame to its last, or the game's. The other counts and Jet Technique's score are taken
 only as what they say they are.
 
 A match's scores, a question, Retry and the message box: taken only with

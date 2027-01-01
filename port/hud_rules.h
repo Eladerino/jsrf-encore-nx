@@ -222,6 +222,15 @@ static inline int hud_lap_ok(int32_t lap, int32_t laps, int stat_known, int32_t 
         && hud_race_agrees(lap, stat);
 }
 
+/* Deck's place goes with the lap when the race has laps: both ours or both
+ * the game's. One from a start to a finish has no lap to draw, and its place
+ * is ours by itself (Doom Riders, Dec 31, 2026: it waited for a lap that never
+ * came). lap_age: how long ago a lap was last shown, by either. */
+static inline int hud_place_take(int ok, int lap_ok, double lap_age)
+{
+    return ok && (lap_ok || !(lap_age >= 0 && lap_age < 0.25));
+}
+
 /* ---- the countdown, and the words at the end ------------------------------
  * The countdown's node: what it is (0 the countdown, 1 a lesson's GO, 2 its
  * OK), which of 3, 2, 1, GO it is on, how strongly each of the four shows and
@@ -246,8 +255,12 @@ static inline int hud_count_ok(uint32_t kind, uint32_t at, uint32_t state, const
     if (kind > 2u || state >= 5u || !hud_unit(bright[0])) return 0;
     if (kind) return 1;
     if (at > 3u) return 0;
+    /* how far each has to shrink goes a step past none before the next one is
+     * up: sixty steps of a sixtieth come to a hair over nothing, and the next
+     * leaves it at -1/60. At -0.01 that made 2, 1 and GO the game's from the
+     * moment 3 had landed (the first race, Dec 31, 2026). */
     for (i = 0; i < 4; i++)
-        if (!hud_unit(bright[i]) || !(grow[i] == grow[i] && grow[i] >= -0.01f && grow[i] <= 4.0f)) return 0;
+        if (!hud_unit(bright[i]) || !(grow[i] == grow[i] && grow[i] >= -0.05f && grow[i] <= 4.0f)) return 0;
     return 1;
 }
 
