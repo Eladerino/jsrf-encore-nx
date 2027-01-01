@@ -60,4 +60,15 @@ with tempfile.TemporaryDirectory(prefix="pace_tail-") as directory:
         run = subprocess.run([exe], timeout=120)
         if run.returncode:
             sys.exit(f"pace_tail: {name} FAILED")
+
+# Android starts with both on, and its menu's row and reset know it.
+android = (root / "port/android/jsrf_android.c").read_text(encoding="utf-8")
+env = android[android.index("k_env[][2] = {"):android.index("};", android.index("k_env[][2] = {"))]
+menu = (root / "src/nv2a_dk/nv2a_dk_menu.c").read_text(encoding="utf-8")
+for what, ok in (("on at the start", all(f'{{ "{v}", "1" }}' in env for v in ("RECOMP_PACE_TAIL", "RECOMP_PACE_SHOW"))),
+                 ("options.txt wins", '{ "pace_tail",       "RECOMP_PACE_TAIL",       0 }' in android),
+                 ("RESET ALL SETTINGS puts it on", "even_set(0, 1);" in menu[menu.index("static void reset_apply(void)"):])):
+    print(f"  {'ok  ' if ok else 'FAIL'} android: {what}")
+    if not ok:
+        sys.exit("pace_tail: android FAILED")
 print("pace_tail: all passed")

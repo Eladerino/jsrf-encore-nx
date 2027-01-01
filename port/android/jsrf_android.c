@@ -218,6 +218,10 @@ static const char *const k_env[][2] = {
     { "RECOMP_FULLSCREEN", "1" },
     { "SDL_ANDROID_TRAP_BACK_BUTTON", "1" }, { "SDL_ACCELEROMETER_AS_JOYSTICK", "0" },
     { "SDL_TV_REMOTE_AS_JOYSTICK", "0" },
+    /* EVEN FRAMES on the Display page (nv2a_gl.c): the window drawn before a
+     * frame's wait, and each frame shown at a refresh of its own. The row
+     * writes pace_tail; pace_show does nothing without it. */
+    { "RECOMP_PACE_TAIL", "1" }, { "RECOMP_PACE_SHOW", "1" },
 };
 
 /* Set when the library is loaded, before the runtime's own constructors run

@@ -39,6 +39,16 @@ Not in any build yet: tested on a computer only, without the game.
   because the phone showed nearly every frame a refresh after the one it was
   asked for. Encore now notices that and asks earlier instead of waiting longer.
   Off by default until a phone has run it.
+- **Android: more even frames.** Encore waited for a frame's moment and only then
+  drew it into the window, with the HUD and the menu, so the last work on it
+  landed where an even picture is won or lost. Now it draws first and waits
+  last, and tells Android which refresh of the screen each frame is for, no
+  later than nearly all of them are ready for. In 8 minutes of Shibuya on a
+  phone at 120 Hz, 0.6% of the frames were up for too long or too short, against
+  2.9% before, and the picture came 0.7 ms later. On by default; EVEN FRAMES on
+  the Display page turns it off. `pace_tail=ab` in `options.txt` plays a minute
+  of each in turn and writes to the log how both did. That the drawing belongs
+  before the wait is Rossybergg's finding for ReJet.
 
 ## After 0.7.4 - in development
 
