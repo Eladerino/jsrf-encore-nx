@@ -4308,6 +4308,8 @@ static bool split_draw(float w, float h, const int pic[4], float dt)
     return true;
 }
 
+#include "dk_hud_score.h"       /* after the readers it uses */
+
 static void hud_style_draw(int fb_w, int fb_h, float dt)
 {
     static HkVert verts[HK_MAX_VERTS];
@@ -4333,20 +4335,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     s.trick_cans = xbox_hud_trick_cans ? xbox_hud_trick_cans() : 0;
     s.boost_hold = nv_window_pref_boost_hold ? nv_window_pref_boost_hold() : 0;
     s.show_speed = show[2];
-    if (xbox_hud_read_score) {
-        int fin;
-        xbox_hud_read_score(&s.show_score, &s.score, &s.show_combo,
-                            &s.combo_base, &s.combo_mult, &s.combo_accum,
-                            &s.combo_total, &s.combo_fade, &fin,
-                            &s.show_tricks, &s.tricks);
-        s.combo_finished = fin;
-        if (xbox_hud_combo_hold) s.combo_hold = xbox_hud_combo_hold();
-    }
-    if (style == 3 && xbox_hud_read_jet && xbox_hud_read_jet(&s.score)) {
-        /* it stays where a combo's total would go, and the combo under it */
-        s.show_score = 1;
-        if (s.combo_finished) s.show_combo = s.combo_finished = 0;
-    }
+    hud_score_state(&s, style);
     if (xbox_hud_read_name)
         xbox_hud_read_name(&s.show_name, s.name, sizeof s.name,
                            &s.name_fade, &s.name_slide);

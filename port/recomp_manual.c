@@ -17020,7 +17020,9 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
             *finished = combo == HUD_COMBO_ENDED;
         } else
             *fade = 0;
-        if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1) {
+        /* The game's count is the last combo's, up for two seconds after it:
+         * not beside a new one's tape. */
+        if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1 && !tr.combo.running) {
             *show_tricks = 1;
             *tricks = tr.tricks;
         }
@@ -18506,8 +18508,9 @@ int xbox_hud_read_count(int *done, int *total, float *in)
 int xbox_hud_read_jet(uint32_t *score)
 {
     const typeof(s_count) v = count_now();
+    if (!(v.jet_seen > 0 && jsrf_now() - v.jet_seen < 0.1)) return 0;     /* and *score as it was */
     *score = v.jet;
-    return v.jet_seen > 0 && jsrf_now() - v.jet_seen < 0.1;
+    return 1;
 }
 
 /* The overlay's view of one of the three: 1 while it is up. */

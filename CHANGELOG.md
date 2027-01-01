@@ -145,6 +145,9 @@ Not in any build yet: tested on a computer only.
   the next began within two seconds. Each trick is now counted as the game
   scores it. The total also stays up through a long grind, and for a second
   and a half after the combo ends. The score the game saves was always right.
+  Since the Deck drew Jet Technique's score, every other combo's total had
+  read 0 in the test builds; that is put right too, and the last combo's trick
+  count no longer stands beside a new combo.
 
 ## 0.7.5
 

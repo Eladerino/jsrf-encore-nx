@@ -1,5 +1,7 @@
 /* Run with: python tests/combo_slide/run.py */
 #include "../../port/recomp_manual.c"
+#include "dk_hudkit.h"
+#include "dk_hud_score.h"
 
 #define CAM 0x100000u
 #define WHO 0x110000u
@@ -373,7 +375,7 @@ int main(void)
 
     /* the HUD's combo, off the calls the game makes: trick by trick, for as
      * long as the combo, whatever the game's own window does */
-    { int ss, sc, fin, st, i; uint32_t score, base, mult, accum, total, tricks; float fade;
+    { static HkState hk; int ss, sc, fin, st, i; uint32_t score, base, mult, accum, total, tricks; float fade;
 #define READ() xbox_hud_read_score(&ss, &score, &sc, &base, &mult, &accum, &total, &fade, &fin, &st, &tricks)
 #define CORE() (s_snap.valid = 1, s_snap.multi_until = 0, s_snap.visible[HUD_HEALTH] = 1, s_snap.seen[HUD_HEALTH] = jsrf_now())
 #define WINDOW(f) (s_trio.valid = s_trio.visible = 1, s_trio.fade = (f), s_trio.seen = jsrf_now())
@@ -384,7 +386,9 @@ int main(void)
                *U(HOLDER + 0x24) = WHO, memset(M + SES, 0, 0x1700), *U(SES + 0x16B8) = 20, memset(&s_trio, 0, sizeof s_trio), \
                s_core.ses = SES, s_core.at = jsrf_now())
 #define TRICK(p, x) (window_told(2, p, x, RAIL), RAIL += (p) * (x), COUNT++, WINDOW(1), FRAME())
-#define SHOWS(n, f) do { READ(); EQ(sc, 1); EQ(ss, 1); EQ(score, n); EQ(total, n); EQ(fin, f); } while (0)
+#define SHOWS(n, f) do { READ(); EQ(sc, 1); EQ(ss, 1); EQ(score, n); EQ(total, n); EQ(fin, f); \
+          DRAWN(); EQ(hk.show_score, 1); EQ(hk.score, n); EQ(hk.show_combo, 1); EQ(hk.combo_finished, f); } while (0)     /* and on the screen */
+#define DRAWN() (memset(&hk, 0, sizeof hk), hud_score_state(&hk, 3))
       memcpy(s_hud_lk, k_hud_lookup, sizeof s_hud_lk); memcpy(s_hud_soff, k_hud_soff, sizeof s_hud_soff); s_hud_any = s_sc_any = 1;
       g_esp = STACK;
       HUD(); READ(); EQ(sc, 0); EQ(ss, 0);                                       /* before any combo */
@@ -400,6 +404,15 @@ int main(void)
       /* a trick missed on a rail: the game drops the combo and tells nobody */
       TRICK(1000, 8); COUNT = RAIL = 0; FRAME(); EQ(s_trio.combo.running, 0); SHOWS(8030, 0); TRICK(10, 1); SHOWS(10, 0);
       COUNT = RAIL = 0; TRICK(20, 1); SHOWS(20, 0);                              /* and begun again before a frame of it */
+      /* the game's count is the last combo's, and not for beside a new one */
+      HUD(); TRICK(500, 1); TRICK(500, 2); call(sub_0009C350, -1); s_trio.tricks_valid = 1; s_trio.tricks = 2;
+      FRAME(); s_trio.count_seen = jsrf_now(); READ(); EQ(st, 1); EQ(tricks, 2);
+      TRICK(10, 1); s_trio.count_seen = jsrf_now(); READ(); EQ(st, 0); SHOWS(10, 0);
+      /* Jet Technique's score takes the total's place, and only while it is on */
+      s_count.jet = 7200; s_count.jet_seen = jsrf_now(); DRAWN(); EQ(hk.score, 7200); EQ(hk.show_score, 1); EQ(hk.show_combo, 1);
+      memset(&hk, 0, sizeof hk); hud_score_state(&hk, 2); EQ(hk.score, 10);
+      s_count.jet_seen = jsrf_now() - 1; SHOWS(10, 0); s_count.jet = 0; s_count.jet_seen = 0; SHOWS(10, 0);
+      HUD(); TRICK(20, 1);
       /* somebody else's window, and a skater that can't be read */
       s_core.ses = SES + 0x8000; { const int n = s_trio.combo.total; window_told(2, 10, 1, 0); EQ(s_trio.combo.total, n); } s_core.ses = SES;
       *U(HOLDER + 0x24) = 0; window_told(2, 10, 2, 0); FRAME(); SHOWS(40, 0); *U(HOLDER + 0x24) = WHO;
