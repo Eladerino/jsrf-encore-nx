@@ -2564,11 +2564,6 @@ void build_menu(int fb_w, int fb_h)
                 ImGui::InvisibleButton("##row", ImVec2(rw, total_h),
                                        ImGuiButtonFlags_EnableNav);
                 note_focus(i, en);
-                if (dk_menu_skin_ok())
-                    /* The big blocks get the message panel as a
-                     * framed wash (the mock's STATUS treatment,
-                     * applied to the INFO blocks as a class). */
-                    dk_menu_draw_panel_wash(dl, rp, ImVec2(rp.x + rw, rp.y + total_h), 0.30f, 10.0f * u);
                 float tx = rp.x + (i == g_focus_row ? focus_dx : 0.0f);
                 dl->AddText(ImVec2(tx, rp.y + (fh - ImGui::GetTextLineHeight()) * 0.5f),
                             u32(en ? row_text : kDisabled), r->label);

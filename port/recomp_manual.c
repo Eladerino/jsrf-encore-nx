@@ -15677,7 +15677,7 @@ static uint32_t split_stack_camera(uint32_t *angle)
     if (!split_stack_two()) return 0;
     *angle = MEM32(at);
     if (stack_part(x, y, w, h)) nv2a_ws_note_split();   /* no 320-wide part for the renderer to know it by */
-    else if (s_stack_view && !x && !y && w >= 256u && h >= 256u && !stack_flat(*angle) && MEMF(dev + STACK_DEV_PIXEL) == 1.0f) {
+    else if (s_stack_view && stack_square(x, y, w, h) && !stack_flat(*angle) && MEMF(dev + STACK_DEV_PIXEL) == 1.0f) {
         s_stack_dev = dev;
         MEMF(dev + STACK_DEV_PIXEL) = stack_pixel(w, h);
     } else return 0;

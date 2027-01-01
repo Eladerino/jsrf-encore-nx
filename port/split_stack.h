@@ -83,8 +83,13 @@ static inline uint32_t stack_angle(uint32_t angle)
     if (atan(t) * 65536 / pi < angle) return angle;
     return 2u * (uint32_t)(atan(t) * 32768 / pi + 0.5);     /* even: the game halves it */
 }
-/* A boost draws the street into a square picture and lays that over the part.
- * A pixel this shape has it come out as the part does. */
+/* A boost draws the street into a square picture and lays that over the part:
+ * frame by frame in turns into the two ActMan keeps, 512 by 512 and 128 by
+ * 128. A pixel this shape has it come out as the part does. */
+static inline int stack_square(uint32_t x, uint32_t y, uint32_t w, uint32_t h)
+{
+    return !x && !y && w == h && (w == 512 || w == 128);
+}
 static inline float stack_pixel(uint32_t w, uint32_t h) { return (float)w * 240.0f / ((float)h * 640.0f); }
 
 /* Markers over somebody (the talk icon and a tag's size, a target, a tag's

@@ -58,6 +58,9 @@ Not in any build yet: tested on a computer only.
   counted, the police in a fight for one, the Deck has it on a strip under
   the tags. Jet Technique's score is in the Deck's own lettering, and stays
   up.
+- **A whole race is Encore's.** The countdown's 2, 1 and GO and a place number
+  in a race without laps could be the game's own beside the Deck. Both are
+  Encore's now, and a combo shows under the place during a race.
 - **Loading and pause are Encore's, if you like.** With the Deck, loading is a
   small tape turning in the corner, and pausing puts the choices in wet paint
   and on tape beside the area's map, with your tags, the souls left and what

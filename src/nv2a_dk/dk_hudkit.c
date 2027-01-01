@@ -3536,7 +3536,7 @@ static void take_tail(HkBuf *b, const HkState *s, float x, float y, float u)
 static void deck_score(HkBuf *b, const HkState *s, float u)
 {
     char num[24], pts[24], acc[24], mul[16];
-    const float x = EDGE * u, y = (!s->show_race ? 10 : s->laps > 0 ? 74 : 50) * u, sz = 24 * u;
+    const float x = EDGE * u, y = (!s->show_race ? 10 : s->laps > 0 ? 78 : 57) * u, sz = 24 * u;
     float by = y + sz + 8 * u;
     if (s->show_score) {
         const int n0 = b->n;

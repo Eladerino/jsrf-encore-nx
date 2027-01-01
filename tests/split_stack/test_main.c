@@ -165,6 +165,9 @@ int main(void)
     CHECK(MEMF(DEV + STACK_DEV_PIXEL) != 1);
     camera(0, 0, 512, 512, 75); NEAR(shape, 640.0 / 240, 1e-6);
     camera(0, 0, 640, 240, 60); CHECK(MEMF(DEV + STACK_DEV_PIXEL) == 1); NEAR(shape, 640.0 / 240, 1e-6); NEAR(tanh_, 2 * tan(3.14159265 / 6), 2e-3);
+    /* the frames between go into the small one: the same shape and the same angle */
+    camera(0, 0, 128, 128, 75); NEAR(shape, 640.0 / 240, 1e-6);
+    camera(0, 0, 256, 256, 75); NEAR(shape, 1, 1e-6);     /* not a boost's */
     camera(0, 0, 512, 512, 75); split_stack_view(0); CHECK(MEMF(DEV + STACK_DEV_PIXEL) == 1);
     camera(0, 0, 512, 512, 75); NEAR(shape, 1, 1e-6);     /* and a square picture at any other time is its own */
 
