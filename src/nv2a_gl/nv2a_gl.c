@@ -3020,7 +3020,7 @@ static void sdl_menu_register(void)
 
 /* When the window is drawn and when the frame is waited for (frame_pace).
  *
- * Old, and the default: the flip waits for the frame's moment, and only then
+ * Old: the flip waits for the frame's moment, and only then
  * is the window drawn -- the picture fitted into it, its treatments, the HUD,
  * the menu -- and swapped. Nothing has told the GPU to begin by then either:
  * the swap is the first call that does, and a phone's GPU, which draws a
@@ -3038,6 +3038,8 @@ static void sdl_menu_register(void)
  * RECOMP_PACE_TAIL (options.txt: pace_tail): 0 old, 1 new, ab both in turn,
  * old new new old, a minute each, with each one's account in the log
  * (nv2a_pace_meter.h). RECOMP_PACE_METER=1 keeps the account for 0 or 1.
+ * Old is the default but on Android, where both this and the next are on
+ * unless EVEN FRAMES on the Display page is off (jsrf_android.c).
  *
  * RECOMP_PACE_SHOW=1 (options.txt: pace_show): the new order also tells
  * Android which refresh each frame is for (nv2a_pace_show.h), which is what

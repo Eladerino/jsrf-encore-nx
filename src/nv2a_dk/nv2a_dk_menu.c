@@ -1157,6 +1157,19 @@ static int  vsync_get(intptr_t a)
 }
 static void vsync_set(intptr_t a, int on)
 { (void)a; cfg_set("vsync", on); options_set_int("RECOMP_VSYNC", on); encore_env_set("RECOMP_VSYNC", on ? "1" : "0"); }
+#if defined(XBOXRECOMP_ENCORE_MENU)
+/* When a frame is drawn into the window and shown (RECOMP_PACE_TAIL,
+ * nv2a_gl.c, which reads it once). On unless it says 0: "ab", the
+ * comparison of the two, is on for half the time and shows as on. */
+static int  even_get(intptr_t a)
+{
+    const char *e = encore_env_get("RECOMP_PACE_TAIL");
+    (void)a;
+    return !e || strcmp(e, "0") != 0;
+}
+static void even_set(intptr_t a, int on)
+{ (void)a; options_set_int("pace_tail", on); encore_env_set("RECOMP_PACE_TAIL", on ? "1" : "0"); }
+#endif
 /* The AUTO render scale's GPU budget (RECOMP_DK_GPU_MS): how much
  * GPU time a frame may take before Auto steps the internal
  * resolution down, and how far under it a frame must run before it
@@ -1243,6 +1256,9 @@ static const DkRow k_display_rows[] = {
     CHOICEA_NS("AUTO SCALE GPU BUDGET (RESTART)", "How much GPU time a frame may take before Auto render scale steps the picture down to hold the frame rate, and how far under it frames must run before it steps back up. Only matters while RENDER SCALE is AUTO, and the row is dimmed otherwise. The renderer reads it when the scale is set up, so it applies from the next start. Kept in options.txt.", gpubudget_get, gpubudget_set, k_gpubudget_choices, 0, scale_is_auto),
     CHOICE("FRAME RATE", "The fastest the picture may change, in frames per second. 30 holds each picture for two frames: an even cadence at full game speed, which smooths scenes that wobble between rates -- heavy scenes run no faster for it, and the menu redraws at the capped rate while it is on. Applies at once and is kept in options.txt.", fpscap_get, fpscap_set, k_fpscap_choices),
     CHECK_NS("VSYNC (RESTART)", "Wait for the screen's refresh before showing each frame: on is smooth and tear-free; off shows each frame the moment it is ready, which can tear. The swapchain is built with it, so it applies from the next start. Kept in the settings file and options.txt.", vsync_get, vsync_set),
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    CHECK_NS("EVEN FRAMES (RESTART)", "Each frame is finished ahead of its moment, and the phone is told when to show it, so that all of them stay up for the same time. Most is gained in the cities on a fast screen. On is the default; off is how it was up to 0.7.5. Applies from the next start. Kept in options.txt.", even_get, even_set),
+#endif
     CHECK("SHOW FRAME RATE", "A small counter in the corner of the picture: frames shown each second. SHOW FRAME TIME (MS) and SHOW DRAWS (DRW/F), the two rows under this one, can each add a figure under the number. Applies at once and is kept in options.txt.", fps_get, fps_set),
     { "SHOW FRAME TIME (MS)", R_CHECK, "Add the longest gap between two frames, in milliseconds, under the frame rate counter's number: a stutter shows here even while the rate reads high. It appears only while SHOW FRAME RATE is on, and the row is dimmed until then. Applies at once and is kept in options.txt.", 0, fps_shown, fpsms_get, fpsms_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
     { "SHOW DRAWS (DRW/F)", R_CHECK, "Add the draws in each frame, averaged over the counter's half second, under the frame rate counter's number: the heavier a scene is to draw, the higher it reads. It appears only while SHOW FRAME RATE is on, and the row is dimmed until then. Applies at once and is kept in options.txt.", 0, fps_shown, fpsdrw_get, fpsdrw_set, NULL, 0, NULL, NULL, NULL, NULL, 0 },
@@ -4348,6 +4364,7 @@ static void reset_apply(void)
     pause_set(0, 1);        /* PAUSE GAME IN MENU: on, its default */
     protect_set(0, 1);      /* PROTECT SAVE AFTER A JUMP: on, its default */
 #if defined(XBOXRECOMP_ENCORE_MENU)
+    even_set(0, 1);         /* EVEN FRAMES: on, as jsrf_android.c starts it */
     /* Android keeps render scale and anisotropy in the settings file
      * (gscale/ganiso), not where scale_set and aniso_set above write, and
      * its launcher skips scale= in options.txt, so without these a reset

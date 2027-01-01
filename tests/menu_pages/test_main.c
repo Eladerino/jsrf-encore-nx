@@ -353,6 +353,19 @@ int main(int argc, char **argv)
       r->set(0, 0);  CHECK(g_cspd_push == 50);
       r->set(0, 30); CHECK(g_cspd_push == 200 && g_cspd_pushes == 3);
       remove(path); s_cspd_cache = -1; }
+    /* EVEN FRAMES: Android only, on until told otherwise, and the comparison
+     * of both orders (pace_tail=ab) reads as on. */
+#if defined(XBOXRECOMP_ENCORE_MENU)
+    { int d = page_find("DISPLAY"), at = row_find(d, "EVEN FRAMES (RESTART)");
+      CHECK(at >= 0);
+      const DkRow *r = &k_pages[d].rows[at];
+      unsetenv("RECOMP_PACE_TAIL");     CHECK(r->get(0) == 1);
+      setenv("RECOMP_PACE_TAIL", "ab", 1); CHECK(r->get(0) == 1);
+      r->set(0, 0); CHECK(r->get(0) == 0 && !strcmp(getenv("RECOMP_PACE_TAIL"), "0"));
+      r->set(0, 1); CHECK(r->get(0) == 1 && !strcmp(getenv("RECOMP_PACE_TAIL"), "1")); }
+#else
+    CHECK(row_find(page_find("DISPLAY"), "EVEN FRAMES (RESTART)") < 0);
+#endif
     /* The GRAFFITI page is in both builds (row 1584): the same rows
      * in the same order, HOW GRAFFITI WORKS last. ADD GRAFFITI is
      * the page's one Android-only row (its picker is the app's),

@@ -12,25 +12,16 @@ page.
 
 ## After 0.7.5 - in development
 
-Not in any build yet: tested on a computer only, without the game.
-
-- **Android: frames can be finished before their moment.** Encore waited for a
-  frame's moment and only then drew it into the window, with the HUD and the
-  menu, so the last work on it landed where an even picture is won or lost.
-  `pace_tail=1` in `options.txt` draws first and waits last. It is off until a
-  phone has shown what it does: `pace_tail=ab` plays a minute of each in turn
-  and writes to the log how many frames were ready in time, and how many were
-  on the screen for as long as they should be. That the drawing belongs before
-  the wait is Rossybergg's finding for ReJet.
-- **Android: each frame can be for one refresh of the screen.** In the cities a
-  phone's GPU finishes frames on either side of a refresh, so at 120 Hz one is
-  now and then up for 8 or 25 ms instead of 17. With `pace_show=1` beside
-  `pace_tail`, Encore tells Android when to show each one, no later than nearly
-  all of them are ready for. On a phone at 120 Hz that made a city even (0.2% of
-  the frames off, against 2.3%), but each picture came 8 ms later than without,
-  because the phone showed nearly every frame a refresh after the one it was
-  asked for. Encore now notices that and asks earlier instead of waiting longer.
-  Off by default until a phone has run it.
+- **Android: more even frames.** Encore waited for a frame's moment and only then
+  drew it into the window, with the HUD and the menu, so the last work on it
+  landed where an even picture is won or lost. Now it draws first and waits
+  last, and tells Android which refresh of the screen each frame is for, no
+  later than nearly all of them are ready for. In 8 minutes of Shibuya on a
+  phone at 120 Hz, 0.6% of the frames were up for too long or too short, against
+  2.9% before, and the picture came 0.7 ms later. On by default; EVEN FRAMES on
+  the Display page turns it off. `pace_tail=ab` in `options.txt` plays a minute
+  of each in turn and writes to the log how both did. That the drawing belongs
+  before the wait is Rossybergg's finding for ReJet.
 
 ## After 0.7.4 - in development
 
