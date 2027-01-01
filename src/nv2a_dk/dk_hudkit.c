@@ -322,6 +322,18 @@ float text_width(const char *s, float size)
     return w > 0 ? w - (2.0f + s_track) * u : 0;     /* no gap after the last glyph */
 }
 
+/* How many of its letters fit in most: text_width's sum, kept as it goes. */
+static size_t text_fit(const char *s, float size, float most)
+{
+    float u = size / 6.0f, w = 0, a;
+    size_t n;
+    for (n = 0; s[n]; n++) {
+        glyph(s[n], &a);
+        w += (a + s_track) * u;
+        if ((w > 0 ? w - (2.0f + s_track) * u : 0) > most) break;
+    }
+    return n;
+}
 
 static void text_pass(HkBuf *b, const char *s, float x, float y, float size, float t, uint32_t c)
 {
@@ -1719,8 +1731,9 @@ static void rider_name(HkBuf *b, const char *name, float x, float ymid, float ma
     }
     while (size > floor_sz && text_width(t, size) > maxw)
         size -= 0.25f * u;
-    while (n > 1 && text_width(t, size) > maxw)
-        t[--n] = 0;
+    n = text_fit(t, size, maxw);
+    if (n) t[n] = 0;
+    else t[1] = 0;                                   /* one letter at the least */
     label(b, t, x, ymid - size / 2, size, C_INK);
 }
 
@@ -1764,15 +1777,9 @@ static size_t tape_window(const char *name, float maxw, float size, float clock,
         if (t >= TAPE_HOLD) start = (size_t)((t - TAPE_HOLD) * TAPE_RATE);
         if (start >= len) start = 0;
     }
-    out[0] = 0;
-    for (k = 0; loop[start + k] && k + 1 < cap; k++) {
-        out[k] = loop[start + k];
-        out[k + 1] = 0;
-        if (text_width(out, size) > maxw) {
-            out[k] = 0;
-            break;
-        }
-    }
+    k = text_fit(loop + start, size, maxw);
+    if (k + 1 > cap) k = cap ? cap - 1 : 0;
+    if (cap) { memcpy(out, loop + start, k); out[k] = 0; }
     return start;
 }
 

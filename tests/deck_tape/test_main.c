@@ -49,6 +49,25 @@ int main(void)
         const float period = TAPE_HOLD + (float)(strlen(longname) + strlen(k_tape_gap)) / TAPE_RATE;
         if (tape_window(longname, maxw, size, period + 0.1f, out, sizeof out) != 0) fail("wrap");
     }
+    /* the cut is the one that measuring every start of it finds, in both spacings */
+    {
+        static const char *const cut[] = { "PAPER LANTERN (LONG WAY HOME MIX)", "1111.,:!'1111OOOXX//", "WWWWWWWWWWWW", "A" };
+        const float was = s_track;
+        float z, most;
+        size_t i, k;
+        for (s_track = 0; s_track < 1; s_track += 0.9f)
+            for (i = 0; i < sizeof cut / sizeof cut[0]; i++)
+                for (z = 3; z < 40; z += 1.3f)
+                    for (most = -3; most < 260; most += 7.1f) {
+                        char part[64] = "";
+                        for (k = 0; cut[i][k]; k++) {
+                            part[k] = cut[i][k]; part[k + 1] = 0;
+                            if (text_width(part, z) > most) break;
+                        }
+                        if (text_fit(cut[i], z, most) != k) fail("text_fit");
+                    }
+        s_track = was;
+    }
     /* a full deck draws with the track and with no track (rider fallback) */
     {
         static HkVert v[200000];
