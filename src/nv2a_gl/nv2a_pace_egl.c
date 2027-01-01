@@ -1,5 +1,5 @@
 /* See nv2a_pace_egl.h. PACE_EGL_TEST: tests/pace_meter, against an EGL of
- * its own. Everywhere else but Android this is three empty functions. */
+ * its own. Everywhere else but Android these functions do nothing. */
 #include "nv2a_pace_egl.h"
 
 #if defined(__ANDROID__) || defined(PACE_EGL_TEST)
@@ -20,6 +20,7 @@ typedef EGLBoolean (EGLAPIENTRYP NextFrameFn)(EGLDisplay, EGLSurface, uint64_t *
 typedef EGLBoolean (EGLAPIENTRYP TimingFn)(EGLDisplay, EGLSurface, EGLint, const EGLint *, int64_t *);
 typedef EGLBoolean (EGLAPIENTRYP StampsFn)(EGLDisplay, EGLSurface, uint64_t, EGLint, const EGLint *, int64_t *);
 typedef EGLBoolean (EGLAPIENTRYP SupportedFn)(EGLDisplay, EGLSurface, EGLint);
+typedef EGLBoolean (EGLAPIENTRYP PresentAtFn)(EGLDisplay, EGLSurface, int64_t);
 
 static NextFrameFn p_next;
 static TimingFn    p_timing;
@@ -102,6 +103,40 @@ int pace_egl_ask(uint64_t id, double *ready, double *shown)
     return 1;
 }
 
+/* The time stays with the window until another is given, so a window that was
+ * ever given one is told so when the next frame has none: Android's own "no
+ * time" (NATIVE_WINDOW_TIMESTAMP_AUTO), the least number there is. */
+int pace_egl_show(double when)
+{
+    static PresentAtFn p_at;
+    static int state;                   /* 0 not looked, 1 there, -1 not */
+    static EGLSurface told;
+    EGLDisplay d;
+    EGLSurface s;
+    if (state < 0) return 0;
+    d = eglGetCurrentDisplay();
+    s = eglGetCurrentSurface(EGL_DRAW);
+    if (d == EGL_NO_DISPLAY || s == EGL_NO_SURFACE || (when <= 0.0 && s != told)) return 1;
+    if (!state) {
+        const char *x = eglQueryString(d, EGL_EXTENSIONS);
+        if (x && strstr(x, "EGL_ANDROID_presentation_time"))
+            p_at = (PresentAtFn)eglGetProcAddress("eglPresentationTimeANDROID");
+        state = p_at ? 1 : -1;
+        if (!p_at) fprintf(stderr, "[PACE] this phone can't be told when to show a frame\n");
+        if (!p_at) return 0;
+    }
+    if (!p_at(d, s, when > 0.0 ? (int64_t)(when * 1e9) : INT64_MIN)) {
+        (void)eglGetError();
+        fprintf(stderr, "[PACE] the window won't be told when to show a frame\n");
+        state = -1;
+        return 0;
+    }
+    told = when > 0.0 ? s : EGL_NO_SURFACE;
+    return 1;
+}
+
+int pace_egl_display(void) { return s_state > 0 && s_names[1] == DISPLAY_PRESENT; }
+
 double pace_egl_refresh(void)
 {
     const EGLint name = COMPOSITE_INTERVAL;
@@ -115,6 +150,8 @@ double pace_egl_refresh(void)
 
 int pace_egl_next(uint64_t *id) { (void)id; return 0; }
 int pace_egl_ask(uint64_t id, double *ready, double *shown) { (void)id; (void)ready; (void)shown; return 0; }
+int pace_egl_show(double when) { (void)when; return 0; }
+int pace_egl_display(void) { return 0; }
 double pace_egl_refresh(void) { return 0.0; }
 
 #endif
