@@ -291,15 +291,104 @@ file(GLOB JSRF_GEN_SOURCES CONFIGURE_DEPENDS "${JSRF_GEN_DIR}/*.c")
 # by hand. Files that need nothing are compiled where they are.
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c" _jsrf_wrap_lines
      REGEX "^extern void sub_[0-9A-Fa-f]+_gen\\(void\\);")
+# The music library's real lock (adx_lock.c) wraps a dozen more, and a build
+# may leave it out. A file of generated code with a wrap in it is compiled
+# under another name (below), and a recorded speed profile belongs to the
+# name: on the Switch, whose profile was recorded without these, they would
+# cost the files they are in their profile and stop the release gate. So it
+# is off there until a trainer has been recorded with it on. Every build has
+# the guest lock's own rules for the same trouble either way.
+if(SWITCH)
+    set(_jsrf_adx_default OFF)
+else()
+    set(_jsrf_adx_default ON)
+endif()
+option(JSRF_ADX_LOCK "A real lock under the game's music library" ${_jsrf_adx_default})
+set(_jsrf_adx_defs "")
+set(_jsrf_adx_wraps "")
+if(JSRF_ADX_LOCK)
+    set(_jsrf_adx_defs JSRF_ADX_LOCK=1)
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/adx_lock.c" _jsrf_adx_lines
+         REGEX "^extern void sub_[0-9A-Fa-f]+_gen\\(void\\);")
+    foreach(_l IN LISTS _jsrf_adx_lines)
+        string(REGEX REPLACE "^extern void (sub_[0-9A-Fa-f]+)_gen\\(void\\);.*$" "\\1" _n "${_l}")
+        list(APPEND _jsrf_adx_wraps "${_n}")
+    endforeach()
+endif()
+# The pair round each buffer operation (0x001434D0, 0x001434F0) is so small
+# that tools/regen/jsrf_inline_leaves.py copies it into its callers, where no
+# wrap of the pair is reached. Regenerating without the copies would change
+# every build's generated code, so the functions that hold a copy are wrapped
+# instead: each takes the lock for as long as it runs, which covers the pair
+# and nests with everything else. Their names come from the generated code
+# itself, and the wraps from here (adx_buffer_wraps.c in the build folder).
+set(_jsrf_adx_holders "")
+if(JSRF_ADX_LOCK)
+    foreach(_src IN LISTS JSRF_GEN_SOURCES)
+        file(READ "${_src}" _rest)
+        foreach(_n sub_001434D0 sub_001434F0)
+            set(_txt "${_rest}")
+            string(FIND "${_txt}" "/* ${_n} inlined */" _at)
+            while(NOT _at EQUAL -1)
+                string(SUBSTRING "${_txt}" 0 ${_at} _head)
+                string(FIND "${_head}" "\nvoid sub_" _fn REVERSE)
+                if(NOT _fn EQUAL -1)
+                    math(EXPR _fn "${_fn} + 6")     # past the newline and "void "
+                    string(SUBSTRING "${_head}" ${_fn} 12 _fn)
+                    list(APPEND _jsrf_adx_holders "${_fn}")
+                    # On to the function after it: one copy is enough.
+                    string(SUBSTRING "${_txt}" ${_at} -1 _txt)
+                    string(FIND "${_txt}" "\nvoid sub_" _at)
+                    if(_at EQUAL -1)
+                        break()
+                    endif()
+                else()
+                    math(EXPR _at "${_at} + 1")
+                endif()
+                string(SUBSTRING "${_txt}" ${_at} -1 _txt)
+                string(FIND "${_txt}" "/* ${_n} inlined */" _at)
+            endwhile()
+        endforeach()
+        unset(_rest)
+        unset(_txt)
+        unset(_head)
+    endforeach()
+    list(REMOVE_DUPLICATES _jsrf_adx_holders)
+endif()
+set(_jsrf_adx_found "")
+set(_jsrf_adx_inlined "")
 set(_jsrf_wraps "")
 foreach(_l IN LISTS _jsrf_wrap_lines)
     string(REGEX REPLACE "^extern void (sub_[0-9A-Fa-f]+)_gen\\(void\\);.*$" "\\1" _n "${_l}")
     list(APPEND _jsrf_wraps "${_n}")
 endforeach()
+# A holder wrapped by hand already keeps that wrap, and says so further down.
+set(_jsrf_adx_left "")
+foreach(_n IN LISTS _jsrf_adx_holders)
+    if(_n IN_LIST _jsrf_wraps OR _n IN_LIST _jsrf_adx_wraps)
+        list(APPEND _jsrf_adx_left "${_n}")
+    endif()
+endforeach()
+if(_jsrf_adx_left)
+    list(REMOVE_ITEM _jsrf_adx_holders ${_jsrf_adx_left})
+endif()
+list(APPEND _jsrf_wraps ${_jsrf_adx_wraps} ${_jsrf_adx_holders})
 set(_jsrf_gen_sources "")
 foreach(_src IN LISTS JSRF_GEN_SOURCES)
     file(READ "${_src}" _txt)
     set(_renamed "")
+    foreach(_n IN LISTS _jsrf_adx_wraps)
+        # defined here, under either name, and copied into a caller here
+        string(FIND "${_txt}" "\nvoid ${_n}(void)\n" _at)
+        string(FIND "${_txt}" "\nvoid ${_n}_gen(void)\n" _at_gen)
+        if(NOT _at EQUAL -1 OR NOT _at_gen EQUAL -1)
+            list(APPEND _jsrf_adx_found "${_n}")
+        endif()
+        string(FIND "${_txt}" "/* ${_n} inlined */" _at)
+        if(NOT _at EQUAL -1)
+            list(APPEND _jsrf_adx_inlined "${_n}")
+        endif()
+    endforeach()
     foreach(_n IN LISTS _jsrf_wraps)
         string(FIND "${_txt}" "\nvoid ${_n}(void)\n" _at)
         if(NOT _at EQUAL -1)
@@ -351,7 +440,75 @@ foreach(_src IN LISTS JSRF_GEN_SOURCES)
     unset(_txt)
 endforeach()
 set(JSRF_GEN_SOURCES ${_jsrf_gen_sources})
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/adx_lock.c")
+
+# A lock with a way in or a way out missing is worse than none: it is taken
+# and never given. So all of it is there, or the build stops and says what is
+# not. (The compile checks build with no generated code at all, and find none.)
+if(JSRF_ADX_LOCK AND _jsrf_adx_found)
+    set(_jsrf_adx_missing ${_jsrf_adx_wraps})
+    list(REMOVE_ITEM _jsrf_adx_missing ${_jsrf_adx_found})
+    # A jump to itself may not count as a function to the disassembler. The
+    # lock works without it; the library only stops for good as it did.
+    if("sub_0013F900" IN_LIST _jsrf_adx_missing)
+        list(REMOVE_ITEM _jsrf_adx_missing sub_0013F900)
+        list(APPEND _jsrf_adx_defs JSRF_ADX_NO_ERROR_STOP=1)
+        message(WARNING "Music lock: the generated code has no sub_0013F900, so a buffer the "
+                        "library finds inconsistent still stops the music for good.")
+    endif()
+    if(_jsrf_adx_missing)
+        message(FATAL_ERROR "Music lock: the generated code has no ${_jsrf_adx_missing}. "
+                            "Build with -DJSRF_ADX_LOCK=OFF and report it.")
+    endif()
+    # With copies of the pair about, neither half of it is used: a take whose
+    # give is a copy would never end. Its holders have the lock instead.
+    if("sub_001434D0" IN_LIST _jsrf_adx_inlined OR "sub_001434F0" IN_LIST _jsrf_adx_inlined)
+        list(REMOVE_ITEM _jsrf_adx_inlined sub_001434D0 sub_001434F0)
+        list(LENGTH _jsrf_adx_holders _n)
+        list(APPEND _jsrf_adx_defs JSRF_ADX_BUFFER_INLINED=${_n})
+        message(STATUS "Music lock: the buffer lock is inlined in the generated code; "
+                       "the ${_n} functions it is in hold the lock: ${_jsrf_adx_holders}")
+        if(_jsrf_adx_left)
+            list(LENGTH _jsrf_adx_left _n)
+            list(APPEND _jsrf_adx_defs JSRF_ADX_BUFFER_LEFT=${_n})      # the game's log says it too
+            message(WARNING "Music lock: ${_jsrf_adx_left} has a copy of the buffer lock and a wrap "
+                            "of its own, so it does not hold the lock. The turn and the stream "
+                            "calls still do. Please report it.")
+        endif()
+    endif()
+    if(_jsrf_adx_inlined)
+        list(REMOVE_DUPLICATES _jsrf_adx_inlined)
+        message(FATAL_ERROR "Music lock: the generated code has inlined copies of "
+                            "${_jsrf_adx_inlined}, which no wrap reaches. "
+                            "Build with -DJSRF_ADX_LOCK=OFF and report it.")
+    endif()
+    message(STATUS "Music lock: a real one, built in (JSRF_ADX_LOCK=0 in options.txt: the library's own)")
+elseif(NOT JSRF_ADX_LOCK)
+    message(STATUS "Music lock: the library's own (JSRF_ADX_LOCK is off)")
+endif()
+if(_jsrf_adx_defs)
+    set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/adx_lock.c" APPEND PROPERTY
+        COMPILE_DEFINITIONS "${_jsrf_adx_defs}")
+endif()
+set(JSRF_ADX_BUFFER_WRAPS "")
+if(_jsrf_adx_holders)
+    set(JSRF_ADX_BUFFER_WRAPS "${CMAKE_CURRENT_BINARY_DIR}/adx_buffer_wraps.c")
+    string(CONCAT _txt
+           "/* Made by port/CMakeLists.txt: the functions with a copy of the music\n"
+           " * library's buffer lock in them (port/adx_lock.c). */\n"
+           "int  adx_buffer_enter(void);\nvoid adx_buffer_leave(int took);\n")
+    foreach(_n IN LISTS _jsrf_adx_holders)
+        string(APPEND _txt "\nextern void ${_n}_gen(void);\nvoid ${_n}(void);\nvoid ${_n}(void)\n{\n"
+                           "    int took = adx_buffer_enter();\n    ${_n}_gen();\n"
+                           "    adx_buffer_leave(took);\n}\n")
+    endforeach()
+    file(WRITE "${JSRF_ADX_BUFFER_WRAPS}.new" "${_txt}")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${JSRF_ADX_BUFFER_WRAPS}.new" "${JSRF_ADX_BUFFER_WRAPS}")
+    file(REMOVE "${JSRF_ADX_BUFFER_WRAPS}.new")
+    unset(_txt)
+endif()
 
 # The release builds' generated code carries two tables of functions an
 # earlier discovery pass missed (recomp_seeded.c, recomp_holes.c; see
@@ -425,6 +582,8 @@ if(JSRF_GUEST_REGS)
         "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/draw_behind.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/camera_walls.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/adx_lock.c"
+        ${JSRF_ADX_BUFFER_WRAPS}
         "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_switch.c"
         APPEND PROPERTY
@@ -494,6 +653,8 @@ if(ANDROID)
         recomp_manual.c
         draw_behind.c
         camera_walls.c
+        adx_lock.c
+        ${JSRF_ADX_BUFFER_WRAPS}
         cutscene_skip.c
         widescreen_menus.c
         resource_load.c
@@ -514,6 +675,8 @@ else()
         recomp_manual.c
         draw_behind.c
         camera_walls.c
+        adx_lock.c
+        ${JSRF_ADX_BUFFER_WRAPS}
         cutscene_skip.c
         widescreen_menus.c
         resource_load.c
@@ -793,6 +956,8 @@ if(SWITCH AND JSRF_GUEST_REGS)
     list(APPEND JSRF_FIX2_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/recomp_manual.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/camera_walls.c"
+        "${CMAKE_CURRENT_SOURCE_DIR}/adx_lock.c"
+        ${JSRF_ADX_BUFFER_WRAPS}
         "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/switch/jsrf_switch.c"
         "${JSRF_REPO}/src/kernel/kernel_bridge.c"

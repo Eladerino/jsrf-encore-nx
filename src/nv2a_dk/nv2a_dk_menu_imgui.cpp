@@ -3701,6 +3701,7 @@ __attribute__((weak)) unsigned xbox_phone_goal_serial(void);        /* counts th
 __attribute__((weak)) int xbox_phone_goal_typed(void);              /* how much of it the game has typed, 0 all */
 __attribute__((weak)) int xbox_hud_call(void);                      /* a talk box is up, bottom left */
 __attribute__((weak)) int xbox_save_protect_notice(char *out, size_t n);
+__attribute__((weak)) int xbox_adx_lock_notice(char *out, size_t n);
 __attribute__((weak)) void xbox_hud_read_race(int *show_timer, float *timer_s, int *show_race,
                                               int *place, int *lap, int *laps);
 __attribute__((weak)) void xbox_hud_read_say(int *show_count, float bright[4], float grow[4], int *word, float *in);
@@ -4381,6 +4382,8 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     }
     if (xbox_save_protect_notice)
         s.show_notice = xbox_save_protect_notice(s.notice, sizeof s.notice);   /* item 17: the protected-save notice, any style */
+    if (!s.show_notice && xbox_adx_lock_notice)
+        s.show_notice = xbox_adx_lock_notice(s.notice, sizeof s.notice);       /* the music library is stuck (port/adx_lock.c) */
     if (xbox_hud_read_race)
         xbox_hud_read_race(&s.show_timer, &s.timer_s, &s.show_race, &s.race_pos, &s.lap, &s.laps);
     if (xbox_hud_read_say)

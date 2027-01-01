@@ -523,6 +523,15 @@ Design credit -- ReJet, by Rossybergg
   the page keeps its rows (port/hud_page.h).
   The code, the lettering and the look were written and drawn here; no
   ReJet art is in them.
+  The real lock under the game's music library (port/adx_lock.h and
+  port/adx_lock.c) rests on ReJet's work. Rossybergg found that CRI ADX's
+  lock is only a thread priority and a count, that three more places in the
+  library lean on it with less, which five of the game's calls have to hold
+  it, that every wait has to let it go, and where the library stops for good.
+  The US addresses are from ReJet's table, and the stress switch and giving
+  up after five seconds follow ReJet's too. The code was written here after
+  reading ReJet's notes and source (loader/core/audio/adx_lock.c); none of it
+  is copied.
 
   True widescreen's handling of screens built for 4:3 (the graffiti
   editor canvas sharing the boost's render target sizes, and 2D cut to

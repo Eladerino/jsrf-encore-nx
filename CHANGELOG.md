@@ -12,6 +12,19 @@ page.
 
 ## After 0.7.5 - in development
 
+Not in any build yet: tested on a computer only, without the game.
+
+- **The music can't lock itself up.** The game's music library counts on the
+  Xbox having one processor. Here, changing or stopping a song at the wrong
+  moment could catch it halfway and stop the music for good. It now has a
+  real lock on Android, Windows, Linux and the Mac; the Switch gets a smaller
+  fix until its next speed profile is recorded. If the lock ever fails, the
+  game goes on, and a line tells you to save and restart. The finding is
+  ReJet's, by Rossybergg. `adx_lock=0` in `options.txt` brings the old
+  way back on Android and the Switch, `JSRF_ADX_LOCK=0` elsewhere.
+
+## After 0.7.4 - in development
+
 Not in any build yet: tested on a computer only.
 
 - **Windows is back in step.** The keyboard and the mouse work the menu, and

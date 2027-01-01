@@ -8038,6 +8038,8 @@ void sub_00116E30(void)
     sub_00116E30_gen();
     s_mix_streams = 0;
     mix_resend();
+    { extern void adx_stress_frame(void) __attribute__((weak));   /* JSRF_ADX_STRESS, port/adx_lock.c */
+      if (adx_stress_frame) adx_stress_frame(); }
     bgm_watch(o);
     npw_watch(o);
     grfi_boot_check();
@@ -8111,7 +8113,13 @@ void sub_0013AA80(void)
             fprintf(stderr, "[VOICE] t=%.3f frame %u pause %08X %u from %08X\n",
                     pad_now(), s_game_frames, h, GARG(2), GARG(0));
     }
-    sub_0013AA80_gen();
+    /* One of the five calls that change a stream, so it holds the music
+     * library's lock like the others (port/adx_lock.c). */
+    { extern int adx_call_enter(void)       __attribute__((weak));
+      extern void adx_call_leave(int took) __attribute__((weak));
+      int took = adx_call_enter ? adx_call_enter() : 0;
+      sub_0013AA80_gen();
+      if (took) adx_call_leave(took); }
 }
 
 /* ---- sub_001912A0: D3D's KickOff -------------------------------------------
