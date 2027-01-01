@@ -50,6 +50,13 @@ Not in any build yet: tested on a computer only.
   bright one, and saving is the deck recording. If Encore's can't show for any
   reason, the game's own box comes straight back. In English and with one
   player; split screen keeps the game's scores.
+- **Every call is on the cassette.** One odd letter or mark in a call used to
+  give the whole box back to the game, and so did the HUD being off for the
+  first moment of it. DJ K's calls after the story, which run along the bottom
+  of the screen, are on the cassette too. Where a box stays the game's, the
+  log says why, never what it said.
+- **Two writes that could go wrong are closed**, in the menu skin's reader
+  and in the graffiti import: an odd file is now refused.
 - **A mission's spoken call is never left out.** Deck could hide the caller's
   words along with the pieces it replaces. It is on the cassette now too,
   with the caller's face, and the game's own box comes back if its words
