@@ -105,7 +105,7 @@ static int draw(HkBuf *b, const HkState *s)
 int main(int argc, char **argv)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     if (argc < 2) return 2;
     base_state(&s);
     if (!strcmp(argv[1], "running")) {
@@ -195,7 +195,11 @@ int main(int argc, char **argv)
         if (!(with > without)) fail("tricks: the count added no vertices");
         s.show_combo = 0;
         s.show_score = 0;
-        if (!draw(&b, &s)) fail("tricks alone drew nothing");
+        if (draw(&b, &s)) fail("tricks: left in the corner with the combo gone");
+        s.show_name = 1; s.name_fade = 0.5f; snprintf(s.name, sizeof s.name, "%s", "TEST SLIDE");
+        s.show_tricks = 0; without = draw(&b, &s);
+        s.show_tricks = 1; with = draw(&b, &s);
+        if (!(with > without) || head_max_alpha(&b) > 128) fail("tricks: doesn't go with the trick's name");
         printf("tricks: %d verts without, %d with\n", without, with);
     } else if (!strcmp(argv[1], "nopublish")) {
         /* Core live alone, and the window gone, are the same state at

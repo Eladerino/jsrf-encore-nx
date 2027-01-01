@@ -3815,16 +3815,69 @@ static int box_pending(void)
     return xbox_hud_read_box && (xbox_hud_read_box(0, &a, &p, &w) || xbox_hud_read_box(1, &a, &p, &w));
 }
 
-/* A run of the kit's triangles, on dl, in the game's picture. */
+/* How many pieces within each other can fade as one picture each this frame
+ * (dk_hudkit.h, HkBuf), and how many were asked for: the second's room is
+ * taken only once something needs it. RECOMP_DK_FADE_WHOLE=0 has each shape
+ * fade by itself, as it used to. */
+static_assert(DK_KEEP_LEVELS == HK_FADE_LEVELS, "the kit's levels are the backend's");
+static int g_keep_have = 0, g_keep_want = 1;
+static void fade_whole_ask(int fb_w, int fb_h)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("RECOMP_DK_FADE_WHOLE");
+        on = !e || atoi(e);
+    }
+    g_keep_have = on ? dk_imgui_keep_room(g_keep_want, fb_w, fb_h) : 0;
+}
+
+static HkBuf kit_buf(HkVert *v, int cap)
+{
+    HkBuf b = {};
+    b.v = v;
+    b.cap = cap;
+    b.whole = g_keep_have > 0;
+    return b;
+}
+static void kit_again(HkBuf *b) { b->n = b->fades = 0; }
+
+/* A run of the kit's triangles, on dl, in the game's picture; what fades in
+ * it does so as one picture (hk_fade_plan). */
 static void kit_put(ImDrawList *dl, const HkBuf *k, const int pic[4])
 {
-    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
+    static HkStep step[HK_STEPS];
+    const ImGuiIO &io = ImGui::GetIO();
+    const ImVec2 uv = io.Fonts->TexUvWhitePixel;
+    const float px = float(pic[0]), py = float(pic[1]), fw = io.DisplaySize.x, fh = io.DisplaySize.y;
+    int want, i, j;
     if (!k->n) return;
-    dl->PrimReserve(k->n, k->n);
-    for (int i = 0; i < k->n; i++) {
-        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
-        dl->PrimWriteVtx(ImVec2(k->v[i].x + float(pic[0]), k->v[i].y + float(pic[1])), uv, k->v[i].col);
+    /* Nothing past the picture's edge: with bars beside it, what slides off
+     * the picture would stand in them (the first run, Dec 31, 2026). */
+    dl->PushClipRect(ImVec2(px, py), ImVec2(px + float(pic[2]), py + float(pic[3])), true);
+    const int n = hk_fade_plan(k, float(pic[2]), float(pic[3]), g_keep_have, step, &want);
+    if (want > g_keep_want) g_keep_want = ImMin(want, int(HK_FADE_LEVELS));
+    for (i = 0; i < n; i++) {
+        const HkStep &s = step[i];
+        if (s.what == HK_STEP_TRIS) {
+            dl->PrimReserve(s.n, s.n);
+            for (j = s.at; j < s.at + s.n; j++) {
+                ImU32 c = k->v[j].col;
+                if (s.mul < 1) c = (c & 0x00FFFFFFu) | ImU32(float(c >> 24) * s.mul + 0.5f) << 24;
+                dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
+                dl->PrimWriteVtx(ImVec2(k->v[j].x + px, k->v[j].y + py), uv, c);
+            }
+        } else if (s.what == HK_STEP_KEEP) {
+            DkKeep box = { s.level, int(s.x0 + px), int(s.y0 + py), int(s.x1 + px), int(s.y1 + py) };
+            dl->AddCallback(dk_imgui_keep, &box, sizeof box);
+        } else {
+            bool up = false;
+            const ImTextureID tex = ImTextureID(dk_imgui_keep_tex(s.level, &up));
+            const float x0 = s.x0 + px, y0 = s.y0 + py, x1 = s.x1 + px, y1 = s.y1 + py;
+            dl->AddImage(tex, ImVec2(x0, y0), ImVec2(x1, y1), ImVec2(x0 / fw, up ? 1 - y0 / fh : y0 / fh),
+                         ImVec2(x1 / fw, up ? 1 - y1 / fh : y1 / fh), IM_COL32(255, 255, 255, int(s.mul * 255 + 0.5f)));
+        }
     }
+    dl->PopClipRect();
 }
 
 /* RECOMP_DK_HUD_TEST=<n>: a test view of the HUD (dk_hud_test.h), 0 none. */
@@ -4048,7 +4101,7 @@ static int page_draw(int fb_w, int fb_h, float dt)
     static HkGarage ga;
     static float clock, age, pick_age, map_age;
     static int was_pick, was, was_area;
-    HkBuf b = { verts, 0, HK_PAGE_VERTS, 0 };
+    HkBuf b = kit_buf(verts, HK_PAGE_VERTS);
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     const PhMap *m = nullptr;
     const PhCity *c = nullptr;
@@ -4117,7 +4170,7 @@ static int page_draw(int fb_w, int fb_h, float dt)
         }
         hk_draw_garage(&b, &ga, w, h);
         kit_put(dl, &b, pic);
-        b.n = 0;
+        kit_again(&b);
         hk_draw_garage_list(&b, &ga, w, h);
         kit_put(dl, &b, pic);
     } else if (page == PAGE_RACK) {
@@ -4134,7 +4187,7 @@ static int page_draw(int fb_w, int fb_h, float dt)
         if (have)
             map_show(dl, g_map[0], at, pic, ImVec2(0.5f / PH_MAP_PAUSE_W, 0.5f / PH_MAP_PAUSE_H),
                      ImVec2((PH_CITY_FACE - 0.5f) / PH_MAP_PAUSE_W, (PH_CITY_FACE - 0.5f) / PH_MAP_PAUSE_H));
-        b.n = 0;
+        kit_again(&b);
         hk_draw_skater_name(&b, &rk, w, h);
         kit_put(dl, &b, pic);
     } else if (page == PAGE_BRIEFING) {
@@ -4156,10 +4209,10 @@ static int page_draw(int fb_w, int fb_h, float dt)
             dl->AddImage(g_map[1].td->GetTexRef(), ImVec2(at.x0 + float(pic[0]), at.y0 + float(pic[1])),
                          ImVec2(at.x1 + float(pic[0]), at.y1 + float(pic[1])), ImVec2(0, 0), ImVec2(1, 1), IM_COL32(255, 255, 255, int(255 * in)));
         }
-        b.n = 0;
+        kit_again(&b);
         hk_draw_brief_course(&b, &bf, w, h, &at);
         kit_put(dl, &b, pic);
-        b.n = 0;
+        kit_again(&b);
         hk_draw_brief_words(&b, &bf, w, h);
         kit_put(dl, &b, pic);
     } else {
@@ -4183,7 +4236,7 @@ static int page_draw(int fb_w, int fb_h, float dt)
         kit_put(dl, &b, pic);
         if (have)
             map_show(dl, g_map[0], at, pic, ImVec2(0, 0), ImVec2(1, 1));
-        b.n = 0;
+        kit_again(&b);
         hk_draw_pause_map(&b, &p, w, h, &at);
         kit_put(dl, &b, pic);
     }
@@ -4303,7 +4356,7 @@ static bool split_draw(float w, float h, const int pic[4], float dt)
 {
     static HkVert verts[HK_SPLIT_VERTS];
     static float trail[HK_SPLIT_SIDES] = { 1, 1, 1, 1 }, hold[HK_SPLIT_SIDES];
-    HkBuf b = { verts, 0, HK_SPLIT_VERTS, 0 };
+    HkBuf b = kit_buf(verts, HK_SPLIT_VERTS);
     HudSplit sp;
     HkSplit k;
     int i;
@@ -4339,7 +4392,7 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     /* A hit leaves the lost health white for a moment, then it drains:
      * the trail holds for 0.35 s and falls at a full bar per 0.6 s. */
     static float trail = 1.0f, hold;
-    HkBuf b = { verts, 0, HK_MAX_VERTS, 0 };
+    HkBuf b = kit_buf(verts, HK_MAX_VERTS);
     HkState s;
     int show[3] = { 0, 0, 0 }, style, i;
     if (!xbox_hud_style || !xbox_hud_read || !(style = xbox_hud_style()) || dk_menu_phone_hud_off())
@@ -4498,26 +4551,30 @@ static void hud_style_draw(int fb_w, int fb_h, float dt)
     soul_drawn = s.show_soul ? s.soul_no : 0;
     if (style == 3 && g_talk_up && !page) {     /* whoever is talking, over everything else */
         static HkVert tverts[HK_TALK_VERTS];
-        HkBuf tb = { tverts, 0, HK_TALK_VERTS, 0 };
+        HkBuf tb = kit_buf(tverts, HK_TALK_VERTS);
         HkFace face;
         hk_draw_talk(&tb, &s, float(pic[2]), float(pic[3]), &face);
         ImDrawList *tdl = ImGui::GetForegroundDrawList();
         kit_put(tdl, &tb, pic);
-        if (face.s > 0 && s.call_picture)
+        if (face.s > 0 && s.call_picture) {
+            tdl->PushClipRect(ImVec2(float(pic[0]), float(pic[1])), ImVec2(float(pic[0] + pic[2]), float(pic[1] + pic[3])), true);
             tdl->AddImage(g_face_td->GetTexRef(), ImVec2(face.x + float(pic[0]), face.y + float(pic[1])),
                           ImVec2(face.x + face.s + float(pic[0]), face.y + face.s + float(pic[1])));
+            tdl->PopClipRect();
+        }
     }
     kit_put(ImGui::GetBackgroundDrawList(), &b, pic);
     if (style == 3 && (g_scores_up || s.ask || s.msg)) {
         static HkVert bverts[HK_TALK_VERTS];
-        HkBuf bb = { bverts, 0, HK_TALK_VERTS, 0 };
+        HkBuf bb = kit_buf(bverts, HK_TALK_VERTS);
         if (g_scores_up && !page) {
             hk_draw_scores(&bb, &s, float(pic[2]), float(pic[3]));
             kit_put(ImGui::GetBackgroundDrawList(), &bb, pic);
         }
         if (s.ask || s.msg) {                   /* the game waits on these: over everything */
             int asked, said;
-            bb.n = bb.dropped = 0;
+            kit_again(&bb);
+            bb.dropped = 0;
             hk_draw_box(&bb, &s, float(pic[2]), float(pic[3]), &asked, &said);
             kit_put(ImGui::GetForegroundDrawList(), &bb, pic);
             if (!hud_test() && xbox_hud_box_drawn) {    /* told, or the port gives the game's own back */
@@ -4545,9 +4602,9 @@ static int skip_pending(void)
 static void skip_prompt_draw(int fb_w, int fb_h)
 {
     static HkVert verts[6144];
-    HkBuf b = { verts, 0, (int)(sizeof verts / sizeof verts[0]), 0 };
+    HkBuf b = kit_buf(verts, (int)(sizeof verts / sizeof verts[0]));
     float fill = 0.0f, alpha;
-    int seen = 0, pic[4], i;
+    int seen = 0, pic[4];
     if (!xbox_cutscene_prompt || !((alpha = xbox_cutscene_prompt(&fill, &seen)) > 0.0f))
         return;
     dk_ui_pic_rect(pic);
@@ -4556,13 +4613,7 @@ static void skip_prompt_draw(int fb_w, int fb_h)
                  float(pic[2]), float(pic[3]));
     if (!b.n)
         return;
-    ImDrawList *dl = ImGui::GetForegroundDrawList();
-    const ImVec2 uv = ImGui::GetIO().Fonts->TexUvWhitePixel;
-    dl->PrimReserve(b.n, b.n);
-    for (i = 0; i < b.n; i++) {
-        dl->PrimWriteIdx((ImDrawIdx)(dl->_VtxCurrentIdx));
-        dl->PrimWriteVtx(ImVec2(b.v[i].x + float(pic[0]), b.v[i].y + float(pic[1])), uv, b.v[i].col);
-    }
+    kit_put(ImGui::GetForegroundDrawList(), &b, pic);
 }
 
 void dk_imgui_menu_frame(uint32_t buttons, int fb_w, int fb_h)
@@ -4672,6 +4723,7 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
         if (io.DeltaTime > 0.1f) io.DeltaTime = 0.1f;
         s_last_t = now;
     }
+    fade_whole_ask(fb_w, fb_h);
     ImGui::NewFrame();
     if (phone) {
         int r[4];

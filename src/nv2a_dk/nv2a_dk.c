@@ -3503,6 +3503,8 @@ static void draw_loading(unsigned frame)
 
 DkDevice dk_ui_device(void) { return s_dev; }
 DkCmdBuf dk_ui_cmdbuf(void) { return s_cmd; }
+static const DkImage *s_ui_target;              /* set as the present binds it */
+const DkImage *dk_ui_target(void) { return s_ui_target; }
 
 uint8_t *dk_ui_data_alloc(uint32_t size, uint32_t align, DkGpuAddr *gpu)
 {
@@ -4482,6 +4484,7 @@ static void present(int show_loading)
     }
     slot = dkQueueAcquireImage(s_queue, s_swap);
     dkImageViewDefaults(&fbv, &s_fb[slot]);
+    s_ui_target = &s_fb[slot];
     dkCmdBufBindRenderTarget(s_cmd, &fbv, NULL);
     s_bound = NULL;
     s_bound_depth = NULL;

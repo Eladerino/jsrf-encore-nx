@@ -35,7 +35,37 @@ typedef struct { float x, y; uint32_t col; } HkVert;
  * bits); past it, pieces are dropped (counted
  * in `dropped`), never written out of bounds. */
 #define HK_MAX_VERTS 65532
-typedef struct { HkVert *v; int n, cap, dropped; } HkBuf;
+
+/* A piece that fades does it as one picture: every shape in it is drawn
+ * whole and the lot is then faded once, so the strokes, the round joints, the
+ * outline and the shadow it is built from never show through each other
+ * (Brandon's own catch, Dec 31, 2026: GO! as it came in). `whole` is set by a
+ * renderer that can do that; what fades is then written down in `fade`, and
+ * the vertices keep their own colours until hk_fade_plan says how to draw
+ * them. Without it, or past HK_FADES of them, each vertex fades by itself. */
+#define HK_FADES 40
+#define HK_FADE_LEVELS 2                        /* a piece that fades inside one that does */
+typedef struct { int n0, n1; float f; } HkFade;
+typedef struct { HkVert *v; int n, cap, dropped, whole, fades; HkFade fade[HK_FADES]; } HkBuf;
+
+/* The order to draw a buffer in. What is there already is kept aside (KEEP),
+ * the piece is drawn over it as it stands (TRIS), and what was kept goes back
+ * over it in part (BACK): piece * f + kept * (1 - f), the same as the whole
+ * piece faded once, whatever in it overlaps and however see-through it is. A
+ * KEEP serves every piece after it at its level until the next KEEP there, so
+ * tiles side by side cost one. */
+enum { HK_STEP_TRIS, HK_STEP_KEEP, HK_STEP_BACK };
+typedef struct {
+    int what, level;
+    int at, n;                                  /* TRIS: these vertices, */
+    float mul;                                  /* and what is left of their alpha; BACK: how strong */
+    float x0, y0, x1, y1;                       /* KEEP, BACK: whole pixels, in the picture drawn to */
+} HkStep;
+#define HK_STEPS (HK_FADES * 4 + 2)
+/* The steps for b in a picture w by h, for a renderer with room to keep so
+ * many levels: past them, what fades does it shape by shape. In *want, how
+ * many levels b has. */
+int hk_fade_plan(const HkBuf *b, float w, float h, int levels, HkStep *step, int *want);
 
 /* What to draw. Each show_ flag means "the game would show its own piece
  * now"; a piece with its flag off is not drawn at all. */

@@ -184,7 +184,7 @@ static void soul_log(void)
 static void soul_draw(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     Box settled, faded, popping;
     float cx, cy;
@@ -284,7 +284,7 @@ static int deck_with_item(HkBuf *b, int known, int item)
 
 static void item_draw(void)
 {
-    HkBuf b;
+    HkBuf b = { 0 };
     HkState s;
     int ready, pickup, nothing, cans_only, remade_ready, remade_pickup;
     ready = deck_with_item(&b, 1, 0);
@@ -359,7 +359,7 @@ static int tape_fill(const HkBuf *b)
 static void tags_draw(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     Box box;
     int none, some, all_yellow, part_yellow;
@@ -387,7 +387,7 @@ static void tags_draw(void)
      * window and is gone past it */
     {
         static float px[HK_MAX_VERTS], py[HK_MAX_VERTS];
-        HkBuf b2;
+        HkBuf b2 = { 0 };
         int i, n0, moved = 0;
         tags_state(&s, 5, 16);
         draw(&b, &s);
@@ -570,7 +570,7 @@ static void race_rules(void)
 static void race_draw(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     Box tbox, rbox;
     int race_only, both;
     memset(&s, 0, sizeof s);
@@ -619,7 +619,7 @@ static void name_state(HkState *s, int with_name)
 static void name_draw(void)
 {
     HkState s;
-    HkBuf b, b2;
+    HkBuf b = { 0 }, b2 = { 0 };
     Box plain, named;
     int n0, i;
     float minx_full, minx_slid;
@@ -874,7 +874,7 @@ static void live_state_case(void)
 static void live_draw_case(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     int i, red_diff = 0;
 
     memset(&s, 0, sizeof s);
@@ -980,7 +980,7 @@ static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb);
 static void banner_talk(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     Box box;
     float cx, home = 0, up = 0;
@@ -1091,7 +1091,7 @@ static void count_rules(void)
 static void say_draw(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     Box full, faint;
     int w, i, most;
     for (w = 1; w < HK_WORDS; w++) {
@@ -1157,7 +1157,7 @@ static void talk_draw(void)
         "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW MMMMMMMMMMMMMMMMMMMMMMMMMMMMM AND THE REST",
         "\"POISON-JAM-LONGER\" HAS JOINED YOU! WHAT A LONG LINE THIS ONE IS, THOUGH.", "\"NOVA\" HAS JOINED YOU!", "\"\" ODD", "\"" };
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     HkFace f;
     Box box;
@@ -1249,7 +1249,7 @@ static void box_draw(void)
 {
     static const float size[][2] = { { 854, 480 }, { 640, 480 }, { 1024, 480 }, { 1920, 1080 } };
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     Box box;
     int i, j, k, n, asked, said, worst = 0;
@@ -1364,7 +1364,7 @@ static void page_draw(void)
         "FIND THE FIRST BY THE BUS STATION, THEN FOLLOW HIM OVER THE ROOFTOPS TO THE OLD TERMINAL AND DOWN INTO THE SEWER BEFORE THE POLICE GET THERE AND SHUT THE GATE, AND COME BACK TO THE GARAGE WITH EVERYONE YOU MET ON THE WAY IN ONE PIECE, IF YOU CAN, TONIGHT, OK?" };
     HkPause p;
     HkRect at, was = { 0, 0, 0, 0 };
-    HkBuf b;
+    HkBuf b = { 0 };
     Box box;
     int i, j, k, n, worst = 0;
     if (HK_PAUSE_SKATER != (int)PAUSE_SKATER || HK_PAUSE_SAVE != (int)PAUSE_SAVE || HK_PAUSE_NOTEBOOK != (int)PAUSE_NOTEBOOK
@@ -1410,7 +1410,7 @@ static void page_draw(void)
             was = at;
             if (p.age > 1) {                    /* the rows and the plate keep off each other, and the line off both */
                 float rows = 0, low = 0;
-                HkBuf bare;
+                HkBuf bare = { 0 };
                 HkPause none = p;
                 static HkVert less[HK_PAGE_VERTS];
                 none.n = 0; none.line[0] = 0;
@@ -1557,7 +1557,7 @@ static void page_draw(void)
 static void pickup_draw(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     Box tape, tags;
     int p, i;
@@ -1656,7 +1656,7 @@ static int band_verts(const HkBuf *b, float *cx, unsigned *amax, Box *bb)
 static void banner_draw(void)
 {
     HkState s;
-    HkBuf b;
+    HkBuf b = { 0 };
     HkDeckAnim an;
     Box mid, settled;
     float cx;

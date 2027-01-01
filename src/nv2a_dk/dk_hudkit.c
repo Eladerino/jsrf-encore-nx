@@ -29,6 +29,8 @@
 /* Scales the alpha of every vertex written since n0 by f (defined with
  * the Deck's helpers below). */
 static void fade_since(HkBuf *b, int n0, float f);
+static void fade_each(HkBuf *b, int n0, float f);
+static void glow_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint32_t c);
 
 /* ---- primitives ---------------------------------------------------------- */
 
@@ -1160,6 +1162,7 @@ static void soul_live_block(HkBuf *b, const HkState *s, float w, float h, float 
     float a = s->soul_live_alpha, red = s->soul_live_red, scale = s->soul_live_scale;
     float cx, cy, r;
     uint32_t body, core;
+    const int n0 = b->n;
     int k;
     (void)w;
     if (a <= 0.0f) return;
@@ -1172,8 +1175,7 @@ static void soul_live_block(HkBuf *b, const HkState *s, float w, float h, float 
     cy = h * (414.5f / 480.0f);
     r = 20.0f * u * scale;
     body = mix(RGBA(64, 200, 255, 255), RGBA(255, 64, 48, 255), red);
-    body = (body & 0x00FFFFFFu) | (uint32_t)(a * 255.0f + 0.5f) << 24;
-    core = (RGBA(240, 252, 255, 255) & 0x00FFFFFFu) | (uint32_t)(a * 255.0f + 0.5f) << 24;
+    core = RGBA(240, 252, 255, 255);
     for (k = 0; k < 8; k++) {
         float a0 = (float)k * 0.7853982f, a1 = (float)(k + 1) * 0.7853982f;
         tri(b, cx, cy, body,
@@ -1186,6 +1188,7 @@ static void soul_live_block(HkBuf *b, const HkState *s, float w, float h, float 
             cx + r * 0.45f * cosf(a0), cy + r * 0.45f * sinf(a0), core,
             cx + r * 0.45f * cosf(a1), cy + r * 0.45f * sinf(a1), core);
     }
+    fade_since(b, n0, a);
 }
 
 int hk_draw_refined(HkBuf *b, const HkState *s, float w, float h)
@@ -1244,6 +1247,7 @@ void round_rect(HkBuf *b, float x0, float y0, float x1, float y1, float r, uint3
 {
     if (r * 2 > y1 - y0) r = (y1 - y0) / 2;
     if (r * 2 > x1 - x0) r = (x1 - x0) / 2;
+    if (c >> 24 != 255) { glow_rect(b, x0, y0, x1, y1, r, c); return; }    /* see-through: no part over another */
     rect(b, x0 + r, y0, x1 - r, y1, c, c);
     rect(b, x0, y0 + r, x0 + r, y1 - r, c, c);
     rect(b, x1 - r, y0 + r, x1, y1 - r, c, c);
@@ -1333,7 +1337,7 @@ void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur)
             stroke(b, cx + r * 0.66f * cosf(a), cy + r * 0.66f * sinf(a),
                    cx + r * 0.90f * cosf(a), cy + r * 0.90f * sinf(a), 1.5f * u, C_INK);
         }
-        if (blur) fade_since(b, n0, 0.45f - 0.07f * c);
+        if (blur) fade_each(b, n0, 0.45f - 0.07f * c);
     }
     disc(b, cx, cy, r * 0.62f, r * 0.62f, C_INK, C_INK);
     disc(b, cx, cy, r * 0.42f, r * 0.42f, blur ? C_PINK_T : C_CYAN_T, blur ? C_PINK_B : C_CYAN_B);
@@ -1343,7 +1347,7 @@ void reel(HkBuf *b, float cx, float cy, float r, float u, float ang, int blur)
             float a = -1.5707963f + 2.0943951f * i + ang - c * 0.22f;
             stroke(b, cx, cy, cx + r * 0.42f * cosf(a), cy + r * 0.42f * sinf(a), 0.9f * u, C_INK);
         }
-        if (blur) fade_since(b, n0, 0.5f - 0.08f * c);
+        if (blur) fade_each(b, n0, 0.5f - 0.08f * c);
     }
 }
 
@@ -1403,8 +1407,8 @@ static void move_since(HkBuf *b, int n0, float dx, float dy)
     }
 }
 
-/* Fade everything appended since n0 to f of its own alpha. */
-static void fade_since(HkBuf *b, int n0, float f)
+/* Each vertex since n0 to f of its own alpha: for what doesn't overlap itself. */
+static void fade_each(HkBuf *b, int n0, float f)
 {
     int i;
     if (f >= 1) return;
@@ -1413,6 +1417,120 @@ static void fade_since(HkBuf *b, int n0, float f)
         unsigned a = b->v[i].col >> 24;
         b->v[i].col = with_alpha(b->v[i].col, (unsigned)(a * f + 0.5f));
     }
+}
+
+/* Fade everything appended since n0 to f of its own alpha, as one picture
+ * where the renderer can (HkBuf's `whole`). */
+static void fade_since(HkBuf *b, int n0, float f)
+{
+    int i;
+    if (f >= 1 || b->n <= n0) return;
+    if (f * 255 < 0.5f) {                       /* none of it, or of what fades in it */
+        while (b->fades && b->fade[b->fades - 1].n0 >= n0) b->fades--;
+        fade_each(b, n0, 0);
+        return;
+    }
+    if (!b->whole || b->n - n0 <= 6) { fade_each(b, n0, f); return; }
+    for (i = b->fades - 1; i >= 0 && b->fade[i].n0 >= n0; i--)
+        if (b->fade[i].n0 == n0 && b->fade[i].n1 == b->n) { b->fade[i].f *= f; return; }  /* the same piece again */
+    if (b->fades >= HK_FADES) { fade_each(b, n0, f); return; }
+    b->fade[b->fades++] = (HkFade){ n0, b->n, f };
+}
+
+/* A step's box: the vertices at..at + n, out to whole pixels and no further
+ * than the picture. 0 when none of it is in there. */
+static int fade_box(const HkBuf *b, int at, int n, float w, float h, float r[4])
+{
+    int i;
+    r[0] = r[1] = 1e9f; r[2] = r[3] = -1e9f;
+    for (i = at; i < at + n; i++) {
+        const HkVert *v = &b->v[i];
+        if (v->x < r[0]) r[0] = v->x;
+        if (v->x > r[2]) r[2] = v->x;
+        if (v->y < r[1]) r[1] = v->y;
+        if (v->y > r[3]) r[3] = v->y;
+    }
+    r[0] = fmaxf(floorf(r[0]) - 1, 0); r[1] = fmaxf(floorf(r[1]) - 1, 0);
+    r[2] = fminf(ceilf(r[2]) + 1, w);  r[3] = fminf(ceilf(r[3]) + 1, h);
+    return r[2] > r[0] && r[3] > r[1];
+}
+
+/* Is anything in at..at + n within r? */
+static int fade_touches(const HkBuf *b, int at, int n, const float r[4])
+{
+    int i;
+    for (i = at; i + 2 < at + n; i += 3) {
+        const HkVert *v = &b->v[i];
+        if (fminf(v[0].x, fminf(v[1].x, v[2].x)) < r[2] && fmaxf(v[0].x, fmaxf(v[1].x, v[2].x)) > r[0]
+         && fminf(v[0].y, fminf(v[1].y, v[2].y)) < r[3] && fmaxf(v[0].y, fmaxf(v[1].y, v[2].y)) > r[1]) return 1;
+    }
+    return 0;
+}
+
+typedef struct { const HkBuf *b; const HkFade *f[HK_FADES]; int n, i, steps, levels, want; float w, h; HkStep *step; } FadePlan;
+
+static void plan_tris(FadePlan *p, int at, int end, float mul)
+{
+    if (end > at) p->step[p->steps++] = (HkStep){ HK_STEP_TRIS, 0, at, end - at, mul, 0, 0, 0, 0 };
+}
+
+/* at..end, which fades no more than mul already says, and the pieces in it
+ * that do: p->i is the next of them. */
+static void plan_run(FadePlan *p, int at, int end, int level, float mul)
+{
+    int good = -1;                              /* the pieces up to here have what they need kept */
+    while (p->i < p->n && p->f[p->i]->n0 < end) {
+        const int me = p->i++;
+        const HkFade *f = p->f[me];
+        float r[4];
+        plan_tris(p, at, f->n0, mul);
+        at = f->n1;
+        if (level + 1 > p->want) p->want = level + 1;
+        if (level >= p->levels) { plan_run(p, f->n0, f->n1, level, mul * f->f); continue; }
+        if (!fade_box(p->b, f->n0, f->n1 - f->n0, p->w, p->h, r)) {     /* out of the picture */
+            while (p->i < p->n && p->f[p->i]->n0 < f->n1) p->i++;
+            continue;
+        }
+        if (me > good) {
+            /* kept for this one, and for the next ones along that nothing
+             * drawn since has reached */
+            HkStep *k = &p->step[p->steps++];
+            const HkFade *last = f;
+            float had[HK_FADES][4], all[4] = { r[0], r[1], r[2], r[3] }, q[4];
+            int j, c, n = 1;
+            memcpy(had[0], r, sizeof r);
+            good = me;
+            for (j = p->i; j < p->n && p->f[j]->n0 < end; j++) {
+                if (p->f[j]->n0 < last->n1) { good = j; continue; }    /* inside the last one */
+                if (!fade_box(p->b, p->f[j]->n0, p->f[j]->n1 - p->f[j]->n0, p->w, p->h, q)) { good = j; last = p->f[j]; continue; }
+                for (c = 0; c < n; c++)
+                    if (had[c][0] < q[2] && had[c][2] > q[0] && had[c][1] < q[3] && had[c][3] > q[1]) break;
+                if (c < n || fade_touches(p->b, f->n0, p->f[j]->n0 - f->n0, q)) break;
+                memcpy(had[n++], q, sizeof q);
+                all[0] = fminf(all[0], q[0]); all[1] = fminf(all[1], q[1]);
+                all[2] = fmaxf(all[2], q[2]); all[3] = fmaxf(all[3], q[3]);
+                good = j; last = p->f[j];
+            }
+            *k = (HkStep){ HK_STEP_KEEP, level, 0, 0, 0, all[0], all[1], all[2], all[3] };
+        }
+        plan_run(p, f->n0, f->n1, level + 1, mul);
+        p->step[p->steps++] = (HkStep){ HK_STEP_BACK, level, 0, 0, 1 - f->f, r[0], r[1], r[2], r[3] };
+    }
+    plan_tris(p, at, end, mul);
+}
+
+int hk_fade_plan(const HkBuf *b, float w, float h, int levels, HkStep *step, int *want)
+{
+    FadePlan p = { b, { 0 }, 0, 0, 0, levels, 0, w, h, step };
+    int i, j;
+    for (i = 0; i < b->fades; i++) {            /* in the order they are drawn, the outer one first */
+        const HkFade *f = &b->fade[i];
+        for (j = p.n++; j > 0 && (p.f[j - 1]->n0 > f->n0 || (p.f[j - 1]->n0 == f->n0 && p.f[j - 1]->n1 < f->n1)); j--) p.f[j] = p.f[j - 1];
+        p.f[j] = f;
+    }
+    plan_run(&p, 0, b->n, 0, 1);
+    *want = p.want;
+    return p.steps;
 }
 
 /* Recolour everything appended since n0 along x0..x1 with col(f), f the
@@ -1806,7 +1924,7 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
             const float g = (3 + 4 * k + 2 * p) * u;
             const int n0 = b->n;
             glow_rect(b, L - g, T - g, R + g, T + PH + g, 9.6f * u + g, RGBA(255, 60, 170, 255));
-            fade_since(b, n0, (0.30f - 0.08f * k) * (0.7f + 0.3f * p));
+            fade_each(b, n0, (0.30f - 0.08f * k) * (0.7f + 0.3f * p));
         }
     }
     /* the plate: shadow, keyline, body and four screws */
@@ -1855,7 +1973,7 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
                 {
                     const int n0 = b->n;
                     glow_rect(b, L + 6.5f * u, wy0 - 4 * u, R - 6.5f * u, wy1 + 4 * u, 13 * u, RGBA(255, 40, 40, 255));
-                    fade_since(b, n0, 0.10f + 0.22f * p);
+                    fade_each(b, n0, 0.10f + 0.22f * p);
                     /* the glow goes under the window: redraw the rim and
                      * window over it, then the reels and primer again */
                     round_rect(b, L + 9.6f * u, wy0 - 0.9f * u, R - 9.6f * u, wy1 + 0.9f * u, 10.9f * u, C_RIM);
@@ -1909,7 +2027,7 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
             const float x0 = L + 12 * u, x1 = x0 + 3 * cw + 4 * u;
             int n0 = b->n;
             glow_rect(b, x0 - g, cy0 - g, x1 + g, cy0 + chh + g, 4 * u + g, RGBA(255, 236, 130, 255));
-            fade_since(b, n0, 0.45f * (1 - f));
+            fade_each(b, n0, 0.45f * (1 - f));
             n0 = b->n;
             rect(b, x0, cy0, x1, cy0 + chh, C_WHITE, C_WHITE);
             fade_since(b, n0, 0.8f * (1 - ease_out(f)));
@@ -1961,7 +2079,7 @@ static void deck_cluster(HkBuf *b, const HkState *s, float w, float u)
                 const float f = an->lamp_age[k] / DK_FLASH_S, g = (2 + 7 * ease_out(f)) * u;
                 int n0 = b->n;
                 glow_rect(b, lx - g, ly - g, lx + lw + g, ly + lh + g, 4 * u + g, RGBA(255, 236, 130, 255));
-                fade_since(b, n0, 0.45f * (1 - f));
+                fade_each(b, n0, 0.45f * (1 - f));
                 n0 = b->n;
                 rect(b, lx + 1.3f * u, ly + 1.3f * u, lx + lw - 1.3f * u, ly + lh - 1.3f * u, C_WHITE, C_WHITE);
                 fade_since(b, n0, 1 - ease_out(f));
@@ -2041,7 +2159,8 @@ static void deck_speed(HkBuf *b, const HkState *s, float w, float h, float u)
                 dot(b, fx, fy, r, fc);
                 if (r > 1.4f * u)                                  /* a bigger fleck sheds a speck */
                     dot(b, fx + 1.6f * r, fy + 0.6f * r, 0.35f * r, fc);
-                fade_since(b, m0, f < 0.15f ? 1 : 1 - (f - 0.15f) / 0.85f);
+                /* each by itself: a dozen of them, gone in half a second, aren't worth a copy each */
+                fade_each(b, m0, f < 0.15f ? 1 : 1 - (f - 0.15f) / 0.85f);
             }
         }
     }
@@ -3393,9 +3512,16 @@ static void take_tail(HkBuf *b, const HkState *s, float x, float y, float u)
         trick_name(b, s, x + 2 * u, y, u);
         y += 17 * u;
     }
+    else if (s->show_combo && s->combo_finished) y += 17 * u;       /* its room is kept, so the count doesn't hop up */
     if (s->show_tricks) {
-        snprintf(line, sizeof line, "%u TRICKS", s->tricks);
-        text(b, line, x + 2 * u, y, 8 * u, C_WHITE);
+        /* The count goes with what it counts: the game keeps its own up for
+         * two seconds more, alone in the corner (Dec 31, 2026, the first run). */
+        const int n0 = b->n;
+        float left = s->show_combo ? s->combo_finished ? s->combo_fade : 1 : 0;
+        if (s->show_name && s->name_fade > left) left = s->name_fade;
+        snprintf(line, sizeof line, s->tricks == 1 ? "%u TRICK" : "%u TRICKS", s->tricks);
+        if (left > 0) text(b, line, x + 2 * u, y, 8 * u, C_WHITE);
+        fade_since(b, n0, left);
     }
 }
 
@@ -3840,7 +3966,7 @@ static int hk_draw_deck_pass(HkBuf *b, const HkState *s, float w, float h, int b
 
 int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
 {
-    const int n0 = b->n, d0 = b->dropped;
+    const int n0 = b->n, d0 = b->dropped, f0 = b->fades;
     if (hk_draw_deck_pass(b, s, w, h, 1) > 0 && b->dropped > d0) {
         /* The fullest deck there is, with the banner on top of it, runs
          * past the vertex buffer and pieces drop. The banner gives its
@@ -3848,6 +3974,7 @@ int hk_draw_deck(HkBuf *b, const HkState *s, float w, float h)
          * strip still shows the line, so nothing is lost. */
         b->n = n0;
         b->dropped = d0;
+        b->fades = f0;
         hk_draw_deck_pass(b, s, w, h, 0);
     }
     return b->n - n0;

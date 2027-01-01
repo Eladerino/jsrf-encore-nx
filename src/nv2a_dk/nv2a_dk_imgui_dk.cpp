@@ -32,7 +32,9 @@
 
 namespace {
 
-constexpr uint32_t kFirstSlot = 1, kSlots = 8;  // image descriptor slots for the overlay's textures
+// image descriptor slots: the overlay's textures, then what a piece that
+// fades keeps of the picture (DkKeep)
+constexpr uint32_t kFirstSlot = 1, kKeepSlot = 8, kSlots = kKeepSlot + DK_KEEP_LEVELS;
 struct Texture {
     bool used = false;
     DkImage image;
@@ -61,7 +63,7 @@ void retire_block(DkMemBlock mem)
 
 void destroy_texture(uint32_t slot)
 {
-    if (slot < kFirstSlot || slot >= kSlots || !g_tex[slot].used) return;
+    if (slot < kFirstSlot || slot >= kKeepSlot || !g_tex[slot].used) return;
     retire_block(g_tex[slot].mem);
     g_tex[slot].mem = nullptr;
     g_tex[slot].mem_size = 0;
@@ -88,10 +90,10 @@ void update_texture(ImTextureData *tex)
     }
     DkCmdBuf cmd = dk_ui_cmdbuf();
     uint32_t slot = uint32_t(tex->GetTexID());
-    if (tex->Status == ImTextureStatus_WantCreate || slot < kFirstSlot || slot >= kSlots || !g_tex[slot].used) {
+    if (tex->Status == ImTextureStatus_WantCreate || slot < kFirstSlot || slot >= kKeepSlot || !g_tex[slot].used) {
         destroy_texture(slot);
         slot = 0;
-        for (uint32_t i = kFirstSlot; i < kSlots && !slot; i++)
+        for (uint32_t i = kFirstSlot; i < kKeepSlot && !slot; i++)
             if (!g_tex[i].used) slot = i;
         if (!slot) {
             fprintf(stderr, "[MENU] imgui: no free texture slot for a %dx%d texture\n", tex->Width, tex->Height);
@@ -231,6 +233,81 @@ bool dk_imgui_backend_init(void)
     return true;
 }
 
+/* ---- What a piece that fades keeps of the picture (DkKeep) -------------
+ * Copied 1:1 by the 2D engine, as present() copies the game's picture: the
+ * swapchain images are made for it. NOT RUN ON HARDWARE yet; if it is ever
+ * in doubt, RECOMP_DK_FADE_WHOLE=0 leaves all of this unused. */
+static uint32_t g_keep_w[DK_KEEP_LEVELS], g_keep_h[DK_KEEP_LEVELS];
+
+int dk_imgui_keep_room(int levels, int w, int h)
+{
+    static bool said;
+    int i;
+    if (!g_ready || w <= 0 || h <= 0 || !dk_ui_target()) return 0;
+    for (i = 0; i < levels && i < DK_KEEP_LEVELS; i++) {
+        Texture &t = g_tex[kKeepSlot + uint32_t(i)];
+        if (t.used && g_keep_w[i] == uint32_t(w) && g_keep_h[i] == uint32_t(h)) continue;
+        DkImageLayoutMaker m;
+        dkImageLayoutMakerDefaults(&m, dk_ui_device());
+        m.flags = DkImageFlags_Usage2DEngine;
+        m.format = DkImageFormat_RGBA8_Unorm;
+        m.dimensions[0] = uint32_t(w);
+        m.dimensions[1] = uint32_t(h);
+        dk_fix_tile_size(&m, uint32_t(h));
+        DkImageLayout layout;
+        dkImageLayoutInitialize(&layout, &m);
+        uint32_t align = dkImageLayoutGetAlignment(&layout);
+        if (align < DK_MEMBLOCK_ALIGNMENT) align = DK_MEMBLOCK_ALIGNMENT;
+        const uint64_t size = dkImageLayoutGetSize(&layout);
+        if (!t.mem || t.mem_size < size + align) {
+            retire_block(t.mem);
+            t.used = false;
+            t.mem = dk_ui_block(uint32_t(size) + align, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+            t.mem_size = t.mem ? size + align : 0;
+            if (!t.mem) {
+                if (!said) fprintf(stderr, "[MENU] imgui: no memory to keep %dx%d aside: some pieces fade shape by shape\n", w, h);
+                said = true;
+                break;
+            }
+        }
+        const uint32_t off = uint32_t((align - (dkMemBlockGetGpuAddr(t.mem) % align)) % align);
+        dkImageInitialize(&t.image, &layout, t.mem, off);
+        DkImageView view;
+        dkImageViewDefaults(&view, &t.image);
+        DkImageDescriptor d;
+        dkImageDescriptorInitialize(&d, &view, false, false);
+        static_cast<DkImageDescriptor *>(dkMemBlockGetCpuAddr(g_desc_mem))[kKeepSlot + uint32_t(i)] = d;
+        t.used = true;
+        g_keep_w[i] = uint32_t(w);
+        g_keep_h[i] = uint32_t(h);
+    }
+    return i;
+}
+
+/* Never called: dk_imgui_render knows it by its address. */
+void dk_imgui_keep(const ImDrawList *, const ImDrawCmd *) {}
+
+static void keep_copy(DkCmdBuf cmd, const DkKeep *k)
+{
+    const uint32_t i = uint32_t(k->level);
+    const int x0 = std::max(k->x0, 0), y0 = std::max(k->y0, 0);
+    const int x1 = std::min(k->x1, int(g_keep_w[i])), y1 = std::min(k->y1, int(g_keep_h[i]));
+    if (x1 <= x0 || y1 <= y0) return;
+    DkImageView from, to;
+    const DkImageRect r = { uint32_t(x0), uint32_t(y0), 0, uint32_t(x1 - x0), uint32_t(y1 - y0), 1 };
+    dkImageViewDefaults(&from, dk_ui_target());
+    dkImageViewDefaults(&to, &g_tex[kKeepSlot + i].image);
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);      // all drawn so far is there to copy
+    dkCmdBufBlitImage(cmd, &from, &r, &to, &r, DkBlitFlag_ModeBlit, 0);
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+}
+
+unsigned long long dk_imgui_keep_tex(int level, bool *bottom_up)
+{
+    *bottom_up = false;
+    return kKeepSlot + unsigned(level);
+}
+
 // into the bound render target (the swapchain image), ww x wh pixels,
 // top-left origin like ImGui
 void dk_imgui_render(ImDrawData *d, int ww, int wh)
@@ -309,7 +386,10 @@ void dk_imgui_render(ImDrawData *d, int ww, int wh)
     int vtxBase = 0, idxBase = 0;
     for (const ImDrawList *l : d->CmdLists) {
         for (const ImDrawCmd &c : l->CmdBuffer) {
-            if (c.UserCallback) continue;
+            if (c.UserCallback) {
+                if (c.UserCallback == dk_imgui_keep) keep_copy(cmd, static_cast<const DkKeep *>(c.UserCallbackData));
+                continue;
+            }
             float x0 = (c.ClipRect.x - d->DisplayPos.x) * sx, y0 = (c.ClipRect.y - d->DisplayPos.y) * sy;
             float x1 = (c.ClipRect.z - d->DisplayPos.x) * sx, y1 = (c.ClipRect.w - d->DisplayPos.y) * sy;
             x0 = std::max(x0, 0.0f);

@@ -44,6 +44,7 @@
 #include "imgui_impl_opengl3.h"
 
 #include "encore_menu_gl.h"
+#include "../nv2a_dk_imgui_dk.h"
 extern "C" {
 #include "nv2a_dk_ui.h"
 #include "nv2a_dk_menu.h"
@@ -142,6 +143,114 @@ void dk_imgui_render(ImDrawData *d, int, int)
     ImGui_ImplOpenGL3_RenderDrawData(d);
 }
 
+
+/* ── A piece that fades as one picture (nv2a_dk_imgui_dk.h, DkKeep) ────
+ * What the picture holds, copied into a texture of its own size. The copy
+ * reads whatever the menu is being drawn into, and the texture is made from
+ * it too, so it has the picture's own format. The functions come through SDL:
+ * on Windows nothing else in this file has any. */
+namespace {
+constexpr unsigned K_TEXTURE_2D = 0x0DE1, K_RGB = 0x1907, K_NEAREST = 0x2600, K_MAG = 0x2800, K_MIN = 0x2801,
+                   K_WRAP_S = 0x2802, K_WRAP_T = 0x2803, K_CLAMP = 0x812F, K_READ_FB = 0x8CA8,
+                   K_READ_BOUND = 0x8CAA, K_DRAW_BOUND = 0x8CA6, K_TEX_BOUND = 0x8069;
+#if defined(_WIN32)
+#define KEEP_CALL __stdcall
+#else
+#define KEEP_CALL
+#endif
+struct KeepGL {
+    void (KEEP_CALL *GenTextures)(int, unsigned *);
+    void (KEEP_CALL *BindTexture)(unsigned, unsigned);
+    void (KEEP_CALL *TexParameteri)(unsigned, unsigned, int);
+    void (KEEP_CALL *CopyTexImage2D)(unsigned, int, unsigned, int, int, int, int, int);
+    void (KEEP_CALL *CopyTexSubImage2D)(unsigned, int, int, int, int, int, int, int);
+    void (KEEP_CALL *GetIntegerv)(unsigned, int *);
+    unsigned (KEEP_CALL *GetError)(void);
+    void (KEEP_CALL *BindFramebuffer)(unsigned, unsigned);
+} k_gl;
+unsigned g_keep[DK_KEEP_LEVELS];
+int g_keep_w[DK_KEEP_LEVELS], g_keep_h[DK_KEEP_LEVELS], g_keep_state;     /* 1 there, -1 can't */
+
+template <class F> bool keep_get(F &f, const char *name)
+{
+    f = reinterpret_cast<F>(SDL_GL_GetProcAddress(name));
+    return f != nullptr;
+}
+
+/* Copies read from where the menu is drawn to, whatever the game's renderer
+ * last read from. */
+struct KeepRead {
+    int was = 0, to = 0;
+    KeepRead()
+    {
+        k_gl.GetIntegerv(K_READ_BOUND, &was);
+        k_gl.GetIntegerv(K_DRAW_BOUND, &to);
+        if (was != to) k_gl.BindFramebuffer(K_READ_FB, unsigned(to));
+    }
+    ~KeepRead() { if (was != to) k_gl.BindFramebuffer(K_READ_FB, unsigned(was)); }
+};
+}  // namespace
+
+int dk_imgui_keep_room(int levels, int w, int h)
+{
+    int i;
+    if (!g_gl_ready || g_keep_state < 0 || w <= 0 || h <= 0) return 0;
+    if (!g_keep_state) {
+        g_keep_state = keep_get(k_gl.GenTextures, "glGenTextures") && keep_get(k_gl.BindTexture, "glBindTexture")
+                && keep_get(k_gl.TexParameteri, "glTexParameteri") && keep_get(k_gl.CopyTexImage2D, "glCopyTexImage2D")
+                && keep_get(k_gl.CopyTexSubImage2D, "glCopyTexSubImage2D") && keep_get(k_gl.GetIntegerv, "glGetIntegerv")
+                && keep_get(k_gl.GetError, "glGetError") && keep_get(k_gl.BindFramebuffer, "glBindFramebuffer") ? 1 : -1;
+        if (g_keep_state < 0) {
+            fprintf(stderr, "[MENU] no way to copy the picture here: the HUD's pieces fade shape by shape\n");
+            return 0;
+        }
+    }
+    for (i = 0; i < levels && i < DK_KEEP_LEVELS; i++) {
+        unsigned e = 0;
+        int had = 0, n;
+        if (g_keep[i] && g_keep_w[i] == w && g_keep_h[i] == h) continue;
+        KeepRead from;
+        k_gl.GetIntegerv(K_TEX_BOUND, &had);
+        for (n = 0; n < 16 && k_gl.GetError(); n++) {}
+        if (!g_keep[i]) k_gl.GenTextures(1, &g_keep[i]);
+        k_gl.BindTexture(K_TEXTURE_2D, g_keep[i]);
+        k_gl.TexParameteri(K_TEXTURE_2D, K_MIN, int(K_NEAREST));
+        k_gl.TexParameteri(K_TEXTURE_2D, K_MAG, int(K_NEAREST));
+        k_gl.TexParameteri(K_TEXTURE_2D, K_WRAP_S, int(K_CLAMP));
+        k_gl.TexParameteri(K_TEXTURE_2D, K_WRAP_T, int(K_CLAMP));
+        k_gl.CopyTexImage2D(K_TEXTURE_2D, 0, K_RGB, 0, 0, w, h, 0);
+        e = k_gl.GetError();
+        k_gl.BindTexture(K_TEXTURE_2D, unsigned(had));
+        if (e) {
+            fprintf(stderr, "[MENU] the picture can't be copied (%dx%d, GL error 0x%x): the HUD's pieces fade shape by shape\n", w, h, e);
+            g_keep_state = -1;
+            return 0;
+        }
+        g_keep_w[i] = w;
+        g_keep_h[i] = h;
+    }
+    return i;
+}
+
+/* The backend puts the texture each command wants in place itself, in unit 0,
+ * the one it leaves active. */
+void dk_imgui_keep(const ImDrawList *, const ImDrawCmd *cmd)
+{
+    const DkKeep *k = static_cast<const DkKeep *>(cmd->UserCallbackData);
+    const int i = k->level, h = g_keep_h[i];
+    int x0 = k->x0 > 0 ? k->x0 : 0, y0 = k->y0 > 0 ? k->y0 : 0;
+    int x1 = k->x1 < g_keep_w[i] ? k->x1 : g_keep_w[i], y1 = k->y1 < h ? k->y1 : h;
+    if (x1 <= x0 || y1 <= y0) return;
+    KeepRead from;
+    k_gl.BindTexture(K_TEXTURE_2D, g_keep[i]);
+    k_gl.CopyTexSubImage2D(K_TEXTURE_2D, 0, x0, h - y1, x0, h - y1, x1 - x0, y1 - y0);
+}
+
+unsigned long long dk_imgui_keep_tex(int level, bool *bottom_up)
+{
+    *bottom_up = true;
+    return g_keep[level];
+}
 
 /* ── Host hooks for the front-end (weak there) ─────────────────────── */
 

@@ -21,6 +21,8 @@ extern "C" {
 
 DkDevice   dk_ui_device(void);
 DkCmdBuf   dk_ui_cmdbuf(void);
+/* The swapchain image this present draws into; NULL before the first. */
+const DkImage *dk_ui_target(void);
 /* Bytes of this frame's data ring (data_alloc in nv2a_dk.c): CPU
  * pointer returned, GPU address in *gpu. Allocate a draw's data in
  * one call, record the draw in the same present. */

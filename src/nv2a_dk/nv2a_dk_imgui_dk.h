@@ -19,4 +19,25 @@ bool dk_imgui_backend_init(void);
  * convention the old menu's clears relied on. */
 void dk_imgui_render(ImDrawData *d, int ww, int wh);
 
+/* What the picture holds, kept aside while a piece is drawn over it, so the
+ * piece can fade as one (dk_hudkit.h, HkStep). Each backend has one of these:
+ * here, and gl/encore_menu_gl.cpp for OpenGL. */
+struct ImDrawList;
+struct ImDrawCmd;
+struct DkKeep { int level, x0, y0, x1, y1; };   /* pixels, from the top left */
+
+/* Room for so many levels of it at w x h: how many there is room for, 0 and
+ * things fade the plain way. Called with the picture bound, on the thread
+ * that draws. */
+enum { DK_KEEP_LEVELS = 2 };                    /* HK_FADE_LEVELS */
+int dk_imgui_keep_room(int levels, int w, int h);
+
+/* In a draw list (ImDrawList::AddCallback, a DkKeep as its data): keep what
+ * is in that box now. */
+void dk_imgui_keep(const ImDrawList *list, const ImDrawCmd *cmd);
+
+/* Where it is then: the texture, as big as the picture, and whether its first
+ * row is the bottom one. */
+unsigned long long dk_imgui_keep_tex(int level, bool *bottom_up);
+
 #endif /* NV2A_DK_IMGUI_DK_H */
