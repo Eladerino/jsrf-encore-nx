@@ -86,10 +86,13 @@
 
 /* The version string the menu core asks its platform for. Android's
  * and the Switch's front-ends define it in their own entry files
- * (jsrf_android.c, jsrf_switch.c); the desktop entry defines it here,
- * or a desktop build carrying the Encore menu has nothing to link
- * the menu core's reference from. */
+ * (jsrf_android.c, jsrf_switch.c), which are linked beside this one, so
+ * not here as well; the desktop entry defines it here, or a desktop build
+ * carrying the Encore menu has nothing to link the menu core's reference
+ * from. */
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
 const char *recomp_version(void) { return JSRF_VERSION; }
+#endif
 
 #if defined(_WIN32)
 /*
