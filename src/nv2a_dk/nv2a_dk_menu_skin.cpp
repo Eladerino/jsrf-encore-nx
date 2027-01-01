@@ -379,17 +379,19 @@ bool pack_can(const uint8_t *sheet256, Rect &out)
     };
     uint8_t seen[CW * CH] = {};
     int stack[CW * CH], sp = 0;
-    for (int x = 0; x < CW; x++) { stack[sp++] = x; stack[sp++] = (CH - 1) * CW + x; }
-    for (int y = 0; y < CH; y++) { stack[sp++] = y * CW; stack[sp++] = y * CW + (CW - 1); }
+    /* Marked as it goes on the stack, so each goes on once and the stack can
+     * hold them all. Marked as it came off, a white pixel went on for every
+     * neighbour it has, past the end of the stack. */
+    auto push = [&](int x, int y) {
+        if (x < 0 || y < 0 || x >= CW || y >= CH || seen[y * CW + x] || !is_white(x, y)) return;
+        seen[y * CW + x] = 1;
+        stack[sp++] = y * CW + x;
+    };
+    for (int x = 0; x < CW; x++) { push(x, 0); push(x, CH - 1); }
+    for (int y = 0; y < CH; y++) { push(0, y); push(CW - 1, y); }
     while (sp > 0) {
-        int cur = stack[--sp];
-        int x = cur % CW, y = cur / CW;
-        if (seen[cur] || !is_white(x, y)) continue;
-        seen[cur] = 1;
-        if (x > 0) stack[sp++] = cur - 1;
-        if (x + 1 < CW) stack[sp++] = cur + 1;
-        if (y > 0) stack[sp++] = cur - CW;
-        if (y + 1 < CH) stack[sp++] = cur + CW;
+        const int cur = stack[--sp], x = cur % CW, y = cur / CW;
+        push(x - 1, y); push(x + 1, y); push(x, y - 1); push(x, y + 1);
     }
     for (int i = 0; i < CW * CH; i++)
         if (seen[i]) crop[size_t(i) * 4 + 3] = 0;

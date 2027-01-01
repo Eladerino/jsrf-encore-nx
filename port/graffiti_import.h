@@ -507,8 +507,10 @@ static void grfi_save_header(uint8_t hdr[16], int kind, int slot)
  * digest into its record as it computes it, LAST, over the finished
  * image, in that file order.
  *
- * Returns the file size, or 0 when the output is too small or the
- * payload is larger than the pixels block. */
+ * Returns the file size, or 0 when the output is too small, the kind is
+ * none of the five, the payload is larger than the pixels block, or the
+ * B block is too small for the picture it should have: a save without its
+ * preview is not made. */
 static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
                                 const grfi_block_sizes *s,
                                 const uint16_t *canvas565,
@@ -518,7 +520,7 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
     grfi_offsets o;
     uint32_t total = grfi_file_size(s);
     int i;
-    if (!out || cap < total) return 0;
+    if (!out || cap < total || kind < 0 || kind >= GRFI_KIND_COUNT) return 0;
     if (payload_len > s->pixels) return 0;
     memset(out, 0, total);
     grfi_offsets_of(s, &o);
@@ -527,7 +529,7 @@ static uint32_t grfi_build_save(uint8_t *out, size_t cap, int kind, int slot,
         uint32_t count = (uint32_t)grfi_canvas_w[kind] * grfi_canvas_h[kind];
         if (count * 2u > s->c) count = s->c / 2u;
         memcpy(out + o.c, canvas565, count * 2u);
-        grfi_fill_preview_b(out + o.b, s->b, kind, canvas565);
+        if (!grfi_fill_preview_b(out + o.b, s->b, kind, canvas565)) return 0;
     }
     if (payload_len) memcpy(out + o.pixels, payload, payload_len);
     /* The layer record: fifteen stamp parts of 0x30, every id -1 --

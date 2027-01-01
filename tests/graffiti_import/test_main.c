@@ -279,6 +279,15 @@ static void test_preview_b(void)
                           NULL, 0, soff, slen) == 921468u);
     grfi_offsets_of(&sm, &o);
     CHECK(b_word(img, &o, 0) == 0 && b_word(img, &o, 512) == 0);
+    /* a kind that is none of the five, and a B block with no room for the
+     * picture: no save, where there was one without its preview */
+    CHECK(grfi_build_save(img, sizeof img, 5, 9, &sm, canvas, NULL, 0, soff, slen) == 0);
+    CHECK(grfi_build_save(img, sizeof img, -1, 9, &sm, canvas, NULL, 0, soff, slen) == 0);
+    {
+        grfi_block_sizes low = sm;
+        low.b = (512u * (grfi_canvas_h[2] - 1u) + grfi_canvas_w[2]) * 4u - 4u;
+        CHECK(grfi_build_save(img, sizeof img, 2, 9, &low, canvas, NULL, 0, soff, slen) == 0);
+    }
 }
 
 static void test_repair_core(void)
