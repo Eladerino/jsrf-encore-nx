@@ -538,6 +538,13 @@ Design credit -- ReJet, by Rossybergg
   the centred 4:3 band) follows facts noted from ReJet's widescreen
   work. The code here is this project's own.
 
+  Drawing the window before a frame's wait instead of after it
+  (RECOMP_PACE_TAIL in src/nv2a_gl/nv2a_gl.c), and that a pacing report
+  has to ask when a frame was finished and shown, not only when it was
+  let go, follow ReJet's pacing notes. The code and the account that
+  compares the two (src/nv2a_gl/nv2a_pace_meter.h, nv2a_pace_egl.c)
+  were written here.
+
 
 GET publish ordering -- JSRF-PC (spriteice)
 --------------------------------------------

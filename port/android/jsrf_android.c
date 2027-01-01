@@ -254,6 +254,8 @@ static const struct { const char *name, *var; int presence; } k_opts[] = {
     { "show_fps",        "RECOMP_SHOW_FPS",        0 },
     { "show_fps_ms",     "RECOMP_DK_FPS_MS",       0 },
     { "show_fps_drw",    "RECOMP_DK_FPS_DRW",      0 },
+    { "pace_tail",       "RECOMP_PACE_TAIL",       0 },
+    { "pace_meter",      "RECOMP_PACE_METER",      0 },
     { "save_backups",    "JSRF_SAVE_BACKUPS",      0 },
     { "adx_lock",        "JSRF_ADX_LOCK",          0 },
     { "grfi_random",     "RECOMP_GRFI_RANDOM",     0 },

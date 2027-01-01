@@ -36,6 +36,8 @@
 #include "nv2a_backend.h"
 #include "nv2a_shader_cache.h"
 #include "nv2a_post.h"     /* the picture treatments, drawn in place of the window's blit */
+#include "nv2a_pace_meter.h"
+#include "nv2a_pace_egl.h"
 #if defined(XBOXRECOMP_ENCORE_MENU)
 #include "encore_menu_gl.h"   /* Android: Encore's menu (src/nv2a_dk/gl), same entry points */
 #include "../jsrf_maps.h"
@@ -3110,6 +3112,119 @@ static void sdl_menu_register(void)
 }
 #endif /* XBOXRECOMP_MENU */
 
+/* When the window is drawn and when the frame is waited for (frame_pace).
+ *
+ * Old, and the default: the flip waits for the frame's moment, and only then
+ * is the window drawn -- the picture fitted into it, its treatments, the HUD,
+ * the menu -- and swapped. Nothing has told the GPU to begin by then either:
+ * the swap is the first call that does, and a phone's GPU, which draws a
+ * target in one go once it is finished with, may start most of the frame
+ * there. So the wait's precision goes into the start of several milliseconds
+ * of work whose length changes from frame to frame, and near a refresh that
+ * decides whether the picture makes this one or the next.
+ *
+ * New: the window is drawn as soon as the game is done with the frame, all
+ * of it is handed to the GPU, and the wait comes last. Usually the picture
+ * is finished before its moment, and the swap that follows is all that is
+ * left to do. The game's own time for a frame stays as it was: the same work
+ * between one release and the next, in another order.
+ *
+ * RECOMP_PACE_TAIL (options.txt: pace_tail): 0 old, 1 new, ab both in turn,
+ * old new new old, a minute each, with each one's account in the log
+ * (nv2a_pace_meter.h). RECOMP_PACE_METER=1 keeps the account for 0 or 1.
+ * Only where this thread swaps the window itself: not with the device on a
+ * thread of its own, nor with the presenter, which has its own way.
+ *
+ * That the drawing belongs before the wait is Rossybergg's finding for ReJet
+ * (NOTICE). */
+static double g_pace_due;       /* when frame_pace let this frame go; 0: not to a moment */
+static double g_pace_len;       /* and how long a frame is */
+static struct {
+    PaceMeter m;
+    PmTurn    turn;
+    int       arm, counted, use;        /* this frame's; use: ask the system about it */
+    double    came;                     /* when it reached the flip */
+    double    refresh;
+    unsigned  asked;
+} g_pt;
+
+static int pace_tail_mode(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("RECOMP_PACE_TAIL");
+        v = !e ? 0 : !strcmp(e, "ab") || !strcmp(e, "AB") ? 2 : atoi(e) != 0;
+        if (v) fprintf(stderr, "[PACE] RECOMP_PACE_TAIL=%s: %s\n", e,
+                       v == 2 ? "the window drawn after the wait and before it, in turn"
+                              : "the window drawn before the wait");
+    }
+    return v;
+}
+static int pace_meter_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("RECOMP_PACE_METER"); v = pace_tail_mode() == 2 || (e && atoi(e)); }
+    return v;
+}
+static void pace_account(void)
+{
+    char line[512];
+    int i;
+    for (i = 0; i < 2; i++)
+        if (pm_line(&g_pt.m, i, line, sizeof line)) fprintf(stderr, "[PACE] %s\n", line);
+}
+
+/* At a flip that shows a frame: the order this one takes. */
+static int pace_tail_turn(void)
+{
+    int ended = 0;
+    if (!pace_meter_on()) return pace_tail_mode();
+    g_pt.came = mono_now();
+    g_pt.arm = pm_turn(&g_pt.turn, pace_tail_mode(), 3600, &g_pt.counted, &ended);
+    g_pt.use = 1;
+    if (ended) pace_account();
+    return g_pt.arm;
+}
+
+/* The swap. With the account on, the system is asked what became of the
+ * frames before this one, which it knows two or three swaps later. */
+static void sdl_swap(void)
+{
+    PmFrame f;
+    unsigned i;
+    int r = 0;
+    if (!g_pt.use) { SDL_GL_SwapWindow(g_window); return; }
+    memset(&f, 0, sizeof f);
+    r = pace_egl_next(&f.id);
+    if (r == 2) pm_drop(&g_pt.m);
+    if (r > 0 && g_pt.asked++ % 60 == 0) g_pt.refresh = pace_egl_refresh();
+    f.due = g_pace_due;
+    f.period = g_pace_len;
+    f.refresh = g_pt.refresh > 0.0 ? g_pt.refresh : 1.0 / 60.0;
+    f.arm = g_pt.arm;
+    f.counted = g_pt.counted && f.due > 0.0;
+    f.late = f.due > 0.0 && g_pt.came > f.due;
+    f.swapped = mono_now();
+    SDL_GL_SwapWindow(g_window);
+    if (r > 0) {
+        pm_swapped(&g_pt.m, &f);
+        for (i = 0; i + 1 < g_pt.m.n; i++) {
+            PmFrame *p = pm_at(&g_pt.m, i);
+            if (p->shown == PM_PENDING || p->ready == PM_PENDING)
+                (void)pace_egl_ask(p->id, &p->ready, &p->shown);
+        }
+        pm_settle(&g_pt.m);
+    }
+    g_pt.use = 0;               /* what is swapped without a flip isn't a frame of the game */
+}
+
+/* What sdl_draw found and changed. */
+typedef struct {
+    GLint vp[4], sbox[4], rfb, dfb;
+    GLboolean sc, cm[4];
+    int ww, wh, dw, dh;
+} SdlDrawn;
+
 #if defined(_WIN32)
 /*
  * The window's menu bar (Windows): Video -- the resolution, anti-aliasing,
@@ -3253,21 +3368,22 @@ static void write_bmp(const char *nm, const uint8_t *buf, uint32_t pw, uint32_t 
 
 /* The frame, fitted into the window between black bars: a widened scene at
  * 16:9 (the 640x480 surface holds a 16:9 view squeezed), anything else at its
- * own shape. One blit; every piece of GL state the renderer caches is put
- * back the way it was. */
-static void sdl_present(GLuint src_fbo, int sw, int sh)
+ * own shape, with the HUD and the menu over it. 0 if there is no window to
+ * draw in. sdl_drawn puts every piece of GL state the renderer caches back
+ * the way it was. */
+static int sdl_draw(GLuint src_fbo, int sw, int sh, SdlDrawn *k)
 {
-    GLint vp[4], sbox[4], rfb = 0, dfb = 0;
-    GLboolean sc = glIsEnabled(GL_SCISSOR_TEST), cm[4];
     int ww = 0, wh = 0, fw = sw, fh = sh, dw, dh;
-    if (sw <= 0 || sh <= 0) return;
-    glGetIntegerv(GL_VIEWPORT, vp);
-    glGetIntegerv(GL_SCISSOR_BOX, sbox);
-    glGetBooleanv(GL_COLOR_WRITEMASK, cm);
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &rfb);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &dfb);
+    k->sc = glIsEnabled(GL_SCISSOR_TEST);
+    k->rfb = k->dfb = 0;
+    if (sw <= 0 || sh <= 0) return 0;
+    glGetIntegerv(GL_VIEWPORT, k->vp);
+    glGetIntegerv(GL_SCISSOR_BOX, k->sbox);
+    glGetBooleanv(GL_COLOR_WRITEMASK, k->cm);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &k->rfb);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &k->dfb);
     SDL_GL_GetDrawableSize(g_window, &ww, &wh);
-    if (ww <= 0 || wh <= 0) return;
+    if (ww <= 0 || wh <= 0) return 0;
     if (nv2a_wide_scene() || nv2a_wide_stretch()) { fw = (int)(nv2a_wide_aspect() * 900.0f + 0.5f); fh = 900; }   /* 16:9 = 1600:900 */
     dw = ww; dh = wh;
     if ((long)ww * fh > (long)wh * fw) dw = (int)((long)wh * fw / fh);
@@ -3348,19 +3464,59 @@ static void sdl_present(GLuint src_fbo, int sw, int sh)
           }
       } }
 #endif
-    SDL_GL_SwapWindow(g_window);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)rfb);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)dfb);
-    glViewport(vp[0], vp[1], vp[2], vp[3]);
-    glScissor(sbox[0], sbox[1], sbox[2], sbox[3]);
-    if (sc) glEnable(GL_SCISSOR_TEST);
-    glColorMask(cm[0], cm[1], cm[2], cm[3]);
+    k->ww = ww; k->wh = wh; k->dw = dw; k->dh = dh;
+    return 1;
+}
+
+static void sdl_drawn(const SdlDrawn *k, int sw, int sh)
+{
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)k->rfb);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)k->dfb);
+    glViewport(k->vp[0], k->vp[1], k->vp[2], k->vp[3]);
+    glScissor(k->sbox[0], k->sbox[1], k->sbox[2], k->sbox[3]);
+    if (k->sc) glEnable(GL_SCISSOR_TEST);
+    glColorMask(k->cm[0], k->cm[1], k->cm[2], k->cm[3]);
     { static int said;
       if (said < 3) {
           said++;
           fprintf(stderr, "[WIN] presented #%d: %dx%d frame into %dx%d (%dx%d)\n",
-                  said, sw, sh, ww, wh, dw, dh);
+                  said, sw, sh, k->ww, k->wh, k->dw, k->dh);
       } }
+}
+
+static void sdl_present(GLuint src_fbo, int sw, int sh)
+{
+    SdlDrawn k;
+    if (!sdl_draw(src_fbo, sw, sh, &k)) return;
+    sdl_swap();
+    sdl_drawn(&k, sw, sh);
+}
+
+static void cache_idle_frame(void);
+static void frame_pace(void);
+
+/* The new order (above): draw, hand it over, wait, swap. Waits once whatever
+ * there was to draw, as the flip does in the old one. */
+static void sdl_present_paced(GLuint src_fbo, int sw, int sh)
+{
+    SdlDrawn k;
+    int drew = sdl_draw(src_fbo, sw, sh, &k);
+    double t0;
+    if (drew) {
+#if defined(NV2A_GLES)
+        /* The swap would have dropped these; a flush without it has a phone's
+         * GPU write them out to memory first. */
+        static const GLenum gone[2] = { GL_DEPTH, GL_STENCIL };
+        glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 2, gone);
+#endif
+        sdl_drawn(&k, sw, sh);
+        glFlush();
+    }
+    t0 = PROF_ON() ? prof_now() : 0.0;
+    cache_idle_frame();
+    frame_pace();
+    if (PROF_ON()) { t0 = prof_now() - t0; g_prof.pace += t0; g_prof.present -= t0; }
+    if (drew) sdl_swap();
 }
 
 /* The device on a thread of its own (RECOMP_GL_THREAD=1, nv2a_gfx_thread.c):
@@ -12549,6 +12705,9 @@ static void frame_pace(void)
         double period;
         if (g_fps_period < 0.0) fps_period_init();
         period = g_fps_period;   /* a copy: the body negates it, below */
+#if defined(NV2A_GL_USE_SDL)
+        g_pace_due = 0.0;
+#endif
         /*
          * No cap while the title is not drawing a scene.
          *
@@ -12606,6 +12765,7 @@ static void frame_pace(void)
              * of one core is a cheaper way to hold 60 fps than missing it.
              * (On desktop Linux, less of it: see pace_margin.)
              */
+            int behind = 0;
             now = mono_now();
             if (deadline == 0.0 || deadline < now - 1.0) deadline = now;
 #if defined(NV2A_SDL_PRESENTER)
@@ -12651,6 +12811,7 @@ static void frame_pace(void)
                  * on the Switch that was 4% of the renderer's time in heavy
                  * scenes spent asleep here, at 41 fps. */
                 deadline = now;
+                behind = 1;
             } else if (now < deadline) {
                 int held = xbox_guest_lock_drop ? xbox_guest_lock_drop() : 0;
 #if defined(PACE_ABSOLUTE)
@@ -12708,6 +12869,13 @@ static void frame_pace(void)
                 }
                 if (held && xbox_guest_lock_retake) xbox_guest_lock_retake(held);
             }
+#if defined(NV2A_GL_USE_SDL)
+            /* The moment it was let go for, for the account. Behind by more
+             * than four frames it was let go at once, for none. */
+            if (!behind) { g_pace_due = deadline; g_pace_len = period; }
+#else
+            (void)behind;
+#endif
             { double t = mono_now();
               if (g_pace_st.last > 0.0) {
                   double ms = (t - g_pace_st.last) * 1000.0;
@@ -12864,7 +13032,16 @@ static void present(int is_frame)
         }
     }
 
-    if (is_frame) { PROF_T0(); cache_idle_frame(); frame_pace(); PROF_ADD(pace); }
+    /* Now, or once the window is drawn (RECOMP_PACE_TAIL). */
+    int tail = 0;
+#if defined(NV2A_GL_USE_SDL)
+    if (is_frame && g_window && g_is_gl && !nv2a_gfx_thread_on()
+#if defined(NV2A_SDL_PRESENTER)
+        && g_presenter != 1
+#endif
+        ) tail = pace_tail_turn();
+#endif
+    if (is_frame && !tail) { PROF_T0(); cache_idle_frame(); frame_pace(); PROF_ADD(pace); }
 
     /* Anti-aliasing turned on, off or changed since the last flip: between
      * frames, before this one is shown. */
@@ -12934,7 +13111,8 @@ static void present(int is_frame)
             else
 #endif
             {
-                sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+                if (tail) sdl_present_paced(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
+                else      sdl_present(nv2a_gfx_gl_fbo(prt), (int)pw, (int)ph);
                 /* D1: as on the device thread -- hold in the present
                  * hook, the menu redrawn over the last frame. */
                 while (menu_pause_hold_after_present())
