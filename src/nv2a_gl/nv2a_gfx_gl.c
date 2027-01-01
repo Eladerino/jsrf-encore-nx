@@ -16,6 +16,7 @@
 #include "nv2a_backend.h"
 #include "nv2a_shader_cache.h"
 #include "nv2a_smaa.h"
+#include "draw_cost.h"
 
 #define GL_GLEXT_PROTOTYPES 1
 #if defined(NV2A_GLES)
@@ -1462,12 +1463,221 @@ static void set_consts(uint32_t draw_layout, uint32_t const_mask,
     }
 }
 
-static void glx_vertices(const float *v, uint32_t nverts, uint32_t stride_floats,
+/* ---- small draws --------------------------------------------------------- *
+ *
+ * Draws under 32 vertices are not kept between frames (nv2a_gl.c, VC_MIN_N),
+ * and nor are inline ones: each is converted and sent every frame, and sending
+ * one gave g_vbo a whole new store for a few hundred bytes. 99th Street's
+ * widest view has over five hundred such draws a picture, ten times Shibuya's.
+ *
+ * The ring is one larger store that they are written into one after another.
+ * Nothing written since the store was new is ever written over, so the driver
+ * is told not to wait for the draws still reading it; when it is full it gets
+ * a new store, once in thousands of draws and not once in each.
+ *
+ * RECOMP_GL_SMALL_RING: 0 as before (the default until a phone has shown it is
+ * worth having), 1 the ring, ab each in turn. ab and RECOMP_GL_DRAWCOST=1 also
+ * write what the draws cost to the log, every ten seconds (draw_cost.h).
+ */
+#define RING_BYTES (4u << 20)
+#define RING_MOST  (64u << 10)          /* a larger draw goes the old way */
+static struct {
+    GLuint   vao, vbo;
+    uint32_t at;                        /* the first byte not written yet */
+    uint32_t layout;
+    int      laid_out, bad;
+    unsigned long draws, stores;
+} g_ring;
+static int      g_ring_mode = -1;       /* 0 off, 1 on, 2 each in turn */
+static int      g_ring_now;             /* this frame's way */
+static GLint    g_first;                /* glx_draw's first vertex */
+
+static struct {
+    int       on;                       /* -1 until asked */
+    DcAccount a;
+    double    sent, t_end, t_begin, t_told;
+    unsigned  draws, small;
+    /* The graphics chip's time, asked for a frame at a time and read when it
+     * has come: never waited for. */
+#define DC_QUERIES 8
+    GLuint    q[DC_QUERIES];
+    int       where[DC_QUERIES];
+    uint8_t   state[DC_QUERIES];        /* 0 free, 1 open, 2 asked */
+    int       open, gpu;
+} g_dc = { .on = -1, .open = -1 };
+
+/* DC_TIME: what a query of the graphics chip's time is called here. */
+#if defined(NV2A_GLES)
+#  define DC_TIME 0x88BFu               /* GL_TIME_ELAPSED_EXT, in ES's core queries */
+#else
+#  define DC_TIME GL_TIME_ELAPSED
+#endif
+
+static int ring_mode(void)
+{
+    if (g_ring_mode < 0) {
+        const char *e = getenv("RECOMP_GL_SMALL_RING");
+        g_ring_mode = !e ? 0 : !strcmp(e, "ab") ? 2 : atoi(e) != 0;
+        g_ring_now = g_ring_mode == 1;
+        if (g_ring_mode)
+            fprintf(stderr, "  [GL] small draws are written into one ring%s (RECOMP_GL_SMALL_RING)\n",
+                    g_ring_mode == 2 ? " and sent one at a time, in turn" : "");
+    }
+    return g_ring_mode;
+}
+
+/* Put the vertices in the ring and bind it. 0: it could not be, and the draw
+ * goes the old way. */
+static int ring_put(const float *v, uint32_t nverts, uint32_t stride_floats,
+                    const int attr_at[16], uint32_t layout)
+{
+    uint32_t stride = stride_floats * (uint32_t)sizeof(float), bytes, at;
+    void *p;
+    if (g_ring.bad || !stride || !nverts || nverts > RING_MOST / stride) return 0;
+    bytes = nverts * stride;
+    if (!g_ring.vbo) {
+        glGenVertexArrays(1, &g_ring.vao);
+        glGenBuffers(1, &g_ring.vbo);
+        if (!g_ring.vao || !g_ring.vbo) { g_ring.bad = 1; return 0; }
+        g_ring.at = RING_BYTES;
+    }
+    glBindVertexArray(g_ring.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, g_ring.vbo);
+    /* On a whole vertex of this layout, so that the arrays stay where they
+     * are and only the draw's first vertex moves. */
+    at = (g_ring.at + stride - 1) / stride * stride;
+    if (at + bytes > RING_BYTES) {
+        glBufferData(GL_ARRAY_BUFFER, RING_BYTES, NULL, GL_STREAM_DRAW);
+        g_ring.stores++;
+        at = 0;
+    }
+    p = glMapBufferRange(GL_ARRAY_BUFFER, (GLintptr)at, (GLsizeiptr)bytes,
+                         GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    if (!p) { g_ring.bad = 1; (void)glGetError(); return 0; }
+    memcpy(p, v, bytes);
+    g_ring.at = at + bytes;
+    /* The store was lost while it was written: rare, and the next draw gets
+     * a new one. */
+    if (!glUnmapBuffer(GL_ARRAY_BUFFER)) { g_ring.at = RING_BYTES; return 0; }
+    if (!g_ring.laid_out || g_ring.layout != layout) {
+        set_pointers(stride_floats, attr_at);
+        g_ring.layout = layout;
+        g_ring.laid_out = 1;
+    }
+    g_first = (GLint)(at / stride);
+    g_ring.draws++;
+    return 1;
+}
+
+static int dc_on(void)
+{
+    if (g_dc.on < 0) {
+        const char *e = getenv("RECOMP_GL_DRAWCOST");
+        g_dc.on = (e && atoi(e)) || ring_mode() == 2;
+    }
+    return g_dc.on;
+}
+
+/* For nv2a_gl.c: whether to time the draws for the account. */
+int nv2a_gfx_gl_cost_on(void) { return dc_on(); }
+
+static int dc_has_gpu_time(void)
+{
+#if defined(NV2A_GLES)
+    GLint n = 0, i;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (i = 0; i < n; i++) {
+        const char *e = (const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (e && !strcmp(e, "GL_EXT_disjoint_timer_query")) return 1;
+    }
+    return 0;
+#else
+    return 1;                           /* core since 3.3 */
+#endif
+}
+
+/* Just before the window's swap: the frame's draws are all in. `drawing_ms`
+ * is the time the front half spent in them. */
+void nv2a_gfx_gl_cost_end(double drawing_ms)
+{
+    double now = glx_now_ms();
+    DcFrame f;
+    int where, i;
+    GLint disjoint = 0;
+    if (!dc_on()) return;
+    if (g_dc.open >= 0) glEndQuery(DC_TIME);
+    /* The swap this frame is charged with is the one before it: a full queue
+     * makes that one wait. */
+    f.apart = g_dc.t_end > 0.0 ? now - g_dc.t_end : 0.0;
+    f.swap = g_dc.t_end > 0.0 && g_dc.t_begin > 0.0 ? g_dc.t_begin - g_dc.t_end : 0.0;
+    f.sent = g_dc.sent;
+    f.drawing = drawing_ms;
+    f.draws = g_dc.draws;
+    f.small = g_dc.small;
+    where = dc_frame(&g_dc.a, &f);
+    if (g_dc.open >= 0) {
+        g_dc.where[g_dc.open] = where;
+        g_dc.state[g_dc.open] = 2;
+        g_dc.open = -1;
+    }
+    g_dc.t_end = now;
+#if defined(NV2A_GLES)
+    /* The chip changed speed or was used by something else meanwhile: what it
+     * timed then means nothing. Asking clears it. */
+    if (g_dc.gpu > 0) glGetIntegerv(0x8FBB /* GL_GPU_DISJOINT_EXT */, &disjoint);
+#endif
+    for (i = 0; i < DC_QUERIES; i++) {
+        GLuint ready = 0, ns = 0;
+        if (g_dc.state[i] != 2) continue;
+        glGetQueryObjectuiv(g_dc.q[i], GL_QUERY_RESULT_AVAILABLE, &ready);
+        if (!ready) continue;
+        glGetQueryObjectuiv(g_dc.q[i], GL_QUERY_RESULT, &ns);
+        g_dc.state[i] = 0;
+        /* Nothing and seconds are the driver saying it does not know. */
+        if (!disjoint && ns && ns < 1000000000u) dc_gpu(&g_dc.a, g_dc.where[i], ns / 1e6);
+    }
+    if (g_dc.t_told <= 0.0) g_dc.t_told = now;
+    if (now - g_dc.t_told >= 10000.0) { g_dc.t_told = now; dc_report(&g_dc.a, stderr); }
+}
+
+/* Just after it: the next frame starts here. */
+void nv2a_gfx_gl_cost_begin(void)
+{
+    int i;
+    if (!dc_on()) return;
+    g_ring_now = dc_next(&g_dc.a, ring_mode()) == DC_RING;
+    g_dc.sent = 0.0;
+    g_dc.draws = g_dc.small = 0;
+    if (!g_dc.gpu) {
+        g_dc.gpu = dc_has_gpu_time() ? 1 : -1;
+        if (g_dc.gpu > 0) glGenQueries(DC_QUERIES, g_dc.q);
+    }
+    if (g_dc.gpu > 0)
+        for (i = 0; i < DC_QUERIES; i++)
+            if (!g_dc.state[i]) {
+                glBeginQuery(DC_TIME, g_dc.q[i]);
+                g_dc.state[i] = 1;
+                g_dc.open = i;
+                break;
+            }
+    g_dc.t_begin = glx_now_ms();
+}
+
+static void glx_vertices_sent(const float *v, uint32_t nverts, uint32_t stride_floats,
                          const int attr_at[16], uint32_t const_mask,
                          const float const_attr[16][4])
 {
     uint32_t layout;
 
+    (void)ring_mode();
+    if (g_ring_now) {
+        layout = layout_of(stride_floats, attr_at);
+        if (ring_put(v, nverts, stride_floats, attr_at, layout)) {
+            set_consts(layout * 65599u + const_mask, const_mask, const_attr);
+            return;
+        }
+    }
+    g_first = 0;
     glBindVertexArray(g_vao);
     glBindBuffer(GL_ARRAY_BUFFER, g_vbo);
     glBufferData(GL_ARRAY_BUFFER,
@@ -1482,6 +1692,20 @@ static void glx_vertices(const float *v, uint32_t nverts, uint32_t stride_floats
         g_last.layout_valid = 1;
     }
     set_consts(layout * 65599u + const_mask, const_mask, const_attr);
+}
+
+static void glx_vertices(const float *v, uint32_t nverts, uint32_t stride_floats,
+                         const int attr_at[16], uint32_t const_mask,
+                         const float const_attr[16][4])
+{
+    if (dc_on()) {
+        double t0 = glx_now_ms();
+        glx_vertices_sent(v, nverts, stride_floats, attr_at, const_mask, const_attr);
+        g_dc.sent += glx_now_ms() - t0;
+        g_dc.small++;
+    } else {
+        glx_vertices_sent(v, nverts, stride_floats, attr_at, const_mask, const_attr);
+    }
 }
 
 /* ---- kept vertex buffers ------------------------------------------------- *
@@ -1570,6 +1794,7 @@ static void glx_vbuf_bind(uint32_t h, uint32_t stride_floats, const int attr_at[
     uint32_t layout;
     if (!vb_ok(h)) return;
     layout = layout_of(stride_floats, attr_at);
+    g_first = 0;
     glBindVertexArray(g_vb[h - 1].vao);
     if (!g_vb[h - 1].laid_out || g_vb[h - 1].layout != layout) {
         glBindBuffer(GL_ARRAY_BUFFER, g_vb[h - 1].vbo);
@@ -1597,7 +1822,8 @@ static GLenum gl_prim_of(int p)
 
 static void glx_draw(int prim, uint32_t count)
 {
-    glDrawArrays(gl_prim_of(prim), 0, (GLsizei)count);
+    glDrawArrays(gl_prim_of(prim), g_first, (GLsizei)count);
+    g_dc.draws++;
     if (g_cur_rt) g_rt[g_cur_rt - 1].drawn = 1;
 }
 
@@ -1605,6 +1831,7 @@ static void glx_draw_indexed(int prim, uint32_t count, int idx32)
 {
     glDrawElements(gl_prim_of(prim), (GLsizei)count,
                    idx32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, (const void *)0);
+    g_dc.draws++;
     if (g_cur_rt) g_rt[g_cur_rt - 1].drawn = 1;
 }
 
@@ -1692,6 +1919,10 @@ static void glx_present(uint32_t rt, uint32_t pw, uint32_t ph)
 
 static void glx_report(void)
 {
+    if (g_ring.draws)
+        fprintf(stderr, "  [GL] %lu small draws went through the ring, in %lu stores%s\n",
+                g_ring.draws, g_ring.stores, g_ring.bad ? "; it then failed, and the rest went one at a time" : "");
+    if (g_dc.on > 0) dc_report(&g_dc.a, stderr);
     if (g_copies)
         fprintf(stderr, "  [GL] %d copies of a surface sampled while drawn into\n", g_copies);
     if (g_resolves)

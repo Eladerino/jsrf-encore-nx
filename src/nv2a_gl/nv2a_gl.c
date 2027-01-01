@@ -863,6 +863,10 @@ static int gl_err_per_draw(void)
 }
 #endif
 unsigned nv2a_gfx_gl_fbo(uint32_t rt);   /* nv2a_gfx_gl.c */
+int  nv2a_gfx_gl_cost_on(void);          /* these three too: RECOMP_GL_DRAWCOST */
+void nv2a_gfx_gl_cost_end(double drawing_ms);
+void nv2a_gfx_gl_cost_begin(void);
+static double g_cost_draw_s;             /* this frame's time in do_draw, for them */
 /* nv2a_gfx_thread.c: the device on a thread of its own */
 const Nv2aGfx *nv2a_gfx_thread_start(const Nv2aGfx *real, void (*release)(void),
                                      int (*take)(void));
@@ -3115,7 +3119,7 @@ static int pace_tail_turn(void)
 
 /* The swap. With the account on, the system is asked what became of the
  * frames before this one, which it knows two or three swaps later. */
-static void sdl_swap(void)
+static void sdl_swap_now(void)
 {
     PmFrame f;
     unsigned i;
@@ -3158,6 +3162,17 @@ static void sdl_swap(void)
         pm_settle(&g_pt.m);
     }
     g_pt.use = 0;               /* what is swapped without a flip isn't a frame of the game */
+}
+
+/* ...and the account of what the frame's draws cost closed before it and
+ * opened after it (draw_cost.h). */
+static void sdl_swap(void)
+{
+    if (!nv2a_gfx_gl_cost_on()) { sdl_swap_now(); return; }
+    nv2a_gfx_gl_cost_end(g_cost_draw_s * 1000.0);
+    g_cost_draw_s = 0.0;
+    sdl_swap_now();
+    nv2a_gfx_gl_cost_begin();
 }
 
 /* What sdl_draw found and changed. */
@@ -7239,7 +7254,15 @@ static void do_draw(void)
     if (PROF_ON()) {
         double t0 = prof_now();
         do_draw_body();
-        g_prof.whole_draw += prof_now() - t0;
+        t0 = prof_now() - t0;
+        g_prof.whole_draw += t0;
+        g_cost_draw_s += t0;
+#ifdef NV2A_GL_HAVE_GL
+    } else if (g_is_gl && nv2a_gfx_gl_cost_on()) {
+        double t0 = prof_now();
+        do_draw_body();
+        g_cost_draw_s += prof_now() - t0;
+#endif
     } else {
         do_draw_body();
     }
