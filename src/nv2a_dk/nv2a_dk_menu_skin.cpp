@@ -83,31 +83,31 @@ void add_leaf(Leaf *leaves, int &n, int cap, const char *path, uint32_t off, uin
     n++;
 }
 
+/* A container's children are all looked at before any is walked, in two passes
+   over its entries and not in arrays on the stack: this runs on a game thread,
+   with 64 KB at worst. The disc's own containers nest 3 deep; past WALK_DEEP
+   what is left is one leaf. */
+constexpr int WALK_DEEP = 16;
+
 void walk_rec(const uint8_t *buf, size_t len, uint32_t base, uint32_t size,
-              const char *path, Leaf *leaves, int &n, int cap)
+              const char *path, Leaf *leaves, int &n, int cap, int deep = 0)
 {
-    if (size < 16 || base + size > len || (memcmp(buf + base, "MULT", 4) != 0 && memcmp(buf + base, "NORM", 4) != 0)) {
-        add_leaf(leaves, n, cap, path, base, size);
-        return;
-    }
-    uint32_t count = rd32(buf + base + 4);
-    if (count > 4096) { add_leaf(leaves, n, cap, path, base, size); return; }
+    const uint32_t count = size < 16 || base + size > len || deep >= WALK_DEEP ? 513
+                         : memcmp(buf + base, "MULT", 4) != 0 && memcmp(buf + base, "NORM", 4) != 0 ? 513 : rd32(buf + base + 4);
     uint32_t pos = base + 16;
-    uint32_t child_off[512];
-    uint32_t child_size[512];
     if (count > 512) { add_leaf(leaves, n, cap, path, base, size); return; }
     for (uint32_t i = 0; i < count; i++) {
-        if (pos + 16 > base + size) { add_leaf(leaves, n, cap, path, base, size); return; }
-        uint32_t bsize = rd32(buf + pos + 8);
+        const uint32_t bsize = pos + 16 > base + size ? size + 1 : rd32(buf + pos + 8);
         if (bsize > size || pos + 16 + bsize > base + size + 16) { add_leaf(leaves, n, cap, path, base, size); return; }
-        child_off[i] = pos + 16;
-        child_size[i] = bsize;
         pos += 16 + bsize;
     }
+    pos = base + 16;
     for (uint32_t i = 0; i < count; i++) {
+        const uint32_t bsize = rd32(buf + pos + 8);
         char child_path[64];
         snprintf(child_path, sizeof child_path, "%s/%u", path, i);
-        walk_rec(buf, len, child_off[i], child_size[i], child_path, leaves, n, cap);
+        walk_rec(buf, len, pos + 16, bsize, child_path, leaves, n, cap, deep + 1);
+        pos += 16 + bsize;
     }
 }
 
