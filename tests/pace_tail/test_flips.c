@@ -11,6 +11,12 @@
 #include "nv2a_pace_egl.h"
 #include "nv2a_pace_show.h"
 
+/* The account of what a frame's draws cost (draw_cost.h) is off here. */
+static double g_cost_draw_s;
+static int  nv2a_gfx_gl_cost_on(void) { return 0; }
+static void nv2a_gfx_gl_cost_end(double drawing_ms) { (void)drawing_ms; }
+static void nv2a_gfx_gl_cost_begin(void) {}
+
 /* ---- the clock, the GPU, the display ---------------------------------------- */
 static double T = 100.0;
 static double mono_now(void) { return T += 0.5e-6; }

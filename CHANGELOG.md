@@ -49,6 +49,15 @@ Not in any build yet: tested on a computer only, without the game.
   the Display page turns it off. `pace_tail=ab` in `options.txt` plays a minute
   of each in turn and writes to the log how both did. That the drawing belongs
   before the wait is Rossybergg's finding for ReJet.
+- **Small draws without a new store each (off by default, a test).** 99th
+  Street's widest view draws about 1,200 things a picture, three times as many
+  as Shibuya, and nearly half are tiny ones that are sent again every frame, each
+  in a store of its own. `small_draws=1` in `options.txt` on Android
+  (`RECOMP_GL_SMALL_RING=1` elsewhere) writes them one after another into a
+  single larger one. `small_draws=ab` plays 120 frames of each in turn and
+  writes to the log what both cost, with the processor's and the graphics chip's
+  time apart; `RECOMP_GL_DRAWCOST=1` does the account alone. Not measured on a
+  phone yet.
 
 ## After 0.7.4 - in development
 
