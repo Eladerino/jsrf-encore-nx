@@ -98,6 +98,14 @@ Not in any build yet: tested on a computer only.
   the shared cassette runs along the line between the two. Three and four
   players are as they were.
 
+- **The combo's total is the right one.** The HUD worked it out from the game's
+  own combo window, which starts over on every rail, and it could come out
+  wrong: short by a rail that paid no more than the next one's first trick,
+  far too high after a trick missed on a rail, or added to the last combo if
+  the next began within two seconds. Each trick is now counted as the game
+  scores it. The total also stays up through a long grind, and for a second
+  and a half after the combo ends. The score the game saves was always right.
+
 ## 0.7.5
 
 - **A second song of your own plays.** In 0.7.4, picking another of your own

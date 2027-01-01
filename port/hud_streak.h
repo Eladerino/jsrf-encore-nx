@@ -1,143 +1,100 @@
-/* The Deck headline's streak total (port/recomp_manual.c, hud_trio_caught
- * and xbox_hud_read_score) as a pure function of what the trio catch
- * read, so it can be checked on a computer (tests/hud_streak).
+/* The combo's total and how long it stays up, for the Deck and Remade HUDs
+ * (port/recomp_manual.c: sub_001077D0, hud_combo_poll, xbox_hud_read_score),
+ * as pure functions, so they can be checked on a computer (tests/hud_streak).
  *
- * The headline is meant to be the streak's own total through one set of
- * tricks (rows 419, 421, 495). The owner's phone run of 0.2.34-test
- * (Dec 24) found it starting over when he landed on a new rail from a
- * rail jump, or landed on one from anything else that shouldn't break the
- * combo. Two things in the old reader could do that, and this answers
- * both:
+ * The total used to be worked out from the number the game's combo window
+ * shows, which is not the combo's: the game starts that number over on every
+ * rail, and now and then inside one. Each time it was seen to fall, what it
+ * had reached was kept and added. That went wrong in five ways:
+ *   - a new rail whose first trick pays as much as the last rail did, or
+ *     more, makes no fall to see, so the last rail was lost;
+ *   - a trick pressed at the wrong moment on a rail starts the combo over in
+ *     the game, with no word to the HUD, and the old total ran on under it
+ *     (a phone log of Jan 1, 2027: 57,830 for a combo of 4 small tricks);
+ *   - a combo started before the last one's window had begun to fade, two
+ *     seconds after its last trick, was added to that one's;
+ *   - until a session's first combo had ended, nothing was kept at all;
+ *   - with no trick for two and a half seconds the window goes, and the
+ *     total went with it in the middle of the combo.
  *
- *   - The trio window's fade. The old reader called a combo finished the
- *     moment the window's fade dipped below 1, and the Deck then dropped
- *     the combo strip and faded the headline. A window that dips between
- *     rails read as an ended combo and a new one.
- *   - The window's own total. The headline was the total the window shows
- *     (combo score before this trick, plus this trick's points x
- *     multiplier). If the game starts that total over for a new segment
- *     without ending the combo, the headline started over with it.
- *
- * The end of a combo is the game's own: the hub's call of the four-case
- * setter with its count case (CASE=1), which hands over the finished
- * combo's trick count (sub_001077D0's wrapper counts these). There is no
- * timer. Until that call, the streak runs:
- *   - a fade dip is not an end: the combo stays live and the strip stays;
- *   - a total that falls is a segment the game started over inside the
- *     same combo: what the segment had reached is carried, and the
- *     headline is carried + the new segment's total. A game that keeps
- *     the total running never falls, so it never carries and the
- *     headline is its total as before.
- * After that call the combo is finished: the headline is the finished
- * total and fades with the window. The next combo starts when the window
- * is up at full fade again after it has dipped, or after it was gone.
- *
- * Where no count case has ever been seen (the scoring offsets failed
- * their check, so the setter wrapper publishes nothing), there is no end
- * signal to trust: the streak falls back to the old reading (finished
- * when the fade dips, no carry), which is what every build did before.
- */
+ * So each trick is counted as the game scores it. All three of its trick
+ * scorers hand the HUD the trick's points and multiplier, once each, and add
+ * points x multiplier to the score in the same call. Whose combo the trick
+ * is in is the game's own trick count: 0 before the trick is a new combo. A
+ * combo is over when the game says so (the count case of the same call), or
+ * when its trick count is found at 0 without it. */
 #ifndef JSRF_HUD_STREAK_H
 #define JSRF_HUD_STREAK_H
 
 #include <stdint.h>
 
-struct hud_streak {
-    int active;             /* a streak is running or finishing */
-    int ended;              /* the game's count case arrived since it began */
-    int dipped;             /* the fade has left 1 (or the window went) since it ended */
-    int32_t carry;          /* what earlier segments of this combo reached */
-    int32_t last;           /* the window's total at the last sample */
-    unsigned long case_seq; /* count cases seen, as of the last sample */
+struct hud_combo {
+    uint32_t who;       /* the player window it is for */
+    int running;        /* the game still has it */
+    int tricks;
+    int32_t total;
+    double ended;       /* when it was over */
+    double polled;      /* when its trick count was last looked at */
 };
 
-/* One sample per trio draw-pass call. visible and fade are the window's;
- * total is the window's own total; case_seq counts the count-case calls
- * seen so far and case_known says whether any ever has. Writes the
- * headline total and whether the combo is finished. Returns 1 when this
- * sample carried a segment (for the HUD log). */
-static inline int hud_streak_sample(struct hud_streak *s, int visible, float fade,
-                                    int32_t total, unsigned long case_seq, int case_known,
-                                    int32_t *shown, int *finished)
+/* A trick as the game scores it: points x mult, count_before tricks into the
+ * combo (-1 where that can't be read). Returns 1 when it starts a combo. */
+static inline int hud_combo_trick(struct hud_combo *c, uint32_t who, int32_t count_before,
+                                  int32_t points, int32_t mult, double now)
 {
-    int carried = 0;
-    if (total < 0) total = 0;
-    if (!case_known) {
-        /* no end signal: the old reading */
-        s->active = visible;
-        s->ended = 0;
-        s->dipped = 0;
-        s->carry = 0;
-        s->last = total;
-        s->case_seq = case_seq;
-        *shown = total;
-        *finished = fade < 1.0f;
-        return 0;
-    }
-    if (s->active && s->ended) {
-        if (!visible || fade < 1.0f)
-            s->dipped = 1;
-        if (!visible && fade <= 0.0f)
-            s->active = 0;                      /* the finished window is gone */
-        else if (visible && fade >= 1.0f && s->dipped)
-            s->active = 0;                      /* a new combo's window is up */
-    }
-    if (!s->active) {
-        if (!visible) {
-            s->case_seq = case_seq;
-            *shown = 0;
-            *finished = 0;
-            return 0;
-        }
-        s->active = 1;
-        s->ended = 0;
-        s->dipped = 0;
-        s->carry = 0;
-        s->last = total;
-        s->case_seq = case_seq;
-    }
-    if (!s->ended && case_seq != s->case_seq)
-        s->ended = 1;                           /* the game's own end of the combo */
-    s->case_seq = case_seq;
-    if (visible) {
-        if (!s->ended && total < s->last) {
-            /* the game started this segment's total over, inside the combo */
-            if (s->carry <= INT32_MAX - s->last) s->carry += s->last;
-            carried = 1;
-        }
-        s->last = total;
-    }
-    *shown = s->carry <= INT32_MAX - s->last ? s->carry + s->last : INT32_MAX;
-    *finished = s->ended && fade < 1.0f;
-    return carried;
+    const int fresh = !c->running || who != c->who || count_before == 0;
+    const int64_t add = points > 0 && mult > 0 ? (int64_t)points * mult : 0;
+    if (fresh) { c->total = 0; c->tricks = 0; }
+    c->who = who;
+    c->running = 1;
+    c->tricks = count_before >= 0 ? count_before + 1 : c->tricks + 1;
+    c->total = add > INT32_MAX - c->total ? INT32_MAX : c->total + (int32_t)add;
+    c->polled = now;
+    return fresh;
 }
 
-/* The window has not been drawn for a while: the game takes it away two and
- * a half seconds after the last trick. If the combo has ended since the last
- * sample, whatever window comes next is another combo's. Call before the
- * sample that finds it back. */
-static inline void hud_streak_gone(struct hud_streak *s, unsigned long case_seq)
+/* The game's own end of the combo. */
+static inline void hud_combo_end(struct hud_combo *c, uint32_t who, double now)
 {
-    if (!s->active) return;
-    if (case_seq != s->case_seq) s->ended = 1;
-    s->case_seq = case_seq;
-    if (s->ended) s->dipped = 1;
+    if (!c->running || who != c->who) return;
+    c->running = 0;
+    c->ended = now;
 }
 
-/* What the headline shows of a combo that is kept going on the ground, past
- * the life of the game's window. alive: the skater still has it. same: the
- * window's last sample was of this combo, no end since. up: that window is
- * still up, and says it all. gone_for: how long the window had been away when
- * the combo ended; since: how long ago that was. The finished total then
- * holds a moment and fades, as it does in the game's window. */
+/* The trick count as it stands, once a frame. Returns 1 when the combo is
+ * found over with no word from the game. After a gap (an area loading, a
+ * cutscene) that is no end to show: it was over some time ago. */
+static inline int hud_combo_seen(struct hud_combo *c, uint32_t who, int32_t count, double now)
+{
+    const double gap = now - c->polled;
+    if (!c->running || who != c->who) return 0;
+    c->polled = now;
+    if (count > 0) return 0;
+    c->running = 0;
+    c->ended = gap > 0.5 ? now - 60.0 : now;
+    return 1;
+}
+
+/* What the HUD shows of it, and how strongly. up and window: the game's
+ * window is there and not see-through, and its fade. While the combo runs all
+ * of it stays. When it is over the strip stays as long as the window is whole,
+ * and the total goes with the window, but never before it has been up for
+ * HUD_COMBO_HOLD: the window is often gone by then, or nearly. One trick is
+ * its own total, so that just goes with the window. */
+#define HUD_COMBO_HOLD 1.5
+#define HUD_COMBO_OUT  0.5
 enum { HUD_COMBO_NONE, HUD_COMBO_RUNS, HUD_COMBO_ENDED };
-static inline int hud_streak_without_window(int alive, int same, int up, double gone_for, double since, float *fade)
+static inline int hud_combo_shows(int running, int tricks, double since, int up, float window, float *fade)
 {
-    if (up) return HUD_COMBO_NONE;
-    if (alive && same) { *fade = 1.0f; return HUD_COMBO_RUNS; }
-    if (alive || same || gone_for < 0.1 || since < 0 || since >= 1.0) return HUD_COMBO_NONE;
-    *fade = since < 0.5 ? 1.0f : (float)(2.0 * (1.0 - since));
-    return HUD_COMBO_ENDED;
+    float held = 0;
+    *fade = 1.0f;
+    if (running) return HUD_COMBO_RUNS;
+    if (up && window >= 1.0f) return HUD_COMBO_RUNS;
+    if (!up) window = 0;
+    if (tricks > 1 && since >= 0 && since < HUD_COMBO_HOLD + HUD_COMBO_OUT)
+        held = since < HUD_COMBO_HOLD ? 1.0f : (float)((HUD_COMBO_HOLD + HUD_COMBO_OUT - since) / HUD_COMBO_OUT);
+    *fade = held > window ? held : window;
+    return *fade > 0 ? HUD_COMBO_ENDED : HUD_COMBO_NONE;
 }
 
 #endif

@@ -1,18 +1,13 @@
-"""Compile the Deck headline's streak total (port/hud_streak.h) and drive
-it without the game.
+"""Compile the combo's total (port/hud_streak.h) and drive it without the
+game, against a made-up skater that keeps the game's own books.
 
-railtorail: grinding onto a second and third rail, where the game starts
-the window's total over, carries what each rail reached, so the headline
-keeps adding up until the game's own count case ends the combo. carryon:
-a game that keeps the total running is shown as it is, never carried.
-dip: a fade dip or a gap between rails is not the end of a combo. next:
-after the game ends a combo, the next starts from its own total. quick:
-a new combo that starts while the last is fading out starts fresh.
-gone: a combo that ends after the game has taken its window away (SHUFFLE:
-COMBO keeps one that long) leaves nothing for the next. without: what the
-headline shows of such a combo, while it lasts and as it ends.
-nocase: with no count case ever seen, the old reading stands (finished
-on the fade, no carry).
+rails: every rail counts, whether its first trick pays less, the same or
+more than the last rail did. miss: a missed trick starts the combo over, as
+it does in the game. next: a combo soon after another is its own. grind: a
+combo lasts through a grind with no trick in it, and through a pause. area:
+one lost to a new area isn't shown there. other: one player's combo, and
+numbers that can't be right. shows: what is up when, and how strongly.
+random: a million steps of anything, held against the books.
 Requires GCC on PATH, including MinGW on Windows.
 CC, when set, is the compiler instead of gcc.
 """
@@ -26,20 +21,20 @@ root = pathlib.Path(__file__).resolve().parents[2]
 cc = shlex.split(os.environ.get("CC", "gcc"))
 
 cases = {
-    "railtorail": ["railtorail: segments carry through one combo"],
-    "carryon": ["carryon: a running total is shown as it is"],
-    "dip": ["dip: a fade dip or a gap inside a combo is not its end"],
-    "next": ["next: the next combo starts from its own total"],
-    "quick": ["quick: a new combo during the fade starts fresh"],
-    "gone": ["gone: a combo that ends without its window is over"],
-    "without": ["without: a combo outlives its window"],
-    "nocase": ["nocase: without an end signal the old reading stands"],
+    "rails": ["rails: every rail counts"],
+    "miss": ["miss: a missed trick starts the combo over"],
+    "next": ["next: a combo soon after another is its own"],
+    "grind": ["grind: a combo lasts as long as the game's"],
+    "area": ["area: one lost to a new area isn't shown there"],
+    "other": ["other: one player's, and bad numbers"],
+    "shows": ["shows: up while it runs, and long enough to read after"],
+    "random": ["random: a million steps, the game's own total"],
 }
 
 with tempfile.TemporaryDirectory(prefix="hud_streak-") as directory:
     exe = str(pathlib.Path(directory) / "test.exe")
     subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Iport",
-                         "tests/hud_streak/test_main.c", "-o", exe],
+                         "tests/hud_streak/test_main.c", "-o", exe, "-lm"],
                    cwd=root, check=True)
     failed = 0
     for name, logs in cases.items():

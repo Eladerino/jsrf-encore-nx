@@ -9,6 +9,8 @@
 #define STATS 0x140000u
 #define PARAMS 0x151000u
 #define STACK 0x20000u
+#define SES 0x160000u       /* the player's window, which the HUD's numbers are in */
+#define HOLDER 0x170000u
 #define DEG(d) ((int)((d) * 65536.0 / 360.0))
 #define SKATE 1.62f
 #define TOP 2.7777f
@@ -65,13 +67,25 @@ static void push(uint32_t v) { g_esp -= 4; *U(g_esp) = v; }
 static uint32_t pop(void) { const uint32_t v = *U(g_esp); g_esp += 4; return v; }
 static void ret(int args) { const uint32_t at = *U(g_esp); OK(at == RA || at == 0x9C350u); g_esp += 4u + 4u * (uint32_t)args; }
 
+/* The game's call to the player's window: what it is told goes into the
+ * window first, then the one function with the kind of it. */
+static int hud_on;
+void sub_001077D0_gen(void) { EQ(g_ecx, SES); spoil(); ret(1); }
+static void window_told(uint32_t kind, int a, int b, int c)
+{
+    const uint32_t at = g_esp;
+    if (kind == 1) *I(SES + 0x16C4) = a;
+    else { *I(SES + 0x16CC) = a; *I(SES + 0x16D0) = b; *I(SES + 0x16D4) = c; }
+    push(kind); push(RA); g_ecx = SES; sub_001077D0(); EQ(g_esp, at);
+}
+
 void sub_0009C350_gen(void)
 {
     const uint32_t who = g_ecx;
     EQ(who, WHO);
     if (++depth > deepest) deepest = depth;
     ends++;
-    if (COUNT > 0) counts++;
+    if (COUNT > 0) { counts++; if (hud_on) window_told(1, COUNT, 0, 0); }
     *I(WHO + 0xC4C) = *I(WHO + 0xC50) = *I(WHO + 0x104C) = 0; COUNT = 0; *I(WHO + 0x1B8) = 0;
     spoil();
     depth--;
@@ -196,7 +210,7 @@ static void fresh(int mode)
     *I(WHO + 0xFB4) = -1; CANS = 20; *I(WHO + 0xFA4) = 30;
     *F(SHUFFLE_TURN_RATE_ADDR) = -182.0f; *F(SHUFFLE_LEAN_STEP_ADDR) = 0.1f;
     memset(&s_combo, 0, sizeof s_combo); memset(&s_boost_hold, 0, sizeof s_boost_hold);
-    s_combo_landing = 0; s_combo_tap = 0; s_combo_alive = 0;
+    s_combo_landing = 0; s_combo_tap = 0;
     memset(g_xbox_page_taken, 0, sizeof g_xbox_page_taken);
     ends = counts = entries = sounds = exits = deepest = 0; was = 0; hold = 0;
     shmode = mode; shsteer = shspeed = shlean = 100; land_kind = 1; land_from = 2;
@@ -354,31 +368,46 @@ int main(void)
 
     /* the skater's pages, or the pad's, given back by an area on its way out: not read */
     landed_sliding(); g_xbox_page_taken[WHO >> 15] = 0xFF;
-    OK(!combo_skater(M, WHO)); combo_slide_frame(M, WHO); NEAR(xbox_hud_combo_hold(), 0, 0); NEAR(s_combo_alive, 0, 0);
+    OK(!combo_skater(M, WHO)); combo_slide_frame(M, WHO); NEAR(xbox_hud_combo_hold(), 0, 0);
     landed_sliding(); g_xbox_page_taken[DRV >> 15] = 0xFF; OK(!combo_skater(M, WHO));
 
-    /* the HUD's combo tape, for as long as the combo: the game's own window
-     * is gone two and a half seconds after the last trick */
-    { int ss, sc, fin, st; uint32_t score, base, mult, accum, total, tricks; float fade;
+    /* the HUD's combo, off the calls the game makes: trick by trick, for as
+     * long as the combo, whatever the game's own window does */
+    { int ss, sc, fin, st, i; uint32_t score, base, mult, accum, total, tricks; float fade;
 #define READ() xbox_hud_read_score(&ss, &score, &sc, &base, &mult, &accum, &total, &fade, &fin, &st, &tricks)
 #define CORE() (s_snap.valid = 1, s_snap.multi_until = 0, s_snap.visible[HUD_HEALTH] = 1, s_snap.seen[HUD_HEALTH] = jsrf_now())
-      memset(&s_trio, 0, sizeof s_trio);
-      landed_sliding(); run(20, 0); CORE();
-      s_trio.valid = s_trio.visible = s_trio.live = s_trio.case_valid = 1; s_trio.case_seq = s_trio.seq_seen = 3;
-      s_trio.base = 50; s_trio.mult = 4; s_trio.accum = 700; s_trio.total = 900; s_trio.fade = 1;
-      s_trio.seen = jsrf_now(); READ(); EQ(sc, 1); EQ(ss, 1); EQ(score, 900);     /* the window up */
-      s_trio.seen = jsrf_now() - 1.5; READ();                                     /* gone, the combo not */
-      EQ(sc, 1); EQ(ss, 1); EQ(score, 900); EQ(total, 900); EQ(mult, 4); EQ(base, 50); EQ(accum, 700); EQ(fin, 0); NEAR(fade, 1, 0);
-      s_trio.case_valid = s_trio.live = 0; s_trio.finished = 1; s_trio.fade = 0.4f; s_trio.seen = jsrf_now(); READ(); EQ(sc, 1); EQ(fin, 0); NEAR(fade, 1, 0);  /* a session's first combo: a fade is no end */
-      s_trio.finished = 0; s_trio.case_valid = s_trio.live = 1; s_trio.fade = 1; s_trio.seen = jsrf_now() - 1.5;
-      s_snap.seen[HUD_HEALTH] = jsrf_now() - 1; READ(); EQ(sc, 0); EQ(ss, 0); CORE();   /* no HUD, as in a pause */
-      shmode = 0; READ(); EQ(sc, 0); shmode = 2; READ(); EQ(sc, 1);                     /* COMBO's alone */
-      { int n = 0; while (COUNT && n < 400) { CORE(); READ(); EQ(sc, 1); update(0); n++; } OK(n > 150); }
-      CORE(); s_trio.case_seq++; s_trio.tricks_seen = jsrf_now();                       /* the end: the total, going */
-      READ(); EQ(sc, 1); EQ(ss, 1); EQ(fin, 1); EQ(score, 900); NEAR(fade, 1, 0);
-      s_trio.tricks_seen -= 0.75; READ(); EQ(fin, 1); OK(fade > 0.3f && fade < 0.6f);
-      s_trio.tricks_seen -= 0.3; READ(); EQ(sc, 0); EQ(ss, 0);
-      COUNT = 1; combo_slide_frame(M, WHO); READ(); EQ(sc, 0);                          /* a new combo: not the last one's total */
+#define WINDOW(f) (s_trio.valid = s_trio.visible = 1, s_trio.fade = (f), s_trio.seen = jsrf_now())
+#define NO_WINDOW() (s_trio.seen = jsrf_now() - 1.5)
+#define FRAME() (CORE(), hud_combo_poll(SES, jsrf_now()))
+#define RAIL (*I(WHO + 0x104C))
+#define HUD() (fresh(0), hud_on = 1, COUNT = RAIL = 0, *U(0x22FCE0) = MGR, *U(MGR + 0x98 + 4 * 20) = HOLDER, \
+               *U(HOLDER + 0x24) = WHO, memset(M + SES, 0, 0x1700), *U(SES + 0x16B8) = 20, memset(&s_trio, 0, sizeof s_trio), \
+               s_core.ses = SES, s_core.at = jsrf_now())
+#define TRICK(p, x) (window_told(2, p, x, RAIL), RAIL += (p) * (x), COUNT++, WINDOW(1), FRAME())
+#define SHOWS(n, f) do { READ(); EQ(sc, 1); EQ(ss, 1); EQ(score, n); EQ(total, n); EQ(fin, f); } while (0)
+      memcpy(s_hud_lk, k_hud_lookup, sizeof s_hud_lk); memcpy(s_hud_soff, k_hud_soff, sizeof s_hud_soff); s_hud_any = s_sc_any = 1;
+      g_esp = STACK;
+      HUD(); READ(); EQ(sc, 0); EQ(ss, 0);                                       /* before any combo */
+      /* rail to rail: the game's own number goes back to nothing each time */
+      TRICK(10, 1); RAIL = 0; TRICK(10, 1); RAIL = 0; TRICK(500, 1); RAIL = 0; TRICK(10, 1); TRICK(10, 4); SHOWS(570, 0); EQ(base, 10); EQ(mult, 4); EQ(accum, 10);
+      NO_WINDOW(); FRAME(); SHOWS(570, 0); NEAR(fade, 1, 0);                     /* a long grind: the window gone, the combo not */
+      s_snap.seen[HUD_HEALTH] = jsrf_now() - 1; READ(); EQ(sc, 0); FRAME();      /* no HUD, as in a pause */
+      call(sub_0009C350, -1); EQ(s_trio.combo.running, 0); SHOWS(570, 1); NEAR(fade, 1, 0);      /* its end, held */
+      s_trio.combo.ended -= 1.75; READ(); EQ(fin, 1); OK(fade > 0.3f && fade < 0.6f);
+      s_trio.combo.ended -= 0.3; READ(); EQ(sc, 0); EQ(ss, 0);
+      /* the next one a moment after another: its own */
+      TRICK(500, 1); TRICK(500, 2); call(sub_0009C350, -1); SHOWS(1500, 0); TRICK(10, 1); SHOWS(10, 0); RAIL = 0; TRICK(20, 1); SHOWS(30, 0);
+      /* a trick missed on a rail: the game drops the combo and tells nobody */
+      TRICK(1000, 8); COUNT = RAIL = 0; FRAME(); EQ(s_trio.combo.running, 0); SHOWS(8030, 0); TRICK(10, 1); SHOWS(10, 0);
+      COUNT = RAIL = 0; TRICK(20, 1); SHOWS(20, 0);                              /* and begun again before a frame of it */
+      /* somebody else's window, and a skater that can't be read */
+      s_core.ses = SES + 0x8000; { const int n = s_trio.combo.total; window_told(2, 10, 1, 0); EQ(s_trio.combo.total, n); } s_core.ses = SES;
+      *U(HOLDER + 0x24) = 0; window_told(2, 10, 2, 0); FRAME(); SHOWS(40, 0); *U(HOLDER + 0x24) = WHO;
+      /* SHUFFLE: COMBO keeps it going over the ground */
+      HUD(); for (i = 0; i < 5; i++) TRICK(20, 1);
+      shmode = 2; run(5, 0); update(B_CLICK); land(0); update(0); EQ(SLIDE, 1); EQ(COUNT, 5); EQ(*I(WHO + 0x1B8), 0); NO_WINDOW();
+      { int n = 0; while (COUNT && n < 400) { FRAME(); SHOWS(100, 0); update(0); n++; } OK(n > 150); EQ(s_trio.combo.running, 0); FRAME(); SHOWS(100, 1); }
+      hud_on = 0; s_hud_any = s_sc_any = -1; memset(s_hud_lk, 0, sizeof s_hud_lk); memset(&s_core, 0, sizeof s_core);
       memset(&s_trio, 0, sizeof s_trio); }
 
     /* half a million updates of anything at all */

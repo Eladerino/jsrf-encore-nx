@@ -13558,11 +13558,6 @@ static uint32_t *combo_buttons(uint8_t *m, uint32_t who)
  * combo tape; 0 off the ground (but for an edge the slide goes on after),
  * with nothing to hold, or with no slide. */
 static volatile float s_combo_meter;
-/* When COMBO's skater last had a combo, on the ground or off it. The game's
- * own combo window goes two and a half seconds after the last trick, which
- * no combo of the game's lasts on the ground to see; the Deck's tape stays
- * for as long as this is now (xbox_hud_read_score). */
-static volatile double s_combo_alive;
 float xbox_hud_combo_hold(void);
 float xbox_hud_combo_hold(void) { return shuffle_combo() ? s_combo_meter : 0; }
 
@@ -13577,7 +13572,6 @@ static void combo_slide_frame(const uint8_t *m, uint32_t who)
                     && (state <= 1u
                         || ((state == 2u || state == 5u) && combo_rolled(&s_combo, who, *(const uint32_t *)(m + who + CHR_UPDATE), count)))
                     ? combo_slide_meter(&s_combo) : 0;
-    s_combo_alive = count > 0 ? jsrf_now() : 0;
     if (!ours
         || !(*(const uint32_t *)(m + *(const uint32_t *)(m + who + CHR_DRIVER) + DRV_BUTTONS) & BUTTON_SHUFFLE_NEW)) return;
     s_combo_tap = 1;
@@ -14577,9 +14571,9 @@ void sub_0014C410(void)
  * and the trick-name/count node's draw are caught the same way: the
  * session's base, multiplier and accumulated fields read at the trio
  * draw, the node's own +0x114 fade published with them (never
- * +0x11C, which is only an ease-in), and the finished total computed
- * as accumulated + base x multiplier, because the guest credits the
- * current trick after its own display read. The trick count is
+ * +0x11C, which is only an ease-in). The combo's total is not read there
+ * but added up trick by trick, at the setter's combo case (CASE=2), which
+ * the game's trick scorers call once each (hud_streak.h). The trick count is
  * consumed in a wrapper on the four-case setter at its count case
  * (CASE=1), from the session field the hub writes just before the
  * setter runs; it is never sampled from the count node, which the
@@ -14846,13 +14840,11 @@ static uint32_t s_snap_seq;
 static struct {
     double seen, multi_until, tricks_seen, count_seen;
     int visible, valid, tricks_valid, case_valid;
-    int32_t base, mult, accum, total;
+    int32_t base, mult, accum;
     float fade;
     uint32_t tricks, tricks_case;   /* shown; consumed at the setter's count case */
     unsigned long case_seq;         /* count cases seen: the game's own end of each combo */
-    int finished;                   /* the combo has ended (hud_streak.h), not just dipped */
-    int live;                       /* a combo is running: dips and gaps don't end it */
-    unsigned long seq_seen;         /* case_seq when the window was last read */
+    struct hud_combo combo;         /* the combo itself, trick by trick (hud_streak.h) */
 } s_trio;
 static uint32_t s_trio_seq;
 static unsigned long s_cnt_trio_skip, s_cnt_count_skip;
@@ -15476,6 +15468,62 @@ static void hud_grade_combo(int visible, float fade, int32_t run, int32_t calc, 
     }
 }
 
+/* The skater's own trick count, the combo so far, or -1 where it can't be
+ * read: from the player window by the same way the core finds its skater. */
+static int32_t hud_combo_count(uint32_t ses)
+{
+    uint32_t mgr = 0, cid, holder = 0, chr = 0;
+    if (!hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) return -1;
+    cid = MEM32(ses + s_hud_lk[LK_SES_CID]);
+    if (hud_ptr_ok(s_hud_lk[LK_MGR], 4u)) mgr = MEM32(s_hud_lk[LK_MGR]);
+    if (!hud_ptr_ok(mgr, s_hud_lk[LK_MGR_NEED])) return -1;
+    if ((int32_t)cid >= 0 && cid < s_hud_lk[LK_ID_MAX])
+        holder = MEM32(mgr + cid * 4u + s_hud_lk[LK_TABLE]);
+    if (hud_ptr_ok(holder, s_hud_lk[LK_HOLD_NEED])) chr = MEM32(holder + s_hud_lk[LK_HOLD_CHR]);
+    return hud_ptr_ok(chr, CHR_COMBO_COUNT + 4u) ? (int32_t)MEM32(chr + CHR_COMBO_COUNT) : -1;
+}
+
+/* One line for each combo, in every build, so a phone log can be held
+ * against the game's own count and score. The score is the last frame's, so
+ * graffiti done in the combo is in it too. */
+static int32_t s_combo_score0;
+static void hud_combo_line(const char *how, double now)
+{
+    fprintf(stderr, "[HUDCOMBO] t=%.2f %s, tricks %d, total %d", now, how, s_trio.combo.tricks, s_trio.combo.total);
+    if (s_stat.ok) fprintf(stderr, ", the score rose %d", s_stat.v[ST_SCORE] - s_combo_score0);
+    fputc('\n', stderr);
+}
+
+/* Once a frame, and where the combo window draws: is the combo still on? */
+static void hud_combo_poll(uint32_t ses, double now)
+{
+    int32_t count;
+    int over;
+    if (!s_trio.combo.running || ses != s_trio.combo.who) return;
+    count = hud_combo_count(ses);
+    if (count < 0) return;
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+    over = hud_combo_seen(&s_trio.combo, ses, count, now);
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+    if (over) hud_combo_line("the game started the combo over (a missed trick, or a new area)", now);
+}
+
+/* A trick, from the one call each of the game's trick scorers makes to the
+ * HUD (sub_001077D0). Only the local player's. */
+static void hud_combo_scored(uint32_t ses, double now)
+{
+    const int32_t points = (int32_t)MEM32(ses + s_hud_soff[SO_BASE]), mult = (int32_t)MEM32(ses + s_hud_soff[SO_MULT]);
+    const int32_t before = hud_combo_count(ses);
+    if (s_core.ses && now - s_core.at <= 0.5 && ses != s_core.ses) return;
+    if (s_trio.combo.running && before == 0) hud_combo_poll(ses, now);      /* missed and begun again inside a frame */
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
+    if (hud_combo_trick(&s_trio.combo, ses, before, points, mult, now)) s_combo_score0 = s_stat.v[ST_SCORE];
+    s_trio.base = points;
+    s_trio.mult = mult;
+    s_trio.accum = (int32_t)MEM32(ses + s_hud_soff[SO_ACCUM]);
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+}
+
 /* All seventeen stats beside the hand-found fields, one line whenever an
  * integer stat changes (2 and 3 are floats that may move every frame, so
  * they ride along without triggering a line). At most ten lines a
@@ -16008,6 +16056,7 @@ static void hud_caught(int piece)
         hud_stats_read(ses, chr, now);
         s_core.ses = ses;
         s_core.at = now;
+        hud_combo_poll(ses, now);
         hud_tags_stage_check(now);
         hud_left_frame_read(now);
     } else if (piece == HUD_BOOST && s_stat_fn) {
@@ -16047,7 +16096,7 @@ static void hud_caught(int piece)
                 s_snap.visible[3], s_cnt_skip[0], s_cnt_skip[1],
                 s_cnt_skip[2], s_cnt_skip[3], s_cnt_through, s_cnt_other,
                 s_hud_reason, s_snap.score, s_trio.base, s_trio.mult,
-                s_trio.accum, s_trio.total, s_trio.fade, s_trio.visible,
+                s_trio.accum, s_trio.combo.total, s_trio.fade, s_trio.visible,
                 s_trio.tricks, s_trio.tricks_case, s_cnt_trio_skip, s_cnt_count_skip,
                 s_cnt_name_skip, s_stat.ok, s_snap.item);
     }
@@ -16666,7 +16715,7 @@ static void hud_trio_caught(void)
     double now = jsrf_now();
     float fade;
     int visible;
-    int32_t base, mult, accum, calc, total;
+    int32_t base, mult, accum, calc;
     if (!hud_ptr_ok(g_esp, 8u)) { hud_sc_through(SC_TRIO); return; }
     arg = MEM32(g_esp + 4u);
     hud_census_arm(SC_TRIO, node, arg);
@@ -16726,49 +16775,22 @@ static void hud_trio_caught(void)
         mult = hud_stat_call(ses, ST_CMULT, NULL);
         accum = hud_stat_call(ses, ST_CTOTAL, NULL);
     }
-    /* The guest credits the current trick after its own display
-     * read, so the finished combo's total is the accumulated field
-     * plus this trick's base x multiplier; the raw accumulated
-     * field alone would drop the last trick. */
+    /* The trick scorers (0x9BFE0, 0x9C130, 0x9C240) hand the window the
+     * points, the multiplier and the rail's score as it stood before this
+     * trick, and add the trick only afterwards, so the running total alone
+     * always lacks the last one. The HUD log grades both against what the
+     * score gains. */
     calc = accum + base * mult;
-    /* The finished total is calc, getter or not. Both decompilations of
-     * this disc (jsrf-decomp and Jet2Decomp, byte-matched) show the trick
-     * scorers (0x9BFE0, 0x9C130, 0x9C240) hand the window the points,
-     * the multiplier and the combo score as it stood before this trick
-     * (the setter's CASE=2), and add the trick to the score and the combo
-     * only afterwards. So stat 15 alone always lacks the last trick. The
-     * HUD log still grades both against what the score gains. */
-    total = calc;
     if (hud_logging()) hud_grade_combo(visible, fade, accum, calc, now);
-    /* The headline is the streak's total through one set of tricks:
-     * fade dips and segments the game starts over don't end it; the
-     * game's own count case does (hud_streak.h). */
-    {
-        static struct hud_streak streak;
-        int32_t shown;
-        int finished;
-        const int32_t was = streak.carry;
-        if (now - s_trio.seen > 0.25) hud_streak_gone(&streak, s_trio.case_seq);
-        /* Logged in every build (review of 58a2c11): one line per carry.
-         * The game zeroes its combo score (not its trick count) each time
-         * the skater lands on a rail and while a grind is slow
-         * (CPlayer::resetCombo_MAYBE 0x9BB10, from PlayerGrindView), so a
-         * carry is the normal rail-to-rail case; the 0.2.35-test log shows
-         * the headline climbing through them. */
-        if (hud_streak_sample(&streak, visible, fade, calc, s_trio.case_seq,
-                              s_trio.case_valid, &shown, &finished))
-            fprintf(stderr, "[HUDCOMBO] t=%.2f segment started over inside a combo: "
-                    "carried %d, now %d + %d = %d\n", now, was, streak.carry, calc, shown);
-        total = shown;
-        __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
-        s_trio.finished = finished;
-        s_trio.seq_seen = s_trio.case_seq;
-        s_trio.live = streak.active && !streak.ended && s_trio.case_valid;
-    }
+    /* The headline is the combo's own total, added up trick by trick as the
+     * game scores them (hud_streak.h). This window's number is not it: the
+     * game starts that over on every rail (CPlayer::ResetComboLevel 0x9BB10,
+     * from PlayerGrindView) and while a grind is slow. */
+    hud_combo_poll(ses, now);
+    __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
     s_trio.base = base;
     s_trio.mult = mult;
     s_trio.accum = accum;
-    s_trio.total = total;
     s_trio.fade = fade;
     s_trio.multi_until = multi_until;
     s_trio.visible = visible;
@@ -16910,18 +16932,16 @@ void sub_001077D0(void)
         && hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == 1u) {
         uint32_t ses = g_ecx;
         if (hud_ptr_ok(ses, s_hud_lk[LK_SES_NEED])) {
+            int ended;
             __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_ACQ_REL);
             s_trio.tricks_case = MEM32(ses + s_hud_soff[SO_COUNT]);
             s_trio.tricks_seen = jsrf_now();
             s_trio.case_valid = 1;
-            /* The count case is the game's own end of a combo: the
-             * streak headline (hud_streak.h) runs until it arrives. */
+            /* The count case is the game's own end of a combo (EndCombo,
+             * 0x9C350, its only caller). */
             s_trio.case_seq++;
-            /* Every build: one line per combo the game ends (EndCombo,
-             * 0x9C350, the only caller of the count case), so a phone log
-             * shows a rail jump's combo running on to its real end. */
-            fprintf(stderr, "[HUDCOMBO] t=%.2f count case: combo ended by the game, "
-                    "tricks %u\n", s_trio.tricks_seen, s_trio.tricks_case);
+            ended = s_trio.combo.running && ses == s_trio.combo.who;
+            hud_combo_end(&s_trio.combo, ses, s_trio.tricks_seen);
             /* The getter's count is the one shown when there is one
              * (the count catch); this stays its cross-check. */
             if (!s_stat_fn) {
@@ -16929,19 +16949,24 @@ void sub_001077D0(void)
                 s_trio.tricks_valid = 1;
             }
             __atomic_add_fetch(&s_trio_seq, 1u, __ATOMIC_RELEASE);
+            if (ended) hud_combo_line("combo ended by the game", s_trio.tricks_seen);
         }
     }
+    /* The combo window's case (2): a trick, with its points and multiplier
+     * already in the session, before the game adds it to anything. */
+    if (__atomic_load_n(&s_sc_any, __ATOMIC_ACQUIRE) > 0
+        && hud_ptr_ok(g_esp, 8u) && MEM32(g_esp + 4u) == 2u && hud_ptr_ok(g_ecx, s_hud_lk[LK_SES_NEED]))
+        hud_combo_scored(g_ecx, jsrf_now());
     sub_001077D0_gen();
 }
 
-/* The overlay's view of the scoring pieces: the streak's running
- * total as the score headline while the trio node is fresh and
- * visible -- the finished total alone once its fade drops -- and
- * nothing between streaks (the banked overall score is never
- * displayed by the replacement), the combo rows on the same gate,
- * and the trick count while the guest count node is itself drawing
- * and the core is live. A second player identity in either window
- * hides all of it, as with the core. */
+/* The overlay's view of the scoring pieces: the combo's own total as the
+ * score headline for as long as the game has the combo, held a moment when
+ * it ends, and nothing between combos (the banked overall score is never
+ * displayed by the replacement), the combo rows on the same gate, and the
+ * trick count while the guest count node is itself drawing and the core is
+ * live. A second player identity in either window hides all of it, as with
+ * the core. */
 void xbox_hud_read_score(int *show_score, uint32_t *score,
                          int *show_combo, uint32_t *base, uint32_t *mult,
                          uint32_t *accum, uint32_t *total, float *fade,
@@ -16971,35 +16996,22 @@ void xbox_hud_read_score(int *show_score, uint32_t *score,
     *show_tricks = 0; *tricks = 0;
     core_live = sn.valid && now >= sn.multi_until
         && sn.visible[HUD_HEALTH] && now - sn.seen[HUD_HEALTH] < 0.1;
-    if (tr.valid && now >= tr.multi_until && now >= sn.multi_until) {
-        /* SHUFFLE: COMBO: the combo outlives the window that shows it. */
-        const int combo = !core_live || !shuffle_combo() ? HUD_COMBO_NONE
-            : hud_streak_without_window(s_combo_alive > 0 && now - s_combo_alive < 0.1, tr.seq_seen == tr.case_seq,
-                                        tr.visible && !tr.finished && now - tr.seen < 0.1,
-                                        tr.tricks_seen - tr.seen, now - tr.tricks_seen, fade);
+    if (now >= tr.multi_until && now >= sn.multi_until) {
+        /* The combo outlives the window that shows it: a long grind has no
+         * trick in it for longer than that stays. Without the window, only
+         * while the rest of the HUD is up, so not in a pause. */
+        const int up = tr.valid && tr.visible && now - tr.seen < 0.1;
+        const int combo = !tr.combo.who || (!up && !core_live) ? HUD_COMBO_NONE
+            : hud_combo_shows(tr.combo.running, tr.combo.tricks, now - tr.combo.ended, up, tr.fade, fade);
         if (combo != HUD_COMBO_NONE) {
             *show_combo = *show_score = 1;
-            *score = *total = tr.total < 0 ? 0u : (uint32_t)tr.total;
+            *score = *total = (uint32_t)tr.combo.total;
             *base = tr.base < 0 ? 0u : (uint32_t)tr.base;
             *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
             *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
             *finished = combo == HUD_COMBO_ENDED;
-        } else if ((tr.visible || tr.live) && now - tr.seen < 0.1) {
-            *show_combo = 1;
-            /* The headline is the streak's own total, published only
-             * on the combo's gate: no standing plate, so between
-             * streaks show_score stays 0. */
-            *show_score = 1;
-            *score = tr.total < 0 ? 0u : (uint32_t)tr.total;
-            *base = tr.base < 0 ? 0u : (uint32_t)tr.base;
-            *mult = tr.mult < 0 ? 0u : (uint32_t)tr.mult;
-            *accum = tr.accum < 0 ? 0u : (uint32_t)tr.accum;
-            *total = tr.total < 0 ? 0u : (uint32_t)tr.total;
-            /* Finished only when the game ended the combo; a dip
-             * between rails keeps the strip up at full strength. */
-            *finished = tr.finished;
-            *fade = tr.finished ? tr.fade : 1.0f;
-        }
+        } else
+            *fade = 0;
         if (core_live && tr.tricks_valid && now - tr.count_seen < 0.1) {
             *show_tricks = 1;
             *tricks = tr.tricks;
