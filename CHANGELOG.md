@@ -36,6 +36,10 @@ Not in any build yet: tested on a computer only.
   longer drops the slide or asks for a new tap, and the tap can come a third
   of a second before the ground or a quarter after. The log now has a [COMBO]
   line for each landing, slide and end. Not run on a phone yet.
+- **Mod packs can change characters, stages and missions.** The game keeps its
+  own copies of those files and reads them in place of a pack's. Encore now has
+  it copy them again when a pack is added, changed or taken out. Not tried in
+  the game yet.
 
 ## 0.7.4
 

@@ -18,7 +18,9 @@
  *   - with no mods folder nothing changes;
  *   - a replaced song shows its name file's title and artist, or the pack's
  *     name, never the stock song's; a stock song keeps its own name; a
- *     custom track's name file wins over its file name.
+ *     custom track's name file wins over its file name;
+ *   - the game's own copy of a file on Z: is taken out at launch when a pack
+ *     carries that file, or did last time, and no other copy is.
  */
 #include <assert.h>
 #include <stdio.h>
@@ -117,6 +119,108 @@ static long long size_by_path(const char *xbox_path)
     oa_for(xbox_path, &name, &oa);
     assert(xbox_NtQueryFullAttributesFile(&oa, &info) == STATUS_SUCCESS);
     return (long long)info.EndOfFile.QuadPart;
+}
+
+static int there(const char *dir, const char *rel)
+{
+    char path[512];
+    struct stat st;
+    snprintf(path, sizeof path, "%s/%s", dir, rel);
+    return stat(path, &st) == 0;
+}
+
+static void drop(const char *dir, const char *rel)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, rel);
+    assert(remove(path) == 0);
+}
+
+/* The game's reader: the copy on Z: when there is one, else the disc's file,
+ * of which it then makes the copy. */
+static void game_reads(const char *rel, char *out, size_t n)
+{
+    char xbox[300], copy[300];
+    HANDLE h;
+    snprintf(copy, sizeof copy, "Cache/%s", rel);
+    snprintf(xbox, sizeof xbox, "Z:\\%s", rel);
+    for (char *p = xbox; *p; p++) if (*p == '/') *p = '\\';
+    if (open_xbox(xbox, XBOX_GENERIC_READ, XBOX_FILE_OPEN, &h) == STATUS_SUCCESS) {
+        xbox_NtClose(h);
+        read_xbox(xbox, out, n);
+        return;
+    }
+    xbox[0] = 'D';
+    read_xbox(xbox, out, n);
+    put(s_save, copy, out);
+}
+
+static void cached_copies(void)
+{
+    char buf[256], save2[512], mods2[512];
+    static const char *const BEAT = "Media/Player/Beat.bin";
+    static const char *const GUM = "Media/Player/Gum.bin";
+
+    /* A tree of its own. */
+    snprintf(s_game, sizeof s_game, "%s/two/game", s_root);
+    snprintf(save2, sizeof save2, "%s/two/save", s_root);
+    snprintf(mods2, sizeof mods2, "%s/two/mods", s_root);
+    snprintf(s_save, sizeof s_save, "%s", save2);
+    snprintf(s_mods, sizeof s_mods, "%s", mods2);
+    mkdirs(s_game); mkdirs(s_save);
+    put(s_game, "Media/Player/Beat.bin", "stock beat");
+    put(s_game, "Media/Player/Gum.bin", "stock gum");
+
+    /* No packs: the copies are made and kept, and no list is written. */
+    xbox_path_init(s_game, s_save);
+    game_reads(BEAT, buf, sizeof buf); assert(!strcmp(buf, "stock beat"));
+    game_reads(GUM, buf, sizeof buf);
+    assert(there(s_save, "Cache/Media/Player/Beat.bin"));
+    xbox_path_init(s_game, s_save);
+    assert(there(s_save, "Cache/Media/Player/Beat.bin"));
+    assert(!there(s_save, "mods-carried.txt"));
+
+    /* What the game builds on Z: is not a copy, whatever a pack carries. */
+    put(s_save, "Cache/Media/Mark/DEFAULT/JSRF_TEXS0.JTX", "sheet");
+    put(s_save, "Cache/Media/Cache/JSRF_CACHE_COMPLETE.CMP", "done");
+    put(s_mods, "a/Media/Mark/DEFAULT/JSRF_TEXS0.JTX", "no");
+    put(s_mods, "a/Media/Cache/JSRF_CACHE_COMPLETE.CMP", "no");
+
+    /* A pack for a file already copied, in another case: read at the next
+     * launch, and the other character's copy is left alone. */
+    put(s_mods, "a/media/player/BEAT.BIN", "fast beat");
+    xbox_path_init(s_game, s_save);
+    assert(!there(s_save, "Cache/Media/Player/Beat.bin"));
+    assert(there(s_save, "Cache/Media/Player/Gum.bin"));
+    assert(there(s_save, "Cache/Media/Mark/DEFAULT/JSRF_TEXS0.JTX"));
+    assert(there(s_save, "Cache/Media/Cache/JSRF_CACHE_COMPLETE.CMP"));
+    game_reads(BEAT, buf, sizeof buf); assert(!strcmp(buf, "fast beat"));
+    game_reads(BEAT, buf, sizeof buf); assert(!strcmp(buf, "fast beat"));
+
+    /* The pack's file changed, the same size: the next launch has it. */
+    put(s_mods, "a/media/player/BEAT.BIN", "slow beat");
+    xbox_path_init(s_game, s_save);
+    game_reads(BEAT, buf, sizeof buf); assert(!strcmp(buf, "slow beat"));
+
+    /* The pack taken out: the stock file is back, and the list goes once
+     * nothing is carried. */
+    drop(s_mods, "a/media/player/BEAT.BIN");
+    xbox_path_init(s_game, s_save);
+    game_reads(BEAT, buf, sizeof buf); assert(!strcmp(buf, "stock beat"));
+    assert(!there(s_save, "mods-carried.txt"));
+    xbox_path_init(s_game, s_save);
+    assert(there(s_save, "Cache/Media/Player/Beat.bin"));
+
+    /* A list somebody wrote: nothing outside the copies is deleted. */
+    put(s_save, "UserData/save.dat", "save");
+    put(s_save, "mods-carried.txt",
+        "media/../../UserData/save.dat\nmedia/./../../UserData/save.dat\n../UserData/save.dat\n"
+        "/media/player/beat.bin\nmedia//player/beat.bin\nmedia/mark/default/jsrf_texs0.jtx\n"
+        "userdata/save.dat\nmedia/player/..\nmedia/player\n\n");
+    xbox_path_init(s_game, s_save);
+    assert(there(s_save, "UserData/save.dat"));
+    assert(there(s_save, "Cache/Media/Player/Beat.bin"));
+    assert(there(s_save, "Cache/Media/Mark/DEFAULT/JSRF_TEXS0.JTX"));
 }
 
 int main(int argc, char **argv)
@@ -229,6 +333,8 @@ int main(int argc, char **argv)
         xbox_now_playing_notify_custom(p);
         assert(!strcmp(s_np, "|Late_Night_Tag.adx"));
     }
+
+    cached_copies();
 
     printf("mods folder: all checks passed\n");
     return 0;

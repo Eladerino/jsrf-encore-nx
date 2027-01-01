@@ -26,6 +26,11 @@
  * with '.' (".DS_Store", macOS "._" files, hidden folders) are skipped, file
  * or folder. Matching ignores case, as the console's own file system does.
  *
+ * The game keeps its own copies of many disc files on its cache drive, Z:,
+ * and reads a copy in preference to the disc from then on. So at launch the
+ * copies of the files that packs carry, or carried last time, are taken out
+ * (see cached_copies_refresh).
+ *
  * POSIX hosts only (Switch, Linux, Android, macOS). The Windows build has no
  * mods folder: xbox_mods_lookup there answers "no".
  */
@@ -39,6 +44,8 @@
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <errno.h>
+#include <unistd.h>
 
 #define MODS_MAX_FILES  8192
 #define MODS_MAX_DEPTH  16
@@ -184,6 +191,151 @@ static void walk(const char *pack, const char *dir, const char *rel, int depth)
     free_names(names, n);
 }
 
+/* ---- the game's own copies on Z: ------------------------------------------
+ *
+ * The first time the game reads a character, stage, mission, object, event or
+ * menu file from the disc it writes a copy to its cache drive (Z:, which is
+ * <save>/Cache here) and reads that copy from then on. A lookup never looks
+ * under the save folder, so a pack's file would be passed over once the game
+ * had copied the stock one, and a copy made while the pack was on would stay
+ * after the pack was gone.
+ *
+ * So at launch the copy of every file a pack carries now, or carried at the
+ * last launch, is deleted. The game then finds no copy, reads the disc's
+ * path, which a pack answers for, and makes its copy again itself. That also
+ * leaves the copies' padding (whole 512-byte sectors, which the game counts
+ * on) to the game.
+ *
+ * What was carried last time is kept in a text file in the save folder, one
+ * game-relative path a line. Only <save>/Cache/Media/... is ever deleted from,
+ * and never Media/Mark or Media/Cache, which hold what the game builds rather
+ * than copies. Songs are streamed from the disc and have no copy. */
+#define MODS_CARRIED_NAME "mods-carried.txt"
+
+/* 1 when the game-relative, lower-case path may have a copy on Z: */
+static int has_cached_copy(const char *key)
+{
+    const char *p;
+    if (strncmp(key, "media/", 6) != 0 || !key[6]) return 0;
+    if (!strncmp(key, "media/mark/", 11) || !strncmp(key, "media/cache/", 12)
+     || !strncmp(key, "media/z_adx/", 12)) return 0;
+    /* The list is a file somebody can edit: nothing that climbs out. */
+    for (p = key; *p; p = strchr(p, '/') ? strchr(p, '/') + 1 : p + strlen(p))
+        if (p[0] == '/' || (p[0] == '.' && (p[1] == '/' || !p[1]
+            || (p[1] == '.' && (p[2] == '/' || !p[2])))))
+            return 0;
+    return !strchr(key, '\\');
+}
+
+/* The spelling of `name` (n bytes) in the folder `dir`, ignoring case. The
+ * game names its copies as it asks for them, which need not be how the pack
+ * does. Returns 0 when there is none. */
+static int spelt_in(const char *dir, const char *name, size_t n, char *out, size_t out_n)
+{
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    int found = 0;
+    if (!d) return 0;
+    while (!found && (de = readdir(d)) != NULL)
+        if (strlen(de->d_name) == n && !strncasecmp(de->d_name, name, n) && n < out_n) {
+            memcpy(out, de->d_name, n + 1);
+            found = 1;
+        }
+    closedir(d);
+    return found;
+}
+
+/* Deletes the copy of `key` under the cache folder. 1 deleted, 0 there was
+ * none, -1 it is there and would not go. */
+static int drop_cached_copy(const char *cache, const char *key)
+{
+    char path[MODS_PATH_MAX];
+    struct stat st;
+    size_t at;
+    const char *p = key;
+    if ((size_t)snprintf(path, sizeof path, "%s/%s", cache, key) >= sizeof path) return 0;
+    if (lstat(path, &st) != 0) {
+#ifdef __SWITCH__
+        return 0;      /* the SD card ignores case already */
+#endif
+        snprintf(path, sizeof path, "%s", cache);
+        at = strlen(path);
+        while (*p) {
+            const char *slash = strchr(p, '/');
+            size_t n = slash ? (size_t)(slash - p) : strlen(p);
+            char leaf[256];
+            if (at + 1 + n >= sizeof path || !spelt_in(path, p, n, leaf, sizeof leaf)) return 0;
+            path[at++] = '/';
+            memcpy(path + at, leaf, n + 1);
+            at += n;
+            p += n + (slash ? 1 : 0);
+        }
+        if (lstat(path, &st) != 0) return 0;
+    }
+    if (!S_ISREG(st.st_mode)) return 0;
+    if (unlink(path) == 0) return 1;
+    fprintf(stderr, "[MODS] the game's copy %s could not be deleted (errno %d), so the game "
+                    "may read it in place of the pack's or the stock file\n", path, errno);
+    return -1;
+}
+
+static void cached_copies_refresh(void)
+{
+    char cache[MODS_PATH_MAX], list[MODS_PATH_MAX], temp[MODS_PATH_MAX], line[MODS_PATH_MAX + 2];
+    int i, dropped = 0, had = 0, want = 0, kept = 0;
+    FILE *f;
+    if (!s_mods_save[0]
+     || (size_t)snprintf(cache, sizeof cache, "%s/Cache", s_mods_save) >= sizeof cache
+     || (size_t)snprintf(list, sizeof list, "%s/" MODS_CARRIED_NAME, s_mods_save) >= sizeof list
+     || (size_t)snprintf(temp, sizeof temp, "%s/" MODS_CARRIED_NAME "~", s_mods_save) >= sizeof temp)
+        return;
+    for (i = 0; i < s_mods_n; i++) want += has_cached_copy(s_mods[i].key);
+
+    /* A list that can be added to: a copy that would not go stays on it. */
+    f = fopen(list, "r");
+    if (!f && !want) return;       /* no pack has ever had such a file: nothing touched */
+    {
+        FILE *out = fopen(temp, "w");
+        int bad = !out;
+        while (f && fgets(line, sizeof line, f)) {
+            ModEntry probe;
+            line[strcspn(line, "\r\n")] = '\0';
+            had = 1;
+            if (!has_cached_copy(line)) continue;
+            probe.key = line;
+            if (s_mods_n && bsearch(&probe, s_mods, (size_t)s_mods_n, sizeof *s_mods, cmp_entry))
+                continue;          /* carried still: below */
+            i = drop_cached_copy(cache, line);
+            dropped += i == 1;
+            if (i < 0) { kept++; if (out && fprintf(out, "%s\n", line) < 0) bad = 1; }
+        }
+        if (f) fclose(f);
+        for (i = 0; i < s_mods_n; i++) {
+            if (!has_cached_copy(s_mods[i].key)) continue;
+            dropped += drop_cached_copy(cache, s_mods[i].key) == 1;
+            if (out && fprintf(out, "%s\n", s_mods[i].key) < 0) bad = 1;
+        }
+        if (out && fclose(out) != 0) bad = 1;
+        if (!bad && !want && !kept) {
+            unlink(temp);
+            if (had || f) unlink(list);
+        } else if (!bad) {
+#ifdef __SWITCH__
+            unlink(list);          /* the SD card's rename does not replace */
+#endif
+            bad = rename(temp, list) != 0;
+        }
+        if (bad) {
+            unlink(temp);
+            fprintf(stderr, "[MODS] could not write %s: a pack taken out later may leave the "
+                            "game's copies of its files behind\n", list);
+        }
+    }
+    if (dropped)
+        fprintf(stderr, "[MODS] %d cop%s on Z: taken out, for the game to make again\n",
+                dropped, dropped == 1 ? "y" : "ies");
+}
+
 void xbox_mods_reset(void)
 {
     int i;
@@ -249,6 +401,7 @@ void xbox_mods_init(const char *game_dir, const char *save_dir)
                 s_mods_dropped ? " (some skipped: too many or names too long)" : "");
     for (i = 0; i < s_mods_n; i++)
         fprintf(stderr, "[MODS]   %s <- %s\n", s_mods[i].key, s_mods[i].pack);
+    cached_copies_refresh();
 }
 
 int xbox_mods_count(void) { return s_mods_n; }

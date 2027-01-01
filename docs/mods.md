@@ -28,6 +28,12 @@ the folder and leaves a `README.txt` in it.
   file, the later name wins and the run log says so. A `Media` folder put
   straight into `mods` without a pack counts as a pack that every named pack
   beats.
+- The game keeps copies of its character, stage, mission, object, event and
+  menu files on its cache drive (`save/Cache`), and reads the copy once there
+  is one. At launch Encore deletes the copies of the files that packs carry,
+  or carried at the last launch, so the game reads the pack's file, or the
+  stock one again, and makes its copy afresh. `save/mods-carried.txt` lists
+  what was carried. Nothing else in the save folder is touched.
 - Names starting with a dot are skipped, file or folder, so macOS `._` files
   on the SD card do nothing.
 - Matching ignores case, as the console's own file system does.
@@ -102,6 +108,8 @@ under Encore, not under the original game.
 
 - Removing the pack puts the stock files back after a relaunch.
 - Launch time with a large pack.
+- A pack for a file the game had already copied to its cache drive, such as a
+  character's (`Media/Player/Beat.bin`), and the stock file after it is gone.
 
 ## Credits
 
