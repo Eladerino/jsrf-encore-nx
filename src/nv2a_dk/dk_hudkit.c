@@ -4406,189 +4406,122 @@ int hk_draw_loading(HkBuf *b, float clock, float w, float h)
     return b->n - n0;
 }
 
+/* A rectangle of the wall, but for the openings in it: what of it is left. */
+static void wall_rect(HkBuf *b, float x0, float y0, float x1, float y1, uint32_t ct, uint32_t cb, const HkRect *o, int n)
+{
+    if (x1 <= x0 || y1 <= y0) return;
+    for (; n; o++, n--)
+        if (x0 < o->x1 && x1 > o->x0 && y0 < o->y1 && y1 > o->y0) {
+            const float ya = fmaxf(y0, o->y0), yb = fminf(y1, o->y1);
+            const uint32_t ca = mix_col(ct, cb, (ya - y0) / (y1 - y0)), cc = mix_col(ct, cb, (yb - y0) / (y1 - y0));
+            wall_rect(b, x0, y0, x1, ya, ct, ca, o + 1, n - 1);
+            wall_rect(b, x0, yb, x1, y1, cc, cb, o + 1, n - 1);
+            wall_rect(b, x0, ya, fminf(x1, o->x0), yb, ca, cc, o + 1, n - 1);
+            wall_rect(b, fmaxf(x0, o->x1), ya, x1, yb, ca, cc, o + 1, n - 1);
+            return;
+        }
+    rect(b, x0, y0, x1, y1, ct, cb);
+}
 /* The wall that the pause's pages stand on: the game draws nothing of the
- * street while it is paused. */
-static void page_wall(HkBuf *b, float w, float h)
+ * street while it is paused. With openings, for what of the game's is on one. */
+static void page_wall_open(HkBuf *b, float w, float h, const HkRect *o, int n)
 {
     const float u = h / 480.0f, bw = 100 * u, bh = 54 * u, step = 15 * u, y0 = h * 0.72f;
     const int ny = (int)((h - y0) / step) + 1;
-    int i, j;
-    rect(b, 0, 0, w, h, RGBA(30, 32, 45, 255), RGBA(15, 16, 25, 255));
+    int i, j, k;
+    wall_rect(b, 0, 0, w, h, RGBA(30, 32, 45, 255), RGBA(15, 16, 25, 255), o, n);
     for (j = 0; j * bh < h; j++)
         for (i = -1; i * bw < w; i++) {
             const float x = i * bw + (j & 1 ? bw / 2 : 0), y = j * bh, x1 = fminf(x + bw - 1.2f * u, w), y1 = fminf(y + bh - 1.2f * u, h);
-            if (x1 > 0 && x + 1.2f * u < w) rect(b, fmaxf(x + 1.2f * u, 0), y + 1.2f * u, x1, y1, RGBA(34, 36, 49, 255), RGBA(29, 31, 43, 255));
+            if (x1 > 0 && x + 1.2f * u < w) wall_rect(b, fmaxf(x + 1.2f * u, 0), y + 1.2f * u, x1, y1, RGBA(34, 36, 49, 255), RGBA(29, 31, 43, 255), o, n);
         }
     for (j = 0; j < ny; j++)                    /* the print at its foot, heavier the lower */
         for (i = 0; i * step < w + step; i++) {
             const float r = step * 0.36f * (float)j / ny, x = (i + (j & 1 ? 0.5f : 0)) * step, y = y0 + j * step;
             float q[8] = { x - r, y, x, y - r, x + r, y, x, y + r };
-            if (r > 0.35f && x - r >= 0 && x + r <= w && y + r <= h) hk_quad(b, q, RGBA(15, 16, 25, 255), RGBA(15, 16, 25, 255));
+            for (k = 0; k < n && !(x + r > o[k].x0 && x - r < o[k].x1 && y + r > o[k].y0 && y - r < o[k].y1); k++) {}
+            if (k == n && r > 0.35f && x - r >= 0 && x + r <= w && y + r <= h) hk_quad(b, q, RGBA(15, 16, 25, 255), RGBA(15, 16, 25, 255));
         }
 }
+static void page_wall(HkBuf *b, float w, float h) { page_wall_open(b, w, h, NULL, 0); }
 
 /* ---- The pause page -------------------------------------------------------
- * The owner's pick, Dec 31, 2026: the row you are on in wet paint, the rest
- * on tape, on a wall, and the area's map or the city's on the deck's plate. */
+ * The owner's picks, Dec 31, 2026: the row you are on in wet paint, the rest
+ * on tape, on a wall; and Jan 1, 2027: the map the game's own, with the deck's
+ * plate as the frame round it. */
 static const char *const k_pause_row[HK_PAUSE_KINDS] = { "CHANGE SKATER", "SAVE GAME", "GG NOTEBOOK", "BACK TO GAME", "START OVER" };
-#define PAUSE_MAP_RATIO (326.0f / 444.0f)       /* PH_MAP_PAUSE_H over _W */
+
+/* The deck's plate as a frame round an opening: what is in it is the game's. */
+static void page_frame(HkBuf *b, float L, float T, float R, float B, const HkRect *o, float u)
+{
+    int i;
+    wall_rect(b, L + 1.4f * u, T + 1.4f * u, R + 4.6f * u, B + 4.6f * u, C_SHADOW, C_SHADOW, o, 1);
+    wall_rect(b, L - 1.6f * u, T - 1.6f * u, R + 1.6f * u, B + 1.6f * u, C_INK, C_INK, o, 1);
+    wall_rect(b, L, T, R, B, C_PLATE, C_PLATE, o, 1);
+    rect(b, o->x0 - 2 * u, o->y0 - 2 * u, o->x1 + 2 * u, o->y0, C_INK, C_INK); rect(b, o->x0 - 2 * u, o->y1, o->x1 + 2 * u, o->y1 + 2 * u, C_INK, C_INK);
+    rect(b, o->x0 - 2 * u, o->y0, o->x0, o->y1, C_INK, C_INK); rect(b, o->x1, o->y0, o->x1 + 2 * u, o->y1, C_INK, C_INK);
+    for (i = 0; i < 4; i++) disc(b, i & 1 ? R - 5 * u : L + 5 * u, i & 2 ? B - 5 * u : T + 5 * u, 1.3f * u, 1.3f * u, C_DIM, C_DIM);
+}
 
 int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map)
 {
-    const float u = h / 480.0f, wide = fminf(396 * u, w - 34 * u - 330 * u), x = 34 * u;
-    const float R = w - 34 * u, L = R - wide, mw = wide - 26 * u, mh = mw * PAUSE_MAP_RATIO;
-    const float T = fmaxf(54 * u, 214 * u - (mh + 50 * u) / 2), B = T + mh + 50 * u, room = L - x - 24 * u;
+    /* Nothing of the game's map goes above 47: widescreen menus cut it there
+     * (NV2A_WIDE_LINES_TOP). Its counts at the foot go to the wide screen's
+     * edge by whole steps of its grid, of 40.23 (nv2a_wide_half_move). */
+    const float u = h / 480.0f, x = 34 * u, L = 300 * u, R = w - 18 * u, T = 38 * u, B = 410 * u, room = L - x - 20 * u;
+    const float side = (w / u - 640) / 2, over = side > 0 ? (floorf(side / 40.23f + 0.5f) * 40.23f - side) * u : 0;
     const float in = p->age < 0.18f ? ease_out(p->age / 0.18f) : 1;
+    HkRect open[2] = { { L + 9 * u, T + 9 * u, R - 9 * u, B - 24 * u }, { 46 * u - over, 344 * u, 206 * u - over, 398 * u } };
     const int n0 = b->n;
-    float y = 118 * u, tw;
+    float y = 112 * u, tw;
     int i, n1;
-    char num[32];
-    page_wall(b, w, h);
+    *map = open[0];
+    page_wall_open(b, w, h, open, p->counts ? 2 : 1);
     n1 = b->n;
     paint_word(b, "PAUSED", 34 * u + text_width("PAUSED", 34 * u) / 2, 52 * u, 34 * u, -0.05f, C_WHITE, C_WHITE, C_CYAN_B, 0x1, 0);
     for (i = 0; i < p->n; i++) {
         const char *t = p->row[i] < HK_PAUSE_KINDS ? k_pause_row[p->row[i]] : "";
         const int n2 = b->n;
         if (i == p->pick) {
-            float s = 30 * u, cx;
+            float s = 29 * u, cx;
             if ((tw = text_width(t, s)) > room) { s *= room / tw; tw = room; }
             cx = x + tw / 2;
             y += i ? 4 * u : 0;
             if (p->on[i]) paint_word(b, t, cx, y + 15 * u, s, -0.045f, C_YEL_T, C_YEL_B, C_CYAN_B, 0x410, 0);
             else paint_word(b, t, cx, y + 15 * u, s, -0.045f, C_DIM, C_DIM, C_INK, 0, 0);
             if (p->pick_age < DK_POP_S) scale_since(b, n2, cx, y + 15 * u, 0.75f + 0.25f * ease_back(p->pick_age / DK_POP_S));
-            y += 60 * u;
+            y += 58 * u;
         } else {
             hk_tape_label(b, t, x + i * 3 * u, y, 18 * u, 1.15f * u, 31 + 9 * i, i & 1 ? 0.014f : -0.012f, 0);
             if (!p->on[i]) fade_since(b, n2, 0.45f);
-            y += 46 * u;
+            y += 44 * u;
         }
     }
     move_since(b, n1, -(1 - in) * 60 * u, 0);
     n1 = b->n;
-    page_plate(b, L, T, R, B, u);
-    round_rect(b, L + 11 * u, T + 11 * u, R - 11 * u, T + 15 * u + mh, 3 * u, C_INK);
-    map->x0 = L + 13 * u; map->y0 = T + 13 * u; map->x1 = map->x0 + mw; map->y1 = map->y0 + mh;
-    rect(b, map->x0, map->y0, map->x1, map->y1, RGBA(70, 146, 146, 255), RGBA(56, 126, 128, 255));
-    tw = L + 16 * u;
-    if (p->city) {
-        if (p->souls_all >= 0) {
-            snprintf(num, sizeof num, "%d SOUL%s", p->souls_all, p->souls_all == 1 ? "" : "S");
-            disc(b, tw + 5 * u, B - 19 * u, 5 * u, 5 * u, C_RED_T, C_RED_B);
-            label(b, num, tw + 16 * u, B - 26 * u, 13 * u, C_WHITE);
-        }
-    } else if (p->tags_total > 0) {
-        tags_marker(b, tw, B - 29 * u, 19 * u);
-        snprintf(num, sizeof num, "%d/%d", p->tags_done, p->tags_total);
-        label(b, num, tw + 26 * u, B - 26 * u, 13 * u, C_WHITE);
-        tw += 26 * u + text_width(num, 13 * u) + 20 * u;
+    page_frame(b, L, T, R, B, &open[0], u);
+    if (p->counts) page_frame(b, open[1].x0 - 7 * u, open[1].y0 - 7 * u, open[1].x1 + 7 * u, open[1].y1 + 7 * u, &open[1], u);
+    if (p->both) label(b, p->city ? "L R  AREA MAP" : "L R  CITY MAP", L + 14 * u, B - 15 * u, 9 * u, C_WHITE);
+    if (p->turns) label(b, "RIGHT STICK  TURN IT", R - 14 * u - text_width("RIGHT STICK  TURN IT", 9 * u), B - 15 * u, 9 * u, C_WHITE);
+    if (p->area[0]) {
+        const float most = open[0].x1 - open[0].x0;
+        float s = 15 * u;
+        if ((tw = text_width(p->area, s) + 20 * u) > most) s *= most / tw;
+        hk_tape_label(b, p->area, L - 8 * u, T - 14 * u, s, 1.1f * u, 31, -0.03f, 0);
     }
-    if (!p->city && p->souls > 0) {
-        snprintf(num, sizeof num, "%d SOUL%s LEFT", p->souls, p->souls == 1 ? "" : "S");
-        disc(b, tw + 5 * u, B - 19 * u, 5 * u, 5 * u, C_RED_T, C_RED_B);
-        label(b, num, tw + 16 * u, B - 26 * u, 13 * u, C_WHITE);
-    }
-    if (p->both) {                              /* the shoulder buttons change it */
-        const char *t = p->city ? "L R  AREA MAP" : "L R  CITY MAP";
-        const float s = fminf(9.5f * u, 9.5f * u * mw / (430 * u) * 1.16f);
-        label(b, t, R - 16 * u - text_width(t, s), B - 19 * u - s / 2, s, C_DIM);
-    }
-    if (p->line[0]) {                           /* on up to three strips, the last underlined as the corner's is */
-        TalkRow row[3];
+    if (p->line[0]) {                           /* on up to two strips, the last underlined as the corner's is */
+        TalkRow row[2];
         float s = 13 * u;
-        const int rows = talk_fit(p->line, &s, w - 90 * u, row, 3);
+        const int rows = talk_fit(p->line, &s, w - 90 * u, row, 2);
         const float step = s + 9.5f * u;
         for (i = 0; i < rows; i++) {
             char part[sizeof p->line];
             memcpy(part, p->line + row[i].a, (size_t)(row[i].z - row[i].a));
             part[row[i].z - row[i].a] = 0;
-            hk_tape_label(b, part, x - 3 * u + i * 5 * u, h - 33 * u - (rows - i) * step, s, 1.1f * u, 43 + 6 * i, i ? 0.006f : -0.008f, i == rows - 1);
+            hk_tape_label(b, part, x - 3 * u + i * 5 * u, h - 25 * u - (rows - i) * step, s, 1.1f * u, 43 + 6 * i, i ? 0.005f : -0.005f, i == rows - 1);
         }
     }
     fade_since(b, n1, in);
-    return b->n - n0;
-}
-
-int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect *m)
-{
-    const float u = h / 480.0f, mw = m->x1 - m->x0, mh = m->y1 - m->y0, k = mw / (370 * u);
-    const int n0 = b->n;
-    float put[HK_PAUSE_NAMES][3];
-    int i, j;
-    (void)w;
-#define ON_MAP(s) ((s).x >= 0.01f && (s).x <= 0.99f && (s).y >= 0.012f && (s).y <= 0.988f)
-    if (p->here && ON_MAP(p->you)) {            /* the two lines through you, cut to the picture */
-        const float ux = m->x0 + p->you.x * mw, uy = m->y0 + p->you.y * mh;
-        for (i = 0; i < 2; i++) {
-            const float dx = i ? p->face.y : p->face.x, dy = i ? -p->face.x : p->face.y;
-            float lo = -1e6f, hi = 1e6f, a, z;
-            if (fabsf(dx) > 1e-4f) { a = (m->x0 - ux) / dx; z = (m->x1 - ux) / dx; lo = fmaxf(lo, fminf(a, z)); hi = fminf(hi, fmaxf(a, z)); }
-            if (fabsf(dy) > 1e-4f) { a = (m->y0 - uy) / dy; z = (m->y1 - uy) / dy; lo = fmaxf(lo, fminf(a, z)); hi = fminf(hi, fmaxf(a, z)); }
-            if (hi > lo && hi < 1e5f && lo > -1e5f) {
-                const float c = 0.65f * u;
-                float q[8] = { ux + dx * lo - dy * c, uy + dy * lo + dx * c, ux + dx * hi - dy * c, uy + dy * hi + dx * c,
-                               ux + dx * hi + dy * c, uy + dy * hi - dx * c, ux + dx * lo + dy * c, uy + dy * lo - dx * c };
-                hk_quad(b, q, C_YEL_T, C_YEL_T);
-            }
-        }
-    }
-    for (i = 0; i < p->spots; i++) {
-        const float x = m->x0 + p->spot[i].x * mw, y = m->y0 + p->spot[i].y * mh;
-        if (!ON_MAP(p->spot[i])) continue;
-        disc(b, x, y, 4.2f * u * k, 4.2f * u * k, C_INK, C_INK);
-        disc(b, x, y, 2.8f * u * k, 2.8f * u * k, C_YEL_B, C_YEL_B);
-    }
-    for (i = 0; i < p->souls; i++) {
-        const float x = m->x0 + p->soul[i].x * mw, y = m->y0 + p->soul[i].y * mh;
-        if (!ON_MAP(p->soul[i])) continue;
-        for (j = 0; j < 2; j++) {
-            const float r = (j ? 5.2f : 7.4f) * u * k;
-            float q[8] = { x - r, y, x, y - r, x + r, y, x, y + r };
-            hk_quad(b, q, j ? C_RED_T : C_INK, j ? C_RED_B : C_INK);
-        }
-    }
-    for (i = 0; i < p->names; i++) {            /* the places round it, kept on the picture */
-        const float s = (p->city ? 5.8f : 6.5f) * u, tw = text_width(p->name[i], s) + 13 * u;
-        if (b->cap - b->n < 7200) break;        /* you and the area's name come first */
-        float x = m->x0 + p->at[i].x * mw - tw / 2, y = m->y0 + p->at[i].y * mh + (p->city ? 6 : -6) * u;
-        x = fminf(fmaxf(x, m->x0 + 3 * u), m->x1 - tw - 3 * u);
-        y = fminf(fmaxf(y, m->y0 + 12 * u), m->y1 - 16 * u);
-        if (p->city) {                          /* and the city's off each other, above or below */
-            static const float step[] = { 0, 1, -1, 2, -2, 3, -3 };
-            const float high = 12.5f * u, y0 = y;
-            for (j = 0; j < 7; j++) {
-                int q;
-                y = y0 + step[j] * high;
-                if (y < m->y0 + 12 * u || y > m->y1 - 16 * u) continue;
-                for (q = 0; q < i && !(x < put[q][1] && x + tw > put[q][0] && fabsf(y - put[q][2]) < high * 0.96f); q++) {}
-                if (q == i) break;
-            }
-            if (j == 7) y = y0;
-            put[i][0] = x; put[i][1] = x + tw; put[i][2] = y;
-        }
-        {
-            const int n1 = b->n;
-            hk_tape_label(b, p->name[i], x, y, s, 0.7f * u, 71 + i, i & 1 ? 0.02f : -0.02f, p->city && p->seen[i] == 2);
-            if (p->city && !p->seen[i]) fade_since(b, n1, 0.55f);
-        }
-    }
-    if (p->here && ON_MAP(p->you)) {
-        const float x = m->x0 + p->you.x * mw, y = m->y0 + p->you.y * mh, dx = p->face.x, dy = p->face.y;
-        for (j = 0; j < 2; j++) {
-            const float r = (j ? 10 : 14) * u * k;
-            const uint32_t c = j ? C_YEL_T : C_INK;
-#define YOU(f, s) x + dx * r * (f) - dy * r * (s), y + dy * r * (f) + dx * r * (s)
-            tri(b, YOU(1.0f, 0), c, YOU(-0.8f, 0.8f), c, YOU(-0.35f, 0), c);
-            tri(b, YOU(1.0f, 0), c, YOU(-0.35f, 0), c, YOU(-0.8f, -0.8f), c);
-#undef YOU
-        }
-    }
-#undef ON_MAP
-    if (p->area[0]) {
-        const float most = mw, tw = text_width(p->area, 15 * u) + 20 * u, s = tw > most ? 15 * u * most / tw : 15 * u;
-        hk_tape_label(b, p->area, m->x0 - 21 * u, m->y0 - 25 * u, s, 1.1f * u, 31, -0.03f, 0);
-    }
-    if (p->age < 0.18f) fade_since(b, n0, ease_out(p->age / 0.18f));
     return b->n - n0;
 }
 

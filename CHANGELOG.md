@@ -70,11 +70,11 @@ Not in any build yet: tested on a computer only.
   Encore's now, and a combo shows under the place during a race.
 - **Loading and pause are Encore's, if you like.** With the Deck, loading is a
   small tape turning in the corner, and pausing puts the choices in wet paint
-  and on tape beside the area's map, with your tags, the souls left and what
-  to do. L and R put the whole city there, where you've been lit and where you
-  are in yellow. The GG notebook is tape on a wall, ticked in paint, and
-  changing skater is a rack of tapes. The game's own maps turn with the right
-  stick and these don't. LOADING SCREEN and PAUSE SCREEN in the menu bring the
+  and on tape beside the map. The map is the game's own, the area's or the
+  whole city's, in a frame on Encore's wall: it turns with the right stick,
+  L and R change it, and the soul and the tags you have are the game's too.
+  The GG notebook is tape on a wall, ticked in paint, and changing skater is a
+  rack of tapes. LOADING SCREEN and PAUSE SCREEN in the menu bring the
   game's own back. In English and with one player.
 - **A mission starts across a wall.** With the Deck, a briefing is the area
   over a whole wall with the way round painted on it as you watch, what kind

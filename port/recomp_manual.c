@@ -11820,8 +11820,11 @@ void sub_000FC370(void)
  * parts, and so does the race preview's, the race's name; every other
  * header stays as it is. */
 extern void sub_000F7F00_gen(void);
+static int hud_pause_ours(void);
 void sub_000F7F00(void)
 {
+    /* the other pause menu's, on a page of Encore's: left out, ret 4 */
+    if (hud_pause_ours() && widescreen_menus_child((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now())) { g_esp += 8; return; }
     int marked = wm_menus_active()
               && widescreen_menus_child((const uint8_t *)g_xbox_mem_offset, g_ecx, pad_now())
               && widescreen_menus_mark(WIDE_MENU_PIECE_CHILD, NV2A_WIDE_HUD_LEFT);
@@ -18888,7 +18891,9 @@ static void hud_banner_caught(void)
  *
  * The pause page is four of the game's draws: its rows, the area's map or the
  * city's, the area's name and the line of what to do. The rows' draw is where
- * the page is read and decided on; the others go by it. The notebook and the
+ * the page is read and decided on; the others go by it. Its map stays the
+ * game's own, with its ground, its souls and its turning (the owner's word,
+ * Jan 1, 2027): ours is a wall with openings for them. The notebook and the
  * skaters are a draw each, with the pause page away. */
 __attribute__((weak)) int dk_menu_page_loading(void);
 __attribute__((weak)) int dk_menu_page_loading(void) { return 0; }
@@ -18901,8 +18906,7 @@ __attribute__((weak)) int dk_menu_page_garage(void) { return 0; }
 
 static struct { double at; unsigned shown; } s_page[PAGE_KINDS];        /* the last draw taken of each */
 static struct {
-    int n, pick, tags_done, tags_total, souls, city, both, here;
-    uint32_t open;
+    int n, pick, city, both, here, turns, counts;
     uint8_t id[PAUSE_SHOWN], on[PAUSE_SHOWN];
     char line[TALK_TEXT];
 } s_pause;
@@ -19033,14 +19037,8 @@ static int pause_read(int mission, typeof(s_pause) *p)
     p->city = MEM32(map + PAUSE_CITY) != 0;
     p->both = MEM32(map + PAUSE_BOTH) != 0;
     p->here = phone_map_area(MEM32(map + PAUSE_STAGE), &a) ? (int)a.row : -1;
-    for (p->open = 0, i = 0; i < PAUSE_PLACES; i++) if (MEM32(map + PAUSE_OPEN + 4u * i) == 1u) p->open |= 1u << i;
-    p->souls = (int)MEM32(map + PAUSE_SOULS);
-    p->tags_total = (int)MEM32(map + PAUSE_TAGS);
-    p->tags_done = (int)MEM32(map + PAUSE_DONE);
-    if (p->souls < 0 || p->souls > 999) p->souls = -1;
-    if (p->tags_total < 0 || p->tags_total > 999 || p->tags_done < 0 || p->tags_done > p->tags_total) p->tags_total = p->tags_done = 0;
-    /* and the map that goes with it is here, the area's or the city's */
-    if ((p->city ? phone_city_state() : phone_map_state()) != PHONE_MAP_READY) return 0;
+    p->turns = pause_turns(p->city, p->here);
+    p->counts = !mission && !p->city;           /* the game's own, at the foot of the street's page */
     return p->n = n;
 }
 
@@ -19052,20 +19050,26 @@ static void hud_pause_caught(int piece)
     const double now = jsrf_now();
     typeof(s_pause) p;
     int take;
-    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, 4u) || !box_pass_ok()) { hud_px_through(piece); return; }
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, PAUSE_DRAW_NEED) || !box_pass_ok()) { hud_px_through(piece); return; }
     if (now - l_at > 0.5) s_pause.line[0] = 0;  /* another pause: its line is yet to come */
     l_at = now;
     memset(&p, 0, sizeof p);
     take = dk_menu_page_pause() && page_may(now) && pause_read(piece == PX_PAUSE2, &p) != 0 && page_hold(PAGE_PAUSE, node, now);
     if (hud_logging() && take != l_take)
-        fprintf(stderr, "[HUDPAGE] t=%.2f pause %08X, a %s, %d rows on %d, %s %d, map %d, city %d -> %s\n", now, node,
-                piece == PX_PAUSE2 ? "mission's" : "street's", p.n, p.pick, p.city ? "the city from" : "area", p.here,
-                phone_map_state(), phone_city_state(), take ? "taken" : "the game's");
+        fprintf(stderr, "[HUDPAGE] t=%.2f pause %08X, a %s, %d rows on %d, %s %d -> %s\n", now, node,
+                piece == PX_PAUSE2 ? "mission's" : "street's", p.n, p.pick, p.city ? "the city from" : "area", p.here, take ? "taken" : "the game's");
     l_take = take;
     if (!take) { page_drop(PAGE_PAUSE); hud_px_through(piece); return; }
     memcpy(p.line, s_pause.line, sizeof p.line);
     page_take(PAGE_PAUSE, &s_pause, &p, sizeof p, now);
-    g_esp += 8;                                 /* ret 4 */
+    {                                           /* its ground, its soul and its counts are the page's too: the rest stays out */
+        uint32_t was[PAUSE_PICS];
+        const uint8_t *out = k_pause_out[piece == PX_PAUSE2];
+        int i;
+        for (i = 0; i < PAUSE_PICS && out[i]; i++) { was[i] = MEM32(node + out[i]); MEM32(node + out[i]) = 0; }
+        hud_px_through(piece);
+        for (i = 0; i < PAUSE_PICS && out[i]; i++) MEM32(node + out[i]) = was[i];
+    }
 }
 static void hud_hook_pause(void) { hud_pause_caught(PX_PAUSE); }
 static void hud_hook_pause2(void) { hud_pause_caught(PX_PAUSE2); }
@@ -19094,21 +19098,25 @@ static void pause_line(uint32_t words)
     __atomic_add_fetch(&s_page_seq, 1u, __ATOMIC_RELEASE);
 }
 
-/* The area's map or the city's: drawn on our page from the phone's copy of the
- * same model. The passes that only set an order go to the game. */
+/* The area's map or the city's, the game's own on our page as on its own, with
+ * what is on it and the way the stick has turned it: only its place is ours
+ * (hud_page.h), for the length of the draw. */
 static void hud_map_caught(int piece)
 {
     static double l_at[2] = { -1e9, -1e9 };
     static unsigned l_shown[2];                 /* the picture it first came on, */
-    static int l_first[2];                      /* and what was guessed there */
+    static int l_first[2], l_put[2] = { -1, -1 };       /* and what was guessed there */
     const int k = piece == PX_CITY;
     const double now = jsrf_now();
     const unsigned shown = __atomic_load_n(&s_box_shown, __ATOMIC_ACQUIRE);
-    int ours;
-    if (!hud_ptr_ok(g_esp, 8u) || !(box_pass_ok() || MEM32(g_esp + 4u) == MSG_PASS)) { hud_px_through(piece); return; }
+    const uint32_t node = g_ecx, at = node + (k ? PAUSE_CITY_AT : PAUSE_MAP_AT);
+    uint32_t was[3];
+    float to[3];
+    int ours, i, put;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, PAUSE_MAP_NEED)) { hud_px_through(piece); return; }
     ours = page_ours(PAGE_PAUSE, now);
-    /* it may be drawn before the rows, on the page's first picture: then it is
-     * left out if the page looks like being ours */
+    /* it may be drawn before the rows, on the page's first picture: then it
+     * goes by whether the page looks like being ours */
     if (now - l_at[k] > 0.3) {
         typeof(s_pause) p;
         l_shown[k] = shown;
@@ -19118,10 +19126,19 @@ static void hud_map_caught(int piece)
     l_at[k] = now;
     if (!ours && l_first[k] && shown == l_shown[k]) ours = 1;
     if (!ours) { hud_px_through(piece); return; }
-    g_esp += 8;                                 /* ret 4 */
+    for (i = 0; i < 3; i++) { was[i] = MEM32(at + 4u * i); to[i] = MEMF(at + 4u * i); }
+    put = pause_map_put(to, MEMF(node + (k ? PAUSE_CITY_EYE : PAUSE_MAP_EYE) + 8u), wm_menus_active() ? 480.0f * nv2a_wide_aspect() : 640.0f);
+    if (hud_logging() && put != l_put[k])
+        fprintf(stderr, "[HUDPAGE] t=%.2f the %s map %08X at %.2f %.2f %.2f -> %s %.2f %.2f %.2f\n", now, k ? "city's" : "area's", node,
+                MEMF(at), MEMF(at + 4u), MEMF(at + 8u), put ? "moved to" : "LEFT where it is,", to[0], to[1], to[2]);
+    l_put[k] = put;
+    if (put) for (i = 0; i < 3; i++) MEMF(at + 4u * i) = to[i];
+    hud_px_through(piece);
+    for (i = 0; i < 3; i++) MEM32(at + 4u * i) = was[i];
 }
 static void hud_hook_map(void) { hud_map_caught(PX_MAP); }
 static void hud_hook_city(void) { hud_map_caught(PX_CITY); }
+static int hud_pause_ours(void) { return page_ours(PAGE_PAUSE, jsrf_now()); }
 
 /* The notebook's page: an area's challenges, in the game's own words. */
 static int book_read(uint32_t node, typeof(s_book) *b)
@@ -19417,12 +19434,10 @@ static void garage_note_pad(XBOX_INPUT_STATE *s)
 /* The overlay's view: 1 while the loading screen is Encore's. */
 int xbox_hud_read_loading(void) { return page_read(PAGE_LOAD, NULL, NULL, 0); }
 /* The pause page: how many rows, which each is and whether it can be picked,
- * the line, the area's tags (total 0: not known); then the souls you hold in
- * all (-1 not known), which map is on it (1 the city's), whether there is
- * another to change to, the area you are in, 0 to 22 or -1, and the places you
- * have been, by bit. 0 when none. */
-int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap,
-                        int *done, int *total, int more[4], unsigned *open)
+ * the line; then which map is on it (1 the city's), whether there is another
+ * to change to, whether the stick turns this one, and whether the game's own
+ * counts are at the foot. 0 when none. */
+int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int more[4])
 {
     typeof(s_pause) p;
     if (!page_read(PAGE_PAUSE, &p, &s_pause, sizeof p)) return 0;
@@ -19430,10 +19445,7 @@ int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SH
     memcpy(on, p.on, sizeof p.on);
     *pick = p.pick;
     snprintf(line, cap, "%s", p.line);
-    *done = p.tags_done;
-    *total = p.tags_total;
-    more[0] = p.souls; more[1] = p.city; more[2] = p.both; more[3] = p.here;
-    *open = p.open;
+    more[0] = p.city; more[1] = p.both; more[2] = p.turns; more[3] = p.counts;
     return p.n;
 }
 /* The notebook: 1 while it's up, with how many lines, each and whether it is

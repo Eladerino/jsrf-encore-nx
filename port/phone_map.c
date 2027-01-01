@@ -15,10 +15,6 @@
 #define CAM_PLACE      0x0021BD98u
 #define CAM_ANGLE      0x0021BEB8u
 #define CAM_ROWS       23u
-/* The city's one row stands just before each of the three (CCityMap). */
-#define CITY_TARGET    (CAM_PLACE - 12u)
-#define CITY_PLACE     (CAM_ANGLE - 12u)
-#define CITY_ANGLE     0x0021BFCCu
 
 #define FLOW_STAGE     0x104Cu
 #define CHR_POS        0xCA4u
@@ -177,13 +173,13 @@ void phone_map_names(const uint8_t *m, uint32_t flow, PhMarks *k)
 
 /* ---- the picture, on its own thread ---------------------------------------- */
 
-typedef struct { uint32_t id; PhoneMapArea area; PhMapCam cam; int city; } Job;
+typedef struct { uint32_t id; PhoneMapArea area; PhMapCam cam; int faces; } Job;
 typedef struct { uint32_t id; PhMap *map; } Done;
 
 #define NOWHERE 0xFFFFFFFFu             /* no area's id: the Garage's is 0 */
-static PhCity *s_city;                  /* once it's read, for good */
-static int s_city_failed;
-static uint32_t s_city_ms;              /* it was last wanted */
+static PhFaces *s_faces;                  /* once it's read, for good */
+static int s_faces_failed;
+static uint32_t s_faces_ms;              /* it was last wanted */
 static uint32_t s_area = NOWHERE;       /* the area being played; NOWHERE: none with a map */
 static uint32_t s_failed = NOWHERE;     /* one that couldn't be read: not asked again */
 static uint32_t s_wanted_ms, s_now_ms;  /* the phone last wanted it, and the game's last word */
@@ -198,24 +194,22 @@ static uint32_t s_marks_area = NOWHERE;
 
 static void drop(Done *d) { if (d) { ph_map_free(d->map); free(d); } }
 
-static void city_read(const PhMapCam *cam)
+static void faces_read(void)
 {
     const char *why = "the file isn't there";
     size_t dn = 0, bn = 0;
     /* English only, as the page it's for: another language has a file of its own */
     uint8_t *dat = phone_map_file("D:\\Media\\Disp\\SprNorm1.dat", &dn), *bin = phone_map_file("D:\\Media\\Disp\\SprNorm1.bin", &bn);
-    PhCity *c = dat ? ph_city_make(dat, dn, bin, bn, cam, &why) : NULL;
-    int i, n = 0;
+    PhFaces *c = dat ? ph_faces_make(dat, dn, bin, bn, &why) : NULL;
     free(dat);
     free(bin);
     if (!c) {
-        fprintf(stderr, "[PHONE] the city: not read: %s\n", why);
-        SET(s_city_failed, 1);
+        fprintf(stderr, "[PHONE] the skaters' portraits: not read: %s\n", why);
+        SET(s_faces_failed, 1);
         return;
     }
-    for (i = 0; i < PH_CITY_FACES; i++) n += c->face[i] != NULL;
-    fprintf(stderr, "[PHONE] the city: places %06X, %d faces, and %d of the skaters' portraits\n", (unsigned)c->have, c->tris, n);
-    SET(s_city, c);
+    fprintf(stderr, "[PHONE] the skaters' portraits: %d\n", c->faces);
+    SET(s_faces, c);
 }
 
 static void *read_main(void *arg)
@@ -235,8 +229,8 @@ static void *read_main(void *arg)
             svcSetThreadCoreMask(CUR_THREAD_HANDLE, 31 - __builtin_clz((u32)mask), (u32)mask);
     }
 #endif
-    if (j->city) {
-        city_read(&j->cam);
+    if (j->faces) {
+        faces_read();
         free(j);
         SET(s_busy, 0);
         return NULL;
@@ -272,7 +266,7 @@ static void *read_main(void *arg)
 
 static uint32_t s_have = NOWHERE;       /* the area of the map the phone holds */
 
-static void read_start(const uint8_t *m, uint32_t id, int city)
+static void read_start(const uint8_t *m, uint32_t id, int faces)
 {
     static pthread_t last;              /* joined here, not detached: the Switch gives a detached one's stack back to nobody */
     static int had;
@@ -283,19 +277,13 @@ static void read_start(const uint8_t *m, uint32_t id, int city)
     j = (Job *)malloc(sizeof *j);
     if (!j) return;
     j->id = id;
-    j->city = city;
-    if (city) {
-        if (!place(m, CITY_TARGET, j->cam.target) || !place(m, CITY_PLACE, j->cam.pos) || !place(m, CITY_ANGLE, j->cam.angle)) {
-            free(j);
-            SET(s_city_failed, 1);
-            return;
-        }
-    } else if (!phone_map_area(id, &j->area) || !phone_map_camera(m, j->area.row, &j->cam)) { free(j); SET(s_failed, id); return; }
+    j->faces = faces;
+    if (!faces && (!phone_map_area(id, &j->area) || !phone_map_camera(m, j->area.row, &j->cam))) { free(j); SET(s_failed, id); return; }
     SET(s_busy, 1);
     pthread_attr_init(&at);
     pthread_attr_setstacksize(&at, 256u << 10);
     had = pthread_create(&last, &at, read_main, j) == 0;
-    if (!had) { free(j); if (city) SET(s_city_failed, 1); else SET(s_failed, id); SET(s_busy, 0); }
+    if (!had) { free(j); if (faces) SET(s_faces_failed, 1); else SET(s_failed, id); SET(s_busy, 0); }
     pthread_attr_destroy(&at);
 }
 
@@ -328,8 +316,8 @@ void phone_map_step(const uint8_t *m, uint32_t flow, int in_play, double now)
     if (id != GET(s_area)) SET(s_area, id);
     if (id == NOWHERE || !GET(s_wanted_ms) || (int32_t)(ms - GET(s_wanted_ms)) > 1500) return;
     if (GET(s_have) != id && GET(s_failed) != id && !GET(s_busy)) area_read(m, id);     /* one waiting to be taken is looked at first */
-    else if (!GET(s_busy) && !GET(s_city) && !GET(s_city_failed) && GET(s_city_ms) && (int32_t)(ms - GET(s_city_ms)) <= 1500)
-        read_start(m, id, 1);           /* the city after it, never in its way */
+    else if (!GET(s_busy) && !GET(s_faces) && !GET(s_faces_failed) && GET(s_faces_ms) && (int32_t)(ms - GET(s_faces_ms)) <= 1500)
+        read_start(m, id, 1);           /* the portraits after it, never in its way */
     if (now < next && now > next - 1) return;
     next = now + 1.0 / 20;
     phone_map_marks(m, skater_swap_object(m, flow), &k);
@@ -354,11 +342,11 @@ int phone_map_state(void)
     return GET(s_have) == id ? PHONE_MAP_READY : PHONE_MAP_READING;
 }
 
-int phone_city_state(void) { return GET(s_city) ? PHONE_MAP_READY : GET(s_city_failed) ? PHONE_MAP_NONE : PHONE_MAP_READING; }
-const PhCity *phone_city_get(void)
+int phone_faces_state(void) { return GET(s_faces) ? PHONE_MAP_READY : GET(s_faces_failed) ? PHONE_MAP_NONE : PHONE_MAP_READING; }
+const PhFaces *phone_faces_get(void)
 {
-    SET(s_city_ms, GET(s_now_ms));
-    return GET(s_city);
+    SET(s_faces_ms, GET(s_now_ms));
+    return GET(s_faces);
 }
 
 int phone_map_garage(void) { return GET(s_area) == 0; }

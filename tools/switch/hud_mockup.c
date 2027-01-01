@@ -341,10 +341,7 @@ int main(int argc, char **argv)
             const int page = hk_test_page(&pg, n, until);
             if (page) b.n = 0;
             if (page == 1) hk_draw_loading(&b, until, (float)W, (float)H);
-            if (page == 2) {
-                hk_draw_pause(&b, &pg, (float)W, (float)H, &map);
-                hk_draw_pause_map(&b, &pg, (float)W, (float)H, &map);
-            }
+            if (page == 2) hk_draw_pause(&b, &pg, (float)W, (float)H, &map);
             if (page == 3) {
                 HkBook bk;
                 hk_test_book(&bk, until);

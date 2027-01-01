@@ -41,13 +41,50 @@ enum { PAGE_LOAD, PAGE_PAUSE, PAGE_BOOK, PAGE_SKATERS, PAGE_BRIEF, PAGE_GARAGE, 
 #define PAUSE_STAGE  0x134u     /* the area you are in: its id */
 #define PAUSE_BOTH   0x144u     /* there is a city map to change to */
 #define PAUSE_CITY   0x148u     /* the whole city is on show, not the area */
-#define PAUSE_OPEN   0x154u     /* for each of 23 places, 1 if you have been */
-#define PAUSE_PLACES 23
-#define PAUSE_SOULS  0x1B0u     /* how many souls you hold, in all */
-#define PAUSE_TAGS   0x1B8u     /* the area's tags, and how many of them are done */
-#define PAUSE_DONE   0x1BCu
-#define PAUSE_NEED   0x1C0u
+#define PAUSE_NEED   0x14Cu
 #define PAUSE_ROWS_MAX 64u
+
+/* The page's own draws: the pictures of the street's (0x1129E0) and of a
+ * mission's or a race's (0x1133A0), each a model's address, and each left out
+ * by the game where it is 0. These are the ones left out on a page of ours:
+ * the band across the top, the corners, the choices' signs at the right, the
+ * buttons and the stick. The ground with its grid, the soul with how many
+ * there are and the area's own counts stay. */
+#define PAUSE_PICS 11
+static const uint8_t k_pause_out[2][PAUSE_PICS] = {
+    { 0x44, 0x48, 0x4C, 0x50, 0x58, 0x5C, 0x64, 0x70, 0x80, 0x84, 0x90 },
+    { 0x44, 0x48, 0x4C, 0x50, 0x58, 0x5C, 0x6C, 0x78 },
+};
+#define PAUSE_DRAW_NEED 0x94u
+
+/* The map's place: an area's (0x114A80) and the city's (0x1137B0) both stand
+ * at a point before an eye some way back from the middle, and turn about it.
+ * The game fits them between its own signs; on a page of ours they go to the
+ * middle of the plate's opening, as large as it takes. */
+#define PAUSE_MAP_AT    0x13Cu
+#define PAUSE_MAP_EYE   0x154u
+#define PAUSE_CITY_AT   0x1D8u
+#define PAUSE_CITY_EYE  0x1F0u
+#define PAUSE_MAP_NEED  0x208u
+#define PAUSE_LENS      417.03f     /* 320 over the tangent of half of its 75 degrees */
+/* Two areas' don't turn by the stick: Dogenzaka Hill's and the sewer's floor. */
+static inline int pause_turns(int city, int here) { return !city && here >= 0 && here != 2 && here != 7; }
+/* A point at, moved for a picture w wide to its 480 high; eye is the eye's z.
+ * 0 when it holds no such thing, with at as it was. */
+#define PAUSE_MAP_X   141.0f        /* the opening's middle, from the picture's, */
+#define PAUSE_MAP_Y   216.5f        /* and down from its top: as hk_draw_pause has it */
+#define PAUSE_MAP_SIDES 336.0f      /* what of the picture's width is not the opening's */
+#define PAUSE_MAP_HIGH  339.0f
+static inline int pause_map_put(float at[3], float eye, float w)
+{
+    const float deep = at[2] - eye, wide = (w - PAUSE_MAP_SIDES) / 430.0f, high = PAUSE_MAP_HIGH / 358.0f;    /* what the game's takes up */
+    const float k = wide < high ? wide : high, far = deep / k;
+    if (!(deep > 5 && deep < 500) || !(k > 0.3f) || !(at[0] > -500 && at[0] < 500 && at[1] > -500 && at[1] < 500)) return 0;
+    at[0] += (PAUSE_MAP_X * far + 28.0f * deep) / PAUSE_LENS;       /* the game's stands about 28 left of the middle */
+    at[1] += ((240.0f - PAUSE_MAP_Y) * far + 16.0f * deep) / PAUSE_LENS;    /* and 16 under it */
+    at[2] = eye + far;
+    return 1;
+}
 
 /* A row, by the game's number for it: HK_PAUSE_ in dk_hudkit.h. */
 enum { PAUSE_SKATER, PAUSE_SAVE, PAUSE_NOTEBOOK, PAUSE_BACK, PAUSE_AGAIN, PAUSE_KINDS };

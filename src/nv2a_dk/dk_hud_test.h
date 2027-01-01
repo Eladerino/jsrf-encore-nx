@@ -145,28 +145,15 @@ static inline void hk_test_garage(HkGarage *g, int page, float t)
 }
 static inline int hk_test_page(HkPause *p, int n, float t)
 {
-    static const HkSpot spot[6] = { { 0.30f, 0.30f }, { 0.62f, 0.24f }, { 0.74f, 0.52f }, { 0.40f, 0.66f }, { 0.24f, 0.52f }, { 0.58f, 0.78f } };
     int i;
     if (n != 16 && n != 19) return n == 15 ? 1 : n == 17 ? 3 : n == 18 ? 4 : n == 20 ? 5 : n == 21 ? 6 : 0;
     memset(p, 0, sizeof *p);
-    p->city = n == 19; p->both = 1; p->souls_all = 41;
+    p->city = n == 19; p->both = 1; p->turns = p->counts = n == 16;
     p->n = HK_PAUSE_ROWS;
     p->pick = (int)t % HK_PAUSE_ROWS;
     for (i = 0; i < HK_PAUSE_ROWS; i++) { p->row[i] = (unsigned char)i; p->on[i] = i != HK_PAUSE_SKATER || t < 4; }
     snprintf(p->line, sizeof p->line, "%s", "TEST: SPRAY THREE WALLS BY THE GATE!");
     snprintf(p->area, sizeof p->area, "%s", "CANAL YARD");
-    p->tags_done = 5; p->tags_total = 16;
-    p->here = 1;
-    p->you.x = 0.5f; p->you.y = 0.55f;
-    p->face.x = sinf(0.4f); p->face.y = -cosf(0.4f);
-    p->spots = 6;
-    memcpy(p->spot, spot, sizeof spot);
-    p->souls = 1; p->soul[0].x = 0.68f; p->soul[0].y = 0.60f;
-    if (p->city) p->here = p->spots = p->souls = 0;
-    p->names = 2;
-    p->at[0].x = 0.16f; p->at[0].y = 0.14f; snprintf(p->name[0], sizeof p->name[0], "%s", "OLD HARBOUR");
-    p->at[1].x = 0.95f; p->at[1].y = 0.70f; snprintf(p->name[1], sizeof p->name[1], "%s", "SIXTH STREET");
-    p->seen[1] = 2;
     p->age = t;
     p->pick_age = t - (float)(int)t;
     return 2;

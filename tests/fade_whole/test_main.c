@@ -238,7 +238,6 @@ int main(int argc, char **argv)
             if (page == 1) { hk_draw_loading(&b, t, W, H); check(&b, "loading", t); }
             if (page == 2) {
                 hk_draw_pause(&b, &p, W, H, &at); check(&b, "the pause page", t);
-                b = fresh(1); hk_draw_pause_map(&b, &p, W, H, &at); check(&b, "its map", t);
             }
             if (page == 3) { hk_test_book(&bk, t); hk_draw_book(&b, &bk, W, H); check(&b, "the notebook", t); }
             if (page == 4) {

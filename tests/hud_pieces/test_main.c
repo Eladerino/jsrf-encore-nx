@@ -1393,11 +1393,11 @@ static void page_draw(void)
     HkRect at, was = { 0, 0, 0, 0 };
     HkBuf b = { 0 };
     Box box;
-    int i, j, k, n, worst = 0;
+    int i, j, k, worst = 0;
     if (HK_PAUSE_SKATER != (int)PAUSE_SKATER || HK_PAUSE_SAVE != (int)PAUSE_SAVE || HK_PAUSE_NOTEBOOK != (int)PAUSE_NOTEBOOK
         || HK_PAUSE_BACK != (int)PAUSE_BACK || HK_PAUSE_AGAIN != (int)PAUSE_AGAIN || HK_PAUSE_KINDS != (int)PAUSE_KINDS
         || HK_PAUSE_ROWS != PAUSE_SHOWN) fail("page_draw: the kit and the port number the rows apart");
-    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_PAUSE_NAMES < PAUSE_PLACES || HK_BRIEF_WAY != BRIEF_WAY_MAX || HK_BRIEF_MARKS != BRIEF_THING_MAX || HK_BRIEF_KINDS != MISSION_KINDS
+    if (HK_BOOK_LINES != BOOK_LINES || HK_BOOK_TEXT != BOOK_TEXT || HK_RACK_SLOTS != SKATER_SLOTS || HK_BRIEF_WAY != BRIEF_WAY_MAX || HK_BRIEF_MARKS != BRIEF_THING_MAX || HK_BRIEF_KINDS != MISSION_KINDS
         || HK_GARAGE_PAGES != (int)GARAGE_PAGES || HK_GARAGE_SETTINGS != (int)GARAGE_SETTINGS || HK_GARAGE_SONGS != (int)GARAGE_SONGS || HK_GARAGE_STAGES != (int)GARAGE_STAGES
         || HK_GARAGE_LINES != GARAGE_LIST_MAX || HK_GARAGE_TEXT != GARAGE_TEXT || HK_GARAGE_BEST != BEST_ROWS) fail("page_draw: the kit and the port size them apart");
     for (i = 0; i < 6; i++) {
@@ -1419,8 +1419,7 @@ static void page_draw(void)
             snprintf(p.line, sizeof p.line, "%s", line[j >> 4]);
             snprintf(p.area, sizeof p.area, "%s", j & 8 ? "ROKKAKU EXPO STADIUM, THE LONG WAY RND" : "CANAL YARD");
             p.age = j & 4 ? 0 : 5; p.pick_age = j & 8 ? 0.05f : 5;
-            p.city = j >> 1 & 1; p.both = j >> 2 & 1; p.souls_all = j & 8 ? 256 : -1;
-            p.tags_total = j & 2 ? 0 : 99; p.tags_done = 99; p.souls = j & 4 ? 32 : 0;
+            p.city = j >> 1 & 1; p.both = j >> 2 & 1; p.turns = !p.city; p.counts = !mission && !p.city;
             BUF(HK_PAGE_VERTS);
             hk_draw_pause(&b, &p, w, h, &at);
             if (b.dropped) fail("page_draw: the pause page not whole");
@@ -1431,8 +1430,22 @@ static void page_draw(void)
                 printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0, box.x1, box.y0, box.y1);
                 fail("page_draw: the pause page off the picture");
             }
-            if (at.x0 < w * 0.4f || at.x1 > w || at.y0 < 0 || at.y1 > h - 100 * u) fail("page_draw: the map's place");
-            if (fabsf((at.y1 - at.y0) / (at.x1 - at.x0) - 326.0f / 444.0f) > 1e-3f) fail("page_draw: the map stretched");
+            if (at.x0 < 300 * u || at.x1 > w || at.y0 < 47 * u - 0.1f || at.y1 > h - 90 * u) fail("page_draw: the map's place");
+            /* where the port puts the game's map is the middle of it, and it fits */
+            if (fabsf((at.x0 + at.x1) / 2 - w / 2 - PAUSE_MAP_X * u) > 0.6f * u || fabsf((at.y0 + at.y1) / 2 - PAUSE_MAP_Y * u) > 0.6f * u
+                || fabsf(w / u - (at.x1 - at.x0) / u - PAUSE_MAP_SIDES) > 0.6f || fabsf((at.y1 - at.y0) / u - PAUSE_MAP_HIGH) > 0.6f)
+                fail("page_draw: the port puts the map somewhere else");
+            {   /* nothing over it but the name's tape and the line's, at its edges, nor over the counts */
+                const float side = w / u / 2 - 320, off = side > 0 ? (floorf(side / 40.23f + 0.5f) * 40.23f - side) * u : 0;
+                const HkRect in[2] = { { at.x0 + 2 * u, at.y0 + 13 * u, at.x1 - 2 * u, at.y1 - 2 * u }, { 48 * u - off, 346 * u, 204 * u - off, 396 * u } };
+                int q;
+                for (q = 0; q < (p.counts ? 2 : 1); q++) for (k = 0; k + 2 < b.n; k += 3) {
+                    const HkVert *t = b.v + k;
+                    const float x0 = fminf(t[0].x, fminf(t[1].x, t[2].x)), x1 = fmaxf(t[0].x, fmaxf(t[1].x, t[2].x));
+                    const float y0 = fminf(t[0].y, fminf(t[1].y, t[2].y)), y1 = fmaxf(t[0].y, fmaxf(t[1].y, t[2].y));
+                    if (x0 < in[q].x1 && x1 > in[q].x0 && y0 < in[q].y1 && y1 > in[q].y0) { printf("  %d %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, q, x0 / u, x1 / u, y0 / u, y1 / u); fail("page_draw: something over the game's own"); }
+                }
+            }
             if (j && memcmp(&at, &was, sizeof at)) fail("page_draw: the map moves about");
             was = at;
             if (p.age > 1) {                    /* the rows and the plate keep off each other, and the line off both */
@@ -1446,25 +1459,9 @@ static void page_draw(void)
                 for (k = 0; k < bare.n && !memcmp(&less[k], &b.v[k], sizeof less[k]); k++) {}   /* past the wall and the title */
                 for (; k < b.n; k++) {
                     if (b.v[k].x < at.x0 - 13.5f * u && b.v[k].y < at.y1 && b.v[k].y > 105 * u && b.v[k].x > rows) rows = b.v[k].x;
-                    if (b.v[k].x < at.x0 - 40 * u && b.v[k].y > low && !p.line[0]) low = b.v[k].y;
+                    if (b.v[k].x < at.x0 - 40 * u && b.v[k].y > low && !p.line[0] && !(p.counts && b.v[k].y > 334 * u)) low = b.v[k].y;
                 }
-                if (low > h - 100 * u) fail("page_draw: the rows down in the line's place");
-            }
-            p.here = 1;                         /* as much as there can be, all over the place */
-            p.you.x = (float)(j % 9) / 8; p.you.y = (float)(j % 7) / 6;
-            p.face.x = sinf((float)j); p.face.y = cosf((float)j);
-            p.spots = HK_PAUSE_TAGS; p.souls = HK_PAUSE_SOULS; p.names = HK_PAUSE_NAMES;
-            for (n = 0; n < HK_PAUSE_TAGS; n++) { p.spot[n].x = (n * 37 % 140) / 100.0f - 0.2f; p.spot[n].y = (n * 53 % 140) / 100.0f - 0.2f; }
-            for (n = 0; n < HK_PAUSE_SOULS; n++) p.soul[n] = p.spot[n * 2 + 1];
-            for (n = 0; n < HK_PAUSE_NAMES; n++) { p.at[n].x = (n * 37 % 300) / 100.0f - 1; p.at[n].y = (n * 53 % 300) / 100.0f - 1; snprintf(p.name[n], sizeof p.name[n], "THE LONGEST PLACE NAME OF ALL"); }
-            BUF(HK_PAGE_VERTS);
-            hk_draw_pause_map(&b, &p, w, h, &at);
-            if (b.dropped) fail("page_draw: the map's marks don't fit their buffer");
-            if (b.n > worst) worst = b.n;
-            box = box_of(&b);
-            if (box.x0 < at.x0 - 30 * u || box.x1 > at.x1 + 9 * u || box.y0 < at.y0 - 40 * u || box.y1 > at.y1 + 6 * u) {
-                printf("  %d %d: %.0f..%.0f x %.0f..%.0f\n", i, j, box.x0 - at.x0, box.x1 - at.x1, box.y0 - at.y0, box.y1 - at.y1);
-                fail("page_draw: a mark off the map");
+                if (low > (p.counts ? 326 : 380) * u) fail("page_draw: the rows down in the line's place");
             }
         }
         for (j = 0; j < 96; j++) {              /* the notebook: any lines, any of them done, as they come and after */

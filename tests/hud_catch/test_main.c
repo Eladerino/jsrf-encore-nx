@@ -52,15 +52,16 @@ static uint32_t wanted;
 static void phone_map_want(const uint8_t *m, uint32_t id, double now) { (void)now; wanted = m == ram ? id : ~0u; }
 static int phone_map_brief(const uint8_t *m, uint32_t kind, unsigned char *what, float (*at)[3], int most)
 { if (m != ram || kind != 3 || most < 1) return 0; what[0] = 7; at[0][0] = 70; at[0][1] = 0; at[0][2] = 7; return 1; }
+static int wide;
+static int wm_menus_active(void) { return wide; }
+static float nv2a_wide_aspect(void) { return 16.0f / 9; }
 typedef struct { uint32_t file, model, row; } PhoneMapArea;
 static int phone_map_area(uint32_t id, PhoneMapArea *a) { a->row = id >> 16; return a->row < 6; }
-static int map_is = PHONE_MAP_READY, city_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1, row_brief = 1, row_garage = 1;
+static int map_is = PHONE_MAP_READY, row_loading = 1, row_pause = 1, row_brief = 1, row_garage = 1;
 static int phone_map_state(void) { return map_is; }
-static int phone_city_state(void) { return city_is; }
 static int page_ours(int k, double now);
 int xbox_hud_read_loading(void);
-int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int *done, int *total,
-                        int more[4], unsigned *open);
+int xbox_hud_read_pause(unsigned char id[PAUSE_SHOWN], unsigned char on[PAUSE_SHOWN], int *pick, char *line, size_t cap, int more[4]);
 int xbox_hud_read_book(char text[BOOK_LINES][BOOK_TEXT], unsigned char done[BOOK_LINES], int *lines, int *area);
 int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways, float way[BRIEF_WAY_MAX][3],
                         int *things, unsigned char what[BRIEF_THING_MAX], float at[BRIEF_THING_MAX][3]);
@@ -93,7 +94,8 @@ static void face_game(void)
     memcpy(ram + put, w, sizeof w);
     MEM32(MEM32(0x7100u)) = put + (uint32_t)sizeof w;
 }
-static void game(void) { ran++; g_esp += (uint32_t)pops; if (g_ecx == 0x8200u) face_game(); }
+static void (*seen)(void);               /* what the game's own draw has before it */
+static void game(void) { ran++; if (seen) seen(); g_esp += (uint32_t)pops; if (g_ecx == 0x8200u) face_game(); }
 static recomp_func_t recomp_lookup(uint32_t va) { (void)va; return game; }
 static void hud_px_through(int piece) { (void)piece; s_cnt_through++; game(); }
 
@@ -678,10 +680,9 @@ static void boxes(void)
 /* ---- Full screens ---- */
 enum { ALL = 0xC000, MAPO = 0x11000, LISTS = 0x11200, ROWS = 0x11300, RUNS = 0x11600, RUNW = 0x11700 };
 static unsigned char p_id[4], p_on[4];
-static int p_pick, p_done, p_total, p_more[4];
-static unsigned p_open;
+static int p_pick, p_more[4];
 static char p_line[TALK_TEXT];
-static int up_pause(void) { return xbox_hud_read_pause(p_id, p_on, &p_pick, p_line, sizeof p_line, &p_done, &p_total, p_more, &p_open); }
+static int up_pause(void) { return xbox_hud_read_pause(p_id, p_on, &p_pick, p_line, sizeof p_line, p_more); }
 
 /* A picture's draws of a page: what is told of it, then the present. */
 static int load_frame(int can, int does)
@@ -694,25 +695,84 @@ static int load_frame(int can, int does)
     return out;
 }
 /* The pause's four draws, in the game's order or the other way about: how
- * many of them were left out. */
-static int city_on;
+ * many of them are as a page of ours has them: the rows' and the map's the
+ * game's own, but without its signs and in our place, the other two left out. */
+static int city_on, as_ours;
+static void see_rows(void)
+{
+    const int mission = as_ours >> 1 & 1;
+    int i, out = 0, n = 0;
+    for (i = 0; i < PAUSE_PICS && k_pause_out[mission][i]; i++, n++) out += !MEM32(NODE + k_pause_out[mission][i]);
+    CHECK(out == 0 || out == n);
+    for (i = 0x44; i < 0x94; i += 4) CHECK(MEM32(NODE + i) == (uint32_t)i || (out && memchr(k_pause_out[mission], i, PAUSE_PICS)));
+    as_ours = (as_ours & ~1) | (out != 0);
+}
+static void see_map(void)
+{
+    const uint32_t at = NODE + (city_on ? PAUSE_CITY_AT : PAUSE_MAP_AT);
+    const int moved = MEMF(at) != -1.22f;
+    CHECK(moved == (MEMF(at + 4) != -0.8f) && moved == (MEMF(at + 8) != 12.461f));
+    if (moved) CHECK(MEMF(at) > 5 && MEMF(at) < 30 && MEMF(at + 4) > 1 && MEMF(at + 4) < 5 && MEMF(at + 8) > 13 && MEMF(at + 8) < (wide ? 15 : 27));
+    as_ours = (as_ours & ~1) | moved;
+}
+static int draw_rows(int mission)
+{
+    int i;
+    memset(ram + NODE, 0, 0x200);
+    for (i = 0x44; i < 0x94; i += 4) MEM32(NODE + i) = (uint32_t)i;
+    as_ours = mission << 1;
+    seen = see_rows; CHECK(!call(mission ? hud_hook_pause2 : hud_hook_pause, 1, 0)); seen = NULL;
+    return as_ours & 1;
+}
+static int draw_map(uint32_t pass)
+{
+    const uint32_t at = NODE + (city_on ? PAUSE_CITY_AT : PAUSE_MAP_AT);
+    memset(ram + NODE, 0, 0x210);
+    MEMF(at) = -1.22f; MEMF(at + 4) = -0.8f; MEMF(at + 8) = 12.461f; MEMF(NODE + (city_on ? PAUSE_CITY_EYE : PAUSE_MAP_EYE) + 8) = -18.4f;
+    as_ours = 0;
+    seen = see_map; CHECK(!call(city_on ? hud_hook_city : hud_hook_map, 1, pass)); seen = NULL;
+    return as_ours;
+}
 static int pause_frame(int mission, int backwards, int can, int does)
 {
-    void (*const map)(void) = city_on ? hud_hook_city : hud_hook_map;
-    void (*const rows)(void) = mission ? hud_hook_pause2 : hud_hook_pause;
     int out = 0, i;
-    if (!backwards) { out += call(rows, 1, 0); CHECK(!!up_pause() == out); }
-    for (i = 0; i < 12; i++) if (call(map, 1, i % 3 == 1 ? 8 : i % 3 == 2 ? 0x13 : 0)) out += !i; else CHECK(!out || (backwards && !i));    /* a dozen times a picture */
-    if (backwards) out += call(rows, 1, 0);
-    CHECK(!call(map, 1, 7));                    /* the pass that only sets its place in the order */
+    if (!backwards) { out += draw_rows(mission); CHECK(!!up_pause() == out); }
+    for (i = 0; i < 12; i++) if (draw_map(i % 3 == 1 ? 8 : i % 3 == 2 ? 0x13 : 0)) out += !i; else CHECK(!out || (backwards && !i));   /* a dozen times a picture */
+    if (backwards) out += draw_rows(mission);
+    memset(ram + NODE, 0, 0x200);
     MEM32(NODE + HUD_SIGN_KIND) = 5; MEMF(NODE + HUD_SIGN_IN) = 1; MEMF(NODE + HUD_SIGN_BAR) = 1;
     out += call(hud_hook_named, 0, 0);
+    CHECK(hud_pause_ours() == !ran);
     MEM32(NODE + RUN_LINE_WORDS) = RUNW;
     out += call(hud_hook_run, 1, 0);
     xbox_hud_box_beat(can);
     if (can && does && up_pause()) xbox_hud_box_drawn(3);
     t_now += 1.0 / 30;
     return out;
+}
+/* Where the map goes: in the middle of the opening, as large as it takes. */
+static void map_put(void)
+{
+    static const float w[4] = { 640, 853.3f, 1024, 1120 };
+    int i, j;
+    for (i = 0; i < 4; i++) for (j = 0; j < 40; j++) {
+        const float eye = -15.0f - j % 4, deep = 17.0f + 2.5f * j;
+        float at[3] = { (j % 7 - 3) * 0.9f, (j % 5 - 2) * 0.7f, eye + deep }, was[3], x, y, k;
+        memcpy(was, at, sizeof at);
+        CHECK(pause_map_put(at, eye, w[i]));
+        k = deep / (at[2] - eye);
+        /* what the game has 28 left of the middle and 16 under it is now at the opening's */
+        x = (at[0] - was[0] - 28 * deep / PAUSE_LENS) * PAUSE_LENS / (at[2] - eye);
+        y = 240 - (at[1] - was[1] - 16 * deep / PAUSE_LENS) * PAUSE_LENS / (at[2] - eye);
+        CHECK(fabsf(x - PAUSE_MAP_X) < 0.05f && fabsf(y - PAUSE_MAP_Y) < 0.05f);
+        CHECK(i ? k > 0.94f && k < 0.96f : k > 0.70f && k < 0.72f);
+    }
+    {
+        float at[3] = { 0, 0, 5 }, nan[3] = { NAN, 0, 20 }, in[3] = { 0, 0, INFINITY };
+        CHECK(!pause_map_put(at, 3, 640) && at[2] == 5 && !pause_map_put(nan, -18, 640) && !pause_map_put(in, -18, 640));
+        at[2] = 20; CHECK(!pause_map_put(at, -18, 400) && at[2] == 20 && !pause_map_put(at, NAN, 640));
+    }
+    CHECK(pause_turns(0, 0) && !pause_turns(1, 0) && !pause_turns(0, 2) && !pause_turns(0, 7) && !pause_turns(0, -1));
 }
 static void pages(void)
 {
@@ -754,15 +814,16 @@ static void pages(void)
     MEM32(LISTS + PAUSE_COUNT) = 7; MEM32(LISTS + PAUSE_PICK) = 2;
     for (i = 0; i < 7; i++) { MEM32(ROWS + i * PAUSE_ROW) = order[i]; MEM32(ROWS + i * PAUSE_ROW + PAUSE_ROW_ON) = order[i] != 1; }
     strcpy((char *)ram + RUNW, "$x60Go and see$nthe Professor!");
-    MEM32(MAPO + PAUSE_TAGS) = 30; MEM32(MAPO + PAUSE_DONE) = 7; MEM32(MAPO + PAUSE_SOULS) = 41; MEM32(MAPO + PAUSE_BOTH) = 1;
-    MEM32(MAPO + PAUSE_STAGE) = 0x20003; MEM32(MAPO + PAUSE_OPEN) = 1; MEM32(MAPO + PAUSE_OPEN + 4 * 22) = 1;
+    MEM32(MAPO + PAUSE_BOTH) = 1;
+    MEM32(MAPO + PAUSE_STAGE) = 0x20003;
     t_now += 3; xbox_hud_box_beat(1);
     for (i = 0; i < 300; i++) CHECK(pause_frame(0, 0, 1, 1) == 4);
-    call(hud_hook_pause, 1, 0);
-    CHECK(up_pause() == 4 && p_pick == 2 && p_done == 7 && p_total == 30 && !strcmp(p_line, "GO AND SEE THE PROFESSOR!"));
-    CHECK(p_more[0] == 41 && !p_more[1] && p_more[2] && p_more[3] == 2 && p_open == (1u | 1u << 22));
+    draw_rows(0);
+    CHECK(up_pause() == 4 && p_pick == 2 && !strcmp(p_line, "GO AND SEE THE PROFESSOR!"));
+    CHECK(!p_more[0] && p_more[1] && !p_more[2] && p_more[3]);      /* Dogenzaka Hill's doesn't turn */
+    MEM32(MAPO + PAUSE_STAGE) = 0x10003; draw_rows(0); CHECK(up_pause() && p_more[2]); wide = 1;
     for (i = 0; i < 4; i++) CHECK(p_id[i] == i && p_on[i] == (i != 1));
-    MEM32(LISTS + PAUSE_PICK) = 0; CHECK(pause_frame(0, 0, 1, 1) == 4); call(hud_hook_pause, 1, 0); CHECK(up_pause() && p_pick == 0);
+    MEM32(LISTS + PAUSE_PICK) = 0; CHECK(pause_frame(0, 0, 1, 1) == 4); draw_rows(0); CHECK(up_pause() && p_pick == 0);
     /* closed: the area's sign and the next line are the game's again */
     xbox_hud_box_beat(1); t_now += 0.03; xbox_hud_box_beat(1); xbox_hud_box_beat(1); xbox_hud_box_beat(1); CHECK(!up_pause());
     MEM32(NODE + HUD_SIGN_KIND) = 5; CHECK(!call(hud_hook_named, 0, 0));
@@ -772,22 +833,19 @@ static void pages(void)
     for (i = 0; i < 30; i++) CHECK(pause_frame(0, 1, 1, 1) == 4);
     /* a mission's: two rows; the last pause's line is not on it before its own comes */
     t_now += 3; xbox_hud_box_beat(1); xbox_hud_box_beat(1);
-    CHECK(call(hud_hook_pause2, 1, 0)); MEM32(LISTS + PAUSE_PICK) = 1;
+    CHECK(draw_rows(1)); MEM32(LISTS + PAUSE_PICK) = 1;
     CHECK(up_pause() == 2 && p_id[0] == PAUSE_BACK && p_id[1] == PAUSE_AGAIN && !p_line[0]);
-    CHECK(pause_frame(1, 0, 1, 1) == 4); call(hud_hook_pause2, 1, 0); CHECK(up_pause() == 2 && p_pick == 1 && p_line[0]);
+    CHECK(pause_frame(1, 0, 1, 1) == 4); draw_rows(1); CHECK(up_pause() == 2 && p_pick == 1 && p_line[0]);
 #define KEEPS(set, back) do { set; for (i = 0; i < 4; i++) CHECK(pause_frame(1, i & 1, 1, 1) == 0); CHECK(!up_pause()); back; \
                               t_now += 0.5; CHECK(pause_frame(1, 0, 1, 1) == 4); } while (0)
     KEEPS(row_pause = 0, row_pause = 1);
     KEEPS(style = 0, style = 3);
     KEEPS(hidden = 1, hidden = 0);
     KEEPS(MEM32(PHONE_GOAL_LANG) = 4, MEM32(PHONE_GOAL_LANG) = 1);
-    KEEPS(map_is = 1, map_is = PHONE_MAP_READY);
-    /* the whole city: its own draw and its own picture, and no word of the area's */
-    MEM32(MAPO + PAUSE_CITY) = 1; city_on = 1; map_is = 0;
+    /* the whole city: its own draw, and no counts */
+    MEM32(MAPO + PAUSE_CITY) = 1; city_on = 1;
     for (i = 0; i < 40; i++) CHECK(pause_frame(0, i & 1, 1, 1) == 4);
-    call(hud_hook_pause, 1, 0); CHECK(up_pause() == 4 && p_more[1] == 1);
-    t_now += 0.5; KEEPS(city_is = 1, city_is = PHONE_MAP_READY);
-    KEEPS(MEM32(MAPO + PAUSE_CITY) = 0, MEM32(MAPO + PAUSE_CITY) = 1);
+    draw_rows(0); CHECK(up_pause() == 4 && p_more[0] == 1 && !p_more[2] && !p_more[3]);
     MEM32(MAPO + PAUSE_CITY) = 0; city_on = 0; map_is = PHONE_MAP_READY; t_now += 0.5; CHECK(pause_frame(1, 0, 1, 1) == 4);
     KEEPS(MEM32(LISTS + PAUSE_PICK) = 9, MEM32(LISTS + PAUSE_PICK) = 1);
     KEEPS(MEM32(LISTS + PAUSE_COUNT) = 3, MEM32(LISTS + PAUSE_COUNT) = 7);
@@ -1108,7 +1166,7 @@ int main(void)
     counts();
     scores();
     boxes();
-    pages();
+    map_put(); pages();
     notes();
     rack();
     brief();

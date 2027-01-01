@@ -3717,7 +3717,7 @@ __attribute__((weak)) int xbox_hud_read_box(int kind, int *pick, int *port, int 
 /* the full screens (port/hud_page.h): their parts are 2 on, in its order */
 __attribute__((weak)) int xbox_hud_read_loading(void);
 __attribute__((weak)) int xbox_hud_read_pause(unsigned char id[HK_PAUSE_ROWS], unsigned char on[HK_PAUSE_ROWS], int *pick, char *line,
-                                              size_t cap, int *done, int *total, int more[4], unsigned *open);
+                                              size_t cap, int more[4]);
 __attribute__((weak)) int xbox_hud_read_book(char text[HK_BOOK_LINES][HK_BOOK_TEXT], unsigned char done[HK_BOOK_LINES], int *lines, int *area);
 __attribute__((weak)) int xbox_hud_read_skaters(const char *name[HK_RACK_SLOTS], unsigned char on[HK_RACK_SLOTS],
                                                 signed char face[HK_RACK_SLOTS], int *pick);
@@ -3727,9 +3727,8 @@ __attribute__((weak)) int xbox_hud_read_garage(int *page, int at[4], float vol[2
                                                unsigned char done[HK_GARAGE_LINES], char line[HK_GARAGE_TEXT], char more[HK_GARAGE_TEXT], char best[HK_GARAGE_BEST][HK_GARAGE_TEXT]);
 __attribute__((weak)) int xbox_hud_read_brief(int *kind, int *press, char *line, size_t cap, int *ways, float way[HK_BRIEF_WAY][3],
                                               int *things, unsigned char what[HK_BRIEF_MARKS], float at[HK_BRIEF_MARKS][3]);
-__attribute__((weak)) const PhCity *phone_city_get(void);
+__attribute__((weak)) const PhFaces *phone_faces_get(void);
 __attribute__((weak)) const PhMap *phone_map_get(void);
-__attribute__((weak)) int phone_map_marks_get(PhMarks *k);
 __attribute__((weak)) void xbox_hud_box_beat(int can_draw);
 __attribute__((weak)) void xbox_hud_box_drawn(int kind);
 __attribute__((weak)) float xbox_cutscene_prompt(float *fill, int *seen);
@@ -3892,18 +3891,17 @@ static int hud_test(void)
  * Now Loading and the pages of the pause screen (port/hud_page.h): each
  * covers the picture, so the HUD isn't drawn under them, and what waits for
  * an answer still goes over them. Their pictures are the phone's copies of
- * the game's own models (dk_phone_map.h): the area's map, the city's, or a
- * skater's portrait in the corner of it, in one texture that is there only
- * with a page that has one. */
+ * the game's own models (dk_phone_map.h): a skater's portrait, and a briefing's
+ * map, each in a texture that is there only with the page that has it. */
 static struct MapTex {
     const int w, h;
     ImTextureData *td;
-    const void *of;                             /* what it holds: a map, or the city's file, */
-    unsigned key;                               /* and which places are open and where you are, or whose portrait */
+    const void *of;                             /* what it holds: a map, or the portraits, */
+    unsigned key;                               /* and whose of them */
     int idle;
-} g_map[2] = { { PH_MAP_PAUSE_W, PH_MAP_PAUSE_H, nullptr, nullptr, 0, 0 }, { PH_MAP_WALL_W, PH_MAP_WALL_H, nullptr, nullptr, 0, 0 } };
+} g_map[2] = { { PH_FACE, PH_FACE, nullptr, nullptr, 0, 0 }, { PH_MAP_WALL_W, PH_MAP_WALL_H, nullptr, nullptr, 0, 0 } };
 static bool g_page_up = false;                  /* one of them was drawn last */
-enum { MAP_AREA, MAP_CITY, MAP_FACE, MAP_WALL };        /* WALL in the second, the rest in the first */
+enum { MAP_FACE, MAP_WALL };
 
 /* Has it hold this, if it doesn't: true when it does. */
 static bool map_take(int what, const void *of, unsigned key)
@@ -3917,11 +3915,11 @@ static bool map_take(int what, const void *of, unsigned key)
     if (t.td && (t.td->WantDestroyNextFrame || t.td->Status == ImTextureStatus_WantDestroy || t.td->Status == ImTextureStatus_Destroyed))
         return false;
     if (t.td && t.of == of && t.key == key) return true;
-    if (what == MAP_AREA || what == MAP_WALL) {
-        pc = &((const PhMap *)of)->pic[what == MAP_WALL ? PH_MAP_WALL : PH_MAP_PAUSE];
+    if (what == MAP_WALL) {
+        pc = &((const PhMap *)of)->pic[PH_MAP_WALL];
         if (!pc->px || pc->w != t.w || pc->h != t.h) { t.of = nullptr; return false; }
     }
-    if (what == MAP_FACE && (key & 0xFF) < PH_CITY_FACES && !((const PhCity *)of)->face[key & 0xFF]) { t.of = nullptr; return false; }
+    if (what == MAP_FACE && (key & 0xFF) < PH_FACES && !((const PhFaces *)of)->face[key & 0xFF]) { t.of = nullptr; return false; }
     if (!t.td) {
         t.td = IM_NEW(ImTextureData)();
         t.td->Create(ImTextureFormat_RGBA32, t.w, t.h);
@@ -3929,31 +3927,21 @@ static bool map_take(int what, const void *of, unsigned key)
         ImGui::RegisterUserTexture(t.td);
     }
     to = (unsigned char *)t.td->Pixels;
-    if (what == MAP_CITY) ph_city_paint((const PhCity *)of, key & 0x7FFFFF, int(key >> 23) - 1, to);
-    else if (what == MAP_WALL) {                /* on nothing: its colours back from being times the cover */
+    if (what == MAP_WALL) {                /* on nothing: its colours back from being times the cover */
         for (size_t i = 0; i < (size_t)t.w * t.h; i++) {
             const unsigned char *q = pc->px + 4 * i;
             for (k = 0; k < 3; k++) to[4 * i + k] = q[3] ? (unsigned char)ImMin(255, (q[k] * 255 + q[3] / 2) / q[3]) : 0;
             to[4 * i + 3] = q[3];
         }
-    } else if (what == MAP_AREA) {
-        for (y = 0; y < t.h; y++)               /* on the phone's grid, in its colours */
-            for (x = 0; x < t.w; x++) {
-                const unsigned char *q = pc->px + 4 * ((size_t)y * t.w + x);
-                unsigned char g[3], *o = to + 4 * ((size_t)y * t.w + x);
-                ph_map_ground(x, y, g);
-                for (k = 0; k < 3; k++) o[k] = (unsigned char)ImMin(255, q[k] + g[k] * (255 - q[3]) / 255);
-                o[3] = 255;
-            }
     } else {                                    /* a portrait, on the window's own ground */
-        const unsigned char *f = ((const PhCity *)of)->face[key & 0xFF];
-        for (y = 0; y < PH_CITY_FACE; y++)
-            for (x = 0; x < PH_CITY_FACE; x++) {
+        const unsigned char *f = ((const PhFaces *)of)->face[key & 0xFF];
+        for (y = 0; y < PH_FACE; y++)
+            for (x = 0; x < PH_FACE; x++) {
                 static const unsigned char top[3] = { 66, 150, 140 }, foot[3] = { 44, 108, 112 };
-                const unsigned char *q = f + 4 * (y * PH_CITY_FACE + x);
+                const unsigned char *q = f + 4 * (y * PH_FACE + x);
                 unsigned char *o = to + 4 * ((size_t)y * t.w + x);
                 for (k = 0; k < 3; k++) {
-                    const int g = top[k] + (foot[k] - top[k]) * y / PH_CITY_FACE;
+                    const int g = top[k] + (foot[k] - top[k]) * y / PH_FACE;
                     o[k] = (unsigned char)ImMin(255, q[k] + g * (255 - q[3]) / 255);
                 }
                 o[3] = 255;
@@ -4001,58 +3989,12 @@ static bool spot_of(int ok, float x, float y, const MapTex &t, HkSpot *o)
     o->y = y / t.h;
     return o->x > -8 && o->x < 9 && o->y > -8 && o->y < 9;
 }
-static bool map_spot(const PhMap *m, const float at[3], HkSpot *o)
-{
-    float x = 0, y = 0;
-    const int ok = ph_map_at(m, PH_MAP_PAUSE, at, &x, &y);
-    return spot_of(ok, x, y, g_map[0], o);
-}
 /* In capitals, on one line. */
 static void place_name(char *to, size_t cap, const char *nm)
 {
     size_t j;
     for (j = 0; nm && nm[j] && j < cap - 1; j++) to[j] = nm[j] == '|' ? ' ' : nm[j] >= 'a' && nm[j] <= 'z' ? (char)(nm[j] - 32) : nm[j];
     to[j] = 0;
-}
-
-/* What is on the map, as places on its picture. */
-static void pause_marks(HkPause *p, const PhMap *m)
-{
-    static PhMarks k;
-    int i;
-    if (!phone_map_marks_get || !phone_map_marks_get(&k)) return;
-    if (k.here && map_spot(m, k.you, &p->you)) {
-        const float ahead[3] = { k.you[0] + 400 * sinf(k.yaw), k.you[1], k.you[2] + 400 * cosf(k.yaw) };
-        HkSpot a;
-        p->face.x = 0; p->face.y = -1;
-        if (map_spot(m, ahead, &a)) {
-            const float dx = (a.x - p->you.x) * PH_MAP_PAUSE_W, dy = (a.y - p->you.y) * PH_MAP_PAUSE_H, n = sqrtf(dx * dx + dy * dy);
-            if (n > 1e-3f) { p->face.x = dx / n; p->face.y = dy / n; }
-        }
-        p->here = 1;
-    }
-    for (i = 0; i < k.spots; i++) if (map_spot(m, k.spot[i], &p->spot[p->spots])) p->spots++;
-    for (i = 0; i < k.souls; i++) if (map_spot(m, k.soul[i], &p->soul[p->souls])) p->souls++;
-    for (i = 0; i < k.names; i++) {
-        const char *nm = ph_map_name(k.name[i]);
-        if (!nm || !map_spot(m, k.name_at[i], &p->at[p->names])) continue;
-        place_name(p->name[p->names++], sizeof p->name[0], nm);
-    }
-}
-
-/* The city's places on its picture, by whether you have been. */
-static void city_names(HkPause *p, const PhCity *c, unsigned open, int here)
-{
-    int i;
-    for (i = 0; i < PH_CITY_PLACES && p->names < HK_PAUSE_NAMES; i++) {
-        const char *nm = ph_map_name(i);
-        if (!(c->have >> i & 1) || !nm) continue;
-        p->seen[p->names] = i == here ? 2 : open >> i & 1;
-        if (!p->seen[p->names]) nm = "? ? ?";
-        place_name(p->name[p->names], sizeof p->name[0], nm);
-        p->at[p->names].x = c->at[i][0];
-        p->at[p->names++].y = c->at[i][1];
-    }
 }
 
 /* A mission's briefing as the port has it; the course and what is on it come
@@ -4099,10 +4041,8 @@ static int page_draw(int fb_w, int fb_h, float dt)
     HkBuf b = kit_buf(verts, HK_PAGE_VERTS);
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
     const PhMap *m = nullptr;
-    const PhCity *c = nullptr;
     signed char face[HK_RACK_SLOTS];
-    int pic[4], page = PAGE_NONE, more[4] = { -1, 0, 0, -1 }, area = -1, pick = 0;
-    unsigned open = 0;
+    int pic[4], page = PAGE_NONE, more[4] = { 0, 0, 0, 0 }, area = -1, pick = 0;
     bool have = false;
     clock += dt;
     if (clock > 3600) clock = 0;
@@ -4127,13 +4067,13 @@ static int page_draw(int fb_w, int fb_h, float dt)
         pick = rk.pick;
     } else if (xbox_hud_read_pause) {
         memset(&p, 0, sizeof p);
-        if ((p.n = xbox_hud_read_pause(p.row, p.on, &p.pick, p.line, sizeof p.line, &p.tags_done, &p.tags_total, more, &open)) != 0) {
-            p.souls_all = more[0]; p.city = more[1]; p.both = more[2];
-            if (p.city ? phone_city_get && (c = phone_city_get()) != nullptr : phone_map_get && (m = phone_map_get()) != nullptr) page = PAGE_PAUSED;
-            pick = p.pick;
+        if ((p.n = xbox_hud_read_pause(p.row, p.on, &p.pick, p.line, sizeof p.line, more)) != 0) {
+            p.city = more[0]; p.both = more[1]; p.turns = more[2]; p.counts = more[3];
+            page = PAGE_PAUSED;
         }
+        pick = p.pick;
     }
-    if (page != PAGE_PAUSED && page != PAGE_RACK) map_drop(g_map[0]);
+    if (page != PAGE_RACK) map_drop(g_map[0]);
     if (page != PAGE_BRIEFING) map_drop(g_map[1]);
     g_page_up = page != PAGE_NONE;
     if (!page) { was = 0; return 0; }
@@ -4174,14 +4114,13 @@ static int page_draw(int fb_w, int fb_h, float dt)
             rk.clock = clock;
             rk.pick_age = pick_age;
             const int who = face[rk.pick];
-            have = phone_city_get && who >= 0 && map_take(MAP_FACE, phone_city_get(), 0x80000000u | unsigned(who));
+            have = phone_faces_get && who >= 0 && map_take(MAP_FACE, phone_faces_get(), unsigned(who));
             rk.face = have;
         } else map_drop(g_map[0]);
         hk_draw_skaters(&b, &rk, w, h, &at);
         kit_put(dl, &b, pic);
         if (have)
-            map_show(dl, g_map[0], at, pic, ImVec2(0.5f / PH_MAP_PAUSE_W, 0.5f / PH_MAP_PAUSE_H),
-                     ImVec2((PH_CITY_FACE - 0.5f) / PH_MAP_PAUSE_W, (PH_CITY_FACE - 0.5f) / PH_MAP_PAUSE_H));
+            map_show(dl, g_map[0], at, pic, ImVec2(0, 0), ImVec2(1, 1));
         kit_again(&b);
         hk_draw_skater_name(&b, &rk, w, h);
         kit_put(dl, &b, pic);
@@ -4210,29 +4149,17 @@ static int page_draw(int fb_w, int fb_h, float dt)
         kit_again(&b);
         hk_draw_brief_words(&b, &bf, w, h);
         kit_put(dl, &b, pic);
-    } else {
+    } else {                                    /* a wall round the game's own map, which shows through it */
         HkRect at;
         if (!hud_test()) {
             p.age = age;
             p.pick_age = pick_age;
-            if (p.city) {
-                city_names(&p, c, open, more[3]);
-                snprintf(p.area, sizeof p.area, "%s", "TOKYO-TO");
-                have = map_take(MAP_CITY, c, (open & 0x7FFFFF) | unsigned(more[3] + 1) << 23);
-            } else {
-                pause_marks(&p, m);
-                if (xbox_hud_area) xbox_hud_area(p.area, sizeof p.area);
-                have = map_take(MAP_AREA, m, 0);
-            }
+            if (p.city) snprintf(p.area, sizeof p.area, "%s", "TOKYO-TO");
+            else if (xbox_hud_area) xbox_hud_area(p.area, sizeof p.area);
             if (!p.line[0] && xbox_phone_goal && xbox_phone_goal(p.line, sizeof p.line))
                 for (int i = 0; p.line[i]; i++) if (p.line[i] >= 'a' && p.line[i] <= 'z') p.line[i] = (char)(p.line[i] - 32);
         }
         hk_draw_pause(&b, &p, w, h, &at);
-        kit_put(dl, &b, pic);
-        if (have)
-            map_show(dl, g_map[0], at, pic, ImVec2(0, 0), ImVec2(1, 1));
-        kit_again(&b);
-        hk_draw_pause_map(&b, &p, w, h, &at);
         kit_put(dl, &b, pic);
     }
     was = page;
@@ -4270,8 +4197,7 @@ static int hud_pending(void)
         unsigned char can[HK_RACK_SLOTS];
         signed char face[HK_RACK_SLOTS];
         int pick, d, t, more[4];
-        unsigned open;
-        if (xbox_hud_read_pause(id, on, &pick, line, sizeof line, &d, &t, more, &open)) return 1;
+        if (xbox_hud_read_pause(id, on, &pick, line, sizeof line, more)) return 1;
         if (xbox_hud_read_book && xbox_hud_read_book(text, can, &d, &t)) return 1;
         if (xbox_hud_read_skaters && xbox_hud_read_skaters(name, can, face, &pick)) return 1;
     }
@@ -4691,10 +4617,10 @@ void dk_imgui_overlay_frame(int fb_w, int fb_h)
     if (g_broken || !g_init) return;
     /* Self-gate before any frame begins: a live HUD, corner text or
      * the cutscene skip's prompt is the only reason to run one. */
-    /* The pause page's map, and a briefing's, is read while there is time, in play: and before the
-     * phone looks, which asks for its own again whenever it does. */
+    /* A briefing's map, and after it the skaters' portraits, are read while there is time, in play:
+     * and before the phone looks, which asks for its own again whenever it does. */
     if ((dk_menu_page_pause() || dk_menu_page_brief()) && phone_map_get) phone_map_get();
-    if (dk_menu_page_pause() && phone_city_get) phone_city_get();
+    if (dk_menu_page_pause() && phone_faces_get) phone_faces_get();
     const int phone = dk_phone_tick();      /* the flip phone, once a present whatever else shows */
     {
         char abuf[96];

@@ -24,10 +24,8 @@ extern "C" {
 #define PH_MAP_PAGE_H  118
 #define PH_MAP_CLOSER  2.3f
 
-enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_PAUSE, PH_MAP_WALL, PH_MAP_PICS };
-        /* FAR: all of it, on the home screen; PAUSE and WALL: the Deck's pause page and a mission's briefing, not the phone's */
-#define PH_MAP_PAUSE_W 444
-#define PH_MAP_PAUSE_H 326
+enum { PH_MAP_HOME, PH_MAP_WHOLE, PH_MAP_CLOSE, PH_MAP_FAR, PH_MAP_WALL, PH_MAP_PICS };
+        /* FAR: all of it, on the home screen; WALL: a mission's briefing, not the phone's */
 #define PH_MAP_WALL_W  800
 #define PH_MAP_WALL_H  360          /* its px is NULL when there was no memory for it: the rest is whole */
 
@@ -79,30 +77,17 @@ int ph_map_at(const PhMap *m, int pic, const float world[3], float *x, float *y)
 /* The same for one in the model's own units, as a course's points are. */
 int ph_map_on(const PhMap *m, int pic, const float model[3], float *x, float *y);
 
-/* The whole city, as the pause screen shows it: a model for each place, out of
- * the menus' own file (Media\Disp\SprNorm1.dat), and the skaters' portraits
- * from the same. One picture of all of it, with which place each of its pixels
- * is, so that it can be coloured by where you have been without drawing it
- * again. The size is the pause page's. */
-#define PH_CITY_PLACES 23
-#define PH_CITY_FACES  24
-#define PH_CITY_FACE   72
-#define PH_CITY_MODEL  167          /* the first place's, in the file, */
-#define PH_CITY_SKATER 214          /* and the first portrait's */
+/* The skaters' portraits, out of the menus' own file (Media\Disp\SprNorm1.dat),
+ * for the page that changes skater. */
+#define PH_FACES  24
+#define PH_FACE   72
+#define PH_FACE_SKATER 214          /* the first one's model, in the file */
 typedef struct {
-    uint32_t have;                  /* bit n: place n is on it */
-    float at[PH_CITY_PLACES][2];    /* where its name goes, 0..1 of the picture */
-    uint8_t *px, *who;              /* as PhMapPic's, and for each pixel 1 + the place it is most of, 0 none */
-    uint8_t *face[PH_CITY_FACES];   /* PH_CITY_FACE square, the same; NULL for one that couldn't be read */
-    int tris;                       /* for the log */
-} PhCity;
-PhCity *ph_city_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t bin_n, const PhMapCam *cam, const char **why);
-void ph_city_free(PhCity *c);
-/* Its picture, red green blue and an alpha of 255, for a map with these places
- * open (by bit) and you in `here` (-1 nowhere on it). */
-void ph_city_paint(const PhCity *c, uint32_t open, int here, uint8_t *rgba);
-/* The grid that a map of the Deck's lies on. */
-void ph_map_ground(int x, int y, uint8_t rgb[3]);
+    uint8_t *face[PH_FACES];   /* PH_FACE square, as PhMapPic's; NULL for one that couldn't be read */
+    int faces;                      /* how many are there, never 0 */
+} PhFaces;
+PhFaces *ph_faces_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t bin_n, const char **why);
+void ph_faces_free(PhFaces *c);
 
 #ifdef __cplusplus
 }

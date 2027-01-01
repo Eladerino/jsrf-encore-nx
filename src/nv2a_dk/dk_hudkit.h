@@ -230,24 +230,14 @@ typedef struct {
  * by the game's own number for it. */
 enum { HK_PAUSE_SKATER, HK_PAUSE_SAVE, HK_PAUSE_NOTEBOOK, HK_PAUSE_BACK, HK_PAUSE_AGAIN, HK_PAUSE_KINDS };
 #define HK_PAUSE_ROWS  4
-#define HK_PAUSE_TAGS  96
-#define HK_PAUSE_SOULS 32
-#define HK_PAUSE_NAMES 24
 typedef struct { float x, y; } HkSpot;  /* on the map's picture, 0..1 across it and down */
 typedef struct {
     int   n, pick;                      /* rows, and the one picked */
     unsigned char row[HK_PAUSE_ROWS], on[HK_PAUSE_ROWS];
     char  line[256];                    /* what to do, "" for none */
     char  area[40];
-    int   tags_done, tags_total;        /* total 0: not known */
-    int   here;                         /* you, and the way you face (a unit's step on the screen) */
-    HkSpot you, face;
-    int   spots, souls, names;
-    HkSpot spot[HK_PAUSE_TAGS], soul[HK_PAUSE_SOULS], at[HK_PAUSE_NAMES];
-    char  name[HK_PAUSE_NAMES][32];     /* the places round the area, upper case */
-    int   city, both;                   /* the city's map, not the area's; and there is another to change to */
-    int   souls_all;                    /* the souls you hold, for the city's (-1 not known) */
-    unsigned char seen[HK_PAUSE_NAMES]; /* of the city's places: 0 not been, 1 been, 2 you are there */
+    int   city, both;                   /* the city's map is on it, not the area's; and there is another to change to */
+    int   turns, counts;                /* the right stick turns it; and the game's own counts are at the foot */
     float age, pick_age;                /* seconds since it came, and since the pick moved */
 } HkPause;
 
@@ -483,14 +473,11 @@ int hk_draw_talk(HkBuf *b, const HkState *s, float w, float h, HkFace *face);
  * It says that the game is at work, not how far it is: nothing tells. */
 int hk_draw_loading(HkBuf *b, float clock, float w, float h);
 
-/* The pause page: a wall of its own, the choices, the line and the map's
- * plate, with *map where the map's picture goes (its sides as
- * PH_MAP_PAUSE_W to PH_MAP_PAUSE_H, all of it to be seen). Then, over that
- * picture, what is on the map and the area's name. A buffer each, or one
- * after the other in one: HK_PAGE_VERTS of it is enough for either. */
+/* The pause page: a wall with the choices and the line, and openings in it for
+ * the game's own map (*map) and, with counts, the game's own souls and tags at
+ * the foot. Nothing is drawn in them. HK_PAGE_VERTS is enough for any page. */
 #define HK_PAGE_VERTS 60000
 int hk_draw_pause(HkBuf *b, const HkPause *p, float w, float h, HkRect *map);
-int hk_draw_pause_map(HkBuf *b, const HkPause *p, float w, float h, const HkRect *map);
 int hk_draw_book(HkBuf *b, const HkBook *k, float w, float h);
 int hk_draw_garage(HkBuf *b, const HkGarage *g, float w, float h);         /* the wall and what is beside the list, */
 int hk_draw_garage_list(HkBuf *b, const HkGarage *g, float w, float h);    /* then the list, a buffer each as well */

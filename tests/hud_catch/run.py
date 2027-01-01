@@ -29,7 +29,8 @@ the game's is back at the very draw after the overlay can't draw, one that is
 never drawn is given back within half a second and stays the game's, and the
 answer shown is the game's own at that draw.
 
-Now Loading and the pause page, each on a menu row: taken whole or not at all,
+Now Loading and the pause page, each on a menu row (the pause's map is the game's
+own draw, moved into ours and put back, with the game's signs left out): taken whole or not at all,
 given back at the next draw when the overlay can't, never over a box of the
 game's own, and gone with the picture after the game stops drawing them. The
 pause's rows, their order and which can be picked are the game's own list; so

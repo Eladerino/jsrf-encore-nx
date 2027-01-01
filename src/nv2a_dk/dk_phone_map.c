@@ -324,7 +324,7 @@ static int model_read(Span box, Span list, const Tex *tex, int texs, PhMap *m, T
 /* ---- drawing it ------------------------------------------------------------------- */
 
 /* Dots across a pixel: fewer for the large picture, whose pixels are small already. */
-#define FINE_OF(p) ((p)->w >= PH_MAP_PAUSE_W ? 2 : 3)
+#define FINE_OF(p) ((p)->w >= PH_MAP_WALL_W ? 2 : 3)
 
 static void sample(const Tex *t, int m, float u, float v, float *o)
 {
@@ -338,8 +338,8 @@ static void sample(const Tex *t, int m, float u, float v, float *o)
     for (k = 0; k < 4; k++) o[k] = p[k] / 255.f;
 }
 
-/* who: which piece each dot is, or NULL; it is `id`'s. sides: seen from both. */
-static void tri(const PhMapPic *pic, float *zb, float *px, const Tri *t, const Tex *tex, uint8_t *who, uint8_t id, int sides)
+/* sides: seen from both. */
+static void tri(const PhMapPic *pic, float *zb, float *px, const Tri *t, const Tex *tex, int sides)
 {
     const int FINE = FINE_OF(pic), w = pic->w * FINE, h = pic->h * FINE;
     float x[3], y[3], iz[3], area, mx = 1e9f, my = 1e9f, nx = -1e9f, ny = -1e9f;
@@ -382,7 +382,7 @@ static void tri(const PhMapPic *pic, float *zb, float *px, const Tri *t, const T
         if (c[3] < .02f) continue;
         o = px + 4 * at;
         for (k = 0; k < 4; k++) o[k] = o[k] * (1 - c[3]) + c[k];
-        if (c[3] > .5f) { zb[at] = z; if (who) who[at] = id; }
+        if (c[3] > .5f) zb[at] = z;
     }
 }
 
@@ -398,7 +398,7 @@ static int picture(PhMapPic *p, const Tris *a, const Tex *tex, int names)
         const Tri *t = &a->t[i];
         const Tex *q = t->tex >= 0 ? &tex[t->tex] : NULL;
         if ((q && q->clear) != pass || (pass && !names)) continue;
-        tri(p, zb, px, t, q, NULL, 0, 0);
+        tri(p, zb, px, t, q, 0);
     }
     for (y = 0; y < p->h; y++) for (x = 0; x < p->w; x++) for (k = 0; k < 4; k++) {
         float s = 0;
@@ -492,20 +492,20 @@ PhMap *ph_map_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t 
     *why = "the map has no size";
     if (!(x1 - x0 > 1e-4f) || !(y1 - y0 > 1e-4f)) goto out;
     *why = "no memory";
-    for (i = 0; i < 2; i++) {               /* all of it, in the middle: the phone's page, and the pause page */
-        PhMapPic *p = &m->pic[i ? PH_MAP_PAUSE : PH_MAP_WHOLE];
+    {                                       /* all of it, in the middle of the phone's page */
+        PhMapPic *p = &m->pic[PH_MAP_WHOLE];
         float zx, zy;
-        p->w = i ? PH_MAP_PAUSE_W : PH_MAP_PAGE_W; p->h = i ? PH_MAP_PAUSE_H : PH_MAP_PAGE_H;
-        zx = (float)(p->w - (i ? 34 : 10)) / (x1 - x0); zy = (float)(p->h - (i ? 46 : 16)) / (y1 - y0);
+        p->w = PH_MAP_PAGE_W; p->h = PH_MAP_PAGE_H;
+        zx = (float)(p->w - 10) / (x1 - x0); zy = (float)(p->h - 16) / (y1 - y0);
         p->zoom = zx < zy ? zx : zy;
         p->ox = (float)p->w / 2 - p->zoom * (x0 + x1) / 2;
         p->oy = (float)p->h / 2 - p->zoom * (y0 + y1) / 2;
-        if (!picture(p, &a, tex, i)) goto out;
+        if (!picture(p, &a, tex, 0)) goto out;
     }
     for (i = 0; i < PH_MAP_PICS; i++) {     /* two that slide under you, and the home screen's whole */
         PhMapPic *p = &m->pic[i];
         float zx = 104 / (x1 - x0), zy = 66 / (y1 - y0);
-        if (i == PH_MAP_WHOLE || i == PH_MAP_PAUSE || i == PH_MAP_WALL) continue;
+        if (i == PH_MAP_WHOLE || i == PH_MAP_WALL) continue;
         p->zoom = i == PH_MAP_CLOSE ? m->pic[PH_MAP_WHOLE].zoom * PH_MAP_CLOSER : (zx < zy ? zx : zy) * (i == PH_MAP_FAR ? 1 : PH_MAP_HOME_CLOSER);
         p->w = (int)(p->zoom * (x1 - x0)) + 4; p->h = (int)(p->zoom * (y1 - y0)) + 4;
         p->ox = 2 - p->zoom * x0; p->oy = 2 - p->zoom * y0;
@@ -530,24 +530,7 @@ void ph_map_free(PhMap *m)
     free(m);
 }
 
-/* ---- the city, and the skaters' portraits ------------------------------------------- */
-
-/* The game's steps for the city are the other way about from an area's: over
- * by the place, the angles, and back from the target last. */
-static void city_camera(PhMap *m, const PhMapCam *c)
-{
-    PhMapCam turn = *c;
-    float o[3];
-    int k;
-    memset(turn.target, 0, sizeof turn.target);
-    memset(turn.pos, 0, sizeof turn.pos);
-    camera(m, &turn);
-    for (k = 0; k < 3; k++) o[k] = -(c->target[0] * m->m[0][k] + c->target[1] * m->m[1][k] + c->target[2] * m->m[2][k]) + c->pos[k];
-    memcpy(m->m[3], o, sizeof o);
-}
-
-/* The places that are on it: the last stage, the train and the versus games' never are. */
-static int city_place(int n) { return n < 14 || n == 22; }
+/* ---- the skaters' portraits -------------------------------------------------------- */
 
 static void bounds(const Tri *t, float *x0, float *y0, float *x1, float *y1)
 {
@@ -561,21 +544,15 @@ static void bounds(const Tri *t, float *x0, float *y0, float *x1, float *y1)
     }
 }
 
-/* Dots to pixels: the four parts' mean, and the place that has the most of each. */
-static void dots_down(const PhMapPic *p, const float *px, const uint8_t *who, uint8_t *out, uint8_t *mine)
+/* Dots to pixels: the four parts' mean. */
+static void dots_down(const PhMapPic *p, const float *px, uint8_t *out)
 {
     const int FINE = FINE_OF(p), w = p->w * FINE;
     int x, y, u, v, k;
-    for (y = 0; y < p->h; y++) for (x = 0; x < p->w; x++) {
-        float s[4] = { 0, 0, 0, 0 };
-        int n[PH_CITY_PLACES + 1] = { 0 }, best = 0;
-        for (v = 0; v < FINE; v++) for (u = 0; u < FINE; u++) {
-            const size_t at = ((size_t)y * FINE + v) * w + x * FINE + u;
-            for (k = 0; k < 4; k++) s[k] += px[4 * at + k];
-            if (who && who[at] && who[at] <= PH_CITY_PLACES && ++n[who[at]] > n[best]) best = who[at];
-        }
-        for (k = 0; k < 4; k++) out[4 * ((size_t)y * p->w + x) + k] = (uint8_t)(s[k] / (FINE * FINE) * 255 + .5f);
-        if (mine) mine[(size_t)y * p->w + x] = (uint8_t)best;
+    for (y = 0; y < p->h; y++) for (x = 0; x < p->w; x++) for (k = 0; k < 4; k++) {
+        float s = 0;
+        for (v = 0; v < FINE; v++) for (u = 0; u < FINE; u++) s += px[4 * (((size_t)y * FINE + v) * w + x * FINE + u) + k];
+        out[4 * ((size_t)y * p->w + x) + k] = (uint8_t)(s / (FINE * FINE) * 255 + .5f);
     }
 }
 
@@ -583,7 +560,7 @@ static void dots_down(const PhMapPic *p, const float *px, const uint8_t *who, ui
 static uint8_t *portrait(Span box, Span list, Span texs, Tex *tex)
 {
     static const PhMapCam far = { { 0, 0, 0 }, { 0, 0, 2000 }, { 0, 0, 0 } };      /* flat, near enough */
-    PhMapPic p = { PH_CITY_FACE, PH_CITY_FACE, 0, 0, 0, NULL };
+    PhMapPic p = { PH_FACE, PH_FACE, 0, 0, 0, NULL };
     const int FINE = FINE_OF(&p);
     const size_t dots = (size_t)p.w * FINE * p.h * FINE;
     const char *why;
@@ -604,8 +581,8 @@ static uint8_t *portrait(Span box, Span list, Span texs, Tex *tex)
             p.zoom = zx < zy ? zx : zy;
             p.ox = (float)p.w / 2 - p.zoom * (x0 + x1) / 2;
             p.oy = (float)p.h / 2 - p.zoom * (y0 + y1) / 2;
-            for (i = 0; i < a.n; i++) tri(&p, zb, px, &a.t[i], a.t[i].tex >= 0 ? &tex[a.t[i].tex] : NULL, NULL, 0, 1);
-            dots_down(&p, px, NULL, out, NULL);
+            for (i = 0; i < a.n; i++) tri(&p, zb, px, &a.t[i], a.t[i].tex >= 0 ? &tex[a.t[i].tex] : NULL, 1);
+            dots_down(&p, px, out);
         }
     }
     free(zb); free(px); free(a.t); free(m);
@@ -613,119 +590,29 @@ static uint8_t *portrait(Span box, Span list, Span texs, Tex *tex)
     return out;
 }
 
-PhCity *ph_city_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t bin_n, const PhMapCam *cam, const char **why)
+PhFaces *ph_faces_make(const uint8_t *dat, size_t dat_n, const uint8_t *bin, size_t bin_n, const char **why)
 {
-    const char *none, *one;
     Span d = { dat, dat_n }, b = { bin, bin_n }, texs = entry(d, 0), models = entry(d, 1), lists = bin ? entry(b, 0) : (Span){ 0, 0 };
-    PhMapPic p = { PH_MAP_PAUSE_W, PH_MAP_PAUSE_H, 0, 0, 0, NULL };
-    const int FINE = FINE_OF(&p);
-    const size_t dots = (size_t)p.w * FINE * p.h * FINE;
     Tex *tex = (Tex *)calloc(TEX_MAX, sizeof *tex);
-    PhMap *m = (PhMap *)calloc(1, sizeof *m);
-    PhCity *c = (PhCity *)calloc(1, sizeof *c);
-    Tris a[PH_CITY_PLACES];
-    uint8_t *who = (uint8_t *)calloc(dots, 1);
-    float *zb = (float *)calloc(dots, sizeof *zb), *px = (float *)calloc(dots * 4, sizeof *px);
-    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, name[PH_CITY_PLACES][3];
-    int i, k, n, ok = 0;
-    memset(a, 0, sizeof a);
-    memset(name, 0, sizeof name);
-    if (!why) why = &none;
-    *why = "no memory";
-    if (!tex || !m || !c || !who || !zb || !px) goto out;
-    c->px = (uint8_t *)malloc((size_t)p.w * p.h * 4);
-    c->who = (uint8_t *)malloc((size_t)p.w * p.h);
-    if (!c->px || !c->who) goto out;
-    city_camera(m, cam);
-    for (i = 0; i < PH_CITY_PLACES; i++) {                                /* all of it first, for its size */
-        const Span box = entry(models, (uint32_t)(PH_CITY_MODEL + i));
-        if (!city_place(i) || !box.p || !has(box, 0x10, NODE)) continue;
-        if (!model_read(box, (Span){ 0, 0 }, NULL, 0, m, &a[i], 1, &one)) { a[i].n = 0; continue; }
-        for (k = 0; k < 3; k++) name[i][k] = f32(box.p + 0x10 + 0x20 + 4 * k);
-        for (k = 0; k < a[i].n; k++) bounds(&a[i].t[k], &x0, &y0, &x1, &y1);
-        c->have |= 1u << i;
-        c->tris += a[i].n;
+    PhFaces *c = (PhFaces *)calloc(1, sizeof *c);
+    int i;
+    if (why) *why = tex && c ? "the portraits aren't in the file" : "no memory";
+    for (i = 0; tex && c && i < PH_FACES; i++) {
+        c->face[i] = portrait(entry(models, (uint32_t)(PH_FACE_SKATER + i)), entry(lists, (uint32_t)(PH_FACE_SKATER + i)), texs, tex);
+        c->faces += c->face[i] != NULL;
     }
-    *why = "the places aren't in the file";
-    if (!c->have || !(x1 - x0 > 1e-4f) || !(y1 - y0 > 1e-4f)) goto out;
-    {
-        const float zx = (float)(p.w - 40) / (x1 - x0), zy = (float)(p.h - 48) / (y1 - y0);
-        p.zoom = zx < zy ? zx : zy;
-        p.ox = (float)p.w / 2 - p.zoom * (x0 + x1) / 2;
-        p.oy = (float)p.h / 2 - p.zoom * (y0 + y1) / 2;
-    }
-    for (i = 0; i < PH_CITY_PLACES; i++) {
-        const Span list = entry(lists, (uint32_t)(PH_CITY_MODEL + i));
-        float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f, v[3], x, y;
-        if (!(c->have >> i & 1)) continue;
-        n = texs_read(texs, list, tex, NULL);
-        if (n) {                                                         /* again, with its own textures */
-            a[i].n = 0;
-            if (!model_read(entry(models, (uint32_t)(PH_CITY_MODEL + i)), list, tex, n, m, &a[i], 1, &one)) a[i].n = 0;
-        }
-        for (k = 0; k < a[i].n; k++) {
-            bounds(&a[i].t[k], &bx0, &by0, &bx1, &by1);
-            tri(&p, zb, px, &a[i].t[k], a[i].t[k].tex >= 0 ? &tex[a[i].t[k].tex] : NULL, who, (uint8_t)(i + 1), 1);
-        }
-        texs_drop(tex);
-        view_of(m, name[i], v);
-        x = v[2] > .5f ? v[0] / v[2] : 1e9f;
-        y = v[2] > .5f ? -v[1] / v[2] : 1e9f;
-        if (!(x >= bx0 && x <= bx1 && y >= by0 && y <= by1)) { x = (bx0 + bx1) / 2; y = (by0 + by1) / 2; }  /* not on itself: the middle of it */
-        c->at[i][0] = (p.ox + p.zoom * x) / (float)p.w;
-        c->at[i][1] = (p.oy + p.zoom * y) / (float)p.h;
-    }
-    dots_down(&p, px, who, c->px, c->who);
-    for (i = 0; i < PH_CITY_FACES; i++)
-        c->face[i] = portrait(entry(models, (uint32_t)(PH_CITY_SKATER + i)), entry(lists, (uint32_t)(PH_CITY_SKATER + i)), texs, tex);
-    *why = "";
-    ok = 1;
-out:
-    for (i = 0; i < PH_CITY_PLACES; i++) free(a[i].t);
-    free(who); free(zb); free(px); free(m);
-    texs_drop(tex);
     free(tex);
-    if (!ok) { ph_city_free(c); c = NULL; }
+    if (c && !c->faces) { ph_faces_free(c); c = NULL; }
+    if (c && why) *why = "";
     return c;
 }
 
-void ph_city_free(PhCity *c)
+void ph_faces_free(PhFaces *c)
 {
     int i;
     if (!c) return;
-    for (i = 0; i < PH_CITY_FACES; i++) free(c->face[i]);
-    free(c->px);
-    free(c->who);
+    for (i = 0; i < PH_FACES; i++) free(c->face[i]);
     free(c);
-}
-
-void ph_map_ground(int x, int y, uint8_t rgb[3])
-{
-    static const uint8_t ground[2][3] = { { 70, 146, 146 }, { 56, 126, 128 } };
-    memcpy(rgb, ground[x % 18 == 0 || y % 18 == 0], 3);
-}
-
-void ph_city_paint(const PhCity *c, uint32_t open, int here, uint8_t *rgba)
-{
-    int x, y, k;
-    for (y = 0; y < PH_MAP_PAUSE_H; y++) for (x = 0; x < PH_MAP_PAUSE_W; x++) {
-        const size_t at = (size_t)y * PH_MAP_PAUSE_W + x;
-        const uint8_t *q = c->px + 4 * at;
-        const int n = c->who[at] - 1, a = q[3];
-        int o[3] = { q[0], q[1], q[2] };
-        uint8_t g[3];
-        ph_map_ground(x, y, g);
-        if (n >= 0 && (n == here || !(open >> n & 1))) {                  /* in one colour, by how light it is */
-            const int l = (q[0] * 3 + q[1] * 5 + q[2] * 2) / 10;
-            static const int you[3] = { 255, 206, 40 }, none[3] = { 54, 104, 112 };
-            for (k = 0; k < 3; k++) o[k] = n == here ? you[k] * (a * 2 + l * 3) / (255 * 4) : none[k] * (a * 3 + l) / (255 * 4);
-        }
-        for (k = 0; k < 3; k++) {
-            const int v = o[k] + g[k] * (255 - a) / 255;
-            rgba[4 * at + k] = (uint8_t)(v > 255 ? 255 : v);
-        }
-        rgba[4 * at + 3] = 255;
-    }
 }
 
 const char *ph_map_name(int n)

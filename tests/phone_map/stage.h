@@ -147,10 +147,9 @@ static void stage_of(Buf *dat, Buf *bin, int crowd)
 }
 static void stage(Buf *dat, Buf *bin) { stage_of(dat, bin, 0); }
 
-/* A made-up city in the layout of the menus' file: a model a place, each a
- * block of its own in the one space they share, and portraits after. The
- * models are the area's, moved. seen: which places there are. */
-static void city_of(Buf *dat, Buf *bin, uint32_t seen)
+/* The skaters' portraits in the layout of the menus' file, each a block of
+ * its own: the area's model, shrunk and stood up. */
+static void faces_of(Buf *dat, Buf *bin)
 {
     enum { MODELS = 238 };
     static const float off[3] = { 0, 0, 0 };
@@ -159,22 +158,18 @@ static void city_of(Buf *dat, Buf *bin, uint32_t seen)
     uint32_t i, k, j;
     memset(m, 0, sizeof m); memset(l, 0, sizeof l); memset(t, 0, sizeof t);
     t[0] = name_tex();
-    for (i = 0; i < 23 + 24; i++) {
-        const int face = i >= 23;
-        const uint32_t at = face ? 214 + i - 23 : 167 + i;
-        const float x = face ? 0 : (float)(i % 6) * 9 - 22, y = face ? 0 : 12 - (float)(i / 6) * 8;
-        Buf q;
-        if (!face && !(seen >> i & 1)) continue;
-        q = model(off);
-        for (j = 1; j < ST_NODES; j++) {        /* shrunk, stood up to face the camera, and moved */
+    for (i = 0; i < 24; i++) {
+        const uint32_t at = 214 + i;
+        Buf q = model(off);
+        for (j = 1; j < ST_NODES; j++) {
             const uint32_t mesh = 0x10 + *(const uint32_t *)(void *)(q.p + 0x10 + 0x80 * j), v = 0x10 + *(const uint32_t *)(void *)(q.p + mesh), n = *(const uint32_t *)(void *)(q.p + mesh + 4);
             for (k = 0; k < n; k++) {
                 float a[3];
                 memcpy(a, q.p + v + k * ST_STRIDE, 12);
-                b_f(&q, v + k * ST_STRIDE, a[0] * .25f + x); b_f(&q, v + k * ST_STRIDE + 4, a[2] * .25f + y); b_f(&q, v + k * ST_STRIDE + 8, -a[1] * .25f);
+                b_f(&q, v + k * ST_STRIDE, a[0] * .25f); b_f(&q, v + k * ST_STRIDE + 4, a[2] * .25f); b_f(&q, v + k * ST_STRIDE + 8, -a[1] * .25f);
             }
         }
-        b_f(&q, 0x10 + 0x20, x); b_f(&q, 0x10 + 0x24, y); b_f(&q, 0x10 + 0x28, 0);
+        b_f(&q, 0x10 + 0x20, 0); b_f(&q, 0x10 + 0x24, 0); b_f(&q, 0x10 + 0x28, 0);
         m[at] = q;
         b_grow(&l[at], 16); b_u32(&l[at], 0, 1); b_u32(&l[at], 4, ST_KEY);
     }
