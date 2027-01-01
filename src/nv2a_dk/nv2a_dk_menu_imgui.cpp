@@ -4307,11 +4307,11 @@ static bool split_draw(float w, float h, const int pic[4], float dt)
     HudSplit sp;
     HkSplit k;
     int i;
-    if (hud_test() == HK_TESTS) hk_test_split(&k, fmodf(float(ImGui::GetTime()), 8.0f));
+    if (hud_test() == HK_TESTS) hk_test_split(&k, fmodf(float(ImGui::GetTime()), 10.0f));
     else {
         if (hud_test() || !split_read(&sp)) return false;
         memset(&k, 0, sizeof k);
-        k.n = sp.n;
+        k.n = sp.n; k.stacked = sp.stacked;
         for (i = 0; i < k.n; i++) {
             const HudSplitSide &f = sp.side[i];
             HkSplitSide &t = k.side[i];

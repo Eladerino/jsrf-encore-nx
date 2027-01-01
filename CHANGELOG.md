@@ -82,6 +82,11 @@ Not in any build yet: tested on a computer only.
   everybody has got. It steps aside for the countdown and the words at the end
   when it is in the middle. The clock and the rest stay the game's. SPLIT
   SCREEN HUD in the menu brings the game's own back.
+- **Two players can be stacked.** SPLIT SCREEN LAYOUT in the menu puts one
+  above the other; side by side, the game's way, is the default. Each sees
+  more to the sides, markers and signs sit where they should in each part, and
+  the shared cassette runs along the line between the two. Three and four
+  players are as they were.
 
 ## 0.7.5
 

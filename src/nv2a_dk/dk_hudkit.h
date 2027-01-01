@@ -494,13 +494,15 @@ typedef struct {
 } HkSplitSide;
 typedef struct {
     int n;                                      /* 2 to 4 */
+    int stacked;                                /* two, one above the other (SPLIT SCREEN LAYOUT) */
     HkSplitSide side[HK_SPLIT_SIDES];
     int line;
     int kind[HK_SPLIT_SIDES];                   /* whose spot: 0 none, 1 to 4 a player, 5 and 6 the game's own */
     float at[HK_SPLIT_SIDES], ball;             /* 0 to 1; the ball's below 0 for none */
 } HkSplit;
-/* One slim cassette on the line between the players: at the bottom with two,
- * who are side by side, in the middle with three or four. Into a buffer of its
+/* One slim cassette on the line between the players: at the bottom with two
+ * side by side, along the middle with two stacked, in the middle with three or
+ * four. Into a buffer of its
  * own, HK_SPLIT_VERTS at the most. Returns the vertex count. */
 #define HK_SPLIT_VERTS 40000
 int hk_draw_split(HkBuf *b, const HkSplit *s, float w, float h);

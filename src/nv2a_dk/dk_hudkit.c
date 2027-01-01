@@ -5209,6 +5209,83 @@ static void split_line(HkBuf *b, const HkSplit *s, float x0, float x1, float y, 
     }
 }
 
+/* Two stacked: a strip each, the upper player's above the line and the lower
+ * one's below, the other way round. */
+static void split_strip(HkBuf *b, const HkSplitSide *s, int i, float x, float y, float sw, float u)
+{
+    static const char *const nth[] = { "1ST", "2ND", "3RD", "4TH" };
+    const uint32_t t0 = split_ink(i, 0), t1 = split_ink(i, 1);
+    const float f = s->health < 0 ? 0 : s->health > 1 ? 1 : s->health, my = y + 7 * u, mh = 8 * u;
+    char t[24];
+#define AT(from, wide) (i ? x + sw - (from) * u - (wide) * u : x + (from) * u)
+    rect(b, AT(0, 104), y, AT(0, 104) + 104 * u, y + 22 * u, t0, t1);
+    if (s->name[0]) snprintf(t, sizeof t, "%s", s->name);
+    else snprintf(t, sizeof t, "P%d", i + 1);
+    split_fit(b, t, AT(0, 104) + 7 * u, y + 5.5f * u, 12 * u, 88 * u, C_INK);
+    if (s->boost) {
+        const float m0 = AT(114, 150), m1 = m0 + 150 * u;
+        spray_fill(b, m0, m1, my, my, my + mh, m1, u, 5 + i, C_PRIMER, C_PRIMER, 0);
+        if (s->health_trail > f) spray_fill(b, m0, m1, my, my, my + mh, m0 + 150 * u * (s->health_trail > 1 ? 1 : s->health_trail), u, 8, C_WHITE, C_WHITE, 0);
+        if (f > 0) spray_fill(b, m0, m1, my, my, my + mh, m0 + 150 * u * f, u, 9 + i, t0, t1, 1);
+    }
+    if (s->cans) {
+        const float c = AT(276, 52);
+        snprintf(t, sizeof t, "%d", s->can < 0 ? 0 : s->can > 999 ? 999 : s->can);
+        pick_glyph(b, HK_PICK_CAN, c + 8 * u, y + 11 * u, 15 * u, t0, C_PRIMER);
+        split_fit(b, t, c + 18 * u, y + 5 * u, 13 * u, 32 * u, C_WHITE);
+    }
+    if (s->place || s->lap) {                       /* where the score would be, or before it and smaller */
+        const float z = (s->score ? 12 : 17) * u, ty = y + 11.5f * u - z / 2, lap = z * 0.6f;
+        const char *p = s->place && s->nth >= 1 && s->nth <= 4 ? nth[s->nth - 1] : "";
+        float at, wide = text_width(p, z);
+        t[0] = 0;
+        if (s->lap) {
+            snprintf(t, sizeof t, "%d/%d", s->lap_now, s->laps);
+            wide += text_width("LAP", lap) + text_width(t, z) + 8 * u + (p[0] ? 14 * u : 0);
+        }
+        at = s->score ? AT(338, 112) : i ? AT(442, 110) + 2 * u : AT(442, 110) + 106 * u - wide;
+        label(b, p, at, ty, z, s->nth == 1 ? C_YEL_T : C_WHITE);
+        if (p[0]) at += text_width(p, z) + 14 * u;
+        if (s->lap) {
+            label(b, "LAP", at, ty + z * 0.36f, lap, C_DIM);
+            label(b, t, at + text_width("LAP", lap) + 8 * u, ty, z, C_WHITE);
+        }
+    }
+    if (s->score) {
+        const char *p = (grouped(t, sizeof t, s->points, ','), t);
+        const float wide = text_width(p, 17 * u), most = 92 * u, end = AT(454, 98) + 96 * u;
+        split_fit(b, p, i ? AT(454, 98) + 2 * u : wide < most ? end - wide : end - most, y + 2.5f * u, 17 * u, most - 2 * u, C_WHITE);
+    }
+#undef AT
+}
+
+static int split_stacked(HkBuf *b, const HkSplit *s, float w, float h)
+{
+    const int n0 = b->n;
+    float u = h / 480;
+    if (w < 640 * u) u = w / 640;                    /* a narrow picture has it all smaller */
+    {
+        const float L = w / 2 - 290 * u, R = w / 2 + 290 * u, half = (s->line ? 47 : 38) * u, T = h / 2 - half, B = h / 2 + half;
+        int i;
+        small_plate(b, L, T, R, B, u);
+        for (i = 0; i < 2; i++) {
+            const float y = i ? B - 31 * u : T + 9 * u;
+            split_strip(b, &s->side[i], i, L + 14 * u, y, R - L - 28 * u, u);
+            if (s->side[i].item) {                   /* on the plate's edge, at the name's end */
+                const int p0 = b->n;
+                const float sd = 27 * u, cx = i ? R + 4 * u : L - 4 * u, cy = y + 11 * u;
+                masking_tape(b, cx - sd * 0.56f, cy - sd * 0.48f, sd * 1.12f, sd * 0.96f, u, 31 + i);
+                pick_glyph(b, s->side[i].pickup, cx, cy, sd * 0.72f, C_INK, C_TAPE_T);
+                rotate_since(b, p0, cx, cy, i ? 0.05f : -0.05f);
+                fade_since(b, p0, s->side[i].pickup_fade);
+            }
+        }
+        if (s->line) split_line(b, s, L + 22 * u, R - 24 * u, h / 2, u);
+        else rect(b, L + 14 * u, h / 2 - 0.8f * u, R - 14 * u, h / 2 + 0.8f * u, C_EMPTY, C_EMPTY);
+    }
+    return b->n - n0;
+}
+
 int hk_draw_split(HkBuf *b, const HkSplit *s, float w, float h)
 {
     const int n0 = b->n, two = s->n == 2;
@@ -5217,6 +5294,7 @@ int hk_draw_split(HkBuf *b, const HkSplit *s, float w, float h)
     const float T = two ? h - 14 * u - high : (h - high) / 2, B = T + high, line = two ? B - pad - bar / 2 + 2 * u : h / 2;
     int i;
     if (s->n < 2 || s->n > HK_SPLIT_SIDES) return 0;
+    if (two && s->stacked) return split_stacked(b, s, w, h);
     small_plate(b, L, T, R, B, u);
     for (i = 0; i < s->n; i++) {
         const int alone = s->n == 3 && i == 2;       /* the third has the middle of the bottom to itself */

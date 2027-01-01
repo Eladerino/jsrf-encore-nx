@@ -1813,13 +1813,40 @@ static void split_draw(void)
                         if (ours && n > 2 && (only < 2 ? v[k].y > h / 2 : v[k].y < h / 2)) fail("split_draw: a row's words in the other's");
                     }
                 }
+    /* two stacked: along the line between them, each on their own side of it */
+    for (z = 0; z < (int)(sizeof size / sizeof size[0]); z++)
+        for (line = 0; line < 2; line++)
+            for (only = -1; only < 2; only++) {
+                const float w = (float)size[z][0], h = (float)size[z][1], u = w * 480 / h < 640 ? w / 640 : h / 480;
+                HkBuf b = { v, 0, HK_SPLIT_VERTS, 0 };
+                HkSplit s;
+                memset(&s, 0, sizeof s);
+                s.n = 2; s.stacked = 1; s.line = line && only < 0; s.ball = line ? 0.5f : -1;
+                for (i = 0; i < 2; i++) {
+                    HkSplitSide *p = &s.side[i];
+                    if (only >= 0 && only != i) continue;
+                    p->boost = p->cans = p->score = 1; p->place = p->lap = line; p->item = only < 0;
+                    snprintf(p->name, sizeof p->name, "%s", i & 1 ? "WWWWWWWWWWWWWWW" : "");
+                    p->health = 1; p->health_trail = 1; p->can = 999; p->points = 88888888u;
+                    p->pickup = HK_PICK_CANS; p->pickup_fade = 1; p->nth = 4 - i; p->lap_now = p->laps = 8;
+                    s.kind[i] = i + 1; s.at[i] = (float)i / 3;
+                }
+                if (hk_draw_split(&b, &s, w, h) != b.n || !b.n || b.dropped) fail("split_draw: stacked, dropped or nothing drawn");
+                if (b.n > busiest) busiest = b.n;
+                for (k = 0; k < b.n; k++) {
+                    const uint32_t c = v[k].col & 0xFFFFFFu;
+                    if (fabsf(v[k].x - w / 2) > 318 * u) fail("split_draw: stacked, off the picture");
+                    if (fabsf(v[k].y - h / 2) > 56 * u) fail("split_draw: stacked, too tall");
+                    if (only >= 0 && c == (C_WHITE & 0xFFFFFFu) && (only ? v[k].y < h / 2 : v[k].y > h / 2)) fail("split_draw: a strip's words in the other's");
+                }
+            }
     {
         HkBuf b = { v, 0, HK_SPLIT_VERTS, 0 };
         HkSplit s;
         memset(&s, 0, sizeof s);
         for (n = 0; n < 7; n++) { s.n = n; if (n < 2 || n > 4) { if (hk_draw_split(&b, &s, 1280, 720)) fail("split_draw: drew for no such number"); } }
     }
-    printf("split_draw: two, three and four fit every picture, %d vertices at the most\n", busiest);
+    printf("split_draw: two, three and four fit every picture, and two stacked, %d vertices at the most\n", busiest);
 }
 int main(int argc, char **argv)
 {

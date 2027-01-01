@@ -3686,6 +3686,7 @@ int nv2a_ws_hud_on(void) { return 0; }
 int nv2a_ws_hold43_on(void) { return 0; }
 int nv2a_ws_culling_on(void) { return 0; }
 int nv2a_ws_split(void) { return 0; }
+void nv2a_ws_note_split(void) {}
 #endif
 /* What the flow last said about widescreen (-1 nothing yet: the boot logos,
  * widened, see jsrf_wide_boot). */
@@ -5502,6 +5503,7 @@ static int player_log_on(void)
 }
 /* The game manager's variable store, sub_000127C0(idx, value) -- with
  * JSRF_PLAYER_LOG, name whoever writes a spawn request (0x6D..0x70). */
+static void split_stack_sync(void);
 extern void sub_000127C0_gen(void);
 void sub_000127C0(void)
 {
@@ -5518,6 +5520,7 @@ void sub_000127C0(void)
         }
     }
     sub_000127C0_gen();
+    split_stack_sync();
 }
 extern void sub_000A8370_gen(void);
 void sub_000A8370(void)
@@ -11227,14 +11230,18 @@ static void ws43_census(uint32_t esp)
     }
 }
 
+#include "split_stack.h"
+static uint32_t split_stack_camera(uint32_t *angle);   /* two players, stacked */
 extern void sub_00153FE0_gen(void);
 void sub_00153FE0(void)
 {
     uint32_t cam = g_ecx;   /* thiscall: the camera device */
+    uint32_t angle = 0, dev = split_stack_camera(&angle);
     if (ws43_log_on() && nv2a_ws_true_wide())
         ws43_census(g_esp);
     sub_00153FE0_gen();
     ws_widen_culling(cam);
+    if (dev) MEM32(dev + STACK_DEV_ANGLE) = angle;  /* it asks for this again with the next part */
 }
 
 /* ---- widescreen squeeze: HUD scopes -----------------------------------------
@@ -13831,6 +13838,7 @@ static int cam_graffiti_on(void)
     return !(e && e[0] == '0');
 }
 
+static void split_stack_sync(void);
 extern void sub_000A5070_gen(void);
 void sub_000A5070(void)
 {
@@ -13841,6 +13849,7 @@ void sub_000A5070(void)
     uint32_t cam = g_ecx;
     if (on < 0) on = getenv("JSRF_CAM_LOG") != NULL;
     s_rcam_frames++;
+    split_stack_sync();
     camwall_take_off((uint8_t *)(uintptr_t)m, cam);
     rcam_restore((uint8_t *)(uintptr_t)m, cam);     /* the game's own eye, for its update */
     /* The graffiti spot camera only, masked for this call when the
@@ -14411,15 +14420,18 @@ void sub_000A28B0(void)
     cam_walls_apply(m, cam, rcam_turned(cam),
                     s_rcam_put_behind || (asked && !*(uint32_t *)(m + who + CHR_CAM_BEHIND)));
 }
+static void split_stack_view(int in);
 extern void sub_000A2960_gen(void);
 void sub_000A2960(void)
 {
     const uint32_t cam = g_ecx;
     jsrf_camcnt[1]++;
+    split_stack_view(1);
     /* AIR DASH: the boost's blur for its burst */
     air_burst_seen(s_air_burst && xbox_guest_span(cam, 0x240u)
                    ? *(const uint32_t *)((const uint8_t *)g_xbox_mem_offset + cam + CAM_FOLLOWS) : 0,
                    sub_000A2960_gen);
+    split_stack_view(0);
 }
 extern void sub_000A3A70_gen(void);
 void sub_000A3A70(void) { jsrf_camcnt[2]++; sub_000A3A70_gen(); }
@@ -15583,6 +15595,129 @@ static void hud_stats_read(uint32_t ses, uint32_t chr, double now)
     s_stat.ok = 1;
 }
 
+/* ---- Split screen, stacked ------------------------------------------------
+ * The SPLIT SCREEN LAYOUT row: two players one above the other, where the game
+ * has them side by side (port/split_stack.h has what changes and why). Two
+ * players' rows of the game's tables are swapped when the row is changed, all
+ * of them or none; from then on a camera set for a stacked part gets the width
+ * that suits it. One, three and four players never come near any of it. */
+extern void nv2a_ws_note_split(void);
+__attribute__((weak)) int dk_menu_split_stacked(void);
+__attribute__((weak)) int dk_menu_split_stacked(void) { return 0; }
+static int s_stack;                 /* the tables are ours: 1, the game's: 0 */
+static int s_stack_no;              /* they aren't what we know: left alone */
+static int s_stack_view;            /* a player's part is being drawn, */
+static uint32_t s_stack_dev;        /* and into a boost's square picture on this device */
+
+static int split_stacked(void) { return __atomic_load_n(&s_stack, __ATOMIC_ACQUIRE); }
+/* Two players share the screen, and it is stacked. */
+static int split_stack_two(void)
+{
+    uint32_t mgr;
+    if (!split_stacked() || !xbox_guest_span(0x22FCE0u, 4u)) return 0;
+    mgr = MEM32(0x22FCE0u);
+    return xbox_guest_span(mgr, 0x7868u + SPLIT_CAMERAS + 4u) && MEM32(mgr + 0x7868u + SPLIT_CAMERAS) == 2u;
+}
+
+/* The tables as the row has it. They are looked at, not remembered: a new run
+ * of the game starts from its own again. */
+static void split_stack_sync(void)
+{
+    const int want = dk_menu_split_stacked() != 0;
+    int i, k, now, held = 0;
+    if (s_stack_no || !xbox_guest_span(k_stack_row[0].va, 4u * STACK_WORDS)) return;
+    now = MEM32(k_stack_row[0].va + 8u) == 640u;
+    if (now != want) {
+        for (i = 0; i < STACK_ROWS; i++) {
+            uint32_t at[STACK_WORDS];
+            for (k = 0; k < k_stack_row[i].n; k++) at[k] = MEM32(k_stack_row[i].va + 4u * (uint32_t)k);
+            held += stack_row_is(&k_stack_row[i], at) != !want;
+        }
+        if (held) {
+            s_stack_no = 1;
+            fprintf(stderr, "[SPLIT] the game's layout for two isn't the one we know in %d of %d places: left as it is\n", held, (int)STACK_ROWS);
+        } else {
+            for (i = 0; i < STACK_ROWS; i++)
+                for (k = 0; k < k_stack_row[i].n; k++)
+                    MEM32(k_stack_row[i].va + 4u * (uint32_t)k) =
+                        stack_word(&k_stack_row[i], want ? k_stack_row[i].stack : k_stack_row[i].side, k);
+            now = want;
+            fprintf(stderr, "[SPLIT] two players %s\n", want ? "stacked" : "side by side");
+        }
+    }
+    __atomic_store_n(&s_stack, now, __ATOMIC_RELEASE);
+}
+
+static int split_stack_device(uint32_t a)
+{
+    return !(a & 3u) && xbox_guest_span(a, STACK_DEV_PIXEL + 4u) && MEM32(a) == STACK_DEV_VT;
+}
+/* A boost's picture is done with: pixels are square again. */
+static void split_stack_square(void)
+{
+    if (s_stack_dev && split_stack_device(s_stack_dev))
+        MEMF(s_stack_dev + STACK_DEV_PIXEL) = 1.0f;
+    s_stack_dev = 0;
+}
+
+/* The camera is being set (its arguments are on the stack: the device, the
+ * angle and the depths). For a stacked part the angle becomes ours; the
+ * device's own word for it is given back after, by the caller, since the next
+ * part sets the camera from that. Returns the device then, with the angle. */
+static uint32_t split_stack_camera(uint32_t *angle)
+{
+    uint32_t dev, at, x, y, w, h;
+    if (!split_stacked() || !xbox_guest_span(g_esp, 20u)) return 0;
+    at = g_esp + 8u;
+    dev = MEM32(g_esp + 4u);
+    if (!split_stack_device(dev)) { dev = g_ecx; at = g_esp + 4u; }
+    if (!split_stack_device(dev)) return 0;
+    split_stack_square();
+    x = MEM32(STACK_VIEW_VA); y = MEM32(STACK_VIEW_VA + 4u); w = MEM32(STACK_VIEW_VA + 8u); h = MEM32(STACK_VIEW_VA + 12u);
+    if (!split_stack_two()) return 0;
+    *angle = MEM32(at);
+    if (stack_part(x, y, w, h)) nv2a_ws_note_split();   /* no 320-wide part for the renderer to know it by */
+    else if (s_stack_view && !x && !y && w >= 256u && h >= 256u && !stack_flat(*angle) && MEMF(dev + STACK_DEV_PIXEL) == 1.0f) {
+        s_stack_dev = dev;
+        MEMF(dev + STACK_DEV_PIXEL) = stack_pixel(w, h);
+    } else return 0;
+    MEM32(at) = stack_angle(*angle);
+    return dev;
+}
+/* A player's part starts (or has been) drawn. */
+static void split_stack_view(int in)
+{
+    s_stack_view = in;
+    if (!in) split_stack_square();
+}
+
+/* A marker over somebody, where it belongs in a stacked part. */
+static void split_stack_marker(int i)
+{
+    const uint32_t node = g_ecx, at = node + k_stack_marker[i].add;
+    const recomp_func_t draw = recomp_lookup(k_stack_marker[i].va);
+    float x, y;
+    uint32_t who;
+    if (!split_stack_two() || !xbox_guest_span(node, 0x98u) || (who = MEM32(node + k_stack_marker[i].who)) > 1u
+        || MEMF(at) != STACK_ADD_X || MEMF(at + 4u) != STACK_ADD_Y) { draw(); return; }
+    stack_marker((int)who, &x, &y);
+    MEMF(at) = x; MEMF(at + 4u) = y;
+    draw();
+    if (MEMF(at) == x && MEMF(at + 4u) == y) { MEMF(at) = STACK_ADD_X; MEMF(at + 4u) = STACK_ADD_Y; }
+}
+static void split_stack_marker_0(void) { split_stack_marker(0); }
+static void split_stack_marker_1(void) { split_stack_marker(1); }
+static void split_stack_marker_2(void) { split_stack_marker(2); }
+static recomp_func_t split_stack_hook(uint32_t va)
+{
+    static const recomp_func_t f[STACK_MARKERS] = { split_stack_marker_0, split_stack_marker_1, split_stack_marker_2 };
+    int i;
+    if (split_stacked())
+        for (i = 0; i < STACK_MARKERS; i++)
+            if (va == k_stack_marker[i].va) return recomp_lookup(va) ? f[i] : (recomp_func_t)0;
+    return (recomp_func_t)0;
+}
+
 /* ---- Split screen --------------------------------------------------------
  * Two to four players: each one's boost, cans, score, pickup, place and lap go
  * on the one cassette they share, and how far each has got on the line through
@@ -15735,8 +15870,8 @@ static int hud_split_side(int piece)
     return 1;
 }
 
-/* Words across the whole screen: with three or four the cassette is right
- * where they come, so it stands aside for them. */
+/* Words across the whole screen: with three or four, or two stacked, the
+ * cassette is right where they come, so it stands aside for them. */
 static void hud_split_words(void)
 {
     if (!hud_split_players()) return;
@@ -15794,7 +15929,8 @@ int xbox_hud_read_split(HudSplit *out)
         if (__atomic_load_n(&s_split_seq, __ATOMIC_ACQUIRE) == a) break;
     }
     if (tries == 1000 || !sp.n || now - sp.any_seen >= 0.1) return 0;
-    if (sp.n > 2 && sp.aside > 0 && now - sp.aside < 0.1) return 0;
+    out->stacked = sp.n == 2 && split_stacked();
+    if ((sp.n > 2 || out->stacked) && sp.aside > 0 && now - sp.aside < 0.1) { memset(out, 0, sizeof *out); return 0; }
     out->n = sp.n;
     for (i = 0; i < sp.n; i++) {
         HudSplitSide *s = &out->side[i];
@@ -16012,6 +16148,7 @@ static recomp_func_t hud_producer_hook(uint32_t va)
         return va == s_talk_button_va ? hud_hook_talk_button : (recomp_func_t)0;
     }
     if (va == s_talk_button_va) return hud_hook_talk_button;
+    { const recomp_func_t stack = split_stack_hook(va); if (stack) return stack; }
     if (va == s_hud_va[HUD_HEALTH]) return hud_hook_health;
     if (va == s_hud_va[HUD_GAUGE])  return hud_hook_gauge;
     if (va == s_hud_va[HUD_SPRAY])  return hud_hook_spray;
@@ -17793,7 +17930,8 @@ static void hud_watched(int i)
                     k_hud_watch[i].on, on);
         }
     }
-    recomp_lookup(k_hud_watch[i].va)();         /* there: hud_watch_hook looked */
+    { const recomp_func_t stack = split_stack_hook(k_hud_watch[i].va);
+      (stack ? stack : recomp_lookup(k_hud_watch[i].va))(); }   /* there: hud_watch_hook looked */
 }
 #define HUD_WATCHED(i) static void hud_watched_##i(void) { hud_watched(i); }
 HUD_WATCHED(0) HUD_WATCHED(1)

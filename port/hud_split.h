@@ -54,6 +54,7 @@ typedef struct {
 } HudSplitSide;
 typedef struct {
     int n;                                          /* players, 0 for none of it */
+    int stacked;                                    /* two, one above the other */
     HudSplitSide side[SPLIT_SIDES];
     int line;                                       /* how far each has got is up */
     int kind[SPLIT_SIDES];

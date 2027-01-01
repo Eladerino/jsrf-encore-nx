@@ -88,15 +88,17 @@ static inline void hk_test_brief(HkBrief *k, float t)
     k->clock = t;
     k->age = k->map_age = fmodf(t, 4);
 }
-/* Split screen: two, three, four players and four in a race, two seconds each. */
+/* Split screen: two, three, four players, four in a race and two stacked, two
+ * seconds each. */
 static inline void hk_test_split(HkSplit *k, float t)
 {
     static const char *const name[HK_SPLIT_SIDES] = { "NOVA", "HI-FI", "", "SIDE EFFECT" };
-    const int at = (int)(t / 2) % 4;
+    const int at = (int)(t / 2) % 5;
     int i;
     memset(k, 0, sizeof *k);
-    k->n = at == 3 ? 4 : at + 2;
-    k->line = at == 3 || (at == 0 && fmodf(t, 2) > 1);
+    k->n = at == 3 ? 4 : at == 4 ? 2 : at + 2;
+    k->stacked = at == 4;
+    k->line = at == 3 || (k->n == 2 && fmodf(t, 2) > 1);
     k->ball = -1;
     for (i = 0; i < k->n; i++) {
         HkSplitSide *s = &k->side[i];

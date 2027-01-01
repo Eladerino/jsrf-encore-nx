@@ -10,8 +10,8 @@ draw would have. One that can't be read for sure is the game's, by itself: the
 others stay on the cassette. The row on GAME'S OWN, Classic, a hidden HUD, the
 phone's HUD row off or another pass of the draw keep all of it the game's. The
 game's speed is never touched. How far each has got is taken only with the
-cassette up. Three or four step aside for words across the screen, and it is
-all gone a moment after the draws stop.
+cassette up. Three or four, or two stacked, step aside for words across the
+screen, and it is all gone a moment after the draws stop.
 """
 import os
 import pathlib

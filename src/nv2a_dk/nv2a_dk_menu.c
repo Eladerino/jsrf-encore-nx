@@ -281,7 +281,7 @@ static int s_np_cache = -1;
 static int s_vsync_cache = -1;
 static int s_tape_cache = -1;
 static int s_loc_cache = -1, s_mis_cache = -1;
-static int s_pgload_cache = -1, s_pgpause_cache = -1, s_pgbrief_cache = -1, s_pggarage_cache = -1, s_splithud_cache = -1;
+static int s_pgload_cache = -1, s_pgpause_cache = -1, s_pgbrief_cache = -1, s_pggarage_cache = -1, s_splithud_cache = -1, s_stacked_cache = -1;
 static int s_phone_cache = -1, s_pshell_cache = -1, s_pcover_cache = -1, s_pcharm_cache = -1, s_psound_cache = -1, s_phome_cache = -1, s_pzoom_cache = -1;
 static int s_quick_cache = -1;
 static int s_pause_cache;   /* D1: defined with the pause row, below (0/1 once read; -1 = unread is set there) */
@@ -306,6 +306,7 @@ static void cfg_set(const char *key, int val)
     if (!strcmp(key, "briefing_screen")) s_pgbrief_cache = -1;
     if (!strcmp(key, "garage_screen")) s_pggarage_cache = -1;
     if (!strcmp(key, "split_hud")) s_splithud_cache = -1;
+    if (!strcmp(key, "split_layout")) s_stacked_cache = -1;
     if (!strcmp(key, "phone")) s_phone_cache = -1;
     if (!strcmp(key, "phone_shell")) s_pshell_cache = -1;
     if (!strcmp(key, "phone_cover")) s_pcover_cache = -1;
@@ -1432,6 +1433,11 @@ static void pggarage_set(intptr_t a, int i) { (void)a; cfg_set("garage_screen", 
 /* The cassette the players of a split screen share: the split_hud key, likewise. */
 static int  splithud_get(intptr_t a) { (void)a; if (s_splithud_cache < 0) s_splithud_cache = cfg_get("split_hud", 1) != 0; return s_splithud_cache; }
 static void splithud_set(intptr_t a, int i) { (void)a; cfg_set("split_hud", i == 1); }
+/* Two players side by side, or stacked: the split_layout key. */
+static const char *k_stack_choices[] = { "SIDE BY SIDE", "STACKED" };
+static int  stacked_get(intptr_t a) { (void)a; if (s_stacked_cache < 0) s_stacked_cache = cfg_get("split_layout", 0) == 1; return s_stacked_cache; }
+static void stacked_set(intptr_t a, int i) { (void)a; cfg_set("split_layout", i == 1); }
+int dk_menu_split_stacked(void) { return stacked_get(0); }
 int dk_menu_split_hud(void)    { return splithud_get(0) && hudstyle_get(0) != 0; }
 int dk_menu_page_garage(void)  { return pggarage_get(0) && hudstyle_get(0) != 0; }
 int dk_menu_page_brief(void)   { return pgbrief_get(0) && hudstyle_get(0) != 0; }
@@ -1566,6 +1572,7 @@ static const DkRow k_graphics_rows[] = {
     CHOICE("HUD STYLE", "CLASSIC is the game's own HUD. DECK is Encore's own look: a cassette deck with sprayed paint, and the song or your skater on its label (TAPE LABEL). DECK is the default. It is drawn by the port, not taken from the game, and takes over a piece only while the game is drawing it for one player; SPLIT SCREEN HUD has two to four. Anything the port cannot read safely stays CLASSIC. The rest of the HUD stays the game's for now. Applies at once; kept in options.txt. The White button (the right shoulder on a modern pad) hides the whole HUD in play and brings it back, whichever style is set.", hudstyle_get, hudstyle_set, k_hud_choices),
     CHOICE("TAPE LABEL", "What the DECK HUD's cassette label shows. TRACK is the name of the song playing, running past when it is long; it needs SHOW TRACK NAMES on (Music page), and shows SIDE B until a song is named. SKATER is the name of the skater you are playing as, and follows a change of skater. TRACK is the default. Applies at once; kept in the settings file.", tape_get, tape_set, k_tape_choices),
     CHOICE("SPLIT SCREEN HUD", "ENCORE has one slim cassette on the line between two to four players: each one's name, cans, boost, score and pickup, or place and lap, and in a race how far each has got. GAME'S OWN is the game's. ENCORE needs the DECK HUD, and is the default. Anything else in split screen is the game's either way. Applies at once; kept in the settings file.", splithud_get, splithud_set, k_page_choices),
+    CHOICE("SPLIT SCREEN LAYOUT", "How two players share the screen. SIDE BY SIDE is the game's way, and the default. STACKED has one above the other: each sees more to the sides and less up and down, and the shared cassette runs along the line between them. Three and four players are the game's either way, and all split screen is shown 4:3. Applies at once, though it is best set before a match; kept in the settings file.", stacked_get, stacked_set, k_stack_choices),
     CHECK("SHOW LOCATION", "The DECK HUD names the area you are skating in, bottom left, for as long as you are there: Dogenzaka Hill, 99th Street and the rest, the garage and the parks too. Off leaves it out. Only areas the port can name show; others show nothing. Applies at once; kept in the settings file.", loc_get, loc_set),
     CHECK("SHOW MISSION", "The DECK HUD keeps the mission's line up above it: what the game last asked you to do.", mis_get, mis_set),
     CHOICE("LOADING SCREEN", "ENCORE is a small tape turning in the corner while the game loads. GAME'S OWN is the game's. ENCORE needs the DECK HUD, one player and English, and is the default. Applies at once; kept in the settings file.", pgload_get, pgload_set, k_page_choices),

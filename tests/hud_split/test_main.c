@@ -48,6 +48,9 @@ static void stat_fn(void) {}
 static recomp_func_t s_stat_fn = stat_fn;
 static int32_t hud_stat_call(uint32_t ses, uint32_t id, float *f) { (void)f; return count[(ses - WIN) / 0x1800][id]; }
 
+static int stacked;
+static int split_stacked(void) { return stacked; }
+
 #include "split.h"
 static void hud_px_through(int piece) { (void)piece; ran++; g_esp += 8; }
 int dk_menu_phone_hud_off(void) { return phone_off; }
@@ -202,7 +205,10 @@ int main(void)
         CHECK(line(p, 0.83f, 2, 0) && xbox_hud_read_split(&v) && v.at[2] == 1);
     }
     /* words across the screen: two have the cassette at the bottom, three it steps aside */
-    hud_split_words(); CHECK(xbox_hud_read_split(&v));
+    hud_split_words(); CHECK(xbox_hud_read_split(&v) && !v.stacked);
+    stacked = 1; CHECK(!xbox_hud_read_split(&v) && !v.stacked); t_now += 0.11;      /* stacked, it is in the middle too */
+    CHECK(core(HUD_SPRAY, 0) && xbox_hud_read_split(&v) && v.stacked);
+    players(3); CHECK(core(HUD_SPRAY, 0) && xbox_hud_read_split(&v) && !v.stacked); stacked = 0;
     players(3); CHECK(core(HUD_SPRAY, 0) && xbox_hud_read_split(&v));
     hud_split_words(); CHECK(!xbox_hud_read_split(&v));
     t_now += 0.11; CHECK(core(HUD_SPRAY, 0) && xbox_hud_read_split(&v));

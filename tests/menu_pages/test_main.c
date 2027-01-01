@@ -468,6 +468,13 @@ int main(int argc, char **argv)
           cfg_set(page[k].key, 1); CHECK(page[k].get(0) == 1);
           CHECK(hudstyle_get(0) == 0 && page[k].on() == 0);
       }
+      /* two players side by side unless the player says otherwise, whatever the HUD */
+      for (d = 0, at = -1; at < 0 && d < (int)(sizeof k_pages / sizeof k_pages[0]); d++) at = row_find(d, "SPLIT SCREEN LAYOUT");
+      CHECK(at >= 0);
+      CHECK(cfg_get("split_layout", -7) == -7 && stacked_get(0) == 0 && !dk_menu_split_stacked());
+      stacked_set(0, 1); CHECK(stacked_get(0) == 1 && dk_menu_split_stacked() && cfg_get("split_layout", -7) == 1);
+      cfg_set("split_layout", 7); CHECK(!dk_menu_split_stacked());
+      stacked_set(0, 0); CHECK(!dk_menu_split_stacked());
     }
     printf("menu_pages %s: %d checks, %d failed\n", argc > 1 ? argv[1] : "", checks, fails);
     return fails != 0;
