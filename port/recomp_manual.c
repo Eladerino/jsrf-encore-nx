@@ -14741,7 +14741,7 @@ enum { PX_SOUL, PX_CALL, PX_TAGS, PX_TIMER, PX_PLACE, PX_LAP, PX_BANNER,
        PX_COUNT, PX_WORD, PX_NAMED, PX_TALK, PX_FACE,
        PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_RUN, PX_JET,
        PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE,
-       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_LINE, PX_LINE2, PX_PIECES };
+       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_LINE, PX_LINE2, PX_RADIO, PX_PIECES };
 static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_SOUL] = 0x104AB0u,      /* the graffiti soul's "GET No. N" */
     [PX_CALL] = 0xFB380u,       /* a mission's spoken call */
@@ -14780,6 +14780,7 @@ static const uint32_t k_hud_pprod[PX_PIECES] = {
     [PX_BEST] = 0x11EDE0u,                      /* and a row of a stage's best five */
     [PX_LINE] = 0x10BF90u,      /* how far each has got: in a race, */
     [PX_LINE2] = 0x10B430u,     /* and with a flag or the ball */
+    [PX_RADIO] = 0xFA580u,      /* a spoken call once the story is over: a line along the bottom */
 };
 /* The item slot's fields too (the core's boost-icon piece, the same
  * node): the item it holds, the icon shown, the icon its spin is on, its
@@ -15005,6 +15006,7 @@ int xbox_hud_known(void)
         s_px_need[PX_MSG] = MSG_NEED;
         s_px_need[PX_CALL] = SPOKEN_NEED;                   /* and in hud_talk.h */
         s_px_need[PX_RUN] = RUN_LINE_NEED;
+        s_px_need[PX_RADIO] = RADIO_NEED;
         s_px_need[PX_JET] = 4u;
         s_px_need[PX_LOAD] = LOAD_NEED;                     /* and in hud_page.h */
         s_px_need[PX_PAUSE] = s_px_need[PX_PAUSE2] = s_px_need[PX_MAP] = s_px_need[PX_CITY] = s_px_need[PX_SKATERS] = 4u;
@@ -16110,6 +16112,7 @@ static recomp_func_t hud_watch_hook(uint32_t va);
 #define LOAD_CODE_HI 0x6F000u
 static uint32_t s_talk_button_va;       /* the talk boxes' button's draw, 0 not known */
 static void hud_hook_talk(void);
+static void hud_hook_radio(void);
 static void hud_hook_face(void);
 static void hud_hook_talk_button(void);
 static void hud_hook_scores(void);
@@ -16167,6 +16170,7 @@ static recomp_func_t hud_producer_hook(uint32_t va)
     if (__atomic_load_n(&s_px_any, __ATOMIC_ACQUIRE) > 0) {
         if (va == s_px_va[PX_SOUL])  return hud_hook_soul;
         if (va == s_px_va[PX_CALL])  return hud_hook_call;
+        if (va == s_px_va[PX_RADIO]) return hud_hook_radio;
         if (va == s_px_va[PX_TAGS])  return hud_hook_tags;
         if (va == s_px_va[PX_TIMER]) return hud_hook_timer;
         if (va == s_px_va[PX_PLACE]) return hud_hook_place;
@@ -17964,8 +17968,8 @@ static recomp_func_t hud_watch_hook(uint32_t va)
  * The bubble's draw comes first, so that is where a box is read and decided
  * on, and the nodes under it follow. The game keeps everything but the
  * pictures: the typing, the timing, what waits for a button and what comes
- * next. Left to it whole are a talk with a question in it, words the Deck's
- * lettering has no letter for, and all that hud_say_ours leaves it. A box
+ * next. Left to it whole are a talk with a question in it, words in no Latin
+ * letters, and all that hud_say_ours leaves it. A box
  * keeps to what was decided for it, so neither ever shows for a moment as it
  * comes or goes. (port/hud_talk.h has the rules and says where they are from.) */
 #define TALK_BUTTON_VT 0x001D0770u      /* the button's class */
@@ -17978,9 +17982,10 @@ static struct {
     uint8_t marked[TALK_TEXT];
 } s_talk[TALK_KINDS];
 static uint32_t s_talk_seq;
-static struct { uint32_t node; int taken; double at; } s_talk_was[4];
+static struct { uint32_t node; int taken, told; double at, since; } s_talk_was[4];   /* told: the log has why it's the game's */
 static uint32_t s_talk_now;             /* the bubble taken last, */
 static double s_talk_now_at = -1e9;     /* and when: the nodes under it go with it */
+static double s_talk_now_since;         /* when the box being read came up */
 static uint32_t s_notice_parent;        /* what holds the notice taken last, and its button */
 static double s_notice_at = -1e9;
 static unsigned long s_cnt_talk_skip;
@@ -17998,6 +18003,8 @@ static int talk_slot(uint32_t node, double now)
     }
     s_talk_was[k].node = node;
     s_talk_was[k].taken = -1;
+    s_talk_was[k].told = 0;
+    s_talk_was[k].since = now;
     return k;
 }
 
@@ -18023,6 +18030,14 @@ static uint32_t s_talk_by[TALK_KINDS];
 static void talk_publish(int kind, uint32_t by, uint32_t who, const char *text, const uint8_t *marked, int n,
                          int shown, int button, double now)
 {
+    /* two calls at once (DJ K still up as the police come on): the newer has the
+     * cassette, as the game draws it over the older */
+    if (kind == TALK_CALL) {
+        static double since;
+        const double mine = s_talk_now_since;
+        if (s_talk_by[kind] != by && now - s_talk[kind].seen < 0.1 && mine < since) return;
+        since = mine;
+    }
     s_talk_by[kind] = by;
     __atomic_add_fetch(&s_talk_seq, 1u, __ATOMIC_ACQ_REL);
     s_talk[kind].seen = now;
@@ -18040,6 +18055,20 @@ static void talk_publish(int kind, uint32_t by, uint32_t who, const char *text, 
  * yet. before is the last answer for it (2 taken with no words there yet), and
  * a 0 stands until the box is gone:
  * a talk with one page the Deck can't show is the game's from its first. */
+static const char *s_talk_why = "";      /* the last box not taken, and what was in the way */
+static int s_talk_why_page, s_talk_why_odd;
+static int talk_no(const char *why, int page, int odd) { s_talk_why = why; s_talk_why_page = page; s_talk_why_odd = odd; return 0; }
+/* One line a box for the log, which has no other word of it: never what it says. */
+static void talk_tell(int k, const char *what, uint32_t node, uint32_t who, double now)
+{
+    if (s_talk_was[k].told || s_talk_was[k].taken > 0) return;
+    /* one not known yet has half a second to come up */
+    if (s_talk_was[k].taken < 0 && !(now - s_talk_was[k].since > 0.5)) return;
+    s_talk_was[k].told = 1;
+    fprintf(stderr, "[HUDTALK] t=%.2f %s %08X, picture %d, is the game's: %s (page %d, %04X)\n", now, what, node, (int)who,
+            s_talk_was[k].taken < 0 && !*s_talk_why ? "its words never came up" : s_talk_why, s_talk_why_page, s_talk_why_odd);
+}
+
 static int talk_words(uint32_t words, int kind, uint32_t who, int button, int before, double now)
 {
     uint8_t raw[TALK_PAGE_KIND + 1];
@@ -18047,7 +18076,8 @@ static int talk_words(uint32_t words, int kind, uint32_t who, int button, int be
     uint8_t marked[TALK_TEXT];
     uint32_t pages, count, page, state, i;
     int asks = 0, n, shown, odd = 0, step;
-    if (before == 0 || !hud_ptr_ok(words, TALK_WORDS_NEED)) return 0;
+    if (before == 0) return 0;
+    if (!hud_ptr_ok(words, TALK_WORDS_NEED)) return talk_no("its window can't be read", 0, 0);
     pages = MEM32(words + TALK_PAGES);
     count = MEM32(words + TALK_COUNT);
     page = MEM32(words + TALK_PAGE);
@@ -18056,18 +18086,16 @@ static int talk_words(uint32_t words, int kind, uint32_t who, int button, int be
         return before;                          /* being made, or gone already */
     for (i = 0; i < count; i++)
         asks |= MEM32(pages + i * TALK_PAGE_SIZE + TALK_PAGE_KIND) == 1u;
-    if (before != 1 && !asks)                   /* every page, once */
+    if (before != 1 && !asks)                   /* every page, once: but for those with no words of their own */
         for (i = 0; i < count; i++)
-            if (talk_page(pages, i, raw, text, NULL, sizeof text, &odd) < 0) {
-                if (hud_logging())
-                    fprintf(stderr, "[HUDTALK] t=%.2f window %08X: %04X on page %u is nothing the Deck can show, "
-                            "the game's box stays\n", now, words, odd, i + 1);
-                return 0;
-            }
+            if (MEM32(pages + i * TALK_PAGE_SIZE + TALK_PAGE_KIND) != TALK_PAGE_WHOSE
+                && talk_page(pages, i, raw, text, NULL, sizeof text, &odd) < 0)
+                return talk_no(odd ? "a letter the Deck has none for" : "a page too long", (int)i + 1, odd);
     step = talk_step(state, asks, before);
-    if (step != TALK_READ) return step == TALK_KEEP;
+    if (step != TALK_READ) return step == TALK_KEEP ? 1 : talk_no("it asks something", (int)page + 1, (int)state);
+    if (MEM32(pages + page * TALK_PAGE_SIZE + TALK_PAGE_KIND) == TALK_PAGE_WHOSE) return 1;
     n = talk_page(pages, page, raw, text, marked, sizeof text, &odd);
-    if (n < 0) return 0;
+    if (n < 0) return talk_no("a letter the Deck has none for", (int)page + 1, odd);
     if (!n) return 1;
     /* waiting to start, the last page's letters are still in the window */
     shown = 0;
@@ -18109,7 +18137,10 @@ static int talk_box(uint32_t node, uint32_t kind, double now, int before)
 static int talk_bubble(uint32_t node, double now, int before)
 {
     uint32_t kind;
-    if (!hud_ptr_ok(node, TALK_NEED) || (kind = MEM32(node + TALK_KIND)) > 1u || !hud_say_ours(now)) return 0;
+    if (!hud_ptr_ok(node, TALK_NEED)) return talk_no("its box can't be read", 0, 0);
+    if ((kind = MEM32(node + TALK_KIND)) > 1u) return before == 0 ? 0 : talk_no("a kind with no box", 0, (int)kind);
+    /* not decided, only not now: with the HUD back it is ours again */
+    if (!hud_say_ours(now)) { talk_no("the HUD is off, shared or not in English", 0, 0); return -1; }
     return talk_box(node, kind, now, before);
 }
 
@@ -18121,8 +18152,12 @@ static void hud_talk_caught(void)
     if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, TALK_NEED)) { hud_px_through(PX_TALK); return; }
     k = talk_slot(node, now);
     was = s_talk_was[k].taken;
+    s_talk_now_since = s_talk_was[k].since;
+    s_talk_why = "";
     s_talk_was[k].taken = talk_bubble(node, now, was);
     s_talk_was[k].at = now;
+    if (MEM32(node + TALK_KIND) <= 1u)
+        talk_tell(k, MEM32(node + TALK_KIND) ? "a speech bubble" : "a call", node, MEM32(node + TALK_SPEAKER), now);
     if (hud_logging() && was != s_talk_was[k].taken)
         fprintf(stderr, "[HUDTALK] t=%.2f box %08X kind %u is %s\n", now, node, MEM32(node + TALK_KIND),
                 s_talk_was[k].taken > 0 ? "Encore's" : s_talk_was[k].taken ? "not known yet" : "the game's");
@@ -18299,9 +18334,13 @@ static void hud_call_caught(void)
     up = state >= SPOKEN_UP && state <= SPOKEN_UP_LAST && MEM32(node + SPOKEN_TEXT_AT);
     k = talk_slot(node, now);
     was = s_talk_was[k].taken;
-    if (!hud_say_ours(now)) s_talk_was[k].taken = 0;
+    s_talk_now_since = s_talk_was[k].since;
+    s_talk_why = "";
+    if (!hud_say_ours(now)) { talk_no("the HUD is off, shared or not in English", 0, 0); s_talk_was[k].taken = -1; }
     else if (was >= 0 || up) s_talk_was[k].taken = talk_box(node, 0, now, was);
     s_talk_was[k].at = now;
+    if (up) talk_tell(k, "a spoken call", node, TALK_DJ, now);
+    else s_talk_was[k].since = now;             /* its voice is still loading */
     if (up)                                     /* whoever's it is, the corner is taken */
         __atomic_store_n(&s_talk_box_ms, (uint32_t)(now * 1000.0) | 1u, __ATOMIC_RELEASE);
     if (hud_logging() && (node != l_node || state != l_state || was != s_talk_was[k].taken)) {
@@ -18317,6 +18356,44 @@ static void hud_call_caught(void)
     g_esp += 8;                                 /* ret 4 */
 }
 static void hud_hook_call(void) { hud_call_caught(); }
+
+/* The same call once the story is over: the game runs its words along the
+ * bottom, two or three times, with no window of words or portrait under it.
+ * On ours it is a call like any other, typed at a talk's pace by our own
+ * clock. (Jet2Decomp's CScrollingTransmission, Jan 1, 2027.) */
+static uint32_t box_words(uint32_t at, uint8_t *out, uint32_t cap);
+static void hud_radio_caught(void)
+{
+    const uint32_t node = g_ecx;
+    const double now = jsrf_now();
+    uint32_t words, state;
+    uint8_t raw[TALK_TEXT], marked[TALK_TEXT];
+    char text[TALK_TEXT];
+    int k, n = 0, odd = 0, shown;
+    if (!hud_ptr_ok(g_esp, 8u) || !hud_ptr_ok(node, RADIO_NEED)) { hud_px_through(PX_RADIO); return; }
+    words = MEM32(node + RADIO_TEXT_AT);
+    state = MEM32(node + SPOKEN_STATE);
+    k = talk_slot(node, now);
+    s_talk_was[k].at = now;
+    if (!words) { s_talk_was[k].since = now; hud_px_through(PX_RADIO); return; }   /* only a sound */
+    __atomic_store_n(&s_talk_box_ms, (uint32_t)(now * 1000.0) | 1u, __ATOMIC_RELEASE);
+    if (state < SPOKEN_UP || state > SPOKEN_UP_LAST) s_talk_was[k].since = now;     /* not speaking yet, or on to another */
+    s_talk_now_since = s_talk_was[k].since;
+    if (!hud_say_ours(now)) { talk_no("the HUD is off, shared or not in English", 0, 0); s_talk_was[k].taken = -1; }
+    else if (!box_words(words, raw, sizeof raw) || (n = talk_text(raw, text, marked, sizeof text, &odd)) < 0)
+        s_talk_was[k].taken = talk_no("its words can't be read", 1, odd);
+    else {
+        s_talk_was[k].taken = 1;
+        shown = (int)((now - s_talk_was[k].since) * RADIO_PACE);
+        if (n && s_talk_was[k].since < now) talk_publish(TALK_CALL, node, TALK_DJ, text, marked, n, shown < n ? shown : n, 0, now);
+        s_cnt_talk_skip++;
+        g_esp += 8;                             /* ret 4 */
+        return;
+    }
+    talk_tell(k, "a radio call", node, TALK_DJ, now);
+    hud_px_through(PX_RADIO);
+}
+static void hud_hook_radio(void) { hud_radio_caught(); }
 
 /* A line of words running by: left out only with the pause page or a briefing, whose line of what to do is the same draw. */
 static void pause_line(uint32_t words);

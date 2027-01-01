@@ -31,7 +31,7 @@ static void words(void)
     CHECK(says("$x120$y40  Hello$nthere  $n", "HELLO THERE", NULL));
     CHECK(says(page, "TAKE THE BACK STAIRS, THEN GRIND!", "         ^^^^^^^^^^^             "));
     CHECK(says("Wait\x81\x63 what\x81\x48", "WAIT... WHAT?", NULL));
-    CHECK(says("$f3$m10Slow$h2 words$e", "SLOW WORDS", NULL));
+    CHECK(says("$f3$m1Slow$h2 words$e", "SLOW WORDS", NULL));
     CHECK(says("", "", NULL)); CHECK(says("$x10$n", "", NULL));
     /* typed a byte at a time, wrapped by the game where the page has a space:
      * never more than the page, never fewer than a moment ago, never refused */
@@ -43,9 +43,21 @@ static void words(void)
     }
     CHECK(last == 33);
     CHECK(says("Wait\x81", "WAIT", NULL)); CHECK(says("Wait$", "WAIT", NULL));
-    /* the game's own: accents, Japanese, a mark that may be a button's picture */
-    CHECK(refused("Caf\xE9", 0xE9)); CHECK(refused("\x82\xA0", 0x82)); CHECK(refused("\x81\x9A", 0x819A));
-    CHECK(refused("Press $b1", 0x2400 | 'b')); CHECK(refused("a_b", '_'));
+    /* every letter the game's font has is shown as one of ours, or is an ornament */
+    CHECK(says("Caf\xE9 \xDC" "ber", "CAFE UBER", NULL)); CHECK(says("No. #7 [a_b] <x> ~ $$5", "NO. NO.7 (A-B) (X) - S5", NULL));
+    CHECK(says("All * units", "ALL UNITS", NULL)); CHECK(says("\x81\x9A Go \x81\xF4", "GO", NULL));
+    CHECK(says("\x82\x60\x82\x82\x82\x51", "AB2", NULL));
+    for (i = 0x21; i < 0x100; i++) {
+        char one[4] = { 'a', (char)i, 'b', 0 };
+        if (i >= 0x80 && i < 0xA0) continue;
+        CHECK(i == '$' || talk_text((uint8_t *)one, out, NULL, sizeof out, NULL) >= 2);
+        for (n = 0; out[n]; n++) CHECK(out[n] == ' ' || talk_letter_ok((uint8_t)out[n]));
+    }
+    /* a mark takes its own digits and no more, and one not known only itself */
+    CHECK(says("$x12012 men", "12 MEN", NULL)); CHECK(says("$c25 left$c1", "5 LEFT", "^^^^^^")); CHECK(says("Press $b1", "PRESS 1", NULL));
+    CHECK(says("Look out!$a$rRun!$r$e$r", "LOOK OUT! RUN!", NULL));
+    /* the game's own: words in no Latin letters */
+    CHECK(refused("\x82\xA0", 0x82A0)); CHECK(refused("Go \x83\x52", 0x8352));
     /* as long as a page gets, and longer than there is room for */
     memset(raw, 'A', sizeof raw); raw[250] = 0;
     CHECK(talk_text((uint8_t *)raw, out, NULL, sizeof out, NULL) == 250);

@@ -25,7 +25,8 @@
 #define TALK_PARENT  0x24u      /* and what holds it */
 #define TALK_BUTTON  0x78u      /* the button to press, 0 while there is none to */
 #define TALK_KIND    0x7Cu      /* 0 a call, 1 a character's speech bubble */
-#define TALK_NEED    0x80u
+#define TALK_SPEAKER 0x8Cu      /* whose picture */
+#define TALK_NEED    0x90u
 /* Its words, a window of the text box's draw (0xF8130): */
 #define TALK_PAGES   0x50u      /* its pages, */
 #define TALK_COUNT   0x158u     /* how many, */
@@ -36,7 +37,8 @@
 #define TALK_PRESS   0x1A0u     /* it waits for the button between pages */
 #define TALK_WORDS_NEED 0x1A4u
 #define TALK_PAGE_SIZE  0x114u
-#define TALK_PAGE_KIND  0x100u  /* 1: the page asks something */
+#define TALK_PAGE_KIND  0x100u  /* 1: the page asks something; */
+#define TALK_PAGE_WHOSE 2u      /* or has no words: it names the page for each skater to go on to */
 #define TALK_PAGES_MAX  64u
 #define TALK_FACE    0x44u      /* the portrait's node (0xFFA80): whose picture */
 #define TALK_FACE_SIGN 0x48u    /* the signs that turn beside it, a model of their own, which it draws after the face: 0 for none */
@@ -49,6 +51,14 @@
 #define SPOKEN_UP_LAST   5u
 #define SPOKEN_TEXT_AT   0xB4u      /* what it says, 0 for one with only a sound */
 #define SPOKEN_NEED      0xB8u
+
+/* The same call once the story is over (0xFA580): one line running along the
+ * bottom, with no window or portrait under it. The state is where a spoken
+ * call has it. */
+#define RADIO_TEXT_AT    0xB8u
+#define RADIO_NEED       0xBCu
+#define RADIO_PACE       30.0       /* letters a second, on ours */
+#define TALK_DJ          19u        /* whose picture: these are always DJ K's */
 
 /* A line of words that runs by (0x115F40): where its words are. */
 #define RUN_LINE_WORDS   0x44u
@@ -86,12 +96,38 @@ static inline int talk_letter_ok(int c)
     return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || (c && strchr(".,!?'\":;-/()&+%", c) != NULL);
 }
 
+/* The rest of the game's own font, all of it ASCII and Latin-1 and none of it
+ * a button's picture, as the Deck's letters for it: "" for an ornament, which
+ * is no word. */
+static inline const char *talk_latin(int c)
+{
+    static const char *const high[32] = {
+        "A", "A", "A", "A", "A", "A", "AE", "C", "E", "E", "E", "E", "I", "I", "I", "I",
+        "D", "N", "O", "O", "O", "O", "O", "", "O", "U", "U", "U", "U", "Y", "", "SS"
+    };
+    if (c >= 0xC0) return c == 0xFF ? "Y" : c == 0xDF ? "SS" : high[(c - 0xC0) & 31];
+    switch (c) {
+    case '#': return "NO.";
+    case '$': return "S";
+    case '@': return "AT";
+    case '<': case '[': case '{': return "(";
+    case '>': case ']': case '}': return ")";
+    case '=': case '_': case '~': case 0xAD: return "-";
+    case '`': case '^': case 0xB4: return "'";
+    case '\\': case '|': return "/";
+    case 0xAB: case 0xBB: return "\"";
+    default: return "";
+    }
+}
+
 /* src's words in capitals, its marks dropped, each run of spaces and line
  * breaks one space, none at the ends. marked, when given, says which letters
- * the game colours. How many letters, or -1 where there is one the Deck
- * can't draw or a mark not known (a button's picture may be one): the box
- * then stays the game's. *odd, when given, is what that was. A mark or a
- * letter cut short at the end is one still being typed, and is left off. */
+ * the game colours. How many letters, or -1 for words that aren't in Latin
+ * letters: the box then stays the game's. *odd, when given, is what that was.
+ * Nothing else is refused: one letter without its like in the Deck's had a
+ * whole talk go back to the game, though every page but that one could be
+ * read (two calls in Rokkaku-dai, Jan 1, 2027). A mark or a letter cut short
+ * at the end is one still being typed, and is left off. */
 static inline int talk_text(const uint8_t *src, char *out, uint8_t *marked, size_t cap, int *odd)
 {
     size_t n = 0;
@@ -99,36 +135,42 @@ static inline int talk_text(const uint8_t *src, char *out, uint8_t *marked, size
     if (odd) *odd = 0;
     if (out && cap) out[0] = 0;
     while (*src) {
-        int c = *src++, dots = 0;
-        if (c == '$') {
+        char one[4] = { 0, 0, 0, 0 };
+        const char *as = one;
+        int c = *src++;
+        if (c == '$' && *src != '$') {
+            int most;
             c = *src;
             if (!c) break;
             src++;
-            if (c == 'n') gap = 1;
-            else if (c == 'c') {
-                if (*src >= '0' && *src <= '9') mark = *src++ != '1';
-            } else if (strchr("xyfmho", c)) {
-                while (*src >= '0' && *src <= '9') src++;
-            } else if (!strchr("rea", c)) {
-                if (odd) *odd = 0x2400 | c;
-                return -1;
-            }
+            /* how many digits go with it, as the game's own reading of them has it */
+            most = c == 'x' ? 3 : c == 'o' || c == 'g' ? 2 : c == 'c' || c == 'f' || c == 'm' || c == 'h' ? 1 : c == 'y' ? 3 : 0;
+            if (c == 'n' || c == 'r') gap = 1;
+            if (c == 'c' && *src >= '0' && *src <= '9') mark = *src != '1';
+            while (most-- && *src >= '0' && *src <= '9') src++;
             continue;
         }
-        if (c == 0x81) {
-            if (!*src) break;
-            c = talk_wide(*src);
-            if (!c && odd) *odd = 0x8100 | *src;
-            if (!c) return -1;
+        if (c == '$') src++;                                    /* "$$" is one */
+        if (c >= 0x80 && c < 0xA0) {                            /* two bytes */
+            const int low = *src;
+            if (!low) break;
+            if (c == 0x81) {
+                c = talk_wide((uint8_t)low);
+                if (c == 1) { as = "..."; c = '.'; }
+                else if (!c) { src++; continue; }               /* a star or a note: an ornament */
+            } else if (c == 0x82 && low >= 0x4F && low <= 0x58) c = '0' + (low - 0x4F);
+            else if (c == 0x82 && low >= 0x60 && low <= 0x79) c = 'A' + (low - 0x60);
+            else if (c == 0x82 && low >= 0x81 && low <= 0x9A) c = 'A' + (low - 0x81);
+            else { if (odd) *odd = c << 8 | low; return -1; }
             src++;
-            if (c == 1) { c = '.'; dots = 2; }
         }
-        if (c <= ' ') { gap = 1; continue; }
+        if (c <= ' ' || c == 0xA0) { gap = 1; continue; }
         if (c >= 'a' && c <= 'z') c -= 32;
-        if (!talk_letter_ok(c)) {
-            if (odd) *odd = c;
-            return -1;
+        if (as == one) {
+            if (talk_letter_ok(c)) one[0] = (char)c;
+            else as = talk_latin(c);
         }
+        if (!*as) continue;
         if (n + 5 >= cap) return -1;
         if (gap && n) {
             if (out) out[n] = ' ';
@@ -136,11 +178,11 @@ static inline int talk_text(const uint8_t *src, char *out, uint8_t *marked, size
             n++;
         }
         gap = 0;
-        do {
-            if (out) out[n] = (char)c;
+        for (; *as; as++) {
+            if (out) out[n] = *as;
             if (marked) marked[n] = (uint8_t)mark;
             n++;
-        } while (dots--);
+        }
     }
     if (out && cap) out[n] = 0;
     return (int)n;

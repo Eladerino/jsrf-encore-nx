@@ -36,16 +36,16 @@ typedef struct { struct { uint16_t wButtons; int16_t sThumbLX, sThumbLY; } Gamep
 typedef void (*recomp_func_t)(void);
 enum { PX_COUNT, PX_WORD, PX_NAMED, PX_BANNER, PX_TALK, PX_FACE, PX_SCORES, PX_ASK, PX_AGAIN, PX_MSG, PX_CALL, PX_RUN, PX_JET,
        PX_LOAD, PX_PAUSE, PX_PAUSE2, PX_MAP, PX_CITY, PX_BOOK, PX_SKATERS, PX_BRIEF, PX_COURSE,
-       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_PIECES };
+       PX_GARAGE, PX_BEST = PX_GARAGE + GARAGE_PAGES, PX_RADIO, PX_PIECES };
 enum { PO_BANNER_STYLE, PO_BANNER_STATE, PO_N };
 static const uint32_t s_hud_poff[PO_N] = { 0x48u, 0x170u };
 enum { LK_DRAW_PASS, LK_N };
 static uint32_t g_esp, g_ecx, s_hud_lk[LK_N];
 static uint32_t s_px_va[PX_PIECES] = { 0x10E750u, 0xFD3E0u, 0xFD190u, 0xF8130u, 0xFDCD0u, 0xFFA80u, 0x10CA60u, 0xF9AE0u, 0x10F670u, 0x6EC80u,
                                        0xFB380u, 0x115F40u, 0x10A750u, 0x66550u, 0x1129E0u, 0x1133A0u, 0x114A80u,
-                                       0x1137B0u, 0x115030u, 0x115A40u, 0x111320u, 0x112470u };
+                                       0x1137B0u, 0x115030u, 0x115A40u, 0x111320u, 0x112470u, [PX_RADIO] = 0xFA580u };
 static uint32_t s_px_need[PX_PIECES] = { HUD_COUNT_NEED, HUD_SIGN_NEED, HUD_SIGN_NEED, 0x174u, TALK_NEED, TALK_FACE_NEED,
-                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, RUN_LINE_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u, BRIEF_NEED, BRIEF_MAP_NEED };
+                                          SCORE_NEED, ASK_NEED, AGAIN_NEED, MSG_NEED, SPOKEN_NEED, RUN_LINE_NEED, 4u, LOAD_NEED, 4u, 4u, 4u, 4u, BOOK_NEED, 4u, BRIEF_NEED, BRIEF_MAP_NEED, [PX_RADIO] = RADIO_NEED };
 enum { PHONE_MAP_NONE, PHONE_MAP_READING, PHONE_MAP_READY };
 #define g_xbox_mem_offset ((uintptr_t)ram)
 static uint32_t wanted;
@@ -269,6 +269,7 @@ static int walk(const uint32_t *node, int n)
         MEM32(SP) = 1; MEM32(SP + 4) = 0;
         if (va == 0xFDCD0u) hud_hook_talk();
         else if (va == 0xFB380u) hud_hook_call();
+        else if (va == 0xFA580u) hud_hook_radio();
         else if (va == 0xFFA80u) hud_hook_face();
         else if (va == s_talk_button_va) hud_hook_talk_button();
         else hud_banner_caught();
@@ -380,10 +381,16 @@ static void talk(void)
     put_page(1, "Ready?", 1);
     drawn_words = 0; seen = life(1, 0, NULL); CHECK(drawn_words > 40 && seen >= 2 * drawn_words - 6);
     drawn_words = 0; seen = life(0, 0, NULL); CHECK(drawn_words > 40 && seen >= 3 * drawn_words - 6);
-    put_page(1, "Second page.", 0); put_page(0, "Ol\xE9, you two there!", 0);
+    put_page(1, "Second page.", 0); put_page(0, "\x82\xA0, you two there!", 0);
     drawn_words = 0; life(1, 0, NULL); CHECK(drawn_words > 40);
-    put_page(0, "You two there!", 0); put_page(1, "Press $b1.", 0);
+    put_page(0, "You two there!", 0); put_page(1, "Press \x83\x52.", 0);
     drawn_words = 0; life(1, 0, NULL); CHECK(drawn_words > 60);
+    /* a page that only names the one each skater is to hear is no reason not to */
+    MEM32(WORDS + 0x158) = 3; put_page(0, "$x60$c2Hello$c1 there,$nyou two!", 0); put_page(1, "Second page.", 0); put_page(2, "$bc\x01\x02$bj\x01$bo\x02", 2);
+    CHECK(life(0, 0, "HELLO THERE, YOU TWO!") == 0);
+    MEM32(WORDS + 0x158) = 2;
+    /* an accent neither; and with the HUD back in the middle of one, it is ours from there */
+    put_page(0, "$x60$c2Hell\xF3$c1 there,$nyou two!", 0); CHECK(life(1, 0, "HELLO THERE, YOU TWO!") == 0);
     put_page(1, "Second page.", 0);
     put_page(0, "$x60$c2Hello$c1 there,$nyou two!", 0);
     whole = 0;
@@ -424,7 +431,7 @@ static void talk(void)
 }
 
 /* ---- A mission's spoken call, the other counts, Jet Technique's score ---- */
-enum { LINE = 0x8E00, SAID = 0xA000 };
+enum { LINE = 0x8E00, SAID = 0xA000, OTHER = 0xA400 };
 int xbox_hud_read_count(int *done, int *total, float *in);
 int xbox_hud_read_jet(uint32_t *score);
 /* The same window and portrait under a class of its own: everything a call
@@ -456,11 +463,38 @@ static void spoken(void)
     GAMES(style = 0, style = 3); GAMES(hidden = 1, hidden = 0); GAMES(phone_off = 1, phone_off = 0);
     GAMES(s_snap.multi_until = t_now + 99, s_snap.multi_until = 0); GAMES(MEM32(PHONE_GOAL_LANG) = 3, MEM32(PHONE_GOAL_LANG) = 1);
     /* a letter the Deck has none for, on its second page: the game's from the first */
-    put_page(1, "Press $b1.", 0);
+    put_page(1, "Press \x83\x52.", 0);
     drawn_words = 0; k = life(0, 0, NULL); CHECK(drawn_words > 40 && k >= 3 * drawn_words - 6);
     put_page(1, "Second page.", 0);
+    /* the HUD off as it comes up, and back while it is still there */
+    t_now += 1; hidden = 1;
+    { const uint32_t all[] = { BUB, FACE, WORDS }; const char *said = "$c2Yo$c1, up here,$non the roof!"; int f;
+      link_up(1, 0, 1); words_at(2, 0, said, 8);
+      for (f = 0; f < 9; f++) { t_now += 1.0 / 60; CHECK(walk(all, 3) == 3); }
+      hidden = 0;
+      for (f = 0; f < 9; f++) { t_now += 1.0 / 60; CHECK(!walk(all, 3) && up(0)); }
+      /* the police come on before DJ K is done: the cassette is theirs, whichever is drawn last */
+      { static uint32_t other[3] = { OTHER, OTHER + 0x100, OTHER + 0x200 };
+        memcpy(ram + OTHER, ram + BUB, 0x100); memcpy(ram + OTHER + 0x100, ram + FACE, 0x80); memcpy(ram + OTHER + 0x200, ram + WORDS, 0x1A8);
+        vt(OTHER, 0x7220 + 0x40, 0xFDCD0u); MEM32(OTHER + 0x7C) = 0; MEM32(OTHER + 0x28) = other[1];
+        MEM32(other[1] + 0x24) = MEM32(other[2] + 0x24) = OTHER; MEM32(other[1] + 0x30) = other[2]; MEM32(other[2] + 0x30) = 0;
+        MEM32(other[2] + 0x50) = PAGES + 0x400; strcpy((char *)ram + PAGES + 0x400, "All units!"); MEM32(PAGES + 0x500) = 0;
+        MEM32(PAGES + 0x514) = 0; strcpy((char *)ram + other[2] + 0x54, "All un"); MEM32(other[2] + 0x15C) = 0;
+        for (f = 0; f < 9; f++) { t_now += 1.0 / 60; walk(other, 3); CHECK(!walk(all, 3) && up(0) && !strcmp(t_text, "ALL UNITS!")); }
+        t_now += 0.2; CHECK(!walk(all, 3) && up(0) && !strncmp(t_text, "YO,", 3)); } }
+    t_now += 1;
+    /* after the story: one line along the bottom, ours typed at a talk's pace */
+    { const uint32_t one = BUB; int f, last = 0;
+      vt(BUB, 0x7200, 0xFA580u); MEM32(BUB + 0x28) = 0;
+      strcpy((char *)ram + SAID, "Nova!$nWhat're you doin'?!$a$rGet up!$r$e$r"); MEM32(BUB + RADIO_TEXT_AT) = SAID;
+      MEM32(BUB + SPOKEN_STATE) = 1; CHECK(!walk(&one, 1) && !up(0));
+      MEM32(BUB + SPOKEN_STATE) = 3;
+      for (f = 0; f < 120; f++) { t_now += 1.0 / 60; CHECK(!walk(&one, 1)); CHECK(up(0) && t_shown >= last && !strcmp(t_text, "NOVA! WHAT'RE YOU DOIN'?! GET UP!")); last = t_shown; }
+      CHECK(last == (int)strlen(t_text) && !strcmp(t_who, "DJ PROFESSOR K") && xbox_hud_call());
+      MEM32(BUB + RADIO_TEXT_AT) = 0; t_now += 1; CHECK(walk(&one, 1) == 1 && !xbox_hud_call());
+      MEM32(BUB + RADIO_TEXT_AT) = SAID; style = 0; t_now += 1; CHECK(walk(&one, 1) == 1); style = 3; t_now += 1; }
     row = 0;
-    MEM32(BUB + SPOKEN_TEXT_AT) = MEM32(BUB + SPOKEN_STATE) = 0; MEM32(WORDS + 0x48) = 0;
+    MEM32(BUB + RADIO_TEXT_AT) = MEM32(BUB + SPOKEN_TEXT_AT) = MEM32(BUB + SPOKEN_STATE) = 0; MEM32(WORDS + 0x48) = 0;
     vt(BUB, 0x7200, 0xFDCD0u);
     t_now += 1;
     /* the map's own line is never touched */
