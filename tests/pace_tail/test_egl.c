@@ -17,7 +17,7 @@ static char s_a, s_b;
 EGLDisplay eglGetCurrentDisplay(void) { return &s_a; }
 EGLSurface eglGetCurrentSurface(EGLint w) { (void)w; return s_surface ? &s_b + s_surface : 0; }
 const char *eglQueryString(EGLDisplay d, EGLint n)
-{ (void)d; (void)n; return s_ext ? "EGL_KHR_image EGL_ANDROID_get_frame_timestamps" : "EGL_KHR_image"; }
+{ (void)d; (void)n; return s_ext ? "EGL_KHR_image EGL_ANDROID_get_frame_timestamps EGL_ANDROID_presentation_time" : "EGL_KHR_image"; }
 EGLint eglGetError(void) { return 0x3000; }
 EGLBoolean eglSurfaceAttrib(EGLDisplay d, EGLSurface s, EGLint n, EGLint v)
 { (void)d; (void)v; if (!s_keeps || n != 0x3430) return 0; s_on = (int)((char *)s - &s_b); return 1; }
@@ -35,8 +35,12 @@ static EGLBoolean stamps(EGLDisplay d, EGLSurface s, uint64_t id, EGLint n, cons
     return 1;
 }
 static EGLBoolean supported(EGLDisplay d, EGLSurface s, EGLint n) { (void)d; (void)s; return n != 0x343A || s_present; }
+static int64_t s_at; static int s_told, s_takes = 1;
+static EGLBoolean present_at(EGLDisplay d, EGLSurface s, int64_t t)
+{ (void)d; (void)s; if (!s_takes) return 0; s_at = t; s_told++; return 1; }
 void (*eglGetProcAddress(const char *n))(void)
 {
+    if (!strcmp(n, "eglPresentationTimeANDROID")) return (void (*)(void))present_at;
     if (!strcmp(n, "eglGetNextFrameIdANDROID")) return (void (*)(void))next_id;
     if (!strcmp(n, "eglGetCompositorTimingANDROID")) return (void (*)(void))timing;
     if (!strcmp(n, "eglGetFrameTimestampsANDROID")) return (void (*)(void))stamps;
@@ -67,13 +71,32 @@ static void no_ext(void)   { uint64_t id; s_ext = 0; CHECK(!pace_egl_next(&id) &
 static void refused(void)  { uint64_t id; int i, r = -1; s_keeps = 0; for (i = 0; i < 3 && r; i++) r = pace_egl_next(&id);
                              CHECK(i == 3 && !r, "a window that won't keep times is given up on"); }
 static void latch(void)    { uint64_t id; double r, s; s_present = 0; (void)pace_egl_next(&id);
-                             CHECK(pace_egl_ask(id, &r, &s) && s > 0.0, "without the display's times, the compositor's"); }
+                             CHECK(pace_egl_ask(id, &r, &s) && s > 0.0, "without the display's times, the compositor's");
+                             CHECK(!pace_egl_display(), "which it says"); }
 static void clocks(void)   { uint64_t id; double r, s; s_clock_off = 5000.0; (void)pace_egl_next(&id);
                              CHECK(!pace_egl_ask(id, &r, &s) && !pace_egl_next(&id), "times on another clock are not used"); }
 
+static void show(void)
+{
+    uint64_t id;
+    (void)pace_egl_next(&id);
+    CHECK(pace_egl_display(), "the times are the display's");
+    CHECK(pace_egl_show(0.0) && !s_told, "a window never given a time isn't touched");
+    CHECK(pace_egl_show(12.5) && s_at == 12500000000ll, "a time, in nanoseconds");
+    CHECK(pace_egl_show(0.0) && s_at == INT64_MIN && s_told == 2, "and none again, as Android says it");
+    CHECK(pace_egl_show(0.0) && s_told == 2, "which it is told once");
+    (void)pace_egl_show(13.0); s_surface = 2;
+    CHECK(pace_egl_show(0.0) && s_told == 3, "nor is a new window touched");
+    s_surface = 0;
+    CHECK(pace_egl_show(14.0) && s_told == 3, "no window: nothing, and no giving up");
+    s_surface = 2; s_takes = 0;
+    CHECK(!pace_egl_show(14.0) && !pace_egl_show(0.0), "a window that won't be told is given up on");
+}
+static void no_show(void)  { s_ext = 0; CHECK(!pace_egl_show(9.0) && !pace_egl_show(9.0) && !s_told, "a phone without it isn't asked"); }
+
 int main(void)
 {
-    static void (*const all[])(void) = { normal, no_ext, refused, latch, clocks };
+    static void (*const all[])(void) = { normal, no_ext, refused, latch, clocks, show, no_show };
     unsigned i;
     printf("pace_tail egl\n");
     for (i = 0; i < sizeof all / sizeof *all; i++) {    /* each from the start: the file has state */

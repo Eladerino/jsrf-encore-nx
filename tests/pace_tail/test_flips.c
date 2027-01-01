@@ -9,6 +9,7 @@
 #include "check.h"
 #include "nv2a_pace_meter.h"
 #include "nv2a_pace_egl.h"
+#include "nv2a_pace_show.h"
 
 /* ---- the clock, the GPU, the display ---------------------------------------- */
 static double T = 100.0;
@@ -41,16 +42,20 @@ static void gpu_start(void)
     s_done = s_gpu_free;
 }
 #define KEEP 4096
-static struct { double queued, ready, shown; } s_buf[KEEP];
+static struct { double queued, ready, shown, wanted; } s_buf[KEEP];
+static double s_wanted, s_slip;             /* asked for the next swap; one refresh in how many the compositor misses */
+static int s_can_show = 1, s_display = 1;
 static uint64_t s_ids = 1, s_latched;           /* the next number; the newest shown so far */
 static double s_vsync = 100.0;
-/* The compositor takes the newest frame that is finished, if it hasn't yet;
- * an older one is gone then. What it takes is on screen a refresh later. */
+/* The compositor takes the newest frame that is finished and not wanted later
+ * than the refresh it is for, if it hasn't yet; an older one is gone then. What it takes is on screen a refresh later. */
 static void display_to(double t)
 {
     for (; s_vsync <= t; s_vsync += s_refresh) {
         uint64_t i = s_ids - 1;
-        while (i > s_latched && (s_buf[i % KEEP].queued > s_vsync || s_buf[i % KEEP].ready > s_vsync)) i--;
+        if (s_slip > 0.0 && rnd(0.0, 1.0) < s_slip) continue;
+        while (i > s_latched && (s_buf[i % KEEP].queued > s_vsync || s_buf[i % KEEP].ready > s_vsync
+                                 || s_buf[i % KEEP].wanted >= s_vsync + s_refresh)) i--;
         if (i <= s_latched) continue;
         while (++s_latched < i) s_buf[s_latched % KEEP].shown = PM_NEVER;
         s_buf[i % KEEP].shown = s_vsync + s_refresh;
@@ -65,7 +70,10 @@ int pace_egl_ask(uint64_t id, double *ready, double *shown)
     *shown = s_buf[id % KEEP].shown <= T ? s_buf[id % KEEP].shown : PM_PENDING;
     return 1;
 }
-double pace_egl_refresh(void) { return s_refresh; }
+int pace_egl_show(double when) { if (!s_can_show) return 0; s_wanted = when; return 1; }
+int pace_egl_display(void) { return s_display; }
+static double s_says;                   /* what the system says a refresh is, if not what it is */
+double pace_egl_refresh(void) { return s_says > 0.0 ? s_says : s_refresh; }
 
 /* ---- what the cuts call ------------------------------------------------------- */
 #define NV2A_GL_USE_SDL 1
@@ -109,7 +117,7 @@ static void SDL_GL_SwapWindow(void *w)
     note('S');
     gpu_start();
     display_to(T);                      /* the refreshes before this frame was queued */
-    s_buf[s_ids % KEEP].queued = T; s_buf[s_ids % KEEP].ready = s_done; s_buf[s_ids % KEEP].shown = 1e9;
+    s_buf[s_ids % KEEP].queued = T; s_buf[s_ids % KEEP].ready = s_done; s_buf[s_ids % KEEP].shown = 1e9; s_buf[s_ids % KEEP].wanted = s_wanted;
     s_ids++; s_swaps++;
 }
 static int nv2a_wide_scene(void) { return 1; }
@@ -164,7 +172,7 @@ static const char *calls(void) { memset(s_log, 0, sizeof s_log); flip(); return 
 static void setup(const char *tail)
 {
     if (tail) setenv("RECOMP_PACE_TAIL", tail, 1); else unsetenv("RECOMP_PACE_TAIL");
-    unsetenv("RECOMP_FPS"); unsetenv("RECOMP_PACE_VBLANK"); unsetenv("RECOMP_PACE_METER");
+    unsetenv("RECOMP_FPS"); unsetenv("RECOMP_PACE_VBLANK"); unsetenv("RECOMP_PACE_METER"); unsetenv("RECOMP_PACE_SHOW");
 }
 
 static void old_order(void)
@@ -224,18 +232,117 @@ static void compare(void)
     CHECK(w->screen_sum / (double)w->screen_n < o->screen_sum / (double)o->screen_n + 0.0005, "and on screen no later");
     CHECK(bad_w <= bad_o, "%lu frames uneven, against %lu", bad_w, bad_o);
 }
+/* A city: the game comes to the flip a millisecond or three before the frame
+ * is due and the GPU takes four to nine more, so at 120 Hz it is finished on
+ * either side of a refresh. Now and then a frame is late of itself, and now
+ * and then the system misses a refresh. */
+static double s_late;                   /* one frame in how many the game is late with */
+static void city_flip(void)
+{
+    double next = g_pace_due > 0.0 ? g_pace_due + 1.0 / 60.0 : T + 0.016;
+    double at = next - rnd(0.001, 0.003);
+    if (s_late > 0.0 && rnd(0.0, 1.0) < s_late) at = next + rnd(0.002, 0.012);
+    s_cpu_lo = s_cpu_hi = fmax(at - T, 0.002);
+    flip();
+}
+static double uneven(const PmArm *a)
+{
+    return 100.0 * (double)(a->longer - a->longer_late + a->shorter - a->shorter_late) / (double)(a->right + a->longer + a->shorter);
+}
+static void city(int show, PmArm *o, PmArm *w, PaceShow *p)
+{
+    char line[512];
+    int i, fd[2], st;
+    memset(o, 0, sizeof *o); memset(w, 0, sizeof *w); memset(p, 0, sizeof *p);
+    if (pipe(fd)) { failures++; return; }
+    if (!fork()) {
+        setup("ab");
+        if (show) setenv("RECOMP_PACE_SHOW", "1", 1);
+        s_refresh = 1.0 / s_hz; s_vsync = 100.0;
+        s_gpu_lo = 4.0; s_gpu_hi = 9.0;
+        for (i = 0; i < 4 * 3600; i++) city_flip();
+        if (write(fd[1], &g_pt.m.arm[0], sizeof *o) < 0 || write(fd[1], &g_pt.m.arm[1], sizeof *w) < 0
+            || write(fd[1], &g_pt.show, sizeof *p) < 0) _exit(1);
+        for (i = 0; i < 2; i++) if (pm_line(&g_pt.m, i, line, sizeof line)) printf("    %s\n", line);
+        if (show_line(&g_pt.show, line, sizeof line)) printf("    %s\n", line);
+        if (s_wrong) _exit(1);
+        fflush(stdout); _exit(0);
+    }
+    if (read(fd[0], o, sizeof *o) != sizeof *o || read(fd[0], w, sizeof *w) != sizeof *w || read(fd[0], p, sizeof *p) != sizeof *p) failures++;
+    wait(&st); failures += st != 0;
+}
+static void shown(void)
+{
+    PmArm o, w, o2, w2;
+    PaceShow p;
+    double n = s_hz / 60.0;
+    int whole = fabs(n - floor(n + 0.5)) < 0.01;
+    printf("  a city, %.2f Hz, %s\n", s_hz, s_late > 0.0 ? "some frames late" : "every frame on time");
+    fflush(stdout);
+    city(0, &o, &w, &p);
+    CHECK(!p.asked, "pace_show not set: nothing asked for");
+    city(1, &o2, &w2, &p);
+    CHECK(p.asked > 6500 && w2.frames > 7000, "asked for nearly every frame of the new order, and no other (%lu)", p.asked);
+    /* A late frame that is never shown leaves the next to follow a gap, which
+     * the account puts on that one: up to half in a hundred here. */
+    if (whole) CHECK(uneven(&w2) < 0.35 + (s_late > 0.0 ? 0.5 : 0.0), "%.2f%% uneven where the game kept up, against %.2f%% without and %.2f%% in the old order",
+                     uneven(&w2), uneven(&w), uneven(&o));
+    else CHECK(uneven(&w2) <= uneven(&w) + 0.1, "no more uneven than without (%.2f%%, %.2f%%)", uneven(&w2), uneven(&w));
+    CHECK(w2.never <= w.never + 15, "%llu never shown, against %llu", (unsigned long long)w2.never, (unsigned long long)w.never);
+    CHECK(1000.0 * p.hold_sum / (double)p.asked < (p.hold + 1.3 / s_hz) * 1000.0 && p.hold <= 0.0251, "held %.1f ms, no more than it takes",
+          1000.0 * p.hold_sum / (double)p.asked);
+}
+/* What a window or a phone may do to it. */
+static void shown_odd(void)
+{
+    int i;
+    setup("1"); setenv("RECOMP_PACE_SHOW", "1", 1);
+    s_refresh = 1.0 / 120.0; s_vsync = 100.0; s_gpu_lo = 4.0; s_gpu_hi = 9.0;
+    for (i = 0; i < 600; i++) city_flip();
+    CHECK(g_pt.show.asked > 400 && s_wanted > T - 0.1, "pace_tail=1 pace_show=1, no account asked for: frames have a time");
+    sdl_swap();
+    CHECK(s_wanted == 0.0, "a swap that is no frame of the game has none");
+    s_refresh = 1.0 / 60.0;
+    for (i = 0; i < 600; i++) city_flip();
+    { unsigned long a = g_pt.show.after, b = g_pt.show.before, n = g_pt.show.on_it;
+      for (i = 0; i < 1200; i++) city_flip();
+      CHECK(fabs(g_pt.show.refresh - 1.0 / 60.0) < 1e-6 && g_pt.show.on_it - n > 1190 && g_pt.show.after - a + g_pt.show.before - b < 5,
+            "the display goes from 120 to 60 Hz: learned again, and even"); }
+    g_fps_period = 0.0;
+    { unsigned long n = g_pt.show.asked;
+      for (i = 0; i < 60; i++) flip();
+      CHECK(g_pt.show.asked == n && s_wanted == 0.0, "no cap: nothing asked for"); }
+    g_fps_period = 1.0 / 60.0; s_display = 0;
+    { unsigned long n = g_pt.show.asked;
+      for (i = 0; i < 60; i++) city_flip();
+      CHECK(g_pt.show.asked == n && s_wanted == 0.0, "a display that doesn't give its times: nothing asked for"); }
+    s_display = 1; s_can_show = 0; s_wanted = 0.0;
+    for (i = 0; i < 60; i++) city_flip();
+    CHECK(s_wanted == 0.0 && !pm_at(&g_pt.m, 0)->target, "a phone that can't be asked: as without");
+    CHECK(!s_wrong, "the renderer's GL state is as it was after each");
+}
+static void shown_old(void)
+{
+    int i;
+    setup(NULL); setenv("RECOMP_PACE_SHOW", "1", 1);
+    for (i = 0; i < 200; i++) city_flip();
+    s_cpu_lo = s_cpu_hi = 0.004;
+    CHECK(!strcmp(calls(), "IWBMS") && !s_asked && !g_pt.show.asked, "pace_show=1 without pace_tail changes nothing (%s)", s_log);
+}
+
 /* A game that can't keep up is not made slower, or faster. */
 static void slow(void)
 {
-    double t[2];
+    double t[3];
     int k, i;
     s_cpu_lo = 0.018; s_cpu_hi = 0.022; s_gpu_lo = 12.0; s_gpu_hi = 15.0;
-    for (k = 0; k < 2; k++) {
+    for (k = 0; k < 3; k++) {
         int fd[2], st;
         if (pipe(fd)) { failures++; return; }
         if (!fork()) {
             double t0;
             setup(k ? "1" : "0");
+            if (k == 2) setenv("RECOMP_PACE_SHOW", "1", 1);
             t0 = T;
             for (i = 0; i < 600; i++) flip();
             t0 = T - t0;
@@ -245,8 +352,8 @@ static void slow(void)
         if (read(fd[0], &t[k], sizeof t[k]) != sizeof t[k]) failures++;
         wait(&st);
     }
-    CHECK(fabs(t[1] / t[0] - 1.0) < 0.01, "a game too slow for 60 runs as fast either way (%.1f and %.1f fps)",
-          600 / t[0], 600 / t[1]);
+    CHECK(fabs(t[1] / t[0] - 1.0) < 0.01 && fabs(t[2] / t[0] - 1.0) < 0.01,
+          "a game too slow for 60 runs as fast in every way (%.1f, %.1f and %.1f fps)", 600 / t[0], 600 / t[1], 600 / t[2]);
 }
 
 static void alone(void (*f)(void))
@@ -263,7 +370,9 @@ int main(void)
     unsigned i;
     printf("pace_tail flips\n");
     if (!freopen("/dev/null", "w", stderr)) return 1;
-    alone(old_order); alone(new_order); alone(slow);
-    for (i = 0; i < sizeof hz / sizeof *hz; i++) { s_hz = hz[i]; alone(compare); }
+    alone(old_order); alone(new_order); alone(slow); alone(shown_odd); alone(shown_old);
+    for (i = 0; i < sizeof hz / sizeof *hz; i++) { s_hz = hz[i]; alone(compare); alone(shown); }
+    s_hz = 120.0; s_late = 0.05; alone(shown); s_slip = 0.0005; alone(shown);
+    s_hz = 120.3; s_says = 1.0 / 120.0; alone(shown);
     return failures != 0;
 }

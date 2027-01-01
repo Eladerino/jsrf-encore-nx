@@ -38,6 +38,7 @@
 #include "nv2a_post.h"     /* the picture treatments, drawn in place of the window's blit */
 #include "nv2a_pace_meter.h"
 #include "nv2a_pace_egl.h"
+#include "nv2a_pace_show.h"
 #if defined(XBOXRECOMP_ENCORE_MENU)
 #include "encore_menu_gl.h"   /* Android: Encore's menu (src/nv2a_dk/gl), same entry points */
 #include "../jsrf_maps.h"
@@ -3132,6 +3133,12 @@ static void sdl_menu_register(void)
  * RECOMP_PACE_TAIL (options.txt: pace_tail): 0 old, 1 new, ab both in turn,
  * old new new old, a minute each, with each one's account in the log
  * (nv2a_pace_meter.h). RECOMP_PACE_METER=1 keeps the account for 0 or 1.
+ *
+ * RECOMP_PACE_SHOW=1 (options.txt: pace_show): the new order also tells
+ * Android which refresh each frame is for (nv2a_pace_show.h), which is what
+ * keeps them even when the GPU finishes them on either side of one. It learns
+ * from the same times as the account, so that is kept too.
+ *
  * Only where this thread swaps the window itself: not with the device on a
  * thread of its own, nor with the presenter, which has its own way.
  *
@@ -3146,6 +3153,7 @@ static struct {
     double    came;                     /* when it reached the flip */
     double    refresh;
     unsigned  asked;
+    PaceShow  show;
 } g_pt;
 
 static int pace_tail_mode(void)
@@ -3160,10 +3168,20 @@ static int pace_tail_mode(void)
     }
     return v;
 }
+static int pace_show_on(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("RECOMP_PACE_SHOW");
+        v = e && atoi(e) && pace_tail_mode();
+        if (v) fprintf(stderr, "[PACE] RECOMP_PACE_SHOW=1: and each of its frames for a refresh of its own\n");
+    }
+    return v;
+}
 static int pace_meter_on(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("RECOMP_PACE_METER"); v = pace_tail_mode() == 2 || (e && atoi(e)); }
+    if (v < 0) { const char *e = getenv("RECOMP_PACE_METER"); v = pace_tail_mode() == 2 || pace_show_on() || (e && atoi(e)); }
     return v;
 }
 static void pace_account(void)
@@ -3172,6 +3190,7 @@ static void pace_account(void)
     int i;
     for (i = 0; i < 2; i++)
         if (pm_line(&g_pt.m, i, line, sizeof line)) fprintf(stderr, "[PACE] %s\n", line);
+    if (show_line(&g_pt.show, line, sizeof line)) fprintf(stderr, "[PACE] %s\n", line);
 }
 
 /* At a flip that shows a frame: the order this one takes. */
@@ -3193,7 +3212,11 @@ static void sdl_swap(void)
     PmFrame f;
     unsigned i;
     int r = 0;
-    if (!g_pt.use) { SDL_GL_SwapWindow(g_window); return; }
+    if (!g_pt.use) {
+        if (g_pt.show.asked) (void)pace_egl_show(0.0);
+        SDL_GL_SwapWindow(g_window);
+        return;
+    }
     memset(&f, 0, sizeof f);
     r = pace_egl_next(&f.id);
     if (r == 2) pm_drop(&g_pt.m);
@@ -3204,6 +3227,12 @@ static void sdl_swap(void)
     f.arm = g_pt.arm;
     f.counted = g_pt.counted && f.due > 0.0;
     f.late = f.due > 0.0 && g_pt.came > f.due;
+    if (pace_show_on()) {
+        double when = 0.0;
+        if (r == 2) show_forget_display(&g_pt.show);
+        if (r > 0 && f.arm == PM_NEW && pace_egl_display()) when = show_ask(&g_pt.show, f.due, f.period, &f.target);
+        if (!pace_egl_show(when)) f.target = 0.0;
+    }
     f.swapped = mono_now();
     SDL_GL_SwapWindow(g_window);
     if (r > 0) {
@@ -3212,6 +3241,11 @@ static void sdl_swap(void)
             PmFrame *p = pm_at(&g_pt.m, i);
             if (p->shown == PM_PENDING || p->ready == PM_PENDING)
                 (void)pace_egl_ask(p->id, &p->ready, &p->shown);
+            if (pace_show_on() && !p->learned && p->ready > 0.0 && p->shown > 0.0) {
+                p->learned = 1;
+                show_learn(&g_pt.show, p->refresh, p->due, p->period, p->ready, p->shown,
+                           p->target, p->arm == PM_NEW, p->late);
+            }
         }
         pm_settle(&g_pt.m);
     }

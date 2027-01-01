@@ -30,6 +30,11 @@ Not in any build yet: tested on a computer only, without the game.
   and writes to the log how many frames were ready in time, and how many were
   on the screen for as long as they should be. That the drawing belongs before
   the wait is Rossybergg's finding for ReJet.
+- **Android: each frame can be for one refresh of the screen.** In the cities a
+  phone's GPU finishes frames on either side of a refresh, so at 120 Hz one is
+  now and then up for 8 or 25 ms instead of 17. With `pace_show=1` beside
+  `pace_tail`, Encore tells Android when to show each one, no later than nearly
+  all of them are ready for. Off by default, and not tried on a phone yet.
 
 ## After 0.7.4 - in development
 

@@ -40,12 +40,14 @@ typedef struct {
     uint64_t id;
     double due, swapped, period, refresh;   /* seconds; due 0: not a paced frame */
     double ready, shown;                    /* seconds, PM_PENDING or PM_NEVER */
+    double target;                          /* the refresh asked for, 0: none (nv2a_pace_show.h) */
     int arm, counted, late;                 /* late: it reached the flip after its moment */
+    int learned;
 } PmFrame;
 
 typedef struct {
     uint64_t frames, ready_n, ready_ok, hist[PM_HIST];
-    uint64_t right, longer, longer_late, shorter, never, unknown;
+    uint64_t right, longer, longer_late, shorter, shorter_late, never, unknown;
     double swap_sum, screen_sum;            /* due to swap, due to on screen */
     uint64_t screen_n;
 } PmArm;
@@ -87,7 +89,7 @@ static inline void pm_settled(PaceMeter *m, const PmFrame *f)
         double on = floor((f->shown - m->last.shown) / f->refresh + 0.5);
         double want = m->last.period / f->refresh;
         if (fabs(on - want) < 0.75) a->right++;
-        else if (on < want) a->shorter++;
+        else if (on < want) { a->shorter++; if (m->last.late) a->shorter_late++; }
         else { a->longer++; if (f->late) a->longer_late++; }
     }
     m->last = *f;
@@ -150,10 +152,11 @@ static inline int pm_line(const PaceMeter *m, int arm, char *out, size_t n)
                       pm_ready_by(a, 0.05), pm_ready_by(a, 0.95));
     if (on && (size_t)k < n)
         k += snprintf(out + k, n - (size_t)k, "shown for the right time %.2f%% (longer %llu, of them %llu "
-                      "before a frame the game was late with; shorter %llu; never shown %llu); ",
+                      "before a frame the game was late with; shorter %llu, of them %llu such a frame itself; "
+                      "never shown %llu); ",
                       100.0 * (double)a->right / (double)on, (unsigned long long)a->longer,
                       (unsigned long long)a->longer_late, (unsigned long long)a->shorter,
-                      (unsigned long long)a->never);
+                      (unsigned long long)a->shorter_late, (unsigned long long)a->never);
     if (a->screen_n && (size_t)k < n)
         k += snprintf(out + k, n - (size_t)k, "on screen %.1f ms after due; ", 1000.0 * a->screen_sum / (double)a->screen_n);
     if ((size_t)k < n)

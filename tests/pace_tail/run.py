@@ -5,12 +5,16 @@ wait (RECOMP_PACE_TAIL) -- and the account that compares them.
   egl      src/nv2a_gl/nv2a_pace_egl.c against an EGL of the test's own: the
            extension missing, refused, on another clock, a window that is
            replaced, a frame that is never shown
+  show     src/nv2a_gl/nv2a_pace_show.h, the refresh each frame is for
+           (RECOMP_PACE_SHOW), with frames made up here
   flips    cut from src/nv2a_gl/nv2a_gl.c, verbatim: frame_pace, the window's
            drawing and the swap, on a clock, a GPU and a display that are
            simulated. Each order has to call things in its own order and wait
            once a flip, whatever there is to draw; the frame rate has to be
            the same; and on displays of 59.94 to 240 Hz, the new one's frames
-           have to be ready when they are due.
+           have to be ready when they are due. Then a city, where the GPU
+           finishes frames on either side of a refresh, with and without a
+           refresh asked for.
 
 The simulated phone starts a frame's GPU work at the first flush or swap and
 shows the newest finished picture at each refresh. It shows that the change
@@ -48,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="pace_tail-") as directory:
     (directory / "EGL").mkdir()
     (directory / "EGL/egl.h").write_text((here / "fake_egl.h").read_text(encoding="utf-8"), encoding="utf-8")
     inc = [f"-I{directory}", f"-I{root / 'src/nv2a_gl'}"]
-    for name, sources in (("meter", []), ("egl", [root / "src/nv2a_gl/nv2a_pace_egl.c"]), ("flips", [])):
+    for name, sources in (("meter", []), ("show", []), ("egl", [root / "src/nv2a_gl/nv2a_pace_egl.c"]), ("flips", [])):
         exe = str(directory / name)
         subprocess.run(["gcc", "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
                         "-Wno-unused-function", "-DPACE_EGL_TEST=1", *inc,
