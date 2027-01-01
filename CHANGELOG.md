@@ -26,7 +26,11 @@ Not in any build yet: tested on a computer only, without the game.
   phone's GPU finishes frames on either side of a refresh, so at 120 Hz one is
   now and then up for 8 or 25 ms instead of 17. With `pace_show=1` beside
   `pace_tail`, Encore tells Android when to show each one, no later than nearly
-  all of them are ready for. Off by default, and not tried on a phone yet.
+  all of them are ready for. On a phone at 120 Hz that made a city even (0.2% of
+  the frames off, against 2.3%), but each picture came 8 ms later than without,
+  because the phone showed nearly every frame a refresh after the one it was
+  asked for. Encore now notices that and asks earlier instead of waiting longer.
+  Off by default until a phone has run it.
 
 ## After 0.7.4 - in development
 

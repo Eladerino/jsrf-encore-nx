@@ -32,15 +32,20 @@ int main(void)
     for (i = 0; i < 300; i++) frame(2.0, 0.0, 0.0);
     CHECK(p.on_it == 300 && !p.after && !p.before && fabs(p.hold - 0.00825) < 0.0003, "frames where they were meant change nothing");
     was = p.lead;
-    for (i = 0; i < 9; i++) frame(2.0, 1.0, 0.0);
-    CHECK(p.lead == was, "late with %.1f ms to spare: the system's business", on * 1e3 - 2.0);
-    frame(9.5, 1.0, 0.0); frame(9.5, 1.0, 0.0);
-    CHECK(p.lead == was, "two late ones with just enough are, too");
+    for (i = 0; i < 9; i++) { frame(2.0, 1.0, 0.0); frame(2.0, 0.0, 0.0); }
+    CHECK(p.lead == was && !p.ahead, "late with %.1f ms to spare: the system's business", on * 1e3 - 2.0);
+    for (i = 0; i < 2; i++) { frame(9.5, 1.0, 0.0); frame(2.0, 0.0, 0.0); }
+    CHECK(p.lead == was && !p.ahead, "two late ones with just enough are, too");
     for (i = 0; i < SHOW_FORGET; i++) frame(2.0, 0.0, 0.0);
-    frame(9.5, 1.0, 0.0);
-    CHECK(p.lead == was, "and forgotten in time");
-    frame(9.5, 1.0, 0.0); frame(9.5, 1.0, 0.0);
-    CHECK(p.lead > was && p.lead < was + R / 2 + 0.0006, "three are not: it needs %.1f ms", p.lead * 1e3);
+    for (i = 0; i < 2; i++) { frame(9.5, 1.0, 0.0); frame(2.0, 0.0, 0.0); }
+    CHECK(p.lead == was && !p.ahead, "and forgotten in time");
+    frame(9.5, 1.0, 0.0); frame(2.0, 0.0, 0.0);
+    CHECK(p.lead == was && p.ahead > 0.0, "three are not: asked for %.1f ms earlier", p.ahead * 1e3);
+    t = show_ask(&p, due, F, &target);
+    CHECK(fabs(target - t - R / 2 - p.ahead) < 1e-9, "than half a refresh before the one meant");
+    for (i = 0; i < 20; i++) frame(2.0, 0.0, 0.0);
+    for (i = 0; i < 3; i++) { frame(9.5, 1.0, 0.0); frame(9.5, 1.0, 0.0); frame(2.0, 0.0, 0.0); }
+    CHECK(p.lead > was && p.lead < was + R / 2 + 0.0006, "three more: it needs %.1f ms", p.lead * 1e3);
     was = p.lead;
     for (i = 0; i < 300; i++) frame(2.0, 0.0, 0.0);
     frame(11.0, 0.0, 0.0);
@@ -61,6 +66,12 @@ int main(void)
           last = target;
       }
       CHECK(changes == 1, "a drift of one refresh in %d frames: %d change", 2000, changes); }
+    /* Every frame a refresh after the one meant, whatever is done. */
+    due = target; p.target = 0.0;
+    for (i = 0; i < 100; i++) frame(2.0, 0.0, 0.0);
+    was = p.lead;
+    for (i = 0; i < 2000; i++) frame(2.0, 1.0, 0.0);
+    CHECK(p.as_it_is && !p.ahead && p.off == 1 && p.lead == was, "all late by one: no longer for it, and left alone after %u tries", p.moved);
     show_forget_display(&p);
     CHECK(show_ask(&p, due, F, &target) == 0.0, "another display: learned again");
     return failures != 0;

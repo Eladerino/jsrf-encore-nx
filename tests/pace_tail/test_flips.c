@@ -47,18 +47,25 @@ static double s_wanted, s_slip;             /* asked for the next swap; one refr
 static int s_can_show = 1, s_display = 1;
 static uint64_t s_ids = 1, s_latched;           /* the next number; the newest shown so far */
 static double s_vsync = 100.0;
+static double s_ahead;                  /* in refreshes: how long before a frame is seen the compositor thinks it will be */
+static double s_sneak;                  /* one in how many it takes before it is finished, as some do */
+static int s_deep = 1, s_every = 1;     /* refreshes from taken to seen; it only takes one at every so many, less than 0 the ones between */
 /* The compositor takes the newest frame that is finished and not wanted later
  * than the refresh it is for, if it hasn't yet; an older one is gone then. What it takes is on screen a refresh later. */
 static void display_to(double t)
 {
+    static unsigned n;
     for (; s_vsync <= t; s_vsync += s_refresh) {
         uint64_t i = s_ids - 1;
+        double seen = s_vsync + s_deep * s_refresh, soon;
+        if ((++n + (s_every < 0)) % (unsigned)abs(s_every)) continue;
         if (s_slip > 0.0 && rnd(0.0, 1.0) < s_slip) continue;
-        while (i > s_latched && (s_buf[i % KEEP].queued > s_vsync || s_buf[i % KEEP].ready > s_vsync
-                                 || s_buf[i % KEEP].wanted >= s_vsync + s_refresh)) i--;
+        soon = s_sneak > 0.0 && rnd(0.0, 1.0) < s_sneak ? seen - 0.0015 : s_vsync;
+        while (i > s_latched && (s_buf[i % KEEP].queued > s_vsync || s_buf[i % KEEP].ready > soon
+                                 || s_buf[i % KEEP].wanted >= seen - s_ahead * s_refresh)) i--;
         if (i <= s_latched) continue;
         while (++s_latched < i) s_buf[s_latched % KEEP].shown = PM_NEVER;
-        s_buf[i % KEEP].shown = s_vsync + s_refresh;
+        s_buf[i % KEEP].shown = seen;
     }
 }
 static int s_asked;
@@ -317,9 +324,47 @@ static void shown_odd(void)
       for (i = 0; i < 60; i++) city_flip();
       CHECK(g_pt.show.asked == n && s_wanted == 0.0, "a display that doesn't give its times: nothing asked for"); }
     s_display = 1; s_can_show = 0; s_wanted = 0.0;
-    for (i = 0; i < 60; i++) city_flip();
-    CHECK(s_wanted == 0.0 && !pm_at(&g_pt.m, 0)->target, "a phone that can't be asked: as without");
+    city_flip();
+    { unsigned long n = g_pt.show.asked, c = g_pt.show.counted;
+      for (i = 0; i < 60; i++) city_flip();
+      CHECK(s_wanted == 0.0 && !pm_at(&g_pt.m, 0)->target && g_pt.show.asked == n && g_pt.show.counted == c,
+            "a phone that can't be asked: as without, and no more counted"); }
     CHECK(!s_wrong, "the renderer's GL state is as it was after each");
+}
+/* Phones where a time asked for is not the refresh it is shown at, all along or
+ * from some moment on: as on one at 120 Hz, where nearly every frame came a
+ * refresh after the one meant, however much longer it was given. Now and then
+ * they take a frame before it is finished, which makes them look quicker. */
+static struct { const char *what; double ahead; int deep, every; double more; } s_phones[] = {
+    { "as before",                                     0.00, 1, 1, 1.0 },
+    { "it counts frames as shown 2 ms early",          0.25, 1, 1, 1.0 },
+    { "5 ms early",                                    0.60, 1, 1, 1.0 },
+    { "a whole refresh early",                         1.00, 1, 1, 1.0 },
+    { "it takes two refreshes, and counts them",       0.00, 2, 1, 9.0 },
+    { "it takes two and counts one",                   1.00, 2, 1, 9.0 },
+    { "it only shows this game at every other one",    0.00, 1, 2, 9.0 },
+    { "or at the ones between",                        0.00, 1, -2, 9.0 },
+}, *s_phone;
+static double s_phase;
+static void shown_phone(void)
+{
+    const PmArm *w = &g_pt.m.arm[PM_NEW];
+    PmArm was;
+    char line[512];
+    double on, odd, first;
+    int i;
+    setup("1"); setenv("RECOMP_PACE_SHOW", "1", 1);
+    s_refresh = 1.0 / 120.0; s_vsync = 100.0 + s_phase * s_refresh; s_gpu_lo = 4.0; s_gpu_hi = 9.0; s_sneak = 0.2;
+    for (i = 0; i < 3600; i++) city_flip();
+    first = 1000.0 * w->screen_sum / (double)w->screen_n;
+    s_ahead = s_phone->ahead; s_deep = s_phone->deep; s_every = s_phone->every;
+    for (i = 0; i < 1800; i++) city_flip();
+    was = *w;
+    for (i = 0; i < 7200; i++) city_flip();
+    on = 1000.0 * (w->screen_sum - was.screen_sum) / (double)(w->screen_n - was.screen_n);
+    odd = 100.0 * (double)(w->longer + w->shorter + w->never - was.longer - was.shorter - was.never) / 7200.0;
+    if (show_line(&g_pt.show, line, sizeof line)) printf("    %s\n", line);
+    CHECK(odd < 0.35 && on < first + s_phone->more, "%s: %.2f%% uneven, on screen %.1f ms after due, %.1f before", s_phone->what, odd, on, first);
 }
 static void shown_old(void)
 {
@@ -372,6 +417,7 @@ int main(void)
     if (!freopen("/dev/null", "w", stderr)) return 1;
     alone(old_order); alone(new_order); alone(slow); alone(shown_odd); alone(shown_old);
     for (i = 0; i < sizeof hz / sizeof *hz; i++) { s_hz = hz[i]; alone(compare); alone(shown); }
+    for (i = 0; i < sizeof s_phones / sizeof *s_phones; i++) for (s_phase = 0.0; s_phase < 1.0; s_phase += 0.25) { s_phone = &s_phones[i]; alone(shown_phone); }
     s_hz = 120.0; s_late = 0.05; alone(shown); s_slip = 0.0005; alone(shown);
     s_hz = 120.3; s_says = 1.0 / 120.0; alone(shown);
     return failures != 0;
