@@ -18124,20 +18124,24 @@ static int talk_under(uint32_t node, double now)
 }
 
 /* Run the portrait's own draw once for what it says of the picture, with
- * nothing of it to see (talk_tex_scan), and take a copy for the overlay. */
-static void talk_face_read(uint32_t who, double now)
+ * nothing of it to see (talk_tex_scan), and take a copy for the overlay. The
+ * signs beside the face are left out of it, as its own test for none does. */
+static void talk_face_read(uint32_t node, uint32_t who, double now)
 {
     static uint32_t w[4096];
     static uint8_t px[sizeof s_face_px];
     const uint32_t dev = MEM32(0x0019DCE0u);
-    uint32_t a = 0, z, n = 0, i, va = 0;
+    uint32_t a = 0, z, n = 0, i, va = 0, sign;
     const char *why = NULL;
     TalkTex t;
     TalkTexInfo f;
     memset(&t, 0, sizeof t);
     memset(&f, 0, sizeof f);
     if (hud_ptr_ok(dev, 0x35Cu) && !(MEM32(dev + 8u) & 4u)) a = MEM32(dev);     /* 4: a list being recorded */
+    sign = MEM32(node + TALK_FACE_SIGN);
+    MEMW32(node + TALK_FACE_SIGN, 0);
     hud_px_through(PX_FACE);
+    MEMW32(node + TALK_FACE_SIGN, sign);
     z = a ? MEM32(dev) : 0;
     if (z > a && !((a | z) & 3u) && z - a <= sizeof w && ws_mapped_span(a, z - a)) n = (z - a) / 4u;
     for (i = 0; i < n; i++) w[i] = MEM32(a + 4u * i);
@@ -18188,7 +18192,7 @@ static void hud_face_caught(void)
     if (who != trying) { trying = who; s_face_tries = 0; }
     if ((!s_face_have || s_face_who != who) && s_face_tries < 5) {
         s_face_tries++;
-        talk_face_read(who, now);
+        talk_face_read(node, who, now);
         return;
     }
     g_esp += 8;                                 /* ret 4 */

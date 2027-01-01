@@ -1792,8 +1792,9 @@ static void sdl_cfg_set(const char *key, int val)
         fclose(in);
     }
     /* Review 3 (row 1114): as in the menu core's writer -- a store
-     * that is there but could not be read is left as it stands. */
-    if (!in && safe_store_unreadable(path)) {
+     * that is there but could not be read is never rebuilt over: it
+     * is kept aside if it isn't ours to read, or left as it stands. */
+    if (!in && safe_store_unreadable(path) && !safe_store_aside(path)) {
         fprintf(stderr, "[SAFE] %s is there but cannot be read; leaving it as it stands\n", path);
         return;
     }
@@ -2690,8 +2691,9 @@ static void switch_options_set(const char *key, int val, int drop)
         fclose(in);
     }
     /* Review 3 (row 1114): as in the menu core's writer -- a store
-     * that is there but could not be read is left as it stands. */
-    if (!in && safe_store_unreadable(path)) {
+     * that is there but could not be read is never rebuilt over: it
+     * is kept aside if it isn't ours to read, or left as it stands. */
+    if (!in && safe_store_unreadable(path) && !safe_store_aside(path)) {
         fprintf(stderr, "[SAFE] %s is there but cannot be read; leaving it as it stands\n", path);
         return;
     }

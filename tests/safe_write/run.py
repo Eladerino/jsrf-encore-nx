@@ -42,6 +42,7 @@ cases = {
     "kernel": ["kernel: save guest paths recognised, disc/cache paths not",
                "kernel: never-closed write leaves the old save intact",
                "kernel: close renames the temp over the save, whole NEW"],
+    "aside": ["aside: an unreadable store is kept aside whole, and the change saved"],
     "append": ["append: key appended after a newline-less last line lands on its own line",
                "append: newline-terminated store gains no blank line",
                "append: empty store takes the appended line as it is",

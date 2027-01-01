@@ -64,6 +64,16 @@ final class Settings {
         StringBuilder out = new StringBuilder();
         boolean done = false;
         File src = f.isFile() ? f : new File(f.getPath() + ".bak");
+        if (src.isFile() && !src.canRead()) {
+            // Not this app's to read (put there over adb, say): kept
+            // aside whole, or every change would be refused from now
+            // on without a word (port/safe_write.h, safe_store_aside).
+            File to = new File(src.getPath() + ".unreadable");
+            for (int k = 2; to.exists() && k < 10; k++)
+                to = new File(src.getPath() + ".unreadable" + k);
+            if (to.exists() || !src.renameTo(to)) return;
+            src = f.isFile() ? f : new File(f.getPath() + ".bak");
+        }
         if (src.isFile()) {
             try (BufferedReader r = new BufferedReader(new FileReader(src))) {
                 String line;

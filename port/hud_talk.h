@@ -39,7 +39,8 @@
 #define TALK_PAGE_KIND  0x100u  /* 1: the page asks something */
 #define TALK_PAGES_MAX  64u
 #define TALK_FACE    0x44u      /* the portrait's node (0xFFA80): whose picture */
-#define TALK_FACE_NEED 0x48u
+#define TALK_FACE_SIGN 0x48u    /* the signs that turn beside it, a model of their own, which it draws after the face: 0 for none */
+#define TALK_FACE_NEED 0x4Cu
 
 /* A mission's spoken call (0xFB380), a node of its own: its box and face are
  * one model, and its words a line that runs through it. */
@@ -230,21 +231,24 @@ static inline int talk_named(const char *typed)
 static inline int talk_caption(const char *typed) { return !strncmp(typed, "$x320$n$x", 9); }
 
 /* ---- The caller's picture ------------------------------------------------
- * The portrait's one draw binds the picture, so what it sent the GPU says
- * where it is: the words the port finds between the pushbuffer's put before
- * the draw and after it. */
+ * The portrait's draw binds the picture, so what it sent the GPU says where
+ * it is: the words the port finds between the pushbuffer's put before the
+ * draw and after it. It draws two things, the face and then the signs beside
+ * it, whose sheet of bits was what the first test build showed (Dec 31,
+ * 2026): so the face is the first of them, and the port leaves the signs out
+ * besides (TALK_FACE_SIGN). */
 typedef struct {
     uint32_t offset, format, rect, pitch, palette;
     int found;
 } TalkTex;
 
-/* n words of the pushbuffer: the last texture set on stage 0 in *t, and the
- * vertices of every draw blanked, so nothing shows of a draw run only to be
+/* n words of the pushbuffer: the texture on stage 0 as the first thing is
+ * drawn in *t, or the last one set if nothing is, and the vertices of every draw blanked, so nothing shows of a draw run only to be
  * read (its state still arrives, as the title's own copy of it says it did).
  * 0 when the words aren't whole commands: nothing is changed then. */
 static inline int talk_tex_scan(uint32_t *w, uint32_t n, TalkTex *t)
 {
-    uint32_t i, k, pass;
+    uint32_t i, k, pass, drawn = 0;
     memset(t, 0, sizeof *t);
     for (pass = 0; pass < 2; pass++)
         for (i = 0; i < n; i += 1 + (w[i] >> 18 & 0x7FFu)) {
@@ -259,8 +263,9 @@ static inline int talk_tex_scan(uint32_t *w, uint32_t n, TalkTex *t)
                 }
                 continue;
             }
-            for (k = 0; k < count; k++)
+            for (k = 0; k < count && !drawn; k++)
                 switch (method + (inc ? 4 * k : 0)) {
+                case 0x17FC: drawn = w[i + 1 + k] && t->found == 3; break;  /* a shape begins */
                 case 0x1B00: t->offset = w[i + 1 + k]; t->found |= 1; break;
                 case 0x1B04: t->format = w[i + 1 + k]; t->found |= 2; break;
                 case 0x1B10: t->pitch = w[i + 1 + k] >> 16; break;

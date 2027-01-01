@@ -269,6 +269,42 @@ static inline int safe_store_unreadable(const char *path)
     return !safe_open_miss_is_absence(e);
 }
 
+/* A store the system won't let this process read, for who it belongs to and
+ * not for a fault of the moment, would refuse every change made in the menu
+ * from then on, without a word: on Brandon's phone a settings.bak put there
+ * over adb did that for four days (Dec 31, 2026, row 2135). So it is moved
+ * aside, whole, as <name>.unreadable, and the log says so; what it held read
+ * as the defaults already, and it can be put back. 1 when path can be written
+ * afresh now, 0 to leave it as it stands. */
+static inline int safe_store_aside(const char *path)
+{
+    static const char *const end[2] = { "", ".bak" };
+    char from[1200], to[1220];
+    int i, k;
+    for (i = 0; i < 2; i++) {
+        FILE *f;
+        if (!safe_name_with(path, end[i], from, sizeof from)) return 0;
+        errno = 0;
+        f = fopen(from, "rb");
+        if (f) { fclose(f); continue; }
+        if (safe_open_miss_is_absence(errno)) continue;
+        if (errno != EACCES && errno != EPERM) return 0;
+        for (k = 0; k < 9; k++) {               /* an older one is kept as well */
+            snprintf(to, sizeof to, k ? "%s.unreadable%d" : "%s.unreadable", from, k + 1);
+            f = fopen(to, "rb");
+            if (f) { fclose(f); continue; }
+            if (safe_open_miss_is_absence(errno)) break;
+        }
+        if (k == 9 || rename(from, to) != 0) {
+            fprintf(stderr, "[SAFE] %s can't be read or moved (errno %d)\n", from, errno);
+            return 0;
+        }
+        safe_commit_device();
+        fprintf(stderr, "[SAFE] %s can't be read by the game: kept as %s, and a new one is written\n", from, to);
+    }
+    return !safe_store_unreadable(path);
+}
+
 /* Boot-time restore (row 900 (b)): path is missing but path.bak
  * survives -- copy the backup back into place (the .bak itself is
  * kept) and log it. Returns 1 when a file was restored. */
@@ -282,8 +318,13 @@ static inline int safe_restore_missing(const char *path)
     if (!path) return 0;
     { FILE *probe = fopen(path, "rb"); if (probe) { fclose(probe); return 0; } }
     if (!safe_name_with(path, ".bak", bak, sizeof bak)) return 0;
+    errno = 0;
     in = fopen(bak, "rb");
-    if (!in) return 0;
+    if (!in) {
+        if (!safe_open_miss_is_absence(errno))
+            fprintf(stderr, "[SAFE] %s is missing, and %s can't be read (errno %d)\n", path, bak, errno);
+        return 0;
+    }
     out = fopen(path, "wb");
     if (!out) { fclose(in); return 0; }
     while ((nr = fread(buf, 1, sizeof buf, in)) > 0)

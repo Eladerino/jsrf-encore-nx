@@ -318,6 +318,47 @@ static int case_append(void)
     return 0;
 }
 
+/* A store this process may not read, as adb leaves one: kept aside whole, and
+ * the next write goes through. Root reads anything, so it is somebody else
+ * who does this part, in a folder of their own. */
+static int case_aside(void)
+{
+    char d[] = "/tmp/safe_aside-XXXXXX", path[64], bak[80], to[120], line[80];
+    int st, two;
+    pid_t pid;
+    if (!mkdtemp(d)) die("aside: no folder");
+    chmod(d, 0777);
+    fflush(stdout);
+    if (!(pid = fork())) {
+        if (!getuid() && (setgid(65534) || setuid(65534))) _exit(9);
+        for (two = 0; two < 2; two++) {         /* the .bak alone, then the file itself beside an older one kept */
+            FILE *f;
+            snprintf(path, sizeof path, "%s/settings", d);
+            snprintf(bak, sizeof bak, "%s%s", path, two ? "" : ".bak");
+            snprintf(to, sizeof to, "%s.unreadable", bak);
+            if (two) { remove(path); snprintf(line, sizeof line, "%s.bak", path); remove(line); write_raw(to, "older\n"); snprintf(to, sizeof to, "%s.unreadable2", bak); }
+            write_raw(bak, "stick_hide=1\n");
+            chmod(bak, 0);
+            if (!safe_store_unreadable(path)) _exit(2);
+            if (!safe_store_aside(path) || safe_store_unreadable(path)) _exit(3);
+            if (!safe_write_bytes(path, "fps=60\n", 7)) _exit(4);
+            if (!(f = safe_fopen_read_text(path)) || !fgets(line, sizeof line, f) || strcmp(line, "fps=60\n")) _exit(5);
+            fclose(f);
+            chmod(to, 0600);
+            if (!(f = fopen(to, "rb")) || !fgets(line, sizeof line, f) || strcmp(line, "stick_hide=1\n")) _exit(6);
+            fclose(f);
+        }
+        if (!safe_store_aside(path)) _exit(7);  /* nothing in the way: nothing moved */
+        if ((two = access(path, F_OK)) != 0) _exit(8);
+        _exit(0);
+    }
+    waitpid(pid, &st, 0);
+    { char c[160]; snprintf(c, sizeof c, "rm -rf %s", d); if (system(c)) {} }
+    if (!WIFEXITED(st) || WEXITSTATUS(st)) { fprintf(stderr, "aside: %d\n", WEXITSTATUS(st)); die("aside"); }
+    printf("aside: an unreadable store is kept aside whole, and the change saved\n");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *root = getenv("SAFE_WRITE_TEST_ROOT");
@@ -327,6 +368,7 @@ int main(int argc, char **argv)
     if (!strcmp(argv[1], "steps")) return case_steps();
     if (!strcmp(argv[1], "bak")) return case_bak();
     if (!strcmp(argv[1], "restore")) return case_restore();
+    if (!strcmp(argv[1], "aside")) return case_aside();
     if (!strcmp(argv[1], "kernel")) return case_kernel();
     if (!strcmp(argv[1], "append")) return case_append();
     fprintf(stderr, "unknown case %s\n", argv[1]);

@@ -248,9 +248,9 @@ static void file_set_locked(const char *path, const char *key, const char *val, 
     }
     /* Review 3 (row 1114): a store that is there but could not be
      * read (and has no readable .bak) must not be rebuilt from
-     * nothing over contents nobody saw: leave the file as it
-     * stands. */
-    if (!in && safe_store_unreadable(path)) {
+     * nothing over contents nobody saw: it is kept aside if it isn't
+     * ours to read (safe_store_aside), or left as it stands. */
+    if (!in && safe_store_unreadable(path) && !safe_store_aside(path)) {
         fprintf(stderr, "[SAFE] %s is there but cannot be read; leaving it as it stands\n", path);
         return;
     }
@@ -1272,8 +1272,20 @@ static const char *k_wide_choices[] = { "4:3", "STRETCH", "TRUE WIDE", "TRUE WID
 #else
 static const char *k_wide_choices[] = { "4:3", "STRETCH", "TRUE WIDE" };
 #endif
+/* The ones that wait for the next start say so, as the rows marked
+ * (RESTART) do: one picked and not there yet read as in force (Dec 31,
+ * 2026, TRUE WIDE 21:9 over a picture with bars). Which they are depends
+ * on the shape this start has. */
+static void wide_names(void)
+{
+    static const char *const later[] = { "4:3 (RESTART)", "STRETCH (RESTART)", "TRUE WIDE (RESTART)", "TRUE WIDE 21:9 (RESTART)" };
+    static const char *const live[] = { "4:3", "STRETCH", "TRUE WIDE", "TRUE WIDE 21:9" };
+    int i;
+    for (i = 0; i < (int)(sizeof k_wide_choices / sizeof k_wide_choices[0]); i++)
+        k_wide_choices[i] = i != s_wide_live && (i >= 2 || s_wide_live >= 2) ? later[i] : live[i];
+}
 static int  wide_get(intptr_t a)
-{ (void)a; wide_choice_init(); return s_wide_choice; }
+{ (void)a; wide_choice_init(); wide_names(); return s_wide_choice; }
 static void wide_set(intptr_t a, int i)
 { int on = i != 0, stretch = i != 2;   /* 4:3 stores stretch=1: widescreen on alone is never true wide */
 #if defined(__ANDROID__)

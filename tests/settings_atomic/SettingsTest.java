@@ -61,9 +61,9 @@ public class SettingsTest {
         check(!litter, "no temp files left behind by completed writes");
 
         // Review 3: a settings file that is there but cannot be
-        // read (an open failure other than simply missing) must be
-        // left exactly as it stands by a set -- never rebuilt from
-        // the one new line. (Skipped when the process is privileged
+        // read (an open failure other than simply missing) is never
+        // rebuilt from the one new line: it is kept aside whole, and
+        // the change is saved all the same (row 2135). (Skipped when the process is privileged
         // enough that the permission bit does not block the read.)
         File locked = new File(dir, "locked");
         write(locked, "scale=7\nfps=30\n");
@@ -76,10 +76,20 @@ public class SettingsTest {
         }
         if (blocked) {
             Settings.set(locked, "scale", 9);
-            locked.setReadable(true, false);
-            check(new String(Files.readAllBytes(locked.toPath()))
+            File aside = new File(dir, "locked.unreadable");
+            aside.setReadable(true, false);
+            check(new String(Files.readAllBytes(aside.toPath()))
                       .equals("scale=7\nfps=30\n"),
-                  "unreadable settings file left exactly as it stands");
+                  "unreadable settings file kept aside whole");
+            check(Settings.get(locked, "scale", 0) == 9, "and the change is saved");
+            // the phone's case: no live file, and a .bak that can't be read
+            File only = new File(dir, "only"), onlyBak = new File(dir, "only.bak");
+            write(onlyBak, "scale=3\n");
+            onlyBak.setReadable(false, false);
+            check(Settings.get(only, "scale", 2) == 2, "reads as the default");
+            Settings.set(only, "scale", 4);
+            check(Settings.get(only, "scale", 2) == 4 && new File(dir, "only.bak.unreadable").isFile(),
+                  "an unreadable .bak no longer stops a change");
         } else {
             System.out.println("settings_atomic: unreadable-file case skipped (reads not blocked)");
         }

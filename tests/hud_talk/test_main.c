@@ -89,6 +89,15 @@ static void scan(void)
     for (j = 11; j < 16; j++) CHECK(w[j] == 0);
     CHECK(w[17] == 0 && w[18] == was[18] && w[19] == 0);
     w[3] = 0x80000002u; CHECK(!talk_tex_scan(w, n, &t));
+    {   /* the face, then the signs beside it with a sheet of their own: the face's it is */
+        uint32_t two[] = { H(0x1B00, 2), 0x345000, 0x06610C2A, H(0x17FC, 1), 6, H(0x1810, 1), 0x03000000, H(0x17FC, 1), 0,
+                           H(0x1B00, 2), 0xCA6000, 0x09910E2A, H(0x1B10, 1), 0x02000000, H(0x17FC, 1), 6, H(0x1810, 1), 0x03000000, H(0x17FC, 1), 0 };
+        /* something drawn before there is any texture doesn't settle it */
+        uint32_t late[] = { H(0x17FC, 1), 6, H(0x17FC, 1), 0, H(0x1B00, 2), 0x345000, 0x06610C2A, H(0x17FC, 1), 6, H(0x17FC, 1), 0 };
+        CHECK(talk_tex_scan(two, sizeof two / sizeof two[0], &t) && t.found && t.offset == 0x345000 && t.format == 0x06610C2A && !t.pitch);
+        CHECK(two[5] == (0x40000000u | H(0x100, 1)) && two[16] == (0x40000000u | H(0x100, 1)) && two[10] == 0xCA6000);
+        CHECK(talk_tex_scan(late, sizeof late / sizeof late[0], &t) && t.found && t.offset == 0x345000);
+    }
     CHECK(talk_tex_scan(was, 3, &t) && !t.found);
 }
 
