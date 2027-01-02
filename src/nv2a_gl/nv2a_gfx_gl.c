@@ -1486,8 +1486,13 @@ static void set_consts(uint32_t draw_layout, uint32_t const_mask,
  * has taken RING_SLOW_MS in one frame, the rest of that frame goes the old
  * way, and the third time the ring is given up for the run.
  *
- * RECOMP_GL_SMALL_RING: 0 as before (the default until a phone has shown it is
- * worth having), 1 the ring, ab each in turn. Either starts
+ * This one halved the time between frames there, on that phone: 34.8 to 17.5 ms
+ * in 99th Street's widest view, with sending down from 19.2 to 0.1 ms and the
+ * graphics chip at 6.4 ms either way (test build vc277, 120 frames of each in
+ * turn). So Android has it on (jsrf_android.c); nothing else has been measured.
+ *
+ * RECOMP_GL_SMALL_RING: 0 as before (the default but for Android), 1 the ring,
+ * ab each in turn. Either starts
  * RECOMP_GL_SMALL_RING_AFTER seconds into the run (90), past the title and
  * into the game. ab and RECOMP_GL_DRAWCOST=1 also write what the draws cost to
  * the log, every ten seconds (draw_cost.h). All three names are in
