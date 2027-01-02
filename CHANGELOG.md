@@ -10,9 +10,7 @@ its version. Downloads are on the
 [Releases](https://github.com/JuMatt/JetSetRadioFuture-Unleashed/releases)
 page.
 
-## After 0.7.5 - in development
-
-Not in any build yet: tested on a computer only, without the game.
+## 0.8.0
 
 - **The music can't lock itself up.** The game's music library counts on the
   Xbox having one processor. Here, changing or stopping a song at the wrong
@@ -62,10 +60,6 @@ Not in any build yet: tested on a computer only, without the game.
   off; `small_draws=ab` plays 120 frames of each in turn and writes to the log
   what both cost. `RECOMP_GL_SMALL_RING=1` turns it on elsewhere, not measured
   there, and `RECOMP_GL_DRAWCOST=1` does the account alone.
-
-## After 0.7.4 - in development
-
-Not in any build yet: tested on a computer only.
 
 - **Windows is back in step.** The keyboard and the mouse work the menu, and
   a Windows build has everything up to 0.7.5.
