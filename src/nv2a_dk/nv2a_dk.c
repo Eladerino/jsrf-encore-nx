@@ -878,7 +878,11 @@ static uint32_t    s_queue_scratch;     /* the queue's scratch per warp */
 static const char *dk_dir(void)
 {
 #ifndef JSRF_SD_HOME
-#define JSRF_SD_HOME "sdmc:/switch/jsrf-encore"
+#  if defined(__SWITCH__) && defined(SWITCH_BASE)
+#  define JSRF_SD_HOME SWITCH_BASE
+#  else
+#  define JSRF_SD_HOME "sdmc:/switch/jsrf-encore"
+#  endif
 #endif
     const char *d = getenv("RECOMP_DK_DIR");
     return d && *d ? d : JSRF_SD_HOME;

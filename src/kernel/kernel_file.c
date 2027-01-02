@@ -1759,7 +1759,11 @@ static NTSTATUS posix_delete(const char *host_path)
  * beside the game folder for the purpose. */
 static int switch_dir_fd(void)
 {
+#ifdef SWITCH_BASE
+    static const char ph[] = SWITCH_BASE "/.dir-handle";
+#else
     static const char ph[] = "sdmc:/switch/jsrf-encore/.dir-handle";
+#endif
     int fd = open(ph, O_RDONLY);
     if (fd < 0) {
         int c = open(ph, O_WRONLY | O_CREAT, 0644);

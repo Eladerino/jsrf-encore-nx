@@ -920,6 +920,16 @@ if(SWITCH)
         target_compile_definitions(jsrf_recomp PRIVATE JSRF_SWITCH_BASE_DEFAULT=1)
     endif()
     message(STATUS "Switch data folder: ${JSRF_SWITCH_BASE}")
+    # Two of the paths live in the vendored targets (the kernel's
+    # dir-handle file, the deko3d pack home and menu skin): the
+    # same definition goes on those targets too, or their Switch
+    # branches keep the release folder.
+    foreach(_jsrf_base_tgt IN ITEMS xbox_kernel xbox_nv2a_dk)
+        if(TARGET ${_jsrf_base_tgt})
+            target_compile_definitions(${_jsrf_base_tgt} PRIVATE
+                SWITCH_BASE="${JSRF_SWITCH_BASE}")
+        endif()
+    endforeach()
     nx_generate_nacp(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jsrf_recomp.nacp"
         NAME "JSRF Encore"

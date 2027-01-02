@@ -652,7 +652,17 @@ bool dk_menu_skin_init(void)
         if (!load_core(root)) return false;
     }
 #else
-    if (!load_core("sdmc:/switch/jsrf-encore/game/Media/")) return false;
+    /* The Switch glue names the build's own game folder in
+     * JSRF_GAME_DIR (the Android branch above does the same);
+     * the release folder is the fallback when it is unset. */
+    {
+        const char *g = getenv("JSRF_GAME_DIR");
+        char root[1024];
+        if (g && *g) {
+            snprintf(root, sizeof root, "%s/Media/", g);
+            if (!load_core(root)) return false;
+        } else if (!load_core("sdmc:/switch/jsrf-encore/game/Media/")) return false;
+    }
 #endif
     g_atlas_tex = register_rgba(g_atlas, kAtlasW, kAtlasH);
     g_font_tex = register_rgba(g_font, 256, 256);

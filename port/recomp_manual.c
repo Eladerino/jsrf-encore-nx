@@ -2039,6 +2039,17 @@ extern void xbox_music_mix_select(int set);
 extern void xbox_now_playing_notify_id(uint32_t id);
 extern int  xbox_now_playing_id_replaced(uint32_t id);
 
+/* The Switch card folder the three paths below hang off: the
+ * build's SWITCH_BASE when the Switch build defines it (the
+ * JSRF_SWITCH_BASE knob in port/CMakeLists.txt), the release
+ * folder otherwise. At the default the strings are the ones that
+ * were always here. */
+#if defined(__SWITCH__) && defined(SWITCH_BASE)
+#define RECOMP_SWITCH_BASE SWITCH_BASE
+#elif defined(__SWITCH__)
+#define RECOMP_SWITCH_BASE "sdmc:/switch/jsrf-encore"
+#endif
+
 /* The custom_tracks folder, for the menu's scan (nv2a_dk_menu.c) and
  * the fires below: on the Switch the one beside the game on the card,
  * as always; elsewhere JSRF_CUSTOM_TRACKS when set, else the folder the
@@ -2050,7 +2061,7 @@ extern int  xbox_now_playing_id_replaced(uint32_t id);
 const char *recomp_custom_tracks_dir(void)
 {
 #if defined(__SWITCH__)
-    return "sdmc:/switch/jsrf-encore/custom_tracks";
+    return RECOMP_SWITCH_BASE "/custom_tracks";
 #else
     /* The menu's scan and the game thread's fires can both be first to
      * ask: one writes the path, the other waits the moment that takes
@@ -2088,7 +2099,7 @@ const char *recomp_custom_tracks_dir(void)
 const char *recomp_graffiti_import_dir(void)
 {
 #if defined(__SWITCH__)
-    return "sdmc:/switch/jsrf-encore/mods/graffiti-import";
+    return RECOMP_SWITCH_BASE "/mods/graffiti-import";
 #else
     static char dir[512];
     static volatile int state;
@@ -2115,7 +2126,7 @@ const char *recomp_graffiti_import_dir(void)
 static const char *grfi_ledger_path(void)
 {
 #if defined(__SWITCH__)
-    return "sdmc:/switch/jsrf-encore/graffiti_ledger.txt";
+    return RECOMP_SWITCH_BASE "/graffiti_ledger.txt";
 #else
     static char dir[512];
     static volatile int state;
