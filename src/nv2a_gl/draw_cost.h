@@ -25,10 +25,11 @@ enum { DC_OLD = 0, DC_RING = 1, DC_WAYS = 2, DC_BINS = 4 };
 #define DC_TURN    120          /* frames of each way in turn */
 #define DC_SETTLE  6            /* not counted after a change: the frames in
                                  * flight were made the other way */
-#define DC_SLOWEST 250.0        /* ms: a longer gap is a load or a pause */
+#define DC_SLOWEST 250.0        /* ms: a longer gap is a load or a pause, or a
+                                 * fault: left out of the sums and counted */
 
 typedef struct {
-    unsigned long n, n_gpu;
+    unsigned long n, n_gpu, slow;
     double apart, draws, small, sent, drawing, swap, gpu;   /* sums, ms */
 } DcSum;
 
@@ -66,8 +67,9 @@ static inline int dc_frame(DcAccount *a, const DcFrame *f)
 {
     int b = dc_bin(f->draws);
     DcSum *s;
-    if (a->turn < DC_SETTLE || f->apart <= 0.0 || f->apart > DC_SLOWEST) return -1;
+    if (a->turn < DC_SETTLE || f->apart <= 0.0) return -1;
     s = &a->sum[b][a->way];
+    if (f->apart > DC_SLOWEST) { s->slow++; return -1; }
     s->n++;
     s->apart += f->apart; s->draws += f->draws; s->small += f->small;
     s->sent += f->sent; s->drawing += f->drawing; s->swap += f->swap;
@@ -92,6 +94,9 @@ static inline void dc_report(const DcAccount *a, FILE *out)
             const DcSum *s = &a->sum[b][w];
             double n = (double)s->n;
             char gpu[48] = "graphics chip not known";
+            if (s->slow > 3)            /* a load is one or two, a fault goes on */
+                fprintf(out, "[DRAWCOST] %s draws, %s: %lu frames took over %.0f ms each, left out of the sums\n",
+                        bin[b], way[w], s->slow, DC_SLOWEST);
             if (s->n < 30) continue;
             if (s->n_gpu) snprintf(gpu, sizeof gpu, "graphics chip %.1f ms", s->gpu / (double)s->n_gpu);
             fprintf(out, "[DRAWCOST] %s draws, %s: %lu frames, %.1f ms apart, %.0f draws (%.0f small) | "

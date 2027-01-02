@@ -53,7 +53,10 @@ int main(void)
       a.turn = 50;
       f.apart = 900.0; CHECK(dc_frame(&a, &f) < 0, "a load is not a frame");
       f.apart = 0.0;   CHECK(dc_frame(&a, &f) < 0, "nor is the first one");
-      CHECK(a.sum[3][a.way].n == n, "and neither is counted"); }
+      CHECK(a.sum[3][a.way].n == n, "and neither is counted");
+      CHECK(a.sum[3][a.way].slow == 1, "but the load is noted");
+      f.apart = 1600.0;
+      for (i = 0; i < 20; i++) (void)dc_frame(&a, &f); }
     dc_gpu(&a, -1, 5.0); dc_gpu(&a, 99, 5.0);
 
     out = open_memstream(&text, &len);
@@ -64,6 +67,8 @@ int main(void)
           && strstr(text, "30.0 ms apart, 1200 draws (560 small) | drawing 22.0 ms (10.50 of it sending the small ones)")
           && strstr(text, "graphics chip 7.0 ms") && !strstr(text, "under 300"),
           "the lines say so, and only for what was seen");
+    CHECK(strstr(text, "21 frames took over 250 ms each, left out of the sums") != NULL,
+          "a fault that makes every frame a second and a half long is not passed over in silence");
     free(text);
     printf("%s (%d failed)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;
