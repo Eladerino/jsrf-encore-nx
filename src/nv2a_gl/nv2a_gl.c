@@ -6900,7 +6900,11 @@ static const char *vc_debug_switch(void)
         "SKIPVOL", "SMAA", "MSAA",
         /* the depth census: it converts its own sample vertices from the
          * title's arrays and never reads the cache's buffers */
-        "DEPTHLOG", NULL
+        "DEPTHLOG",
+        /* the ring small draws go through, its start, and the account of what
+         * draws cost: the device's business, and all about the draws the cache
+         * leaves alone, so without it they measure something else */
+        "SMALL_RING", "SMALL_RING_AFTER", "DRAWCOST", NULL
     };
     static char name[64];
     char **e;

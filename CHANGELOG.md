@@ -54,10 +54,15 @@ Not in any build yet: tested on a computer only, without the game.
   as Shibuya, and nearly half are tiny ones that are sent again every frame, each
   in a store of its own. `small_draws=1` in `options.txt` on Android
   (`RECOMP_GL_SMALL_RING=1` elsewhere) writes them one after another into a
-  single larger one. `small_draws=ab` plays 120 frames of each in turn and
-  writes to the log what both cost, with the processor's and the graphics chip's
-  time apart; `RECOMP_GL_DRAWCOST=1` does the account alone. Not measured on a
-  phone yet.
+  single larger one that stays open. `small_draws=ab` plays 120 frames of each in
+  turn and writes to the log what both cost, with the processor's and the
+  graphics chip's time apart. Both start 90 seconds in, so the title and the
+  loading are as always; `RECOMP_GL_SMALL_RING_AFTER` says another time.
+  `RECOMP_GL_DRAWCOST=1` does the account alone. The first version made a test
+  build stand still at the title on an Adreno 830: it opened the store again for
+  each draw, and it turned the vertex cache off. This one does neither, and goes
+  back to the old way by itself if sending is ever slow. Not measured on a phone
+  yet.
 
 ## After 0.7.4 - in development
 

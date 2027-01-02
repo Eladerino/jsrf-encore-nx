@@ -77,17 +77,41 @@ static int context(void)
     return eglMakeCurrent(d, s, s, c);
 }
 
-/* The stores the driver was really asked for (run.py has the linker send
- * nv2a_gfx_gl.c's glBufferData here). Writing over a store still in use is
- * the one mistake the pictures may not show: Mesa's software driver forgives
- * it, a phone's would not. */
-static unsigned long g_stores;
-void __real_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage);
-void __wrap_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage);
-void __wrap_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage)
+/* run.py has the linker send these of nv2a_gfx_gl.c's calls here, to be a
+ * driver that the ring has to put up with (RING_TEST):
+ *   slow   every vertex array bound costs a tenth of a millisecond
+ *   nomap  a buffer can't be mapped
+ *   busy   the graphics chip is never done with anything */
+static int ring_test(const char *what)
 {
-    if (!data && size >= (1 << 20)) g_stores++;
-    __real_glBufferData(target, size, data, usage);
+    static const char *e;
+    static int asked;
+    if (!asked) { asked = 1; e = getenv("RING_TEST"); }
+    return e && !strcmp(e, what);
+}
+static void wait_us(long us);
+void __real_glBindVertexArray(GLuint a);
+void __wrap_glBindVertexArray(GLuint a);
+void __wrap_glBindVertexArray(GLuint a)
+{
+    if (ring_test("slow")) wait_us(100);
+    __real_glBindVertexArray(a);
+}
+void *__real_glMapBufferRange(GLenum t, GLintptr at, GLsizeiptr n, GLbitfield f);
+void *__wrap_glMapBufferRange(GLenum t, GLintptr at, GLsizeiptr n, GLbitfield f);
+static unsigned g_maps;
+void *__wrap_glMapBufferRange(GLenum t, GLintptr at, GLsizeiptr n, GLbitfield f)
+{
+    g_maps++;
+    return ring_test("nomap") ? NULL : __real_glMapBufferRange(t, at, n, f);
+}
+GLenum __real_glClientWaitSync(GLsync s, GLbitfield f, GLuint64 ns);
+GLenum __wrap_glClientWaitSync(GLsync s, GLbitfield f, GLuint64 ns);
+static unsigned g_waits;
+GLenum __wrap_glClientWaitSync(GLsync s, GLbitfield f, GLuint64 ns)
+{
+    if (ns) g_waits++;                  /* it may ask, and never wait */
+    return ring_test("busy") ? GL_TIMEOUT_EXPIRED : __real_glClientWaitSync(s, f, ns);
 }
 
 static uint32_t g_rnd;
@@ -109,6 +133,12 @@ static double ms(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (double)t.tv_sec * 1e3 + (double)t.tv_nsec * 1e-6;
+}
+
+static void wait_us(long us)
+{
+    double until = ms() + (double)us / 1000.0;
+    while (ms() < until) {}
 }
 
 int main(void)
@@ -143,6 +173,7 @@ int main(void)
                                         : (i % 12) == 2 ? 0.0f : (i % 12) == 3 ? 1.0f : (i % 5) / 5.0f;
       G->vbuf_fill(kept, v, sizeof v, ix, sizeof ix); }
     g_rnd = 7;
+    if (nv2a_gfx_gl_cost_on()) { nv2a_gfx_gl_cost_end(0.0); nv2a_gfx_gl_cost_begin(); }
     for (frame = 0; frame < FRAMES; frame++) {
         Nv2aRenderState rs;
         double t0 = ms();
@@ -177,6 +208,7 @@ int main(void)
             }
         }
         spent += ms() - t0;
+        if (frame % 2) glFinish();                  /* a chip that keeps up, mostly */
         if (nv2a_gfx_gl_cost_on()) { nv2a_gfx_gl_cost_end(ms() - t0); nv2a_gfx_gl_cost_begin(); }
         /* Most frames are not read back: reading one waits for its draws, and
          * a ring that wrote over vertices still to be drawn would get away
@@ -190,7 +222,7 @@ int main(void)
       if (lit < W * H / 4) { failures++; printf("FAIL: only %d pixels drawn\n", lit); } }
     while ((err = (int)glGetError()) != GL_NO_ERROR) { failures++; printf("FAIL: GL error 0x%x\n", err); }
     G->report();
-    printf("STORES %lu\n", g_stores);
+    printf("MAPS %u WAITS %u\n", g_maps, g_waits);
     printf("SUM %016llx\n", (unsigned long long)h);
     printf("TIME %.2f ms a frame\n", spent / FRAMES);
     return failures ? 1 : 0;
