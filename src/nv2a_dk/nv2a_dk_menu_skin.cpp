@@ -653,15 +653,24 @@ bool dk_menu_skin_init(void)
     }
 #else
     /* The Switch glue names the build's own game folder in
-     * JSRF_GAME_DIR (the Android branch above does the same);
-     * the release folder is the fallback when it is unset. */
+     * JSRF_GAME_DIR (the Android branch above does the same),
+     * and it always sets it before the engine starts. On the
+     * Switch there is deliberately no fallback folder: a build
+     * pointed at another folder must not read the release
+     * build's game files, so an unset name is a plain failure.
+     * Off the Switch the historical literal stays. */
     {
         const char *g = getenv("JSRF_GAME_DIR");
         char root[1024];
         if (g && *g) {
             snprintf(root, sizeof root, "%s/Media/", g);
             if (!load_core(root)) return false;
-        } else if (!load_core("sdmc:/switch/jsrf-encore/game/Media/")) return false;
+        }
+#if defined(__SWITCH__)
+        else return false;
+#else
+        else if (!load_core("sdmc:/switch/jsrf-encore/game/Media/")) return false;
+#endif
     }
 #endif
     g_atlas_tex = register_rgba(g_atlas, kAtlasW, kAtlasH);
