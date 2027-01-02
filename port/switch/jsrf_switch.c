@@ -166,7 +166,15 @@ u32 __nx_nv_transfermem_size = 32u << 20;
 __attribute__((aligned(16))) u8 __nx_exception_stack[0x4000];
 u64 __nx_exception_stack_size = sizeof(__nx_exception_stack);
 
+/* The folder every data path in this file hangs off. The build
+ * system can point a build at another folder (JSRF_SWITCH_BASE in
+ * port/CMakeLists.txt); the default is the release folder. Only a
+ * build for the default folder gets JSRF_SWITCH_BASE_DEFAULT,
+ * which is what lets the one-time move of the pre-rename folder
+ * further down run at all. */
+#ifndef SWITCH_BASE
 #define SWITCH_BASE "sdmc:/switch/jsrf-encore"
+#endif
 
 /* ---- crash report ---------------------------------------------------
  *
@@ -712,6 +720,12 @@ static void opt_note(const char *fmt, const char *a, const char *b)
  * options.txt, so the very first launch already reads the moved
  * settings. The log is not open yet, so what happened is kept here and
  * written to it from nv_switch_main. */
+
+/* The move only ever runs in a build for the default folder. A
+ * build pointed anywhere else (a contributor trainer) compiles
+ * this whole section out, so it can never rename a player's
+ * pre-rename folder into its own. */
+#ifdef JSRF_SWITCH_BASE_DEFAULT
 #define SWITCH_OLD_BASE "sdmc:/switch/jsrf-unleashed"
 #define MOVE_NOTE       "MOVED-TO-JSRF-ENCORE.txt"
 #define MOVE_DONE       SWITCH_BASE "/.moved-from-jsrf-unleashed"
@@ -823,6 +837,7 @@ __attribute__((constructor(101))) static void move_old_folder(void)
         fclose(f);
     }
 }
+#endif /* JSRF_SWITCH_BASE_DEFAULT */
 
 /* The one-shot reseed for the graffiti switch the wiring fix gave
  * an overlay slot and a k_opts entry: the Android launcher's copy
@@ -1986,9 +2001,11 @@ int nv_switch_main(int argc, char **argv, int (*host)(void))
             JSRF_VERSION, JSRF_BUILD_DATE, JSRF_BUILD_COMMIT);
     /* The base addr2line offsets in a crash report are relative to. */
     fprintf(stderr, "[SWITCH] module base %p\n", (void *)module_base());
+#ifdef JSRF_SWITCH_BASE_DEFAULT
     if (s_move_ran)
         fprintf(stderr, "[SWITCH] moved %d item(s) from " SWITCH_OLD_BASE ", %d left there%s%s",
                 s_move_moved, s_move_kept, s_move_kept ? ":\n" : "\n", s_move_left);
+#endif
     fprintf(stderr, "[SWITCH] options:%s\n", s_env_files ? s_env_seen
             : " none (no options.txt beside the .nro)");
 #ifdef JSRF_TP_EL0

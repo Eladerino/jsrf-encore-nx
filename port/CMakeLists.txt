@@ -902,6 +902,24 @@ if(SWITCH)
     if(NOT JSRF_DISPLAY_VERSION)
         set(JSRF_DISPLAY_VERSION "0.1.0")
     endif()
+    # The data folder every Switch path hangs off (SWITCH_BASE in
+    # switch/jsrf_switch.c). The default is the release folder. A
+    # build for another folder (a contributor trainer) is seeded
+    # with -DJSRF_SWITCH_BASE=sdmc:/switch/<other> on the configure
+    # cache, the same way JSRF_ADX_LOCK is seeded. Only a build for
+    # the default folder gets JSRF_SWITCH_BASE_DEFAULT, which is
+    # what lets the one-time move of the pre-rename jsrf-unleashed
+    # folder run: a build pointed anywhere else compiles that move
+    # out, so it can never rename a player's old saves into its
+    # own folder.
+    set(JSRF_SWITCH_BASE "sdmc:/switch/jsrf-encore" CACHE STRING
+        "Switch data folder (sdmc: path)")
+    target_compile_definitions(jsrf_recomp PRIVATE
+        SWITCH_BASE="${JSRF_SWITCH_BASE}")
+    if(JSRF_SWITCH_BASE STREQUAL "sdmc:/switch/jsrf-encore")
+        target_compile_definitions(jsrf_recomp PRIVATE JSRF_SWITCH_BASE_DEFAULT=1)
+    endif()
+    message(STATUS "Switch data folder: ${JSRF_SWITCH_BASE}")
     nx_generate_nacp(
         OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jsrf_recomp.nacp"
         NAME "JSRF Encore"
