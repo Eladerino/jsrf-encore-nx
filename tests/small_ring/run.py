@@ -66,6 +66,16 @@ with tempfile.TemporaryDirectory(prefix="small-ring-") as directory:
     android = (root / "port/android/jsrf_android.c").read_text(encoding="utf-8")
     options = sorted(set(re.findall(r'"(RECOMP_GL_\w+)"', android)) | {RING, RING + "_AFTER", "RECOMP_GL_DRAWCOST"})
     check(RING in android, "small_draws is one of the phone's options")
+    env = android[android.index("k_env[][2] = {"):android.index("};", android.index("k_env[][2] = {"))]
+    opts = android[android.index("k_opts[] = {"):android.index("};", android.index("k_opts[] = {"))]
+    check('{ "' + RING + '", "1" }' in env, "the phone has it on")
+    check(RING + "_AFTER" not in env and "RECOMP_GL_DRAWCOST" not in env,
+          "after the usual wait, and with no account")
+    check(re.search(r'{ "small_draws", +"' + RING + '", +0 }', opts) is not None, "small_draws in options.txt wins")
+    others = [p.relative_to(root).as_posix() for d in ("src", "port") for p in (root / d).rglob("*")
+              if p.suffix in (".c", ".h", ".cpp", ".sh", ".py", ".txt", ".cmd", ".ps1")
+              and "src/nv2a_gl" not in p.as_posix() and RING in p.read_text(encoding="utf-8", errors="replace")]
+    check(others == ["port/android/jsrf_android.c"], "only the phone has it on (%s)" % ", ".join(others))
     for name in options:
         check(switch(name) == "-", name + " leaves the vertex cache on")
     check(switch("RECOMP_GL_VTXDUMP") == "RECOMP_GL_VTXDUMP", "a debugging switch still turns it off")

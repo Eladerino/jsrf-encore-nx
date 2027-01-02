@@ -222,6 +222,9 @@ static const char *const k_env[][2] = {
      * frame's wait, and each frame shown at a refresh of its own. The row
      * writes pace_tail; pace_show does nothing without it. */
     { "RECOMP_PACE_TAIL", "1" }, { "RECOMP_PACE_SHOW", "1" },
+    /* Small draws by the ring (nv2a_gfx_gl.c), from 90 seconds in. small_draws=0
+     * in options.txt turns it off. */
+    { "RECOMP_GL_SMALL_RING", "1" },
 };
 
 /* Set when the library is loaded, before the runtime's own constructors run

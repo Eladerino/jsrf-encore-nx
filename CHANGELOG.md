@@ -22,20 +22,19 @@ page.
   the Display page turns it off. `pace_tail=ab` in `options.txt` plays a minute
   of each in turn and writes to the log how both did. That the drawing belongs
   before the wait is Rossybergg's finding for ReJet.
-- **Small draws without a new store each (off by default, a test).** 99th
-  Street's widest view draws about 1,200 things a picture, three times as many
-  as Shibuya, and nearly half are tiny ones that are sent again every frame, each
-  in a store of its own. `small_draws=1` in `options.txt` on Android
-  (`RECOMP_GL_SMALL_RING=1` elsewhere) writes them one after another into a
-  single larger one that stays open. `small_draws=ab` plays 120 frames of each in
-  turn and writes to the log what both cost, with the processor's and the
-  graphics chip's time apart. Both start 90 seconds in, so the title and the
-  loading are as always; `RECOMP_GL_SMALL_RING_AFTER` says another time.
-  `RECOMP_GL_DRAWCOST=1` does the account alone. The first version made a test
-  build stand still at the title on an Adreno 830: it opened the store again for
-  each draw, and it turned the vertex cache off. This one does neither, and goes
-  back to the old way by itself if sending is ever slow. Not measured on a phone
-  yet.
+- **Android: 99th Street at about twice the speed.** Its widest view draws about
+  1,200 things a picture, three times as many as Shibuya, and nearly half are
+  tiny ones that are sent again every frame, each in a store of its own. Now
+  they are written one after another into a single larger one that stays open.
+  On an Adreno 830 that view went from 34.8 ms a picture to 17.5, with the two
+  ways played in turn: sending the tiny ones fell from 19.2 ms to 0.1, and the
+  graphics chip took 6.4 either way. On by default on Android, and only there.
+  It starts 90 seconds in, so the title and the loading are as always
+  (`RECOMP_GL_SMALL_RING_AFTER` says another time), and goes back to the old way
+  by itself if sending is ever slow. `small_draws=0` in `options.txt` turns it
+  off; `small_draws=ab` plays 120 frames of each in turn and writes to the log
+  what both cost. `RECOMP_GL_SMALL_RING=1` turns it on elsewhere, not measured
+  there, and `RECOMP_GL_DRAWCOST=1` does the account alone.
 
 ## After 0.7.4 - in development
 
